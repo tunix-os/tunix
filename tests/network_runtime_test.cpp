@@ -89,6 +89,27 @@ void adaptive_packets() {
     assert(!storage.live() && !budget.used());
 }
 
+void datagram_send_credit() {
+    network::ByteBudget memory(1024 * 1024);
+    network::runtime::PacketStorage storage(memory);
+    auto delayed = storage.create("x", 1);
+    auto next = storage.create("y", 1);
+    assert(delayed && next);
+    {
+        network::runtime::PacketSendBudget sender;
+        sender.limit(1);
+        assert(!delayed.account(sender) && !sender.writable());
+        assert(next.account(sender) == EAGAIN);
+        delayed.reset();
+        assert(sender.writable() && !next.account(sender));
+        // Retirement after socket destruction must not touch the socket.
+    }
+    next.reset();
+    storage.close();
+    storage.collect();
+    assert(!storage.live() && !memory.used());
+}
+
 void queues() {
     network::runtime::OwnerQueue<unsigned, 4> queue(UINT64_MAX - 1);
     for (unsigned i = 0; i < 4; ++i) {
@@ -491,6 +512,7 @@ extern "C" int tunix_network_runtime_test() {
     queues();
     packets();
     adaptive_packets();
+    datagram_send_credit();
     returned_credit_notification();
     batched_credit_return();
     timers();

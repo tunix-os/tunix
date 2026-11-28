@@ -6,6 +6,64 @@
 #include <sys/resource.h>
 #include <sys/uio.h>
 
+static void udp_buffer_options() {
+    struct Tuning {
+        const char* name;
+        unsigned target;
+        uint64_t previous{};
+    } settings[]{
+        {"net.core.rmem_default", 384 * 1024},
+        {"net.core.wmem_default", 512 * 1024},
+        {"net.core.rmem_max", 2 * 1024 * 1024},
+        {"net.core.wmem_max", 3 * 1024 * 1024},
+    };
+    const auto tune = [](Tuning& setting, bool write, uint64_t value = 0) {
+        tunix_sysctl_request request{};
+        request.version = TUNIX_SYSCTL_VERSION;
+        request.bytes = sizeof(request);
+        request.operation = write ? TU_SYSCTL_WRITE : TU_SYSCTL_READ;
+        request.value = value;
+        strcpy(request.name, setting.name);
+        check(!tunix_sysctl(&request), "UDP buffer policy sysctl");
+        return request.value;
+    };
+    for (auto& setting : settings) {
+        setting.previous = tune(setting, false);
+        tune(setting, true, setting.target);
+    }
+    const auto read_buffer = [](int fd, int option) {
+        int actual = 0;
+        socklen_t size = sizeof(actual);
+        check(!getsockopt(fd, SOL_SOCKET, option, &actual, &size) && size == sizeof(actual),
+              "read UDP socket buffer");
+        return unsigned(actual);
+    };
+    constexpr int families[]{AF_INET, AF_INET6}, options[]{SO_RCVBUF, SO_SNDBUF};
+    for (int family : families) {
+        const auto fd = socket(family, SOCK_DGRAM, 0);
+        check(fd >= 0 && read_buffer(fd, SO_RCVBUF) == settings[0].target &&
+                  read_buffer(fd, SO_SNDBUF) == settings[1].target,
+              "UDP creation samples configured buffer defaults");
+        for (int option : options) {
+            const auto receive = option == SO_RCVBUF;
+            const int large = 12 * 1024 * 1024, zero = 0, negative = -1;
+            const auto ceiling = settings[receive ? 2 : 3].target * 2;
+            check(!setsockopt(fd, SOL_SOCKET, option, &large, sizeof(large)) &&
+                      read_buffer(fd, option) == ceiling,
+                  "UDP buffer hint clamps and doubles above the old one-MiB ceiling");
+            check(!setsockopt(fd, SOL_SOCKET, option, &zero, sizeof(zero)) &&
+                      read_buffer(fd, option) == (receive ? 2304u : 4608u),
+                  "UDP zero buffer hint selects the socket minimum");
+            check(!setsockopt(fd, SOL_SOCKET, option, &negative, sizeof(negative)) &&
+                      read_buffer(fd, option) == ceiling,
+                  "UDP socket buffer hint uses Linux unsigned clamping");
+        }
+        close(fd);
+    }
+    for (auto& setting : settings)
+        tune(setting, true, setting.previous);
+}
+
 static void udp_maximum_loopback(int sender, int receiver, unsigned length) {
     auto* bytes = static_cast<uint8_t*>(malloc(length + 1));
     auto* received = static_cast<uint8_t*>(malloc(length));
@@ -101,6 +159,7 @@ static void copied_broker_burst(pid_t provider, bool retire = false) {
 /** Called by the isolated NIC fixture after authenticated network publication.
  * Uses the public libc/FD path, not provider-private control operations. */
 static int udp_live(int scope, unsigned interfaces) {
+    udp_buffer_options();
     check(tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, (uint64_t(1) << 32) + 4, 0, scope, 0, 0) == -EINVAL,
           "UDP context command narrowing rejected");
     check(!tunix_network_context(scope), "select process network context");

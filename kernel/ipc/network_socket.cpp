@@ -9,6 +9,7 @@
 #include <kernel/object_index.hpp>
 #include <kernel/preempt.hpp>
 #include <kernel/ram_copy.hpp>
+#include <kernel/tuning.hpp>
 #include <tunix/network_socket.hpp>
 #include <tunix/network_management.h>
 #include <tunix/network_context.h>
@@ -1662,6 +1663,11 @@ long create_endpoint(unsigned kind, unsigned flags, const tunix_resolve_query* q
     if (query) {
         x86::copy_ram(m.data, query, sizeof(*query));
         m.request.payload_bytes = sizeof(*query);
+    } else if (!stream(kind)) {
+        const wire::DatagramBuffers buffers{unsigned(tuning::get(tuning::socket_rmem_default)),
+                                            unsigned(tuning::get(tuning::socket_wmem_default))};
+        x86::copy_ram(m.data, &buffers, sizeof(buffers));
+        m.request.payload_bytes = sizeof(buffers);
     }
     // A sibling may discover/transfer the installed FD before socket() returns.
     // Keep its operations behind the CREATE acknowledgement publication fence.
@@ -1979,13 +1985,15 @@ long option(int descriptor, int level, int option, uintptr_t value, uintptr_t le
     auto& p = *user::current_task()->process;
     if (set) {
         int supplied;
-        if (length != 4)
+        const bool udp_buffer = !stream(e.type) && (mapped == 2 || mapped == 3);
+        if (length < 4 || (!udp_buffer && length != 4))
             return -TU_EINVAL;
         if (!user::copy_from(*p.space, &supplied, value, 4))
             return -TU_EFAULT;
-        if (supplied < 0)
+        if (supplied < 0 && !udp_buffer)
             return -TU_EINVAL;
-        const uint64_t v = unsigned(supplied);
+        const uint64_t v = !udp_buffer ? unsigned(supplied) : mapped == 2
+            ? ipc::socket_receive_buffer(supplied) : ipc::socket_send_buffer(supplied);
         m.request.payload_bytes = (mapped >= 4 && mapped <= 6) ? 4 : 8;
         x86::copy_ram(m.data, &v, m.request.payload_bytes);
     }

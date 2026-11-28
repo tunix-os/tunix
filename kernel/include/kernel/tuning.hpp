@@ -122,6 +122,8 @@ enum Key : unsigned {
     socket_optmem_max,
     socket_wmem_default,
     socket_wmem_max,
+    socket_rmem_default,
+    socket_rmem_max,
     wired_shm_system_limit,
     wired_shm_uid_limit,
     wired_shm_pages_used,

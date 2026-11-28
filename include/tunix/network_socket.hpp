@@ -120,6 +120,11 @@ constexpr unsigned maximum_payload = 8192;
 inline constexpr unsigned ipv4_udp_payload = UINT16_MAX - 20 - 8;
 inline constexpr unsigned ipv6_udp_payload = UINT16_MAX - 8; // Ordinary, non-jumbo IPv6.
 inline constexpr unsigned maximum_datagram_record = ipv6_udp_payload + sizeof(Datagram6);
+
+/** Kernel socket defaults delivered with a public UDP CREATE. */
+struct DatagramBuffers {
+    uint32_t receive, send;
+};
 enum class Control : unsigned {
     bind_provider,  ///< Signed role enrolls exact incarnation; scope=1/2/4/8/16 owners (0=legacy two).
     next,           ///< Nonblocking fetch of a copied command or prepaid final release.

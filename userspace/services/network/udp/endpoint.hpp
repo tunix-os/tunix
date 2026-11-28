@@ -144,7 +144,7 @@ public:
     }
 
     int resize(size_t bytes) {
-        if (!bytes || bytes > 1024 * 1024)
+        if (!bytes || bytes > INT32_MAX)
             return EINVAL;
         limit_ = bytes;
         return 0;

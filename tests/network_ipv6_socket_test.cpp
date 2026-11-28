@@ -73,6 +73,9 @@ void udp_socket() {
                                                                                 transport, tokens);
     auto create = request(socket::Operation::create);
     create.request.argument[0] = IPv6Family::udp_kind;
+    const socket::DatagramBuffers buffers{212992, 212992};
+    create.request.payload_bytes = sizeof(buffers);
+    memcpy(create.data, &buffers, sizeof(buffers));
     server->request(create);
     assert(!create.reply.error && create.reply.outcome == socket::Outcome::offered);
     const auto id = create.reply.result;

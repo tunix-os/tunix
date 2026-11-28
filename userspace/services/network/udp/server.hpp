@@ -2,6 +2,7 @@
 #include "endpoint.hpp"
 #include "../socket_ids.hpp"
 #include "../socket_table.hpp"
+#include "../packet_send_budget.hpp"
 #include "delivery.hpp"
 #include <tunix/network_socket.hpp>
 #include <poll.h>
@@ -25,10 +26,11 @@ template <class Pool, class Transport, class Family = IPv4Family> class Server {
     struct Socket {
         Binding binding{};
         Endpoint<Pool, Address> queue;
+        runtime::PacketSendBudget send_buffer;
         uint64_t cookie{}, sequence{}, offer{}, request{}, last_offer{}, last_request{};
         socket::Operation offered{}, last_finish{};
         uint64_t error_generation{}, offered_error_generation{};
-        unsigned last_ready{}, error{}, receive_buffer = default_receive_buffer, send_buffer = 65536;
+        unsigned last_ready{}, error{}, receive_buffer = default_receive_buffer;
         bool published{}, internal{}; // Trusted owner-local endpoint realm.
         bool withdrawn{};
         Socket *next{}, *previous{}, *hash_next{};
@@ -44,7 +46,8 @@ template <class Pool, class Transport, class Family = IPv4Family> class Server {
         using Op = socket::Operation;
         switch (r.operation) {
         case Op::create:
-            return r.argument[0] == Family::udp_kind && !r.argument[1] && !r.payload_bytes;
+            return r.argument[0] == Family::udp_kind && !r.argument[1] &&
+                   r.payload_bytes == (internal ? 0 : sizeof(socket::DatagramBuffers));
         case Op::bind:
             return !r.argument[0] && !r.argument[1] && r.payload_bytes == sizeof(Wire);
         case Op::connect:
@@ -129,9 +132,9 @@ template <class Pool, class Transport, class Family = IPv4Family> class Server {
         }
         m.state_sequence = ++s.sequence;
         m.state_endpoint = s.binding.endpoint;
+        const bool writable = s.queue.writable() && s.send_buffer.writable() && transport_.writable();
         m.readiness = (!s.offer && s.queue.readable() ? POLLIN : 0) |
-                      (s.queue.writable() && transport_.writable() ? POLLOUT : 0) |
-                      (s.error ? POLLERR : 0);
+                      (writable ? POLLOUT : 0) | (s.error ? POLLERR : 0);
         if (s.withdrawn)
             m.readiness = POLLERR | POLLHUP;
         s.last_ready = m.readiness;
@@ -187,7 +190,12 @@ public:
             !fields(r, internal)) {
             error = EINVAL;
         } else if (r.operation == Op::create) {
-            if (s || r.endpoint || r.argument[0] != Family::udp_kind || r.argument[1] || r.payload_bytes)
+            socket::DatagramBuffers buffers{};
+            if (!internal)
+                memcpy(&buffers, m.data, sizeof(buffers));
+            if (s || r.endpoint ||
+                (!internal && (!buffers.receive || buffers.receive > INT32_MAX ||
+                               !buffers.send || buffers.send > INT32_MAX)))
                 error = EINVAL;
             else {
                 const auto id = tokens_.endpoint(owner_);
@@ -198,6 +206,11 @@ public:
                     s->cookie = r.cookie;
                     s->internal = internal;
                     s->binding = {1, id, owner_};
+                    if (!internal) {
+                        s->receive_buffer = buffers.receive;
+                        s->queue.resize(buffers.receive);
+                        s->send_buffer.limit(buffers.send);
+                    }
                     if (!offer(*s, m, Op::create)) {
                         destroy(*s);
                         s = nullptr;
@@ -317,8 +330,7 @@ public:
             unsigned route = 0;
             if (!error && !transport_.select(destination, s->binding.address, source, route))
                 error = ENETUNREACH;
-            if (!error &&
-                (r.payload_bytes - prefix > maximum_data || r.payload_bytes - prefix > s->send_buffer))
+            if (!error && r.payload_bytes - prefix > maximum_data)
                 error = EMSGSIZE;
             if (!error && s->error) {
                 error = s->error;
@@ -335,7 +347,13 @@ public:
                                                        port, payload);
                     else
                         error = ENOTSUP;
-                } else
+                } else if constexpr (requires {
+                    transport_.send(route, source, destination, s->binding.port, port,
+                                    payload, &s->send_buffer);
+                })
+                    error = transport_.send(route, source, destination, s->binding.port,
+                                            port, payload, &s->send_buffer);
+                else
                     error =
                         transport_.send(route, source, destination, s->binding.port, port, payload);
                 if (!error)
@@ -392,19 +410,19 @@ public:
                             error = EINVAL;
                         else
                             s->binding.reuse = value != 0;
-                    } else if (!value || value > 1024 * 1024)
+                    } else if (!value || value > INT32_MAX)
                         error = EINVAL;
                     else if (option == 2) {
                         error = s->queue.resize(value);
                         if (!error)
                             s->receive_buffer = value;
                     } else
-                        s->send_buffer = value;
+                        s->send_buffer.limit(value);
                 }
             } else {
                 const uint64_t value = option == 1   ? s->error
                                        : option == 2 ? s->receive_buffer
-                                       : option == 3 ? s->send_buffer
+                                       : option == 3 ? s->send_buffer.limit()
                                                      : s->binding.reuse;
                 m.reply.payload_bytes = option == 1 || option == 6 ? 4 : 8;
                 memcpy(m.data, &value, m.reply.payload_bytes);
@@ -462,13 +480,20 @@ public:
     /** Producer-capacity changes may restore POLLOUT without a socket command. */
     template <class Publish> void refresh(Publish publish) {
         const bool writable = transport_.writable();
-        for (auto& s : sockets_)
-            if (s.published && !s.withdrawn &&
-                bool(s.last_ready & POLLOUT) != (s.queue.writable() && writable)) {
+        for (auto& s : sockets_) {
+            if (!s.published || s.withdrawn)
+                continue;
+            const bool was_writable = s.last_ready & POLLOUT;
+            // Only this owner can charge a send, and it publishes that state
+            // with its reply. Remote retirement can only return credit.
+            const bool now_writable = writable && s.queue.writable() &&
+                                      (was_writable || s.send_buffer.writable());
+            if (was_writable != now_writable) {
                 socket::Message m;
                 state(s, m);
                 publish(m);
             }
+        }
     }
 
     /** Cross-owner lookup is advisory; reconnect/close may have invalidated it. */

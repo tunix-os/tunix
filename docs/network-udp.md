@@ -147,7 +147,17 @@ interface and DNS policy. The controlled multi-NIC fixture configures
 10.0.11.1/24 and 10.0.12.1/24, plus local 127/8 delivery, with no default route.
 See [normal deployment and configuration](network-configuration.md). Multicast/broadcast, UDP-Lite,
 checksum offload, ancillary IP controls and receive error queues are not provided.
-Explicit UDP send and receive buffer settings currently accept up to 1 MiB.
+New UDP sockets sample `net.core.rmem_default` and `net.core.wmem_default`
+(both 212,992 bytes by default). `SO_RCVBUF` and `SO_SNDBUF` clamp the hint
+to the corresponding `net.core.{r,w}mem_max`, double it for accounting, and
+report the effective size. Existing sockets keep their settings across
+changes to the defaults or maxima.
+[Linux socket buffer options](https://github.com/torvalds/linux/blob/v6.12/net/core/sock.c#L1230-L1285)
+
+The send budget tracks packet backing until the UDP handoff releases its pin.
+An indivisible datagram can cross the threshold. Subsequent sends wait for
+credit while occupancy is at or above it. Once the link owner accepts a
+datagram, its separate IP and NIC budgets govern transmission.
 
 An uncertain transport or retirement failure stops this initial network provider,
 so all descriptions in its context fail rather than pretending unaffected socket

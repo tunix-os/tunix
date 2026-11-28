@@ -78,6 +78,8 @@ authorized caller explicitly reapplies policy.
 | `vm.scratch_pages` | 2048; 0–16384 pages | Retained operation-buffer backing, including active pooled borrows; zero selects uncached allocation. Idle backing is reclaimable, active buffers are never revoked |
 | `vm.scratch_hits`, `vm.scratch_misses` | Read-only | Boot-long reused/new-backing borrow counts; misses include allocation failures |
 | `vm.scratch_backing` | Read-only pages | Charged pooled backing, including allocations in progress; excludes uncached overflow borrowers |
+| `net.core.rmem_default`, `net.core.wmem_default` | 212,992 bytes each | Kernel defaults for new UDP sockets. The send default also applies to new Unix sockets and copied transports. |
+| `net.core.rmem_max`, `net.core.wmem_max` | 212,992 bytes each | Clamp the UDP socket option hint before doubling it. The send maximum also applies to Unix sockets. |
 | `net.tcp.recv_window` | 65535; 32768 through current ceiling | Future handshake target; fixed when autosizing is off |
 | `net.tcp.recv_window_max` | 32 MiB; up to 65535 × 16384 bytes | Future handshake growth ceiling; existing scales/ceilings stay frozen |
 | `net.tcp.recv_autotune` | 1; 0–1 | FreeBSD-derived automatic receive growth for future sockets without explicit sizing |

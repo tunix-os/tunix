@@ -1,5 +1,6 @@
 #pragma once
 #include "byte_budget.hpp"
+#include "packet_send_budget.hpp"
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,6 +18,7 @@ class PacketStorage {
     struct Packet {
         Packet* next{};
         unsigned length{}, order{};
+        PacketSendBudget::Account* sender{};
         uint8_t* bytes() { return reinterpret_cast<uint8_t*>(this + 1); }
         static size_t charge(unsigned order) {
             return sizeof(Packet) + (order == last_order ? largest_packet : (size_t(1) << order));
@@ -55,6 +57,13 @@ public:
         unsigned size() const { return packet_ ? packet_->length : 0; }
         size_t allocation_bytes() const { return packet_ ? packet_->charge() : 0; }
 
+        /** Charge before publishing the packet to another worker. */
+        int account(PacketSendBudget& budget) {
+            if (!packet_ || packet_->sender)
+                return EINVAL;
+            return budget.charge(packet_->charge(), packet_->sender);
+        }
+
         void reset() {
             if (!packet_)
                 return;
@@ -80,6 +89,10 @@ private:
     }
 
     void retire(Packet& packet) {
+        if (auto* sender = packet.sender) {
+            packet.sender = nullptr;
+            sender->release(packet.charge());
+        }
         auto* head = __atomic_load_n(&retired_, __ATOMIC_RELAXED);
         do {
             packet.next = head;

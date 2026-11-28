@@ -69,6 +69,9 @@ int main() {
     using Op = socket::Operation;
     auto create = request(Op::create);
     create.request.argument[0] = 2;
+    const socket::DatagramBuffers buffers{212992, 212992};
+    create.request.payload_bytes = sizeof(buffers);
+    memcpy(create.data, &buffers, sizeof(buffers));
     server.request(create);
     endpoints[1] = create.reply.result;
     assert(!create.reply.error && create.reply.outcome == socket::Outcome::offered &&
@@ -77,6 +80,8 @@ int main() {
     udp::Server<Pool, Transport> other_owner(1, bindings, transport, tokens);
     auto other_create = request(Op::create, 2);
     other_create.request.argument[0] = 2;
+    other_create.request.payload_bytes = sizeof(buffers);
+    memcpy(other_create.data, &buffers, sizeof(buffers));
     other_owner.request(other_create);
     endpoints[2] = other_create.reply.result;
     assert(!other_create.reply.error && other_create.reply.token != create.reply.token);

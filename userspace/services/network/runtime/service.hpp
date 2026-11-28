@@ -605,7 +605,8 @@ class Runtime {
         }
 
         int send(unsigned route, Scoped6 source, Scoped6 destination, uint16_t source_port,
-                 uint16_t destination_port, internet::Bytes bytes) {
+                 uint16_t destination_port, internet::Bytes bytes,
+                 runtime::PacketSendBudget* sender = nullptr) {
             if (bytes.size > UINT16_MAX - 8 || !destination_port)
                 return EMSGSIZE;
             auto pin = pool.build(bytes.size + 8, [&](uint8_t* packet, unsigned capacity) {
@@ -614,6 +615,9 @@ class Runtime {
             });
             if (!pin)
                 return EAGAIN;
+            if (sender)
+                if (const int error = pin.account(*sender))
+                    return error;
             Output out{};
             out.packet = static_cast<Pool::Pin&&>(pin);
             out.protocol = 17;
@@ -826,7 +830,8 @@ class Runtime {
         }
 
         int send(unsigned route, uint32_t source, uint32_t destination, uint16_t source_port,
-                 uint16_t destination_port, internet::Bytes bytes, bool atomic = false) {
+                 uint16_t destination_port, internet::Bytes bytes,
+                 runtime::PacketSendBudget* sender = nullptr, bool atomic = false) {
             if (bytes.size > UINT16_MAX - 20 - 8 || !destination_port)
                 return EMSGSIZE;
             auto pin = pool.build(bytes.size + 8, [&](uint8_t* packet, unsigned capacity) {
@@ -835,6 +840,9 @@ class Runtime {
             });
             if (!pin)
                 return EAGAIN;
+            if (sender)
+                if (const int error = pin.account(*sender))
+                    return error;
             Output output{source, destination, static_cast<Pool::Pin&&>(pin), 17, route, atomic};
             const auto owner = index % runtime.groups_[route];
             return queue_output(output, owner) ? 0 : EAGAIN;
@@ -842,7 +850,7 @@ class Runtime {
 
         int send_atomic(unsigned route, uint32_t source, uint32_t destination, uint16_t source_port,
                         uint16_t destination_port, internet::Bytes bytes) {
-            return send(route, source, destination, source_port, destination_port, bytes, true);
+            return send(route, source, destination, source_port, destination_port, bytes, nullptr, true);
         }
 
         uint32_t random() {

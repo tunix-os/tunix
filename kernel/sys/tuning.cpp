@@ -148,6 +148,8 @@ Setting settings[] = {
     {"net.core.optmem_max", "bytes", 0, INT32_MAX, 128 * 1024, 128 * 1024},
     {"net.core.wmem_default", "bytes", 4608, INT32_MAX, 212992, 212992},
     {"net.core.wmem_max", "bytes", 0, INT32_MAX, 212992, 212992},
+    {"net.core.rmem_default", "bytes", 2304, INT32_MAX, 212992, 212992},
+    {"net.core.rmem_max", "bytes", 0, INT32_MAX, 212992, 212992},
     {"vm.wired_shm_system_limit", "pages", 0, UINT64_MAX, 0, 0},
     {"vm.wired_shm_uid_limit", "pages", 0, UINT64_MAX, 0, 0},
     {"vm.wired_shm_pages_used", "pages", 0, UINT64_MAX, 0, 0, false},

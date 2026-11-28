@@ -1416,14 +1416,20 @@ long service_peer(int descriptor, tunix_service_peer& result) {
     return status;
 }
 
-unsigned socket_send_buffer(int requested) {
+static unsigned socket_buffer_hint(int requested, uint64_t maximum, unsigned minimum) {
     // Linux clamps the unsigned request before doubling the advertised size.
-    constexpr unsigned minimum = 4608;
-    const auto maximum = tuning::get(tuning::socket_wmem_max);
     auto bytes = unsigned(requested) < maximum ? unsigned(requested) : unsigned(maximum);
     if (bytes > INT32_MAX / 2)
         bytes = INT32_MAX / 2;
     return bytes * 2 < minimum ? minimum : bytes * 2;
+}
+
+unsigned socket_send_buffer(int requested) {
+    return socket_buffer_hint(requested, tuning::get(tuning::socket_wmem_max), 4608);
+}
+
+unsigned socket_receive_buffer(int requested) {
+    return socket_buffer_hint(requested, tuning::get(tuning::socket_rmem_max), 2304);
 }
 
 unsigned transport_send_buffer(vfs::File& file) {

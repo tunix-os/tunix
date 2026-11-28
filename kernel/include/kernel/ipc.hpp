@@ -83,6 +83,7 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
 vfs::File*& transport_pending_link(vfs::File&);
 unsigned listen_backlog(unsigned requested);
 unsigned socket_send_buffer(int requested);
+unsigned socket_receive_buffer(int requested);
 unsigned transport_send_buffer(vfs::File&);
 void set_transport_send_buffer(vfs::File&, unsigned bytes, bool unpublished = false);
 void set_peer(vfs::File& unpublished, const tunix_ucred& peer);
