@@ -33,8 +33,62 @@ void put(uint8_t* p, uint32_t v) {
         p[i] = v >> (8 * i);
 }
 
+// Present a real 512-byte FAT geometry without allocating the unused data area.
+void test_large_chain() {
+    constexpr uint32_t count = (1u << 20) + 9, first = 3, end = first + count;
+    constexpr uint32_t fat_sectors = (end + 127) / 128;
+    constexpr uint32_t first_data = 1 + fat_sectors, sectors = first_data + count + 1;
+    bool loop = false;
+    kernel::partition::Reader reader{&loop, sectors, 512,
+        [](void* p, uint64_t offset, void* output, size_t bytes) {
+            auto* out = static_cast<uint8_t*>(output);
+            std::memset(out, 0, bytes);
+            if (!offset) {
+                assert(bytes == 512);
+                out[12] = 2;
+                out[13] = out[14] = out[16] = 1;
+                out[21] = 0xf8;
+                put(out + 32, sectors);
+                put(out + 36, fat_sectors);
+                put(out + 44, 2);
+                out[48] = out[49] = 0xff;
+                out[510] = 0x55;
+                out[511] = 0xaa;
+            } else if (offset < uint64_t(first_data) * 512) {
+                assert(bytes == 4 || bytes == 8);
+                auto index = (offset - 512) / 4;
+                const auto tail = *static_cast<bool*>(p) ? first : 0x0fffffff;
+                for (size_t at = 0; at < bytes; at += 4, ++index) {
+                    const auto next = index == 0 ? 0x0ffffff8 :
+                                      index < first ? 0x0fffffff :
+                                      index + 1 < end ? index + 1 : tail;
+                    put(out + at, next);
+                }
+            } else {
+                std::memset(out, 0x5a, bytes);
+            }
+            return true;
+        }};
+    Volume volume;
+    assert(!volume.open(reader));
+    Entry file;
+    file.identity = 2;
+    file.cluster = first;
+    file.size = count * 512;
+    uint32_t clusters;
+    assert(!volume.validate(file, clusters) && clusters == count);
+    kernel::file_pages::Layout layout;
+    const auto offset = uint64_t(1u << 20) * 512 + 4096;
+    assert(!volume.layout(file, offset / 4096, layout) && layout.count == 1);
+    uint8_t value;
+    assert(!volume.read(file, file.size - 1, &value, 1) && value == 0x5a);
+    loop = true;
+    assert(volume.validate(file, clusters) == -TU_EIO);
+}
+
 int main(int argc, char** argv) {
     assert(argc == 2);
+    test_large_chain();
     std::ifstream file(argv[1], std::ios::binary);
     assert(file);
     Disk disk{{std::istreambuf_iterator<char>(file), {}}};

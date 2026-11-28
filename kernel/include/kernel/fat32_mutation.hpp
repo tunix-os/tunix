@@ -20,6 +20,8 @@ struct MutationWorkspace {
     unsigned retired_count = 0;
     unsigned used = 0;
     file_pages::WritePage boundary; ///< Staged bytes and layout of a surviving EOF page.
+    /// One candidate per possible directory name plus one guaranteed vacancy.
+    uint64_t alias_bits[directory_slots / 64 + 1];
 };
 
 // Externally serialized, exclusively owned volume. Prepared changes publish

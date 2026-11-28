@@ -4,7 +4,9 @@
 
 namespace kernel::fat32 {
 constexpr unsigned name_limit = 255;
-constexpr uint32_t chain_limit = 1u << 20, directory_slots = 65536;
+constexpr uint64_t maximum_file_bytes = UINT32_MAX; // 32-bit on-disk file size.
+constexpr uint32_t directory_slots = 65536; // Linux FAT_MAX_DIR_ENTRIES.
+constexpr uint32_t directory_bytes = directory_slots * 32;
 
 struct Entry {
     uint64_t identity = 0; // Physical short-entry byte offset + 2; root is 1.
@@ -70,7 +72,7 @@ private:
     bool mirrored_ = false;
     long bytes(uint64_t, void*, size_t) const;
     long link(uint32_t cluster, uint32_t& next) const;
-    long chain(uint32_t, uint32_t&) const;
+    long chain(uint32_t first, uint32_t limit, uint32_t& count) const;
     uint64_t address(uint32_t cluster) const;
 };
 }

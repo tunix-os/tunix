@@ -173,12 +173,12 @@ long Volume::link(uint32_t cluster, uint32_t& next) const {
     return 0;
 }
 
-long Volume::chain(uint32_t first, uint32_t& count) const {
+long Volume::chain(uint32_t first, uint32_t limit, uint32_t& count) const {
     if (first < 2 || first >= clusters_ + 2)
         return -TU_EIO;
     uint32_t current = first, anchor = first, power = 1, span = 0, total = 0;
     while (current) {
-        if (++total > chain_limit || total > clusters_)
+        if (++total > limit || total > clusters_)
             return -TU_EIO;
         uint32_t next;
         if (const auto error = link(current, next))
@@ -264,7 +264,8 @@ long Volume::open(partition::Reader reader) {
             (u32(entries + 4) & 0x0fffffff) < 0x0ffffff8)
             return -TU_EIO;
     }
-    if (const auto error = candidate.chain(candidate.root_, value))
+    if (const auto error = candidate.chain(candidate.root_, directory_bytes / candidate.cluster_bytes_,
+                                           value))
         return error;
     *this = candidate;
     return 0;
@@ -287,7 +288,9 @@ long Volume::validate(const Entry& file, uint32_t& count) const {
         count = 0;
         return 0;
     }
-    if (auto error = chain(file.cluster, count))
+    const auto limit = file.directory() ? directory_bytes / cluster_bytes_
+                                       : (maximum_file_bytes + cluster_bytes_ - 1) / cluster_bytes_;
+    if (auto error = chain(file.cluster, uint32_t(limit), count))
         return error;
     return uint64_t(count) * cluster_bytes_ < file.size ? -TU_EIO : 0;
 }
@@ -298,8 +301,8 @@ long Volume::layout(const Entry& node, uint64_t page, file_pages::Layout& result
         return -TU_EINVAL;
     uint32_t cluster = node.cluster;
     const auto first = page * 4096 / cluster_bytes_;
-    if (first >= chain_limit)
-        return -TU_EFBIG;
+    if (first >= clusters_)
+        return -TU_EIO;
     for (uint64_t i = 0; i < first; ++i)
         if (auto error = link(cluster, cluster))
             return error;

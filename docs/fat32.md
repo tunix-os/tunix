@@ -34,15 +34,18 @@ and namespace records. Read-only admission still requires a clean volume. The
 excludes Tunix raw mutation through the last filesystem reference; it cannot
 prevent an external host process from modifying an attached image.
 
-Bounds are explicit: at most 1,048,576 clusters per chain, 65,536 physical slots
-per scanned directory, and 255 UTF-8 bytes per exported name. Longer UTF-8 names
-fail with ENAMETOOLONG; a directory exceeding the slot budget fails with EOVERFLOW.
-These bounds can refuse otherwise valid larger volumes/files/directories.
+The 32-bit file-size field permits files up to 4 GiB minus one byte. Chain
+validation derives its bound from that size, the cluster size and the actual
+volume. A directory has up to 65,536 physical slots including long-name slots.
+Short-name generation scans the occupied aliases and long names once. Its
+candidate range follows the directory's allocated slots. Longer UTF-8 names
+fail with ENAMETOOLONG at the 255-byte pathname-component limit.
 Four-KiB sectors have parser-level support; live FAT32 qualification currently
 uses 512-byte logical sectors only.
 
 The format reference is Microsoft's [FAT32 File System Specification 1.03](https://www.isdaman.com/alsos/protocols/fats/fatgen103.pdf).
-The limits and refusal policy above are Tunix choices, not general FAT requirements.
+See also [Linux's chain traversal](https://github.com/torvalds/linux/blob/v6.12/fs/fat/cache.c)
+and [directory slot limit](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/msdos_fs.h).
 
 ## Names and synthetic metadata
 

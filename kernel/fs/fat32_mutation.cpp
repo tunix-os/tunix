@@ -424,8 +424,8 @@ long Mutator::free_cluster(uint32_t cluster) {
 }
 
 long Mutator::cluster_at(uint32_t first, uint32_t index, uint32_t& output) const {
-    if (index >= chain_limit)
-        return -TU_EFBIG;
+    if (index >= volume_.clusters_)
+        return -TU_EIO;
     const bool resume = cursor_.first == first && cursor_.cluster >= 2 && cursor_.index <= index;
     uint32_t current = resume ? cursor_.cluster : first;
     for (uint32_t i = resume ? cursor_.index : 0;; ++i) {
@@ -600,8 +600,6 @@ long Mutator::truncate(Entry& original, uint32_t size, uint64_t now, bool reside
     if (resident_boundary && !writer_.prepare_pages)
         return -TU_EINVAL;
     const auto boundary = (size < original.size ? size : original.size) / 4096;
-    if (uint64_t(size) > uint64_t(chain_limit) * volume_.cluster_bytes_)
-        return -TU_EFBIG;
     uint32_t count;
     if (chain_.valid && chain_.identity == original.identity && chain_.first == original.cluster &&
         chain_.size == original.size)
@@ -610,6 +608,8 @@ long Mutator::truncate(Entry& original, uint32_t size, uint64_t now, bool reside
         return e;
     const auto needed =
         uint32_t((uint64_t(size) + volume_.cluster_bytes_ - 1) / volume_.cluster_bytes_);
+    if (needed > count && needed - count > free_)
+        return -TU_ENOSPC;
     if (count < needed && original.size % volume_.cluster_bytes_) {
         Edit edit(*this);
         uint32_t cluster;
@@ -771,50 +771,81 @@ long Mutator::add(Entry& parent, const char* name, Entry& node, uint64_t now) {
         return e;
     if (!parent.directory() || !parent.linked)
         return -TU_ENOENT;
-    Entry existing;
-    const auto found = volume_.lookup(parent, name, existing);
-    if (!found)
-        return -TU_EEXIST;
-    if (found != -TU_ENOENT)
-        return found;
     // Always emit a canonical LFN plus a deterministic ASCII short alias. This
     // avoids locale-dependent OEM uppercasing and preserves exact UTF-8 spelling.
     uint32_t hash = 2166136261u;
     for (const char* c = name; *c; ++c)
         hash = (hash ^ uint8_t(*c)) * 16777619u;
-    uint8_t raw[32]{};
-    bool chosen = false;
-    for (unsigned attempt = 0; attempt < 4096; ++attempt) {
-        for (unsigned i = 0; i < 11; ++i)
-            raw[i] = ' ';
-        raw[0] = 'T';
-        const auto value = hash + attempt;
-        char alias[9]{};
-        alias[0] = 'T';
-        for (unsigned i = 0; i < 7; ++i)
-            alias[1 + i] = char(raw[1 + i] = "0123456789ABCDEF"[(value >> (4 * (6 - i))) & 15]);
-        const auto result = volume_.lookup(parent, alias, existing);
-        if (result == -TU_ENOENT) {
-            chosen = true;
-            break;
+    Volume::Cursor cursor;
+    if (auto e = volume_.begin(parent, cursor))
+        return e;
+    auto clusters = cursor.remaining;
+    // Each occupied slot represents at most one distinct name: an LFN needs
+    // its own slot in addition to the short entry. Scan once for both names.
+    const auto candidates = clusters * volume_.cluster_bytes_ / 32 + 1;
+    auto* used = work_->alias_bits;
+    for (unsigned i = 0; i < (candidates + 63) / 64; ++i)
+        used[i] = 0;
+    auto record_alias = [&](const char* text) {
+        if (*text != 'T' && *text != 't')
+            return;
+        uint32_t value = 0;
+        for (unsigned i = 1; i <= 7; ++i) {
+            const unsigned c = uint8_t(text[i]);
+            if (c >= '0' && c <= '9')
+                value = value * 16 + c - '0';
+            else if ((c | 32) >= 'a' && (c | 32) <= 'f')
+                value = value * 16 + (c | 32) - 'a' + 10;
+            else
+                return;
         }
-        if (result)
+        if (text[8])
+            return;
+        const auto index = (value - hash) & 0x0fffffff;
+        if (index < candidates)
+            used[index / 64] |= uint64_t(1) << (index % 64);
+    };
+    Entry existing, requested;
+    bool matched = false;
+    for (;;) {
+        const auto result = volume_.next(cursor, existing);
+        if (result < 0)
             return result;
+        if (!result)
+            break;
+        if (Volume::equal_name(name, existing.name) || Volume::equal_name(name, existing.alias)) {
+            if (matched)
+                return -TU_EIO;
+            matched = true;
+            requested = existing;
+        }
+        record_alias(existing.name);
+        record_alias(existing.alias);
     }
-    if (!chosen)
-        return -TU_ENOSPC;
+    if (matched) {
+        uint32_t count;
+        if (auto e = volume_.validate(requested, count))
+            return e;
+        return -TU_EEXIST;
+    }
+    unsigned index = 0;
+    while (index < candidates && (used[index / 64] & (uint64_t(1) << (index % 64))))
+        ++index;
+    if (index == candidates)
+        return -TU_EIO;
+    uint8_t raw[32]{};
+    raw[0] = 'T';
+    for (unsigned i = 0; i < 7; ++i)
+        raw[1 + i] = "0123456789ABCDEF"[((hash + index) >> (4 * (6 - i))) & 15];
+    raw[8] = raw[9] = raw[10] = ' ';
     const unsigned names = (length + 12) / 13, wanted = names + 1;
     uint64_t locations[21]{};
     unsigned run = 0;
-    uint32_t start = 0, clusters;
-    if (auto e = volume_.validate(parent, clusters))
-        return e;
+    uint32_t start = 0;
     uint32_t cluster = parent.cluster, logical = 0, last = 0;
     bool end = false, available = false;
-    for (uint32_t c = 0; c < chain_limit && !available; ++c) {
+    while (logical < directory_slots) {
         if (!cluster) {
-            if (logical >= directory_slots)
-                return -TU_ENOSPC;
             if (auto e = allocate(cluster))
                 return e;
             if (auto e = set_fat(last, cluster))
@@ -822,8 +853,6 @@ long Mutator::add(Entry& parent, const char* name, Entry& node, uint64_t now) {
             ++clusters;
         }
         for (unsigned within = 0; within < volume_.cluster_bytes_; within += 32, ++logical) {
-            if (logical >= directory_slots)
-                return -TU_ENOSPC;
             const auto location = volume_.address(cluster) + within;
             uint8_t first;
             if (auto e = read(location, &first, 1))
@@ -1021,13 +1050,13 @@ long Mutator::rename(const Entry& from, Entry& original, Entry& to, const char* 
                 return e;
     }
     if (original.directory()) {
-        uint32_t ancestor = to.cluster;
+        uint32_t ancestor = to.cluster, anchor = ancestor, power = 1, span = 0;
         for (unsigned visited = 0;; ++visited) {
             if (ancestor == original.cluster)
                 return -TU_EINVAL;
             if (ancestor == volume_.root_)
                 break;
-            if (visited >= directory_slots || ancestor < 2 || ancestor >= volume_.clusters_ + 2)
+            if (visited >= volume_.clusters_ || ancestor < 2 || ancestor >= volume_.clusters_ + 2)
                 return -TU_EIO;
             uint8_t dotdot[32];
             if (auto e = read(volume_.address(ancestor) + 32, dotdot, 32))
@@ -1035,9 +1064,14 @@ long Mutator::rename(const Entry& from, Entry& original, Entry& to, const char* 
             if (dotdot[0] != '.' || dotdot[1] != '.' || dotdot[11] != 0x10)
                 return -TU_EIO;
             const auto next = uint32_t(u16(dotdot + 20)) << 16 | u16(dotdot + 26);
-            if (next == ancestor)
-                return -TU_EIO;
             ancestor = next ? next : volume_.root_;
+            if (ancestor == anchor)
+                return -TU_EIO;
+            if (++span == power) {
+                anchor = ancestor;
+                power *= 2;
+                span = 0;
+            }
         }
     }
     Edit edit(*this);

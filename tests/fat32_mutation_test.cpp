@@ -61,6 +61,69 @@ struct Disk {
     }
 };
 
+void test_alias_collisions(const Disk& image, uint64_t now) {
+    Disk disk{image.bytes};
+    auto work = std::make_unique<fat32::MutationWorkspace>();
+    fat32::Entry directory;
+    {
+        fat32::Mutator m;
+        assert(!m.open(disk.writer(), *work));
+        auto root = m.volume().root();
+        assert(!m.create(root, "crowded", true, now, directory));
+        assert(!m.close());
+    }
+    auto get32 = [](const uint8_t* p) {
+        return p[0] | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+    };
+    const auto* boot = disk.bytes.data();
+    const auto sector = disk.writer().reader.sector_bytes;
+    const auto cluster_bytes = sector * boot[13], slots = cluster_bytes / 32;
+    const auto fat_bytes = uint64_t(get32(boot + 36)) * sector;
+    const auto fat_start = uint64_t(boot[14] | unsigned(boot[15]) << 8) * sector;
+    const auto data = fat_start + fat_bytes * boot[16];
+    constexpr unsigned collisions = 4100;
+    constexpr const char name[] = "name with aliases";
+    uint32_t hash = 2166136261u;
+    for (const char* c = name; *c; ++c)
+        hash = (hash ^ uint8_t(*c)) * 16777619u;
+    const uint32_t extra = (collisions + 2) / slots + 1;
+    const uint32_t last = (uint64_t(get32(boot + 32)) * sector - data) / cluster_bytes + 1;
+    const auto first = last - extra + 1;
+    const bool mirrored = !(boot[40] & 0x80);
+    const unsigned active = mirrored ? 0 : boot[40] & 15;
+    auto set_link = [&](uint32_t index, uint32_t next) {
+        for (unsigned copy = active; copy < (mirrored ? boot[16] : active + 1); ++copy) {
+            auto* p = disk.bytes.data() + fat_start + fat_bytes * copy + index * 4;
+            for (unsigned byte = 0; byte < 4; ++byte)
+                p[byte] = next >> (byte * 8);
+        }
+    };
+    set_link(directory.cluster, first);
+    for (uint32_t index = first; index <= last; ++index) {
+        assert(!get32(boot + fat_start + fat_bytes * active + index * 4));
+        set_link(index, index == last ? 0x0fffffff : index + 1);
+    }
+    for (unsigned i = 0; i < collisions; ++i) {
+        const auto position = i + 2; // Preserve dot and dotdot.
+        const auto cluster = position < slots ? directory.cluster : first + position / slots - 1;
+        auto* raw = disk.bytes.data() + data + uint64_t(cluster - 2) * cluster_bytes +
+                    position % slots * 32;
+        char alias[9];
+        std::snprintf(alias, sizeof(alias), "T%07X", (hash + i) & 0x0fffffff);
+        std::memcpy(raw, alias, 8);
+        std::memset(raw + 8, ' ', 3);
+        raw[11] = 0x20;
+    }
+    fat32::Mutator m;
+    assert(!m.open(disk.writer(), *work));
+    fat32::Entry file, lookup;
+    assert(!m.create(directory, name, false, now, file));
+    char alias[9];
+    std::snprintf(alias, sizeof(alias), "T%07X", (hash + collisions) & 0x0fffffff);
+    assert(!m.volume().lookup(directory, alias, lookup) && lookup.identity == file.identity);
+    assert(!m.close());
+}
+
 int main(int argc, char** argv) {
     assert(argc == 3);
     std::ifstream input(argv[1], std::ios::binary);
@@ -122,6 +185,7 @@ int main(int argc, char** argv) {
     assert(!reopened.lookup(reopened.root(), "persist.txt", found));
     assert(!reopened.read(found, 0, bytes.data(), sizeof(data) - 1));
     assert(!std::memcmp(bytes.data(), data, sizeof(data) - 1));
+    test_alias_collisions(disk, now);
     {
         Disk buffered{disk.bytes};
         buffered.defer = true;

@@ -255,7 +255,7 @@ struct ResizeOwner {
 };
 
 long truncate_file(vfs::File& file, uint64_t size, vfs::FileSizeLimit& limit) {
-    if (size > UINT32_MAX)
+    if (size > maximum_file_bytes)
         return -TU_EFBIG;
     auto& s = state(*file.node);
     Exclusive guard(s);
@@ -277,7 +277,7 @@ long truncate_file(vfs::File& file, uint64_t size, vfs::FileSizeLimit& limit) {
 
 long write_data(State& s, CachedInode& node, uint64_t offset, const void* data, size_t bytes,
                 bool synchronous) {
-    if (offset > UINT32_MAX || bytes > UINT32_MAX - offset)
+    if (offset > maximum_file_bytes || bytes > maximum_file_bytes - offset)
         return -TU_EFBIG;
     bool resident_boundary = false;
     if (offset + bytes > node.disk.size) {
