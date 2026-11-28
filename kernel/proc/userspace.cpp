@@ -2056,8 +2056,8 @@ long capability_profile_control(x86::InterruptFrame& frame, unsigned operation, 
     auto& process = *current_task()->process;
     if (operation == TU_CAP_FORK_MONITOR || operation == TU_CAP_FORK_SESSION)
         return data ? -TU_EINVAL : create_child(frame, TU_SIGCHLD, 0, 0, 0, 0, 0, operation);
-    if (operation == TU_CAP_ADMIT_SESSION)
-        return cap_profile::admit_remote(process, data);
+    if (operation == TU_CAP_ADMIT_SESSION || operation == TU_CAP_ADMIT_SESSION_VECTOR)
+        return cap_profile::admit_remote(process, data, operation == TU_CAP_ADMIT_SESSION_VECTOR);
     if (operation == TU_CAP_RUN) {
         char name[sizeof(tunix_cap_generation::name)];
         if (auto error = string(*process.space, data, name, sizeof(name)))

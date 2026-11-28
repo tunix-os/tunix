@@ -304,6 +304,7 @@ private:
 };
 
 security::Credentials credentials(Process& process);
+long prepare_supplementary_groups(Process&, size_t, uintptr_t, security::Credentials&);
 bool capability_mode(Process& process);
 long credential_syscall(int operation, uint64_t a, uint64_t b, uint64_t c);
 Task* current_task();

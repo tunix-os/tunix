@@ -30,6 +30,7 @@ enum class Phase : uint32_t { reading, queued, executing, complete, replying };
 
 struct Conversation {
     int fd = -1;
+    int reply_groups = -1; ///< Sealed group backing for the current response.
     int requester_proof = -1; ///< Immutable kernel-made storage requester proof.
     Phase phase = Phase::reading;
     Conversation* next_client = nullptr;
@@ -140,21 +141,57 @@ void retire(Runtime& runtime, Conversation*& link) {
         close(client->fd);
     if (client->requester_proof >= 0)
         close(client->requester_proof);
+    if (client->reply_groups >= 0)
+        close(client->reply_groups);
     explicit_bzero(&client->request, sizeof(client->request));
     client->~Conversation();
     free(client);
 }
 
-void describe(tunix_user_reply& reply, const Decision& decision) {
+int seal_groups(const Records<uint32_t>& groups) {
+    const auto used = groups.size() * sizeof(uint32_t);
+    const auto bytes = (used + 4095) & ~size_t(4095);
+    const int fd = tunix_shm_create(bytes, O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    auto* mapped = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (mapped != MAP_FAILED) {
+        memcpy(mapped, groups.begin(), used);
+        if (!munmap(mapped, bytes) &&
+            !tunix_shm_add_seals(fd, TU_SHM_SEAL_WRITE | TU_SHM_SEAL_SEAL))
+            return fd;
+    }
+    const int error = errno;
+    close(fd);
+    errno = error;
+    return -1;
+}
+
+void describe(Conversation& client, const Decision& decision, bool metadata_only = false) {
+    auto& reply = client.reply;
     reply.error = decision.error;
     reply.password_change_required = decision.password_change_required;
     reply.revision = decision.revision;
     if (decision.error)
         return;
+    const auto count = decision.groups.size();
+    if (count <= TUNIX_USER_GROUPS) {
+        if (count)
+            memcpy(reply.groups, decision.groups.begin(), count * sizeof(uint32_t));
+        reply.group_count = count;
+    } else if (client.request.flags & TU_USER_EXTENDED_GROUPS) {
+        client.reply_groups = seal_groups(decision.groups);
+        if (client.reply_groups < 0) {
+            reply.error = errno;
+            return;
+        }
+        reply.group_count = count;
+    } else if (!metadata_only) {
+        reply.error = E2BIG;
+        return;
+    }
     reply.uid = decision.uid;
     reply.gid = decision.gid;
-    reply.group_count = decision.group_count;
-    memcpy(reply.groups, decision.groups, sizeof(reply.groups));
     strcpy(reply.name, decision.name);
     strcpy(reply.home, decision.home);
     strcpy(reply.shell, decision.shell);
@@ -322,8 +359,10 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
         if (principal.uid) {
             const auto decision = auth.authenticate(published, context, Purpose::elevate, "root",
                                                     request.password, now(), utc_day(), &recent);
-            describe(reply, decision);
-            if (decision.error) return;
+            if (decision.error) {
+                reply.error = decision.error;
+                return;
+            }
         }
         Lock commit(runtime.publication);
         runtime.lock();
@@ -368,10 +407,14 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
             record.terminal != client.context.terminal ||
             record.generation != client.context.generation || record.uid != client.pending.uid ||
             strcmp(record.name, client.pending.name) || !client.pending_until ||
-            now() >= client.pending_until || request.flags || request.purpose) {
+            now() >= client.pending_until || (request.flags & ~TU_USER_EXTENDED_GROUPS) ||
+            request.purpose) {
             reply.error = EPERM;
             return;
         }
+        describe(client, client.pending);
+        if (reply.error)
+            return;
         Lock commit(runtime.publication);
         runtime.lock();
         if (runtime.degraded || request.revision != runtime.current->data.revision ||
@@ -385,7 +428,6 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
                                       : uint64_t(wall.tv_sec) * 1000000000 + wall.tv_nsec;
             const int error = runtime.sessions.open(accepted);
             if (!error) {
-                describe(reply, client.pending);
                 reply.session_record = accepted;
                 reply.session = accepted.identity;
                 reply.terminal = accepted.terminal;
@@ -400,7 +442,8 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
         return;
     }
     if (request.operation == TU_USER_LOOKUP || request.operation == TU_GROUP_LOOKUP) {
-        if (request.flags || request.purpose) {
+        const uint32_t allowed = request.operation == TU_USER_LOOKUP ? TU_USER_EXTENDED_GROUPS : 0;
+        if ((request.flags & ~allowed) || request.purpose) {
             reply.error = EINVAL;
             return;
         }
@@ -429,16 +472,15 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
             reply.error = -count;
             return;
         }
-        description.group_count = unsigned(count);
         strcpy(description.name, account.name);
         strcpy(description.home, account.home);
         strcpy(description.shell, account.shell);
-        describe(reply, description);
+        describe(client, description, true);
         reply.terminal = client.context.terminal;
         reply.generation = client.context.generation;
-        if (runtime.autologin && needs_setup == 0 && client.context.uid == 0 &&
+        if (!reply.error && runtime.autologin && needs_setup == 0 && client.context.uid == 0 &&
             client.context.privileged_login_worker && client.context.terminal && account.uid == 0) {
-            client.pending = description;
+            client.pending = static_cast<Decision&&>(description);
             client.pending_until = now() + 30000000000ull;
         }
         return;
@@ -448,7 +490,9 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
         return;
     }
     if (request.operation == TU_USER_AUTHENTICATE || session_login || key) {
-        if (request.flags || request.purpose < TU_USER_LOGIN || request.purpose > TU_USER_PASSWD) {
+        const uint32_t allowed = !remote && request.operation == TU_USER_AUTHENTICATE
+                                     ? TU_USER_EXTENDED_GROUPS : 0;
+        if ((request.flags & ~allowed) || request.purpose < TU_USER_LOGIN || request.purpose > TU_USER_PASSWD) {
             reply.error = EINVAL;
             return;
         }
@@ -463,8 +507,8 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
         if (key && !decision.error &&
             !authorized_ssh_key(published.accounts[published.user(request.name)], request.ssh_key_digest))
             decision.error = EACCES;
-        describe(reply, decision);
-        if (!decision.error) {
+        describe(client, decision, remote || request.purpose != TU_USER_LOGIN);
+        if (!reply.error) {
             reply.terminal = client.context.terminal;
             reply.generation = client.context.generation;
         }
@@ -483,24 +527,26 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
             if (!decision.uid || decision.password_change_required) {
                 reply.error = EACCES;
             } else {
-                tunix_remote_identity id{};
+                tunix_remote_identity_vector id{};
+                id.version = 1;
+                id.size = sizeof(id);
                 id.process = client.peer.process;
                 id.image = client.service_peer.image;
                 id.pid = client.peer.pid;
                 id.uid = decision.uid;
                 id.gid = decision.gid;
-                id.group_count = decision.group_count;
-                memcpy(id.groups, decision.groups, sizeof(id.groups));
+                id.group_count = decision.groups.size();
+                id.groups = uintptr_t(decision.groups.begin());
                 memcpy(id.name, decision.name, sizeof(id.name));
-                const long result = tunix_syscall6(TU_CAP_PROFILE, TU_CAP_ADMIT_SESSION,
+                const long result = tunix_syscall6(TU_CAP_PROFILE, TU_CAP_ADMIT_SESSION_VECTOR,
                                                    uintptr_t(&id), 0, 0, 0, 0);
                 if (result < 0)
                     reply.error = int(-result);
             }
         }
-        if (!remote && !decision.error && request.purpose == TU_USER_LOGIN && !runtime.degraded &&
+        if (!remote && !reply.error && request.purpose == TU_USER_LOGIN && !runtime.degraded &&
             runtime.current->data.revision == published.revision) {
-            client.pending = decision;
+            client.pending = static_cast<Decision&&>(decision);
             client.pending_until = now() + 30000000000ull;
         } else {
             client.pending = {};
@@ -789,12 +835,21 @@ bool dispatch(Runtime& runtime, Conversation& client, short event) {
         runtime.jobs.push(client);
         pthread_cond_signal(&runtime.available);
     } else if (phase == Phase::replying && (event & POLLOUT)) {
-        const auto sent = send(client.fd, &client.reply, sizeof(client.reply),
-                               MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (client.reply.error && client.reply_groups >= 0) {
+            close(client.reply_groups);
+            client.reply_groups = -1;
+            client.reply.group_count = 0;
+        }
+        const auto sent = control::send(client.fd, &client.reply, sizeof(client.reply),
+                                        client.reply_groups);
         if (sent < 0 && (errno == EAGAIN || errno == EINTR))
             return true;
         if (sent != sizeof(client.reply))
             return false;
+        if (client.reply_groups >= 0) {
+            close(client.reply_groups);
+            client.reply_groups = -1;
+        }
         explicit_bzero(&client.request, sizeof(client.request));
         client.reply = {};
         client.deadline = now() + runtime.config.conversation_timeout;

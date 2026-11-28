@@ -132,19 +132,25 @@ int Database::group(uint32_t gid) const {
     return -1;
 }
 
-int Database::credentials(unsigned slot, uint32_t (&gids)[credential_groups]) const {
+int Database::credentials(unsigned slot, Records<uint32_t>& gids) const {
     if (slot >= accounts.size() || !accounts[slot].used)
         return -ENOENT;
-    gids[0] = accounts[slot].gid;
-    unsigned count = 1;
+    Records<uint32_t> prepared;
+    if (!prepared.grow(1))
+        return -ENOMEM;
+    prepared[0] = accounts[slot].gid;
     for (const auto& group : groups) {
-        if (!group.used || !group.contains(slot) || group.gid == gids[0])
+        if (!group.used || !group.contains(slot) || group.gid == prepared[0])
             continue;
-        if (count == credential_groups)
+        const auto count = prepared.size();
+        if (count == TU_NGROUPS_MAX)
             return -E2BIG;
-        gids[count++] = group.gid;
+        if (!prepared.grow(count + 1))
+            return -ENOMEM;
+        prepared[count] = group.gid;
     }
-    return int(count);
+    gids = static_cast<Records<uint32_t>&&>(prepared);
+    return int(gids.size());
 }
 
 bool Database::administrator(unsigned slot) const {
@@ -219,7 +225,7 @@ int Database::validate() const {
         for (auto slot : team.members) {
             if (slot >= accounts.size() || !accounts[slot].used)
                 return EINVAL;
-            if (team.gid != accounts[slot].gid && ++memberships[slot] > credential_groups)
+            if (team.gid != accounts[slot].gid && ++memberships[slot] > TU_NGROUPS_MAX)
                 return E2BIG;
         }
     }
@@ -352,9 +358,11 @@ int Database::membership(const char* name, const char* group_name, bool add) {
         return ENOENT;
     auto& team = groups[target];
     if (add && !team.contains(unsigned(account)) && team.gid != accounts[account].gid) {
-        uint32_t gids[credential_groups];
-        if (credentials(unsigned(account), gids) >= int(credential_groups))
-            return E2BIG;
+        unsigned count = 1;
+        for (const auto& group : groups)
+            if (group.used && group.gid != accounts[account].gid &&
+                group.contains(unsigned(account)) && ++count == TU_NGROUPS_MAX)
+                return E2BIG;
     }
     return team.set(unsigned(account), add) ? 0 : ENOMEM;
 }

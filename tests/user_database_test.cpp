@@ -33,15 +33,13 @@ int main() {
     assert(!db.rename_group("staff", "people"));
     assert(db.remove_group("people") == EBUSY);
     assert(db.remove_user("root") == EPERM && db.remove_group("root") == EPERM);
-    for (unsigned i = 0; i < 14; ++i) {
+    for (unsigned i = 0; i < 80; ++i) {
         char name[33];
         snprintf(name, sizeof(name), "group%u", i);
         assert(db.add_group(name) >= 0 && !db.membership("bob", name, true));
     }
-    assert(db.add_group("overflow") >= 0);
-    assert(db.membership("bob", "overflow", true) == E2BIG);
-    uint32_t groups[credential_groups];
-    assert(db.credentials(alice, groups) == 16 && !db.validate());
+    Records<uint32_t> groups;
+    assert(db.credentials(alice, groups) == 82 && groups.size() == 82 && !db.validate());
     assert(!db.remove_user("bob"));
     const int again = db.add_user("charlie", db.groups[staff].gid, "/home/charlie", "/bin/sh");
     assert(again == alice && db.accounts[again].uid == 1001 && !db.groups[admin].contains(again));

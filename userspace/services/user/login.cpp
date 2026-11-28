@@ -11,6 +11,7 @@
 #include <signal.h>
 #include <termios.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <initializer_list>
 #include <sys/stat.h>
 #include <sys/utsname.h>
@@ -49,8 +50,11 @@ int scope() {
     return end && !*end && fd >= 3 && fd <= INT32_MAX ? int(fd) : -1;
 }
 
-bool exchange(Client& client, tunix_user_request& request, tunix_user_reply& reply) {
-    if (client.call(request, reply)) {
+bool exchange(Client& client, tunix_user_request& request, tunix_user_reply& reply,
+              int* groups_descriptor = nullptr) {
+    if (groups_descriptor)
+        request.flags |= TU_USER_EXTENDED_GROUPS;
+    if (client.call(request, reply, 30000, -1, groups_descriptor)) {
         dprintf(2, "login: account service unavailable (%d)\n", errno);
         return false;
     }
@@ -102,7 +106,17 @@ bool terminal_owner(const tunix_user_reply& reply) {
     return !fchown(0, reply.uid, reply.gid) && !fchmod(0, 0600);
 }
 
-[[noreturn]] void shell(const tunix_user_reply& account) {
+[[noreturn]] void shell(const tunix_user_reply& account, int groups_descriptor) {
+    size_t groups_bytes = 0;
+    const uint32_t* groups = account.groups;
+    if (groups_descriptor >= 0) {
+        groups_bytes = (size_t(account.group_count) * sizeof(*groups) + 4095) & ~size_t(4095);
+        auto* backing = mmap(nullptr, groups_bytes, PROT_READ, MAP_SHARED, groups_descriptor, 0);
+        close(groups_descriptor);
+        if (backing == MAP_FAILED)
+            _exit(1);
+        groups = static_cast<const uint32_t*>(backing);
+    }
     // The provider chose these strings; never inherit a privileged environment
     // (LD_*, IFS, PATH overrides, BASH_ENV, etc.) into the new account's shell.
     // Selected connection directories are explicit descriptor capabilities.
@@ -130,12 +144,14 @@ bool terminal_owner(const tunix_user_reply& reply) {
         _exit(1);
     // Check every credential step, including saved IDs; no shell may run after
     // a partially successful drop. Existing kernel W^X/CET/exec policy applies.
-    if (tunix_device_rights_limit(0) || setgroups(account.group_count, account.groups) ||
+    if (tunix_device_rights_limit(0) || setgroups(account.group_count, groups) ||
         setresgid(account.gid, account.gid, account.gid) ||
         setresuid(account.uid, account.uid, account.uid) || chdir(account.home) || interrupted) {
         perror("login account setup");
         _exit(1);
     }
+    if (groups_bytes)
+        munmap(const_cast<uint32_t*>(groups), groups_bytes);
     umask(0022);
     struct sigaction action{};
     action.sa_handler = SIG_DFL;
@@ -202,7 +218,10 @@ extern "C" int main(int argc, char** argv) {
         }
         char attempted_name[33];
         strcpy(attempted_name, request.name);
-        const bool transported = exchange(client, request, reply);
+        int authentication_groups = -1;
+        const bool transported = exchange(client, request, reply, &authentication_groups);
+        if (authentication_groups >= 0)
+            close(authentication_groups);
         explicit_bzero(&request, sizeof(request));
         if (!transported)
             return 1;
@@ -269,7 +288,8 @@ extern "C" int main(int argc, char** argv) {
             snprintf(record.terminal_name, sizeof(record.terminal_name), "%s", name);
         }
         tunix_user_reply admission{};
-        if (!exchange(client, registration, admission) || admission.error ||
+        int session_groups = -1;
+        if (!exchange(client, registration, admission, &session_groups) || admission.error ||
             admission.session != established.identity || admission.uid != reply.uid ||
             !admission.group_count || interrupted) {
             dprintf(2, "login: session admission failed (%d)\n", admission.error);
@@ -292,6 +312,6 @@ extern "C" int main(int argc, char** argv) {
                 return 1;
         }
         client.close();
-        shell(admission);
+        shell(admission, session_groups);
     }
 }

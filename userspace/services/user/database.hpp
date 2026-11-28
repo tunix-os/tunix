@@ -1,5 +1,6 @@
 #pragma once
 #include "password.hpp"
+#include <tunix/credential_limits.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -7,7 +8,6 @@
 #include <new>
 
 namespace service::users {
-constexpr unsigned credential_groups = 16;
 
 /// Fallible, move-only storage. Wipe old allocations because account rows
 /// can contain password verifiers even between reallocations and publication.
@@ -149,7 +149,7 @@ public:
     int rename_group(const char* before, const char* after);
     int membership(const char* user, const char* group, bool add);
     /** Exact unique credential list, including the primary GID once. */
-    int credentials(unsigned user, uint32_t (&gids)[credential_groups]) const;
+    int credentials(unsigned user, Records<uint32_t>& gids) const;
     bool administrator(unsigned user) const;
 };
 }

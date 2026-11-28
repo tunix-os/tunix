@@ -32,8 +32,7 @@ struct Decision {
     bool password_change_required = false;
     uint64_t revision = 0;
     uint32_t subject = UINT32_MAX, uid = UINT32_MAX, gid = UINT32_MAX;
-    uint32_t groups[credential_groups]{};
-    unsigned group_count = 0;
+    Records<uint32_t> groups;
     char name[33]{}, home[257]{}, shell[257]{};
 };
 

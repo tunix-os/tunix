@@ -1,12 +1,14 @@
 #include "client.hpp"
 #include "protocol.hpp"
 #include "../control_packet.hpp"
+#include <tunix/credential_limits.h>
 #include <tunix/ipc.h>
 #include <tunix/login.h>
 #include <tunix/service.h>
 #include <errno.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -88,7 +90,10 @@ int Client::connect(int scope, unsigned timeout_ms) {
     return 0;
 }
 
-int Client::call(tunix_user_request& request, tunix_user_reply& reply, unsigned timeout_ms, int requester_proof) {
+int Client::call(tunix_user_request& request, tunix_user_reply& reply, unsigned timeout_ms,
+                 int requester_proof, int* groups_descriptor) {
+    if (groups_descriptor)
+        *groups_descriptor = -1;
     if (fd_ < 0 || !next_ || !timeout_ms) {
         errno = fd_ < 0 ? ENOTCONN : EOVERFLOW;
         return -1;
@@ -111,11 +116,17 @@ int Client::call(tunix_user_request& request, tunix_user_reply& reply, unsigned 
         return -1;
     }
     for (;;) {
-        const auto bytes = recv(fd_, &reply, sizeof(reply), MSG_DONTWAIT | MSG_TRUNC);
+        control::Received received;
+        const auto bytes = control::receive(fd_, &reply, sizeof(reply), received);
+        const bool extended = bytes == sizeof(reply) && reply.group_count > TUNIX_USER_GROUPS;
         if (bytes == sizeof(reply) && reply.version == TUNIX_USER_VERSION &&
             reply.size == sizeof(reply) && reply.sequence == request.sequence && reply.error >= 0 &&
             reply.error <= 4095 && reply.password_change_required <= 1 &&
-            reply.group_count <= TUNIX_USER_GROUPS && canonical(reply.name, sizeof(reply.name)) &&
+            reply.group_count <= TU_NGROUPS_MAX &&
+            (extended ? (!reply.error && groups_descriptor &&
+                         (request.flags & TU_USER_EXTENDED_GROUPS) && received.count == 1)
+                      : received.count == 0) &&
+            canonical(reply.name, sizeof(reply.name)) &&
             canonical(reply.home, sizeof(reply.home)) &&
             canonical(reply.shell, sizeof(reply.shell)) &&
             canonical(reply.session_record.name, sizeof(reply.session_record.name)) &&
@@ -126,6 +137,17 @@ int Client::call(tunix_user_request& request, tunix_user_reply& reply, unsigned 
                 padding |= byte != 0;
             for (auto byte : reply.session_record.reserved)
                 padding |= byte != 0;
+            if (!padding && extended) {
+                const int fd = received.descriptors[0];
+                const auto size = (uint64_t(reply.group_count) * sizeof(uint32_t) + 4095) & ~4095ull;
+                struct stat st{};
+                padding = tunix_shm_get_seals(fd) != (TU_SHM_SEAL_WRITE | TU_SHM_SEAL_SEAL) ||
+                          fstat(fd, &st) || st.st_size < 0 || uint64_t(st.st_size) != size;
+                for (auto gid : reply.groups)
+                    padding |= gid != 0;
+                if (!padding)
+                    *groups_descriptor = received.take();
+            }
             if (!padding)
                 return 0;
         }

@@ -267,6 +267,12 @@ echo 'native SSH client verified'
 useradd -m -s /bin/sh sshuser
 groupadd sshfixture
 userctl member sshfixture sshuser add
+i=0
+while [ "$i" -lt 20 ]; do
+    groupadd "sshscale$i"
+    userctl member "sshscale$i" sshuser add
+    i=$((i + 1))
+done
 ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
 chown 9:9 /etc/ssh/ssh_host_ed25519_key
 capctl stage-package sshd openssh

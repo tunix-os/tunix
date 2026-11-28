@@ -24,6 +24,7 @@ long consume_remote_session(user::Space& space) {
     if (!authorized(space))
         return -TU_ESTALE;
     space.remote_session->expires = 0;
+    space.remote_session->approved.clear_groups();
     return 0;
 }
 
@@ -69,40 +70,68 @@ long prepare_remote_fork(user::Process& parent, user::Process& child, unsigned o
             return -TU_ENOMEM;
         }
         __atomic_add_fetch(&generation->references, 1u, __ATOMIC_RELAXED);
-        child.space->remote_session = new (storage) RemoteSession{generation, monitor};
+        child.space->remote_session = new (storage) RemoteSession{.listener = generation, .monitor = monitor, .approved = {}};
         return 0;
     }
     auto* state = parent.space->remote_session;
     if (operation != TU_CAP_FORK_SESSION || !authorized(*parent.space))
         return -TU_EPERM;
-    auto& id = state->identity;
     LockedIrq guard(child.authority_lock);
     child.capabilities = 0;
-    child.credentials = {};
-    child.credentials.user = {id.uid, id.uid, id.uid};
-    child.credentials.group = {id.gid, id.gid, id.gid};
-    child.credentials.group_count = id.group_count;
-    __builtin_memcpy(child.credentials.groups, id.groups, id.group_count * sizeof(uint32_t));
+    child.credentials = state->approved;
     child.login = {};
     child.login.version = TUNIX_LOGIN_VERSION;
     child.login.size = sizeof(child.login);
-    child.login.uid = id.uid;
+    child.login.uid = state->approved.user.effective;
     child.login.identity = child.incarnation;
-    __builtin_memcpy(child.login.name, id.name, sizeof(id.name));
+    __builtin_memcpy(child.login.name, state->login_name, sizeof(state->login_name));
     return 0;
 }
 
-long admit_remote(user::Process& issuer, uintptr_t address) {
+long admit_remote(user::Process& issuer, uintptr_t address, bool vector) {
     if (user::active_service_role(issuer) != service_image::Role::users)
         return -TU_EPERM;
-    tunix_remote_identity id{};
-    if (!user::copy_from(*issuer.space, &id, address, sizeof(id)))
-        return -TU_EFAULT;
+    tunix_remote_identity_vector id{};
+    tunix_remote_identity inline_id{};
+    if (vector) {
+        if (!user::copy_from(*issuer.space, &id, address, sizeof(id)))
+            return -TU_EFAULT;
+        if (id.version != 1 || id.size != sizeof(id))
+            return -TU_EINVAL;
+        for (auto byte : id.reserved)
+            if (byte)
+                return -TU_EINVAL;
+    } else {
+        if (!user::copy_from(*issuer.space, &inline_id, address, sizeof(inline_id)))
+            return -TU_EFAULT;
+        static_assert(sizeof(inline_id.groups) / sizeof(*inline_id.groups) <= security::inline_groups);
+        if (inline_id.group_count > sizeof(inline_id.groups) / sizeof(*inline_id.groups))
+            return -TU_EINVAL;
+        id.process = inline_id.process;
+        id.image = inline_id.image;
+        id.pid = inline_id.pid;
+        id.uid = inline_id.uid;
+        id.gid = inline_id.gid;
+        id.group_count = inline_id.group_count;
+        __builtin_memcpy(id.name, inline_id.name, sizeof(id.name));
+    }
     if (id.pid <= 0 || !id.process || !id.image || !id.uid || id.uid == UINT32_MAX ||
-        id.gid == UINT32_MAX || id.group_count > sizeof(id.groups) / sizeof(*id.groups) ||
-        id.group_count > security::inline_groups || !id.name[0] ||
-        id.name[sizeof(id.name)-1])
+        id.gid == UINT32_MAX || !id.name[0] || id.name[sizeof(id.name) - 1])
         return -TU_EINVAL;
+    security::Credentials approved;
+    approved.user = {id.uid, id.uid, id.uid};
+    approved.group = {id.gid, id.gid, id.gid};
+    if (vector) {
+        if (const auto error =
+                user::prepare_supplementary_groups(issuer, id.group_count, id.groups, approved))
+            return error;
+    } else {
+        for (unsigned i = 0; i < id.group_count; ++i)
+            if (inline_id.groups[i] == UINT32_MAX)
+                return -TU_EINVAL;
+        approved.group_count = id.group_count;
+        __builtin_memcpy(approved.groups, inline_id.groups, id.group_count * sizeof(uint32_t));
+    }
     auto* peer = user::lookup(id.pid);
     if (!peer)
         return -TU_ESRCH;
@@ -111,10 +140,12 @@ long admit_remote(user::Process& issuer, uintptr_t address) {
     // an account revision. A contended or replaced monitor must reauthenticate.
     if (peer->incarnation == id.process && peer->image_lock.try_lock()) {
         auto* state = peer->space ? peer->space->remote_session : nullptr;
-        if (state && state->entered && !state->identity.process && peer->image_epoch == id.image &&
+        if (state && state->entered && !state->admitted && peer->image_epoch == id.image &&
             peer->space->cap_accounts == issuer.incarnation && live(*state->listener) &&
             state->monitor->admits(user::credentials(*peer).user.effective)) {
-            state->identity = id;
+            state->approved = approved;
+            __builtin_memcpy(state->login_name, id.name, sizeof(id.name));
+            state->admitted = true;
             state->expires = clock::now() + 30000000000ull;
             result = 0;
         }

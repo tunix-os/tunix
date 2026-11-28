@@ -60,6 +60,9 @@ rechecks provider identity and revocation, charges the child task to its new
 UID, and consumes the decision when it publishes the child. The shell receives
 the authenticated UID, GID, supplementary groups and login name. It inherits
 ordinary descriptor authority. See [OpenSSH](openssh.md).
+The signed account provider's extended admission gives the kernel the complete
+group vector. The kernel copies it before publishing the one-use authorization,
+then releases the monitor's group reference after the fork consumes it.
 
 Profiled operations select the exact provider incarnation captured at exec.
 Restart the client after provider replacement. Threads share grants. Fork and

@@ -28,7 +28,7 @@ int main() {
     assert(!auth.initialize(1));
     Context login{0, 11, 1, 1, 0, true};
     auto decision = auth.authenticate(*db, login, Purpose::login, "alice", "test-alice", 1, 21000);
-    assert(!decision.error && decision.uid == db->accounts[alice].uid && decision.group_count == 2);
+    assert(!decision.error && decision.uid == db->accounts[alice].uid && decision.groups.size() == 2);
     assert(auth.authenticate(*db, login, Purpose::login, "alice", "wrong", 1, 21000).error ==
            EACCES);
     assert(auth.authenticate(*db, login, Purpose::login, "nobody", "tunix dummy verification input",
@@ -38,7 +38,7 @@ int main() {
     assert(Authenticator::ssh_account(*db, "root", 21000).error == EACCES);
     assert(Authenticator::ssh_account(*db, "unknown", 21000).error == EACCES);
     auto ssh = Authenticator::ssh_account(*db, "alice", 21000);
-    assert(!ssh.error && ssh.uid == decision.uid && ssh.group_count == decision.group_count);
+    assert(!ssh.error && ssh.uid == decision.uid && ssh.groups.size() == decision.groups.size());
     Context remote{1001, 19, 0, 0, 0, false};
     assert(!auth.authenticate(*db, remote, Purpose::remote_login, "alice", "test-alice", 1, 21000).error);
     assert(auth.authenticate(*db, remote, Purpose::remote_login, "root", "", 1, 21000).error == EACCES);

@@ -17,7 +17,7 @@ struct tunix_cap_generation {
 };
 
 enum tunix_cap_operation { TU_CAP_PUBLISH, TU_CAP_DISABLE, TU_CAP_RUN, TU_CAP_STATUS,
-    TU_CAP_FORK_MONITOR, TU_CAP_FORK_SESSION, TU_CAP_ADMIT_SESSION };
+    TU_CAP_FORK_MONITOR, TU_CAP_FORK_SESSION, TU_CAP_ADMIT_SESSION, TU_CAP_ADMIT_SESSION_VECTOR };
 
 #define TU_CAP_COMPAT_VIEW 1u
 #define TU_CAP_PROFILE_SCOPE (-3) /* TU_NS_COMPAT: use the process-bound compatibility grant. */
@@ -35,7 +35,20 @@ struct tunix_remote_identity {
     char name[33];
 };
 
+/** Extended signed-provider admission. Groups point to a native uint32_t
+ * array in the issuer. The kernel copies it before publishing the decision. */
+struct tunix_remote_identity_vector {
+    uint32_t version, size;
+    uint64_t process, image;
+    int32_t pid;
+    uint32_t uid, gid, group_count;
+    uint64_t groups;
+    char name[33];
+    uint8_t reserved[7];
+};
+
 #ifdef __cplusplus
+static_assert(sizeof(tunix_remote_identity_vector) == 88);
 extern "C" {
 #endif
 /** Fork with the normal libc fork hooks and an explicit one-use handoff. */

@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #if TUNIX_USER_TEST
@@ -125,6 +126,20 @@ extern "C" void user_service_tests() {
     auto stale = call(client, TU_USER_DELETE, "alice", status.revision + 1);
     check(stale.error == ESTALE && !call(client, TU_USER_LOOKUP, "alice").error,
           "stale mutation has no effects");
+    constexpr unsigned added_groups = 20;
+    for (unsigned i = 0; i < added_groups; ++i) {
+        char name[33];
+        snprintf(name, sizeof(name), "scale%u", i);
+        auto created = call(client, TU_GROUP_ADD, name, status.revision);
+        check(!created.error, "create group above legacy vector capacity");
+        tunix_user_request membership{};
+        membership.operation = TU_GROUP_MEMBER;
+        membership.flags = TU_USER_EDIT_ADD_MEMBER;
+        membership.revision = created.revision;
+        strcpy(membership.name, "alice");
+        strcpy(membership.replacement, name);
+        check(!client.call(membership, status) && !status.error, "add extended membership");
+    }
     check(!mkdir("/etc/skel/.config", 0755), "skeleton directory");
     const int skeleton = open("/etc/skel/.config/welcome", O_WRONLY | O_CREAT | O_EXCL, 0644);
     check(skeleton >= 0 && write(skeleton, "welcome\n", 8) == 8 && !close(skeleton) &&
@@ -183,15 +198,20 @@ extern "C" void user_service_tests() {
         explicit_bzero(&request, sizeof(request));
         request.operation = TU_USER_AUTHENTICATE;
         request.purpose = TU_USER_LOGIN;
+        request.flags = TU_USER_EXTENDED_GROUPS;
         strcpy(request.name, "alice");
         strcpy(request.password, "wrong");
         tunix_user_reply reply{};
-        check(!auth.call(request, reply) && reply.error == EACCES && !reply.uid &&
+        int group_fd = -1;
+        check(!auth.call(request, reply, 30000, -1, &group_fd) && group_fd < 0 &&
+                  reply.error == EACCES && !reply.uid &&
                   !reply.group_count,
               "wrong password exposes no credential result");
         memset(request.password, 0, sizeof(request.password));
         strcpy(request.password, "disposable-test-phrase");
-        check(!auth.call(request, reply) && !reply.error && reply.uid == 1000 && reply.gid == 1000,
+        check(!auth.call(request, reply, 30000, -1, &group_fd) && !reply.error &&
+                  reply.uid == 1000 && reply.gid == 1000 && reply.group_count == added_groups + 1 &&
+                  group_fd >= 0 && !close(group_fd),
               "canonical authenticated credentials");
         explicit_bzero(&request, sizeof(request));
         tunix_login_identity identity{};
@@ -206,6 +226,7 @@ extern "C" void user_service_tests() {
         check(!tunix_login_control(TU_LOGIN_GET, &identity), "registered login identity");
         tunix_user_request registration{};
         registration.operation = TU_USER_SESSION_OPEN;
+        registration.flags = TU_USER_EXTENDED_GROUPS;
         registration.revision = reply.revision;
         registration.session_record = {identity.identity,
                                        identity.terminal,
@@ -219,13 +240,20 @@ extern "C" void user_service_tests() {
         strcpy(registration.session_record.name, reply.name);
         strcpy(registration.session_record.terminal_name, "pty-test");
         tunix_user_reply admitted{};
-        check(!auth.call(registration, admitted) && !admitted.error &&
-                  admitted.session == identity.identity,
+        check(!auth.call(registration, admitted, 30000, -1, &group_fd) && !admitted.error &&
+                  admitted.session == identity.identity && admitted.group_count == added_groups + 1 &&
+                  group_fd >= 0,
               "final attempt-bound admission and session roster");
+        const auto bytes = (size_t(admitted.group_count) * sizeof(gid_t) + 4095) & ~size_t(4095);
+        auto* gids = static_cast<const gid_t*>(mmap(nullptr, bytes, PROT_READ, MAP_SHARED, group_fd, 0));
+        check(gids != MAP_FAILED && !close(group_fd) && gids[0] == 1000,
+              "read the complete sealed session group vector");
         auth.close();
-        check(!tunix_device_rights_limit(0) && !setgroups(reply.group_count, reply.groups) &&
+        check(!tunix_device_rights_limit(0) && !setgroups(admitted.group_count, gids) &&
+                  !munmap(const_cast<gid_t*>(gids), bytes) &&
                   !setgid(reply.gid) && !setuid(reply.uid),
               "drop all credential sets");
+        check(getgroups(0, nullptr) == int(added_groups + 1), "extended groups survive UID drop");
         check(open("/etc/shadow", O_RDONLY) == -1 && errno == EACCES &&
                   open("/etc/tunix-users/accounts", O_RDONLY) == -1 && errno == EACCES,
               "nonroot cannot read password verifiers");

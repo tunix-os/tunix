@@ -11,6 +11,11 @@
 #define TUNIX_USER_GROUPS 16
 #define TUNIX_USER_PASSWORD 512
 
+/** Request a sealed group vector when a credential reply exceeds the inline
+ * array. The reply carries the exact count and one read-only shared-memory
+ * descriptor in SCM_RIGHTS. Inline replies carry no descriptor. */
+#define TU_USER_EXTENDED_GROUPS (UINT32_C(1) << 31)
+
 enum tunix_user_operation {
     TU_USER_STATUS = 0, ///< Current revision and setup/degraded flags; no secret fields.
     TU_USER_AUTHENTICATE =

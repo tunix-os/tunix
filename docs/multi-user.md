@@ -53,9 +53,9 @@ at 1000 and advance monotonically; deletion does not automatically reuse IDs,
 remove homes, revoke existing descriptors or rewrite live process credentials.
 Accounts, groups and membership lists grow with the stored records. The loader
 grows its line buffer as needed and indexes account names for group and shadow
-references. Edits allocate a private clone before publication. The credential
-record admits up to 16 distinct groups including the primary group. Excess
-per-account membership is rejected.
+references. Edits allocate a private clone before publication. The account
+credential vector supports 65,536 groups including the primary group. The
+account service rejects larger per-account membership sets before publication.
 
 ## Passwords and admission
 
@@ -177,6 +177,14 @@ control protocol. Clients inherit `TUNIX_USER_FD`, a connect-only directory, and
 verify the exact provider incarnation before sending secrets. They must preserve
 unknown outcomes, revision checks and connection-bound attempt state. Headers
 for the private client and account modules document lifetimes and concurrency.
+
+Credential replies carry up to 16 groups inline. Clients that request
+`TU_USER_EXTENDED_GROUPS` receive larger vectors in one sealed descriptor and
+an exact count. A legacy login exchange fails if the complete list cannot fit.
+Metadata-only lookups and remote-auth replies can omit the group vector.
+Console login installs the exact session vector through `setgroups`. For SSH,
+the signed provider submits the complete vector to the kernel's one-use
+session handoff.
 
 Native policy already separates login/su target authentication from sudo invoker
 authentication and admin authorization. **Privileged su/sudo execution and their

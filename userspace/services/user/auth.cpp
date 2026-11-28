@@ -31,8 +31,7 @@ int account_time(const Account& account, int64_t day) {
 }
 
 void describe_account(const Database& db, unsigned destination, Decision& decision) {
-    uint32_t groups[credential_groups];
-    const int count = db.credentials(unsigned(destination), groups);
+    const int count = db.credentials(unsigned(destination), decision.groups);
     if (count < 0) {
         decision.error = -count;
         return;
@@ -40,8 +39,6 @@ void describe_account(const Database& db, unsigned destination, Decision& decisi
     const auto& account = db.accounts[destination];
     decision.uid = account.uid;
     decision.gid = account.gid;
-    decision.group_count = unsigned(count);
-    memcpy(decision.groups, groups, size_t(count) * sizeof(uint32_t));
     strcpy(decision.name, account.name);
     strcpy(decision.home, account.home);
     strcpy(decision.shell, account.shell);

@@ -1,5 +1,6 @@
 #pragma once
 #include <tunix/cap_profile.h>
+#include <kernel/credentials.hpp>
 #include <kernel/vfs_image.hpp>
 
 namespace kernel::user {
@@ -37,14 +38,15 @@ struct Generation {
  * A consumed account decision keeps identity.process set to reject replay. */
 struct RemoteSession {
     Generation *listener, *monitor;
-    bool entered = false;
+    bool entered = false, admitted = false;
     uint64_t expires = 0;
-    tunix_remote_identity identity{};
+    security::Credentials approved;
+    char login_name[33]{};
 };
 void release_remote(RemoteSession*);
 long prepare_remote_fork(user::Process&, user::Process&, unsigned);
 long consume_remote_session(user::Space&);
-long admit_remote(user::Process&, uintptr_t);
+long admit_remote(user::Process&, uintptr_t, bool vector);
 void release(Generation*);
 Generation* lookup(const char* name);
 long publish(user::Process&, uintptr_t user_spec);

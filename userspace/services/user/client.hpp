@@ -14,7 +14,8 @@ public:
     int connect(int scope, unsigned timeout_ms = 5000);
     /** A transport failure has an unknown outcome once send succeeds. Never
      * automatically reconnect/replay password edits, account creation or launch. */
-    int call(tunix_user_request&, tunix_user_reply&, unsigned timeout_ms = 30000, int requester_proof = -1);
+    int call(tunix_user_request&, tunix_user_reply&, unsigned timeout_ms = 30000,
+             int requester_proof = -1, int* groups_descriptor = nullptr);
     void close();
 
 private:

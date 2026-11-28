@@ -77,7 +77,12 @@ void sort_groups(uint32_t* ids, size_t count) {
     }
 }
 
-long prepare_groups(Process& process, size_t count, uintptr_t input, security::Credentials& out) {
+}
+
+long prepare_supplementary_groups(Process& process, size_t count, uintptr_t input,
+                                  security::Credentials& out) {
+    if (count > security::max_groups)
+        return -TU_EINVAL;
     auto* ids = out.groups;
     const size_t bytes = count * sizeof(*ids);
     if (count > security::inline_groups) {
@@ -106,7 +111,6 @@ long prepare_groups(Process& process, size_t count, uintptr_t input, security::C
             return -TU_EINVAL;
     sort_groups(ids, count);
     return 0;
-}
 }
 
 security::Credentials credentials(Process& p) {
@@ -327,7 +331,7 @@ long credential_syscall(int operation, uint64_t a, uint64_t b, uint64_t c) {
         if (credentials(p).user.effective != 0)
             return -TU_EPERM;
         security::Credentials prepared;
-        if (const auto error = prepare_groups(p, a, b, prepared))
+        if (const auto error = prepare_supplementary_groups(p, a, b, prepared))
             return error;
         LockedIrq guard(p.authority_lock);
         // A sibling may have dropped privilege while the user buffer faulted.
