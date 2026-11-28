@@ -16,6 +16,20 @@ int main() {
     user.groups[0] = 300;
     user.groups[1] = 301;
     assert(user.member(201) && user.member(300) && !user.member(200));
+    uint32_t many[64];
+    for (unsigned i = 0; i < 64; ++i)
+        many[i] = i * 2 + 1000;
+    static bool retired;
+    kernel::security::GroupBlock extended{1, many, [](auto&) { retired = true; }};
+    {
+        Credentials large;
+        large.adopt_groups(extended, 64);
+        Credentials copy = large;
+        assert(copy.member(1126) && !copy.member(1125) && !copy.member(1128));
+        large.clear_groups();
+        assert(!retired && copy.member(1000));
+    }
+    assert(retired);
     assert(user.allows(TU_S_IFREG | 0600, 101, 999, 6));
     assert(!user.allows(TU_S_IFREG | 0066, 101, 201, 4)); // Owner class wins.
     assert(user.allows(TU_S_IFREG | 0640, 999, 300, 4));

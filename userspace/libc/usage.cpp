@@ -1,6 +1,7 @@
 #include <sys/resource.h>
 #include <sys/auxv.h>
 #include <tunix/auxv.h>
+#include <tunix/credential_limits.h>
 #include <limits.h>
 #include <pthread.h>
 #include <tunix/exec_limits.h>
@@ -106,7 +107,7 @@ extern "C" long sysconf(int name) {
         return getrlimit(RLIMIT_NOFILE, &limit) ? -1 : long(limit.rlim_cur);
     }
     case _SC_NGROUPS_MAX:
-        return 16;
+        return TU_NGROUPS_MAX;
     case _SC_IOV_MAX:
         return TU_IOV_MAX;
     case _SC_ARG_MAX:

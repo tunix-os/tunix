@@ -99,7 +99,8 @@ long admit_remote(user::Process& issuer, uintptr_t address) {
     if (!user::copy_from(*issuer.space, &id, address, sizeof(id)))
         return -TU_EFAULT;
     if (id.pid <= 0 || !id.process || !id.image || !id.uid || id.uid == UINT32_MAX ||
-        id.gid == UINT32_MAX || id.group_count > security::max_groups || !id.name[0] ||
+        id.gid == UINT32_MAX || id.group_count > sizeof(id.groups) / sizeof(*id.groups) ||
+        id.group_count > security::inline_groups || !id.name[0] ||
         id.name[sizeof(id.name)-1])
         return -TU_EINVAL;
     auto* peer = user::lookup(id.pid);

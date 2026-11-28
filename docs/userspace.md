@@ -1121,8 +1121,10 @@ account lock across I/O or fork. Restart enumeration after replacing a database.
 Malformed records are skipped. Input lines and nonreentrant results grow as
 needed. Reentrant lookups return ERANGE when the caller's output buffer is too
 small. `getgrouplist`
-deduplicates IDs and reports the required count; `initgroups` rejects overflow of
-the kernel's 16-group limit before changing credentials. Authentication and account
+deduplicates IDs and reports the required count. `initgroups` stages only the
+memberships it finds and commits them through `setgroups`. The kernel supports
+the Linux limit of 65,536 supplementary groups. Large sorted group lists share
+immutable backing across forks and credential snapshots. Authentication and account
 mutation use the separate [account service and console login](multi-user.md).
 
 sleep/usleep use nanosleep and the existing monotonic kernel wait; interrupted

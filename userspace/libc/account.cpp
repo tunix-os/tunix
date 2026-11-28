@@ -1,3 +1,4 @@
+#include <limits.h>
 #include <errno.h>
 #include <stdint.h>
 #include <initializer_list>
@@ -326,12 +327,7 @@ group* getgrent() {
     return team(nullptr, 0, true);
 }
 
-int getgrouplist(const char* name, gid_t primary, gid_t* groups, int* count) {
-    if (*count < 0) {
-        errno = EINVAL;
-        return -1;
-    }
-    const int capacity = *count;
+static int collect_groups(const char* name, gid_t primary, gid_t*& output) {
     // Stage the unique list, so a malformed/failed database read never looks
     // like a successful partial supplementary credential set to initgroups.
     size_t used = 1, allocated = 16;
@@ -357,17 +353,18 @@ int getgrouplist(const char* name, gid_t primary, gid_t* groups, int* count) {
         if (duplicate)
             continue;
         if (used == allocated) {
-            if (allocated == 65536) {
+            if (allocated == INT_MAX) {
                 status = -EOVERFLOW;
                 break;
             }
-            auto* next = static_cast<gid_t*>(realloc(list, allocated * 2 * sizeof(gid_t)));
+            const auto capacity = allocated > INT_MAX / 2 ? size_t(INT_MAX) : allocated * 2;
+            auto* next = static_cast<gid_t*>(realloc(list, capacity * sizeof(gid_t)));
             if (!next) {
                 status = -ENOMEM;
                 break;
             }
             list = next;
-            allocated *= 2;
+            allocated = capacity;
         }
         list[used++] = record.gid;
     }
@@ -377,35 +374,37 @@ int getgrouplist(const char* name, gid_t primary, gid_t* groups, int* count) {
         errno = -status;
         return -1;
     }
-    const size_t copied = used < size_t(capacity) ? used : size_t(capacity);
-    if (copied)
-        memcpy(groups, list, copied * sizeof(gid_t));
-    free(list);
-    *count = int(used);
-    return used <= size_t(capacity) ? int(used) : -1;
+    output = list;
+    return int(used);
 }
 
-int initgroups(const char* name, gid_t primary) {
-    // The kernel's declared bound is checked before making any credential edit.
-    const long limit = sysconf(_SC_NGROUPS_MAX);
-    if (limit < 1 || limit > 65536) {
+int getgrouplist(const char* name, gid_t primary, gid_t* groups, int* count) {
+    if (*count < 0) {
         errno = EINVAL;
         return -1;
     }
-    auto* groups = static_cast<gid_t*>(malloc(size_t(limit) * sizeof(gid_t)));
-    if (!groups)
+    gid_t* values = nullptr;
+    const int found = collect_groups(name, primary, values);
+    if (found < 0)
         return -1;
-    int count = int(limit);
-    const int found = getgrouplist(name, primary, groups, &count);
-    int result;
-    if (found < 0) {
-        if (count > limit)
-            errno = EINVAL;
-        result = -1;
-    } else {
-        result = setgroups(size_t(count), groups);
-    }
-    free(groups);
+    const int capacity = *count;
+    const int copied = found < capacity ? found : capacity;
+    if (copied)
+        memcpy(groups, values, size_t(copied) * sizeof(gid_t));
+    free(values);
+    *count = found;
+    return found <= capacity ? found : -1;
+}
+
+int initgroups(const char* name, gid_t primary) {
+    gid_t* values = nullptr;
+    const int count = collect_groups(name, primary, values);
+    if (count < 0)
+        return -1;
+    const int result = setgroups(size_t(count), values);
+    const int saved = errno;
+    free(values);
+    errno = saved;
     return result;
 }
 }

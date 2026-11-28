@@ -1,5 +1,8 @@
 #include <pthread.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include <tunix/capability.h>
+#include <tunix/credential_limits.h>
 #if TUNIX_SELF_TESTS
 namespace {
 void check(bool ok, const char* message) {
@@ -40,9 +43,33 @@ extern "C" void credential_tests() {
                   copied[0] == 10 && copied[1] == 11,
               "supplementary groups");
         check(getgroups(1, copied) == -1 && errno == EINVAL, "small group array");
-        check(setgroups(17, groups) == -1 && errno == EINVAL, "group limit");
+        check(sysconf(_SC_NGROUPS_MAX) == TU_NGROUPS_MAX &&
+                  setgroups(TU_NGROUPS_MAX + 1, groups) == -1 && errno == EINVAL,
+              "group limit");
         check(setgroups(1, reinterpret_cast<gid_t*>(1)) == -1 && errno == EFAULT,
               "group input copy");
+        auto* large = static_cast<gid_t*>(malloc(sizeof(gid_t) * TU_NGROUPS_MAX));
+        check(large, "large group fixture memory");
+        for (unsigned i = 0; i < TU_NGROUPS_MAX; ++i)
+            large[i] = 10000 + TU_NGROUPS_MAX - 1 - i;
+        check(!setgroups(TU_NGROUPS_MAX, large) &&
+                  getgroups(TU_NGROUPS_MAX, large) == TU_NGROUPS_MAX, "large group list");
+        for (unsigned i = 0; i < TU_NGROUPS_MAX; ++i)
+            check(large[i] == 10000 + i, "sorted group snapshot");
+        check(setgroups(TU_NGROUPS_MAX, reinterpret_cast<gid_t*>(1)) == -1 &&
+                  errno == EFAULT && getgroups(0, nullptr) == TU_NGROUPS_MAX,
+              "faulted large replacement leaves old credentials");
+        const auto inherited = fork();
+        check(inherited >= 0, "fork with large credential set");
+        if (!inherited) {
+            check(getgroups(TU_NGROUPS_MAX, large) == TU_NGROUPS_MAX &&
+                      large[TU_NGROUPS_MAX - 1] == 10000 + TU_NGROUPS_MAX - 1,
+                  "fork retains large groups while parent replaces them");
+            _exit(0);
+        }
+        check(!setgroups(2, groups), "replace large group set");
+        collect(inherited);
+        free(large);
         check(!setgid(2000), "privileged gid change");
         pthread_t thread;
         check(!pthread_create(&thread, nullptr, change_identity, nullptr) &&

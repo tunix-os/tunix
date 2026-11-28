@@ -200,6 +200,7 @@ void destroy_process_storage(Process* process) {
     auto charge = static_cast<task_resource::Ticket&&>(process->charge);
     auto* account = process->resource_owner;
     release_fs_context(process->filesystem);
+    process->credentials.clear_groups();
     memory::deallocate(process);
     release_user_process(account);
 }

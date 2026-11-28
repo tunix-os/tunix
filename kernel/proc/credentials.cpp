@@ -1,7 +1,114 @@
 #include "user_internal.hpp"
+#include <kernel/debug.hpp>
+#include <kernel/heap.hpp>
 #include <kernel/terminal.hpp>
+#include <new>
 
 namespace kernel::user {
+namespace {
+struct StoredGroups : security::GroupBlock {
+    task_resource::Ticket charge;
+    StoredGroups* next = nullptr;
+};
+
+StoredGroups* retiring_groups;
+thread::WaitQueue group_events;
+thread::Mutex group_reaper_gate;
+bool group_reaper_started;
+
+void reap_groups(void*) {
+    for (;;) {
+        group_events.wait([](void*) {
+            return __atomic_load_n(&retiring_groups, __ATOMIC_ACQUIRE) != nullptr;
+        }, nullptr);
+        auto* list = __atomic_exchange_n(&retiring_groups, nullptr, __ATOMIC_ACQUIRE);
+        while (auto* block = list) {
+            list = block->next;
+            auto charge = static_cast<task_resource::Ticket&&>(block->charge);
+            block->~StoredGroups();
+            if (!memory::deallocate(block))
+                debug::panic("credentials", "could not retire group backing");
+        }
+    }
+}
+
+bool start_group_reaper() {
+    if (!group_reaper_gate.lock())
+        return false;
+    if (!group_reaper_started)
+        group_reaper_started = thread::create(reap_groups, nullptr) != nullptr;
+    const bool started = group_reaper_started;
+    group_reaper_gate.unlock();
+    return started;
+}
+
+void retire_group_block(security::GroupBlock& storage) {
+    auto& block = static_cast<StoredGroups&>(storage);
+    auto* head = __atomic_load_n(&retiring_groups, __ATOMIC_RELAXED);
+    do {
+        block.next = head;
+    } while (!__atomic_compare_exchange_n(&retiring_groups, &head, &block, false,
+                                          __ATOMIC_RELEASE, __ATOMIC_RELAXED));
+    group_events.wake_one();
+}
+
+// Heap sort needs no scratch and keeps worst-case work bounded for caller data.
+void sort_groups(uint32_t* ids, size_t count) {
+    const auto sift = [ids](size_t root, size_t length) {
+        while (root < length / 2) {
+            auto child = root * 2 + 1;
+            if (child + 1 < length && ids[child + 1] > ids[child])
+                ++child;
+            if (ids[root] >= ids[child])
+                break;
+            const auto value = ids[root];
+            ids[root] = ids[child];
+            ids[child] = value;
+            root = child;
+        }
+    };
+    for (size_t i = count / 2; i;)
+        sift(--i, count);
+    while (count > 1) {
+        const auto value = ids[--count];
+        ids[count] = ids[0];
+        ids[0] = value;
+        sift(0, count);
+    }
+}
+
+long prepare_groups(Process& process, size_t count, uintptr_t input, security::Credentials& out) {
+    auto* ids = out.groups;
+    const size_t bytes = count * sizeof(*ids);
+    if (count > security::inline_groups) {
+        const size_t total = sizeof(StoredGroups) + bytes;
+        task_resource::Ticket charge;
+        if (task_resource::reserve(charge, task_resource::Kind::metadata,
+                                   task_resource::Origin::user, total) != task_resource::Error::none ||
+            !start_group_reaper())
+            return -TU_ENOMEM;
+        auto* storage = memory::allocate(total, alignof(StoredGroups));
+        if (!storage)
+            return -TU_ENOMEM;
+        auto* block = new (storage) StoredGroups{};
+        block->charge = static_cast<task_resource::Ticket&&>(charge);
+        ids = reinterpret_cast<uint32_t*>(block + 1);
+        block->ids = ids;
+        block->retire = retire_group_block;
+        out.adopt_groups(*block, unsigned(count));
+    } else {
+        out.group_count = unsigned(count);
+    }
+    if (count && !copy_from(*process.space, ids, input, bytes))
+        return -TU_EFAULT;
+    for (size_t i = 0; i < count; ++i)
+        if (ids[i] == UINT32_MAX)
+            return -TU_EINVAL;
+    sort_groups(ids, count);
+    return 0;
+}
+}
+
 security::Credentials credentials(Process& p) {
     LockedIrq guard(p.authority_lock);
     return p.credentials;
@@ -211,7 +318,7 @@ long credential_syscall(int operation, uint64_t a, uint64_t b, uint64_t c) {
                 return value.group_count;
             if (a < value.group_count)
                 return -TU_EINVAL;
-            return copy_to(*p.space, b, value.groups, value.group_count * sizeof(uint32_t))
+            return copy_to(*p.space, b, value.group_data(), value.group_count * sizeof(uint32_t))
                        ? long(value.group_count)
                        : -TU_EFAULT;
         }
@@ -219,19 +326,14 @@ long credential_syscall(int operation, uint64_t a, uint64_t b, uint64_t c) {
             return -TU_EINVAL;
         if (credentials(p).user.effective != 0)
             return -TU_EPERM;
-        uint32_t groups[security::max_groups]{};
-        if (a && !copy_from(*p.space, groups, b, a * sizeof(uint32_t)))
-            return -TU_EFAULT;
-        for (unsigned i = 0; i < a; ++i)
-            if (groups[i] == UINT32_MAX)
-                return -TU_EINVAL;
+        security::Credentials prepared;
+        if (const auto error = prepare_groups(p, a, b, prepared))
+            return error;
         LockedIrq guard(p.authority_lock);
         // A sibling may have dropped privilege while the user buffer faulted.
         if (p.credentials.user.effective != 0)
             return -TU_EPERM;
-        p.credentials.group_count = unsigned(a);
-        for (unsigned i = 0; i < security::max_groups; ++i)
-            p.credentials.groups[i] = groups[i];
+        p.credentials.swap_groups(prepared);
         return 0;
     }
     if (operation == TU_GETUID || operation == TU_GETEUID || operation == TU_GETGID ||
