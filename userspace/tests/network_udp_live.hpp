@@ -6,6 +6,38 @@
 #include <sys/resource.h>
 #include <sys/uio.h>
 
+static void udp_maximum_loopback(int sender, int receiver, unsigned length) {
+    auto* bytes = static_cast<uint8_t*>(malloc(length + 1));
+    auto* received = static_cast<uint8_t*>(malloc(length));
+    check(bytes && received, "allocate UDP wire-limit fixtures");
+    for (unsigned i = 0; i <= length; ++i)
+        bytes[i] = i % 251;
+    check(send(sender, bytes, length + 1, 0) == -1 && errno == EMSGSIZE,
+          "UDP payload beyond IP wire length refused");
+    iovec send_vectors[]{{bytes, 12289}, {bytes + 12289, length - 12289}};
+    check(writev(sender, send_vectors, 2) == length, "UDP maximum gather write");
+    pollfd event{receiver, POLLIN, 0};
+    check(poll(&event, 1, 5000) == 1 && (event.revents & POLLIN), "UDP maximum datagram ready");
+    auto* inaccessible = mmap(nullptr, 4096, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    check(inaccessible != MAP_FAILED &&
+              recv(receiver, inaccessible, length, 0) == -1 && errno == EFAULT &&
+              !munmap(inaccessible, 4096),
+          "UDP failed bulk copy retains the offered datagram");
+
+    iovec prefix{received, 17};
+    msghdr short_read{};
+    short_read.msg_iov = &prefix;
+    short_read.msg_iovlen = 1;
+    check(recvmsg(receiver, &short_read, MSG_TRUNC | MSG_PEEK) == length &&
+              (short_read.msg_flags & MSG_TRUNC) && !memcmp(received, bytes, 17),
+          "UDP short peek returns the full wire length");
+    iovec receive_vectors[]{{received, 8191}, {received + 8191, length - 8191}};
+    check(readv(receiver, receive_vectors, 2) == length && !memcmp(received, bytes, length),
+          "UDP maximum scatter read after failed copy and short peek");
+    free(received);
+    free(bytes);
+}
+
 static void copied_broker_burst(pid_t provider, bool retire = false) {
     constexpr unsigned count = 288;
     struct Client {
@@ -145,6 +177,7 @@ static int udp_live(int scope, unsigned interfaces) {
     check(writev(a, vectors, 2) == 4 && poll(&event, 1, 5000) == 1, "UDP VFS vector write");
     vectors[0] = {bytes, 2}; vectors[1] = {bytes + 2, 2};
     check(readv(b, vectors, 2) == 4 && !memcmp(bytes, "abcd", 4), "UDP VFS vector read");
+    udp_maximum_loopback(a, b, 65507);
     const auto child = fork();
     check(child >= 0, "UDP context fork");
     if (!child) {
@@ -178,18 +211,23 @@ static int udp_live(int scope, unsigned interfaces) {
         check(poll(&incoming, 1, 5000) == 1 && recv(wire, bytes, sizeof(bytes), 0) == 4 &&
                   !memcmp(bytes, "wire", 4),
               "UDP independent wire peer");
-        char large[2500], response[2500];
-        for (unsigned j = 0; j < sizeof(large); ++j)
-            large[j] = char(j % 251);
-        check(sendto(wire, large, sizeof(large), 0, reinterpret_cast<sockaddr*>(&remote),
-                     sizeof(remote)) == sizeof(large) &&
+        constexpr unsigned large_bytes = 65507;
+        auto* large = static_cast<uint8_t*>(malloc(large_bytes));
+        auto* response = static_cast<uint8_t*>(malloc(large_bytes));
+        check(large && response, "allocate maximum IPv4 UDP fixtures");
+        for (unsigned j = 0; j < large_bytes; ++j)
+            large[j] = j % 251;
+        check(sendto(wire, large, large_bytes, 0, reinterpret_cast<sockaddr*>(&remote),
+                     sizeof(remote)) == large_bytes &&
                   poll(&incoming, 1, 5000) == 1 &&
-                  recv(wire, response, sizeof(response), 0) == sizeof(response) &&
-                  !memcmp(large, response, sizeof(large)),
+                  recv(wire, response, large_bytes, 0) == large_bytes &&
+                  !memcmp(large, response, large_bytes),
               "UDP bidirectional wire fragmentation");
         check(sendto(wire, "", 0, 0, reinterpret_cast<sockaddr*>(&remote), sizeof(remote)) == 0 &&
-                  poll(&incoming, 1, 5000) == 1 && recv(wire, response, sizeof(response), 0) == 0,
+                  poll(&incoming, 1, 5000) == 1 && recv(wire, bytes, sizeof(bytes), 0) == 0,
               "UDP empty wire datagram");
+        free(response);
+        free(large);
         close(wire);
     }
     // SO_ERROR copyout is also transactional; a bad pointer must not clear it.

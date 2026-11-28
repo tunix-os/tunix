@@ -284,7 +284,8 @@ Result transfer(void* binding, msghdr* header, unsigned flags, bool sending,
     const auto datagram_flags = ipv6 ? result.datagram6.flags : result.datagram.flags;
     const auto* reserved = ipv6 ? result.datagram6.peer.reserved : result.datagram.peer.reserved;
     if (!result.token || result.size > count || datagram_flags & ~1u || reserved[0] || reserved[1] ||
-        original > (ipv6 ? 8160u : 8164u) || original < result.size ||
+        original > (ipv6 ? network::socket::ipv6_udp_payload : network::socket::ipv4_udp_payload) ||
+        original < result.size ||
         datagram_flags != unsigned(result.size < original) ||
         result.result != long((flags & MSG_TRUNC) ? original : result.size))
         return unknown(control, __builtin_LINE());

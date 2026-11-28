@@ -1301,7 +1301,9 @@ class Runtime {
                 fatal();
         }
 
-        void socket_request(socket::Message& m, bool direct_request = false, const uint8_t* window = nullptr) {
+        void socket_request(socket::Message& m, bool direct_request = false,
+                            const uint8_t* window = nullptr,
+                            internet::Bytes bulk_send = {}, const uint8_t** bulk_receive = nullptr) {
             const bool listener =
                 streams.is_listener(m.request.endpoint) || streams6.is_listener(m.request.endpoint);
             if ((m.request.operation == socket::Operation::create &&
@@ -1319,9 +1321,9 @@ class Runtime {
             else if ((m.request.operation == socket::Operation::create &&
                       m.request.argument[0] == 6) ||
                      server6.contains(m.request.endpoint))
-                server6.request(m);
+                server6.request(m, false, bulk_send, bulk_receive);
             else
-                server.request(m);
+                server.request(m, false, bulk_send, bulk_receive);
             // Accept commit and close change tickets on remote flow owners.
             // Publish only after the ledger mutation, never before scanning it.
             if (listener)
@@ -1885,16 +1887,31 @@ class Runtime {
                 socket::Message* command = nullptr;
                 for (unsigned budget = 0;
                      budget < worker_batch && runtime.commands_[index].pop(command); ++budget) {
+                    configuration::Buffer<uint8_t> datagram;
+                    const uint8_t* bulk_receive = nullptr;
                     auto run = [&](socket::Message& m) {
                         socket_request(m);
                         publish(m);
                     };
                     const auto& r = command->request;
+                    const bool large = r.payload_bytes > socket::maximum_payload;
+                    if (large && (r.operation != socket::Operation::send ||
+                                  r.payload_bytes > socket::maximum_datagram_record))
+                        fatal();
+                    const bool funding_failed = large && !datagram.reserve(r.payload_bytes);
+                    if (large && !funding_failed &&
+                        control(socket::Control::fetch_datagram, command,
+                                uintptr_t(datagram.entries)) < 0)
+                        fatal();
                     if (r.operation == socket::Operation::detach_direct) {
                         streams.detach_window(r.endpoint, r.cookie, r.argument[0]);
                         streams6.detach_window(r.endpoint, r.cookie, r.argument[0]);
                     }
-                    if (r.operation == socket::Operation::attach_receive_window) {
+                    if (funding_failed) {
+                        command->reply = {socket::version, r.operation, socket::Outcome::completed,
+                            r.request, r.endpoint, r.incarnation, r.cookie, ENOMEM, 0, 0, 0};
+                        command->readiness = command->state_endpoint = command->state_sequence = 0;
+                    } else if (r.operation == socket::Operation::attach_receive_window) {
                         receive::Attachment a{};
                         if (r.payload_bytes == sizeof(a))
                             memcpy(&a, command->data, sizeof(a));
@@ -1905,8 +1922,9 @@ class Runtime {
                             r.request, r.endpoint, r.incarnation, r.cookie,
                             attached ? 0u : unsigned(EBUSY), 0, 0, 0};
                     } else if (!direct.control(*command, run))
-                        socket_request(*command);
-                    if (control(socket::Control::reply, command) < 0)
+                        socket_request(*command, false, nullptr,
+                                       {datagram.entries, large ? r.payload_bytes : 0}, &bulk_receive);
+                    if (control(socket::Control::reply, command, uintptr_t(bulk_receive)) < 0)
                         fatal();
                     dispose(command);
                     runtime.notify_dispatcher();

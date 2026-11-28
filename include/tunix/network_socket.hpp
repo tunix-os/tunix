@@ -117,10 +117,13 @@ namespace network::socket {
  * Applications supply no pointers, provider addresses or PID-selected authority
  * in broker envelopes. The kernel stamps any mapping admitted to a request. */
 constexpr unsigned maximum_payload = 8192;
+inline constexpr unsigned ipv4_udp_payload = UINT16_MAX - 20 - 8;
+inline constexpr unsigned ipv6_udp_payload = UINT16_MAX - 8; // Ordinary, non-jumbo IPv6.
+inline constexpr unsigned maximum_datagram_record = ipv6_udp_payload + sizeof(Datagram6);
 enum class Control : unsigned {
     bind_provider,  ///< Signed role enrolls exact incarnation; scope=1/2/4/8/16 owners (0=legacy two).
     next,           ///< Nonblocking fetch of a copied command or prepaid final release.
-    reply,          ///< Complete one exact request; does not accept caller pointers.
+    reply,          ///< Complete one request. Scope points to a large UDP offer's packet bytes.
     readiness,      ///< Ordered level-state publication for one provider endpoint.
     context,        ///< Select a provider using a process-local connection capability.
     wake,           ///< Advisory notification only; never creates readiness or authority.
@@ -134,7 +137,8 @@ enum class Control : unsigned {
     publish_families, ///< Exact signed provider publishes its configured family mask.
     direct_complete,  ///< Response sequences are published; wake shared-I/O waiters.
     take_work,       ///< Capture pending direct owner hints and copied-work availability.
-    management_vector
+    management_vector,
+    fetch_datagram ///< Exact fetched send request. Scope is the provider's destination VA.
 };
 inline constexpr unsigned copied_work = 1u << 16; // Lower bits select logical socket owners.
 
@@ -153,6 +157,8 @@ struct Message {
     uint64_t state_endpoint{}; ///< Nonrecycled provider endpoint for independent state updates.
     uint64_t state_sequence{}; ///< Owner-monotonic order across replies and state updates.
     uint64_t reserved{};       ///< Must be zero; changes require an ABI review.
-    uint8_t data[maximum_payload]{}; ///< Only the declared request or reply prefix is transferred.
+    /** Large UDP sends fetch their entire data separately. Large receive
+     * offers keep only the datagram metadata inline and borrow packet bytes. */
+    uint8_t data[maximum_payload]{};
 };
 }

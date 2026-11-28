@@ -154,7 +154,11 @@ class IPv6Peer:
             if port == 9003:
                 quote = packet[:40 + struct.unpack('!H', packet[4:6])[0]]
                 return [self.icmp(source, struct.pack('!BBHI', 1, 4, 0, 0) + quote)]
-            if destination not in (self.local, self.server) or port != 9000 or not check or length != len(payload) or payload[8:] not in (b'wire6', bytes(i % 251 for i in range(2500))):
+            body = payload[8:]
+            fixture_data = (body == b'wire6' or len(body) in (2500, 65527) and
+                            body == bytes(i % 251 for i in range(len(body))))
+            if (destination not in (self.local, self.server) or port != 9000 or
+                    not check or length != len(payload) or not fixture_data):
                 raise RuntimeError('IPv6 peer: UDP payload/identity')
             response = struct.pack('!HHHH', port, source_port, length, 0) + payload[8:]
             value = checksum(pseudo(destination, source, 17, response)) or 65535

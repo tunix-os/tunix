@@ -18,8 +18,8 @@ using Tokens = socket::Tokens;
 template <class Pool, class Transport, class Family = IPv4Family> class Server {
     using Address = typename Family::Address;
     using Wire = typename Family::Wire;
-    static constexpr size_t maximum_data = socket::maximum_payload - sizeof(typename Family::Datagram) < 8164
-                                             ? socket::maximum_payload - sizeof(typename Family::Datagram) : 8164;
+    static constexpr size_t maximum_data = Family::udp_kind == 6
+        ? socket::ipv6_udp_payload : socket::ipv4_udp_payload;
     using Binding = BasicBinding<Family>;
     using Table = Bindings<16, 64, Family>;
     struct Socket {
@@ -157,7 +157,8 @@ public:
      * client-controlled envelope. internal comes only from in-process adapters.
      * Separate cookie realms prevent kernel FD cookies colliding with local jobs.
      */
-    void request(socket::Message& m, bool internal = false) {
+    void request(socket::Message& m, bool internal = false,
+                 internet::Bytes bulk_send = {}, const uint8_t** bulk_receive = nullptr) {
         using Op = socket::Operation;
         using Outcome = socket::Outcome;
         const auto r = m.request;
@@ -180,8 +181,10 @@ public:
                     s = &existing;
         int error = 0;
         bool lease_busy = false;
+        const bool large = r.payload_bytes > socket::maximum_payload;
         if (r.abi_version != socket::version || r.reserved || r.flags || !r.request || !r.cookie ||
-            r.payload_bytes > socket::maximum_payload || !fields(r, internal)) {
+            (large && (r.operation != Op::send || !bulk_send.data || r.payload_bytes != bulk_send.size)) ||
+            !fields(r, internal)) {
             error = EINVAL;
         } else if (r.operation == Op::create) {
             if (s || r.endpoint || r.argument[0] != Family::udp_kind || r.argument[1] || r.payload_bytes)
@@ -287,6 +290,7 @@ public:
                 m.reply.payload_bytes = sizeof(a);
             }
         } else if (r.operation == Op::send) {
+            const auto* input = large ? bulk_send.data : m.data;
             Address destination = s->binding.peer_address;
             uint16_t port = s->binding.peer_port;
             unsigned prefix = 0;
@@ -295,7 +299,7 @@ public:
                     error = EINVAL;
                 else {
                     Wire a;
-                    memcpy(&a, m.data, sizeof(a));
+                    memcpy(&a, input, sizeof(a));
                     if (!Family::valid(a))
                         error = EINVAL;
                     destination = Family::decode(a);
@@ -321,7 +325,7 @@ public:
                 s->error = 0;
             }
             if (!error) {
-                const internet::Bytes payload{m.data + prefix, r.payload_bytes - prefix};
+                const internet::Bytes payload{input + prefix, r.payload_bytes - prefix};
                 if (internal && (r.argument[0] & socket::internal_atomic_datagram)) {
                     if constexpr (requires {
                                       transport_.send_atomic(route, source, destination,
@@ -342,7 +346,8 @@ public:
             if (s->error) {
                 error = s->error;
                 s->error = 0;
-            } else if (r.argument[0] > maximum_data || (r.argument[1] & ~uint64_t(7)))
+            } else if ((!bulk_receive && r.argument[0] > socket::maximum_payload - sizeof(typename Family::Datagram)) ||
+                       r.argument[0] > maximum_data || (r.argument[1] & ~uint64_t(7)))
                 error = EINVAL;
             else {
                 const auto token = tokens_.take();
@@ -350,13 +355,19 @@ public:
                                                r.argument[1] & 4, view)
                               : EOVERFLOW;
                 if (!error && view.token) {
-                    if (!offer(*s, m, Op::receive, token))
-                        transport_.fatal();
                     typename Family::Datagram data{address(view.address, view.port), uint32_t(view.original),
                                           unsigned(view.truncated)};
+                    const auto bytes = sizeof(data) + view.bytes.size;
+                    if (!offer(*s, m, Op::receive, token))
+                        transport_.fatal();
                     memcpy(m.data, &data, sizeof(data));
-                    memcpy(m.data + sizeof(data), view.bytes.data, view.bytes.size);
-                    m.reply.payload_bytes = sizeof(data) + view.bytes.size;
+                    // The offer owns the immutable pin through ACK/cancel.
+                    // Large replies borrow that pin during the broker syscall.
+                    if (bytes > socket::maximum_payload)
+                        *bulk_receive = view.bytes.data;
+                    else if (view.bytes.size)
+                        memcpy(m.data + sizeof(data), view.bytes.data, view.bytes.size);
+                    m.reply.payload_bytes = bytes;
                     m.reply.result = view.result;
                 }
             }

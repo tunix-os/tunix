@@ -41,7 +41,7 @@ class UdpPeer:
         if flags & 0x3fff:
             offset = (flags & 8191) * 8
             more = bool(flags & 0x2000)
-            if not data or offset + len(data) > 8192 or (more and len(data) % 8):
+            if not data or offset + len(data) > 65535 - header or (more and len(data) % 8):
                 raise RuntimeError('UDP peer: fragment bounds')
             if ident not in self.fragments and len(self.fragments) >= 16:
                 raise RuntimeError('UDP peer: fragment limit')
@@ -65,8 +65,12 @@ class UdpPeer:
             del self.fragments[ident]
         source, port, size, check = struct.unpack('!HHHH', data[:8])
         pseudo = struct.pack('!IIBBH', self.remote, self.local, 0, 17, size)
+        body = data[8:]
+        fixture_data = (body in (b'wire', b'third', b'') or
+                        len(body) in (2500, 65507) and
+                        body == bytes(i % 251 for i in range(len(body))))
         if (port != 9000 or size != len(data) or not check or checksum(pseudo + data) or
-                data[8:] not in (b'wire', b'third', b'', bytes(i % 251 for i in range(2500)))):
+                not fixture_data):
             raise RuntimeError('UDP peer: payload/checksum')
         response = struct.pack('!HHHH', port, source, size, 0) + data[8:]
         pseudo = struct.pack('!IIBBH', self.local, self.remote, 0, 17, size)

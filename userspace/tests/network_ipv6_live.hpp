@@ -46,6 +46,7 @@ static void ipv6_live(unsigned interfaces) {
               !memcmp(bytes, "ipv6", 4) && length == sizeof(peer) && peer.sin6_family == AF_INET6,
           "IPv6 datagram retained after failed copy");
     munmap(bad, 4096);
+    udp_maximum_loopback(sender, receiver, 65527);
     close(sender);
     close(receiver);
 
@@ -135,17 +136,22 @@ static void ipv6_live(unsigned interfaces) {
               "IPv6 ICMP port unreachable delivered to matching socket");
         close(refused);
         remote.sin6_port = htons(9000);
-        uint8_t large[2500], received[2500];
-        for (unsigned i = 0; i < sizeof(large); ++i)
+        constexpr unsigned large_bytes = 65527;
+        auto* large = static_cast<uint8_t*>(malloc(large_bytes));
+        auto* received = static_cast<uint8_t*>(malloc(large_bytes));
+        check(large && received, "allocate maximum IPv6 UDP fixtures");
+        for (unsigned i = 0; i < large_bytes; ++i)
             large[i] = i % 251;
-        check(sendto(wire, large, sizeof(large), 0, reinterpret_cast<sockaddr*>(&remote),
-                     sizeof(remote)) == sizeof(large),
+        check(sendto(wire, large, large_bytes, 0, reinterpret_cast<sockaddr*>(&remote),
+                     sizeof(remote)) == large_bytes,
               "IPv6 atomic fragmented UDP admission");
         ready = {wire, POLLIN, 0};
         check(poll(&ready, 1, 5000) == 1 && (ready.revents & POLLIN) &&
-                  recv(wire, received, sizeof(received), 0) == sizeof(received) &&
-                  !memcmp(large, received, sizeof(large)),
+                  recv(wire, received, large_bytes, 0) == large_bytes &&
+                  !memcmp(large, received, large_bytes),
               "IPv6 terminal-first fragment reassembly");
+        free(received);
+        free(large);
         sockaddr_in6 leased{};
         leased.sin6_family = AF_INET6;
         leased.sin6_addr.s6_addr[0] = 0xfd;

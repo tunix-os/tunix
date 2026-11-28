@@ -47,6 +47,8 @@ struct AddressValue : wire::Address6 {
 size_t address_bytes(unsigned kind) { return ipv6(kind) ? sizeof(wire::Address6) : sizeof(wire::Address); }
 size_t datagram_bytes(unsigned kind) { return ipv6(kind) ? sizeof(wire::Datagram6) : sizeof(wire::Datagram); }
 size_t maximum_data(unsigned kind) {
+    if (!stream(kind))
+        return ipv6(kind) ? wire::ipv6_udp_payload : wire::ipv4_udp_payload;
     const auto capacity = wire::maximum_payload - datagram_bytes(kind);
     return capacity < 8164 ? capacity : 8164;
 }
@@ -113,6 +115,7 @@ struct Endpoint {
 
 ObjectIndex endpoints, remote_endpoints; // Both protected by the broker lock.
 ipc::SocketMemoryBudget endpoint_memory;
+ipc::SocketMemoryBudget datagram_memory;
 constexpr size_t endpoint_charge = sizeof(Endpoint) + sizeof(vfs::File);
 using EndpointKey = unsigned __int128;
 
@@ -216,19 +219,68 @@ void remove_release(Provider& p, Endpoint& e) {
     e.release_previous = e.release_next = nullptr;
 }
 
+/** Large datagram backing can outlive the sleeping RPC during provider copyout. */
+struct BulkDatagram {
+    size_t size;
+    unsigned refs;
+    uint8_t* data() { return reinterpret_cast<uint8_t*>(this + 1); }
+
+    void retain() { __atomic_add_fetch(&refs, 1, __ATOMIC_RELAXED); }
+    void put() {
+        if (!__atomic_sub_fetch(&refs, 1, __ATOMIC_ACQ_REL)) {
+            const auto charge = sizeof(*this) + size;
+            memory::deallocate(this);
+            datagram_memory.uncharge(charge);
+        }
+    }
+};
+
+struct DatagramLease {
+    BulkDatagram* data{};
+    DatagramLease() = default;
+    DatagramLease(const DatagramLease&) = delete;
+    DatagramLease& operator=(const DatagramLease&) = delete;
+    ~DatagramLease() { if (data) data->put(); }
+
+    long allocate(size_t bytes) {
+        const auto charge = sizeof(BulkDatagram) + bytes;
+        if (!datagram_memory.charge(charge))
+            return -TU_ENOBUFS;
+        auto* storage = memory::allocate(charge, alignof(BulkDatagram));
+        if (!storage) {
+            datagram_memory.uncharge(charge);
+            return -TU_ENOMEM;
+        }
+        data = new (storage) BulkDatagram{bytes, 1};
+        return 0;
+    }
+};
+
 struct Rpc {
     // One record lives on each sleeping caller's kernel stack. The caller
     // owns its existing wire envelope until reply or retirement wakes it.
     wire::Message& message;
+    DatagramLease* datagram;
+    size_t receive_limit, receive_prefix;
     ObjectNode index;
     thread::WaitQueue completion;
     Rpc *queue_next{}, *pending_previous{}, *pending_next{};
-    bool fetched{}, done{};
+    bool fetched{}, done{}, copying{};
 
-    explicit Rpc(wire::Message& input) : message(input) {}
+    Rpc(wire::Message& input, DatagramLease* bulk, size_t limit, size_t prefix)
+        : message(input), datagram(bulk), receive_limit(limit), receive_prefix(prefix) {}
 };
 
 ObjectIndex requests;
+
+bool matches_reply(const Rpc& rpc, const wire::Reply& reply) {
+    const auto& request = rpc.message.request;
+    return reply.abi_version == wire::version && reply.operation == request.operation &&
+           reply.request == request.request && reply.endpoint == request.endpoint &&
+           reply.incarnation == request.incarnation && reply.cookie == request.cookie &&
+           reply.error <= 4095 && reply.payload_bytes <= rpc.receive_limit &&
+           unsigned(reply.outcome) >= 1 && unsigned(reply.outcome) <= 4;
+}
 
 // Broker lock held. The wait predicate takes no locks, and the caller
 // reacquires the broker lock before its stack record can go out of scope.
@@ -381,10 +433,13 @@ bool completed(void* p) {
     return __atomic_load_n(&static_cast<Rpc*>(p)->done, __ATOMIC_ACQUIRE);
 }
 
-long call_once(Endpoint& endpoint, wire::Message& message) {
+long call_once(Endpoint& endpoint, wire::Message& message, DatagramLease* datagram = nullptr,
+               size_t receive_limit = wire::maximum_payload) {
     if (!preempt::can_block())
         return -TU_EINVAL;
-    Rpc rpc(message);
+    const auto prefix = message.request.operation == wire::Operation::receive &&
+                        receive_limit > wire::maximum_payload ? datagram_bytes(endpoint.type) : 0;
+    Rpc rpc(message, datagram, receive_limit, prefix);
     {
         LockedIrq guard(lock);
         auto* current = provider(endpoint.provider);
@@ -437,10 +492,11 @@ long call_once(Endpoint& endpoint, wire::Message& message) {
 // control request may wait for that exact owner's publication to advance, but
 // only after the provider explicitly proves that its rejected command had no
 // effects. Direct ACK/cancel never needs this mutex and can release the lease.
-long call(Endpoint& endpoint, wire::Message& message) {
+long call(Endpoint& endpoint, wire::Message& message, DatagramLease* datagram = nullptr,
+          size_t receive_limit = wire::maximum_payload) {
     const auto deadline = clock::now() + 5000000000ull;
     for (;;) {
-        const auto result = call_once(endpoint, message);
+        const auto result = call_once(endpoint, message, datagram, receive_limit);
         if (result != -TU_EBUSY || message.reply.outcome != wire::Outcome::rejected_no_effect)
             return result;
 
@@ -590,25 +646,43 @@ long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned f
             return -TU_ENOMEM;
         }
         auto& m = *storage.message;
+        DatagramLease datagram;
+        size_t receive_limit = wire::maximum_payload;
         m.uid = user::credentials(*user::current_task()->process).user.effective;
         m.request.operation = send ? wire::Operation::send : wire::Operation::receive;
         if (send) {
             m.request.argument[0] = 1 | ((flags & TU_MSG_NOSIGNAL) ? 2 : 0);
             m.request.argument[1] = destination ? 1 : 0;
             const size_t prefix = destination ? address_bytes(e.type) : 0;
+            m.request.payload_bytes = prefix + capacity;
+            auto* payload = m.data;
+            if (m.request.payload_bytes > wire::maximum_payload) {
+                if (const auto error = datagram.allocate(m.request.payload_bytes)) {
+                    e.operation.unlock();
+                    return error;
+                }
+                payload = datagram.data->data();
+            }
             if (destination)
-                store_address(m.data, *destination);
-            if (capacity && !bytes.in(bytes.context, 0, m.data + prefix, capacity)) {
+                store_address(payload, *destination);
+            if (capacity && !bytes.in(bytes.context, 0, payload + prefix, capacity)) {
                 e.operation.unlock();
                 return -TU_EFAULT;
             }
-            m.request.payload_bytes = prefix + capacity;
         } else {
             m.request.argument[0] = capacity < maximum_data(e.type) ? capacity : maximum_data(e.type);
+            if (!stream(e.type))
+                receive_limit = datagram_bytes(e.type) + m.request.argument[0];
+            if (receive_limit > wire::maximum_payload) {
+                if (const auto error = datagram.allocate(receive_limit)) {
+                    e.operation.unlock();
+                    return error;
+                }
+            }
             m.request.argument[1] =
                 1 | ((flags & TU_MSG_PEEK) ? 2 : 0) | ((flags & TU_MSG_TRUNC) ? 4 : 0);
         }
-        auto result = call(e, m);
+        auto result = call(e, m, &datagram, receive_limit);
         if (result == -TU_EAGAIN) {
             e.operation.unlock();
             result = wait(e, file, send, flags, deadline);
@@ -642,12 +716,14 @@ long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned f
         AddressValue peer{};
         uint32_t original{}, received_flags{};
         const auto prefix = datagram_bytes(e.type);
+        const auto* payload = m.reply.payload_bytes > wire::maximum_payload
+            ? datagram.data->data() : m.data;
         bool valid = m.reply.outcome == wire::Outcome::offered && m.reply.token &&
                      m.reply.payload_bytes >= prefix;
         if (valid) {
-            valid = load_address(e.type, m.data, peer);
-            x86::copy_ram(&original, m.data + address_bytes(e.type), 4);
-            x86::copy_ram(&received_flags, m.data + address_bytes(e.type) + 4, 4);
+            valid = load_address(e.type, payload, peer);
+            x86::copy_ram(&original, payload + address_bytes(e.type), 4);
+            x86::copy_ram(&received_flags, payload + address_bytes(e.type) + 4, 4);
         }
         const size_t count = valid ? m.reply.payload_bytes - prefix : 0;
         valid = valid && count <= capacity && original <= maximum_data(e.type) &&
@@ -661,7 +737,7 @@ long transfer(vfs::File& file, vfs::Transfer& bytes, size_t capacity, unsigned f
         }
         const auto delivered = long(m.reply.result);
         const bool copied =
-            (!count || bytes.out(bytes.context, 0, m.data + prefix, count)) &&
+            (!count || bytes.out(bytes.context, 0, payload + prefix, count)) &&
             (!metadata ||
              metadata(metadata_context, peer, received_flags ? TU_MSG_TRUNC : 0));
         if (source && copied)
@@ -1297,7 +1373,33 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         const auto sequence = __atomic_load_n(&event_sequence, __ATOMIC_ACQUIRE);
         return sequence == INT64_MAX ? -TU_EOVERFLOW : long(sequence);
     }
-    if (scope && command != unsigned(wire::Control::bind_provider))
+    if (command == unsigned(wire::Control::fetch_datagram)) {
+        wire::Request given;
+        if (!scope || !user::copy_from(*process.space, &given, address, sizeof(given)))
+            return -TU_EFAULT;
+        DatagramLease lease;
+        {
+            LockedIrq guard(lock);
+            if (!provider(process.incarnation))
+                return -TU_EIO;
+            auto* node = requests.find(endpoint_key(process.incarnation, given.request));
+            const auto* rpc = node ? static_cast<Rpc*>(node->object) : nullptr;
+            if (!rpc || !rpc->fetched || !rpc->datagram || !rpc->datagram->data)
+                return -TU_ENOENT;
+            const auto& request = rpc->message.request;
+            if (request.operation != wire::Operation::send || given.operation != request.operation ||
+                given.endpoint != request.endpoint || given.cookie != request.cookie ||
+                given.incarnation != request.incarnation || given.payload_bytes != request.payload_bytes ||
+                request.payload_bytes <= wire::maximum_payload)
+                return -TU_EINVAL;
+            lease.data = rpc->datagram->data;
+            lease.data->retain();
+        }
+        return user::copy_to(*process.space, scope, lease.data->data(), lease.data->size)
+            ? 0 : -TU_EFAULT;
+    }
+    if (scope && command != unsigned(wire::Control::bind_provider) &&
+        command != unsigned(wire::Control::reply))
         return -TU_EINVAL;
     if (command == unsigned(wire::Control::bind_provider)) {
         const unsigned owners = scope ? unsigned(scope) : 2;
@@ -1376,6 +1478,7 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         return -TU_ENOMEM;
     auto& m = *storage.message;
     constexpr auto header_bytes = offsetof(wire::Message, data);
+    DatagramLease copied_datagram;
     if (command != unsigned(wire::Control::next)) {
         // The header is the authority for the used prefix. Keep it in this
         // snapshot while copying payload from the provider outside the lock.
@@ -1383,9 +1486,40 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
             !user::copy_from(*process.space, &m, address, header_bytes))
             return -TU_EFAULT;
         const auto bytes = m.reply.payload_bytes;
+        if (scope && bytes <= wire::maximum_payload)
+            return -TU_EINVAL;
         if (bytes && bytes <= wire::maximum_payload &&
             !user::copy_from(*process.space, m.data, address + header_bytes, bytes))
             return -TU_EFAULT;
+        if (scope && bytes > wire::maximum_payload && bytes <= wire::maximum_datagram_record) {
+            size_t prefix;
+            {
+                LockedIrq guard(lock);
+                if (!provider(process.incarnation))
+                    return -TU_EIO;
+                auto* node = requests.find(endpoint_key(process.incarnation, m.reply.request));
+                auto* rpc = node ? static_cast<Rpc*>(node->object) : nullptr;
+                if (!rpc || !rpc->fetched || rpc->copying || !rpc->datagram ||
+                    !rpc->datagram->data || !rpc->receive_prefix || !matches_reply(*rpc, m.reply) ||
+                    m.reply.operation != wire::Operation::receive ||
+                    m.reply.outcome != wire::Outcome::offered || m.reply.error ||
+                    !m.reply.token || bytes > rpc->datagram->data->size)
+                    return -TU_EINVAL;
+                rpc->copying = true;
+                prefix = rpc->receive_prefix;
+                copied_datagram.data = rpc->datagram->data;
+                copied_datagram.data->retain();
+            }
+            // Retirement can remove the request during copyin. The lease
+            // pins only its backing. The reply path below looks up the exact
+            // request again before publishing any result.
+            auto* data = copied_datagram.data->data();
+            if (!user::copy_from(*process.space, data, address + header_bytes, prefix) ||
+                !user::copy_from(*process.space, data + prefix, scope, bytes - prefix)) {
+                disconnect_provider(process.incarnation);
+                return -TU_EFAULT;
+            }
+        }
     }
     if (command == unsigned(wire::Control::next)) {
         bool have_message = false;
@@ -1417,9 +1551,11 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
             }
             if (!have_message && found) {
                 const auto bytes = found->message.request.payload_bytes;
-                if (bytes > wire::maximum_payload)
+                if (bytes > wire::maximum_payload &&
+                    (!found->datagram || !found->datagram->data || found->datagram->data->size != bytes))
                     debug::panic("network", "copied RPC request exceeds message backing");
-                x86::copy_ram(&m, &found->message, header_bytes + bytes);
+                x86::copy_ram(&m, &found->message,
+                              header_bytes + (bytes <= wire::maximum_payload ? bytes : 0));
                 found->fetched = true;
                 current->rpc_head = found->queue_next;
                 if (!current->rpc_head)
@@ -1432,7 +1568,9 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         }
         if (!have_message)
             return -TU_EAGAIN;
-        if (!user::copy_to(*process.space, address, &m, header_bytes + m.request.payload_bytes)) {
+        const auto bytes = m.request.payload_bytes;
+        if (!user::copy_to(*process.space, address, &m,
+                           header_bytes + (bytes <= wire::maximum_payload ? bytes : 0))) {
             disconnect_provider(process.incarnation);
             return -TU_EFAULT;
         }
@@ -1465,17 +1603,16 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
             }
         } else {
             const auto& r = found->message.request;
-            if (m.reply.abi_version != wire::version || m.reply.operation != r.operation ||
-                m.reply.request != r.request || m.reply.endpoint != r.endpoint ||
-                m.reply.incarnation != r.incarnation || m.reply.cookie != r.cookie ||
-                m.reply.error > 4095 || m.reply.payload_bytes > wire::maximum_payload ||
-                unsigned(m.reply.outcome) < 1 || unsigned(m.reply.outcome) > 4) {
+            const bool large = m.reply.payload_bytes > wire::maximum_payload;
+            if (!matches_reply(*found, m.reply) ||
+                large != bool(copied_datagram.data) || found->copying != large) {
                 disconnect(process.incarnation, retired);
                 result = -TU_EIO;
             } else {
                 found->message.reply = m.reply;
                 found->message.state_sequence = m.state_sequence;
-                x86::copy_ram(found->message.data, m.data, m.reply.payload_bytes);
+                if (!large)
+                    x86::copy_ram(found->message.data, m.data, m.reply.payload_bytes);
                 unlink_rpc(*current, *found);
                 complete_rpc(*found);
                 if (auto* e = lookup_endpoint(endpoints, process.incarnation, r.cookie))

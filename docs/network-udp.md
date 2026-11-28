@@ -110,8 +110,18 @@ Private N1 packet pins cross those lanes; mutable endpoint pointers do not. Each
 NIC's Internet owner and transport remain single-threaded. Close/reconnect races
 therefore invalidate value hints rather than leaving dangling socket pointers.
 
-The copied broker currently bounds application payloads to 8,164 bytes for
-IPv4 and 8,160 for IPv6. It copies only the declared payload prefix.
+UDP supports payloads up to 65,507 bytes for IPv4 and 65,527 for IPv6, the
+limits for ordinary datagrams without IPv4 options or IPv6 extension headers.
+The copied broker uses its inline envelope for small datagrams and
+request-sized backing for larger ones. Only the signed provider can fetch the
+backing for an exact request. The provider hands the broker a borrow of the
+offered packet pin. The broker copies it outside the lock into backing that
+stays pinned if the request retires during the copy.
+Large backing charges a managed-RAM budget separate from socket endpoint
+metadata. The last copy or request reference returns the charge.
+The ordinary receive ACK/cancel protocol still determines consumption.
+A short receive can report the original length with `MSG_TRUNC`, including
+when the copied prefix fits the direct lane.
 UDP receive queues allocate record blocks with demand and charge packet backing
 and record bytes, including for empty datagrams. The receive buffer defaults to
 212,992 bytes. Reducing it preserves queued data and applies the new budget to
@@ -154,7 +164,8 @@ of driver replacement; existing descriptions never reconnect across provider los
   privileged ports, stale identities and capacity/readiness transitions.
 - `test-userspace`: native foundation tests and existing process/namespace/IPC regressions.
 - `test-nic-multi[-uefi]`: public libc and kernel broker with two owner workers by default,
-  one/two delegated NICs, independent wire checksums, bidirectional fragmentation,
+  one/two delegated NICs, maximum-size IPv4 and IPv6 datagrams, independent
+  wire checksums, bidirectional fragmentation and terminal-first reassembly,
   empty wire datagrams, loopback, fork/exec,
   CLOEXEC, rights transfer, timeouts, copy failures, quota recovery, FD-publication
   rollback and provider loss. `NIC_TEST_MULTI_UNIT=1` adds two IOMMU engines;
