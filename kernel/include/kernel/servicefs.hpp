@@ -23,12 +23,14 @@ struct Instance;
  */
 Instance* create(const Entry*, unsigned count, uint64_t device);
 /**
- * Creator configures these once before publication. Wake never blocks; final
- * reclamation releases provider authority charges after the last retained path.
+ * Creator configures these once before publication. Callbacks never block.
+ * Publication reports whether scoped attachments remain. Finalization runs
+ * after the last retained path and releases the callback context.
  */
-void configure(Instance&, void* lifetime, void (*wake)(void*), void (*finalize)(void*));
-bool attached(Instance&);
-bool owns_root(Instance&, const vfs::Path&);
+void configure(Instance&, void* lifetime, void (*wake)(void*), void (*publication)(void*, bool),
+               void (*finalize)(void*));
+bool owns_root(const vfs::Path&, void (*publication)(void*, bool));
+bool has_pending(const Instance&);
 void retain(Instance&);
 void release(Instance*);
 long publish(Instance&, const vfs::Path& covered);

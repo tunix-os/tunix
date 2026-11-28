@@ -79,7 +79,7 @@ entries are unsupported. Pending opens use their caller's kernel stack and an
 index keyed by request identity. Snapshot objects and payloads charge the kernel
 metadata budget by bytes. The provider grows its formatting buffer with the
 output, and the kernel copies each accepted reply directly into its snapshot
-backing. Up to eight filesystem instances may remain retained.
+backing.
 
 Open waits are interruptible with a five-second deadline. Transport copyout can
 requeue the same fetched request. Replies are allocated and copied outside the
@@ -163,14 +163,12 @@ EOVERFLOW. No memory totals, load averages, private argv or fabricated Linux CPU
 flags are supplied. This is a deliberately selected source-compatibility subset.
 BusyBox's upstream `sysctl` reads these files unchanged; writes fail EROFS.
 
-The broker permits four live publication families, two filesystem instances each.
-The global servicefs retained-instance limit is eight, including old snapshots;
-retained backing can therefore prevent a new family even after its mounts retire.
-The compatibility role ceiling permits two retained process incarnations so one
-explicit restart can coexist with old snapshots. Each instance holds its provider
-process pin and filesystem budget charge until final backing reclamation. New
-publication may fail ENOSPC (family slots) or ENOMEM (retained backing/resources).
-No unbounded retry or automatic restart hides these limits.
+Each publication allocates two filesystem instances for the private namespace.
+The namespace and kernel metadata budgets account for live views and retained
+backing. Mount publication events queue orphaned instances for retirement.
+Requests enqueue ready instances in arrival order, so the broker can fetch work
+without scanning unrelated views. Retained snapshots keep their byte charge
+through final reclamation and carry no pin on the old provider process.
 
 ENROLL/FETCH/REPLY require the exact active signed role and image incarnation.
 FETCH exposes only a public key and non-recycled instance/request IDs; it does
@@ -189,7 +187,7 @@ and `/sys` directories explicitly, then use `/recovery/bin/compat-run` with
 uses the build-authenticated embedded provider, not an untrusted disk replacement.
 
 Validation targets: `test-compatibility-service[-uefi]` checks unsigned/ordinary-FD
-refusal, confinement, quota/reclaim, launcher exec, upstream sysctl, private-clone
+refusal, confinement, concurrent publication growth, launcher exec, upstream sysctl, private-clone
 retirement, SIGKILL/restart and retained snapshots. `test-compatibility-root[-uefi]`
 also verifies shared ext2 writes, installed commands and clean filesystem recovery.
 Host signing/policy/instance tests cover role binding and retained budget charges.

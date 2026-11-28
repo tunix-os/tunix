@@ -298,13 +298,12 @@ void self_test() {
     retire(*large);
     release(large);
     vfs::release(files);
-    Instance* bounded[8]{};
-    for (auto& held : bounded) {
+    Instance* held_instances[16]{};
+    for (auto& held : held_instances) {
         held = create(manifest, 2, 83);
         require(held);
     }
-    require(!create(manifest, 2, 84));
-    for (auto* held : bounded) {
+    for (auto* held : held_instances) {
         retire(*held);
         release(held);
     }

@@ -40,7 +40,6 @@ long namespace_path(MountNamespace&, const Path&, char*, size_t);
  * Root attachments stay as closed roots; ordinary covers detach from every copy.
  */
 void namespace_retire_backing(Mount&);
-bool namespace_has_backing(Mount&);
 /// Trusted lookup of a live backing; returns an owning, unscoped root pin.
 Path namespace_backing(uint64_t filesystem);
 long namespace_isolate(MountNamespace&); // Recursively leave all propagation groups.

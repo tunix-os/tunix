@@ -13,7 +13,6 @@
 namespace kernel::servicefs {
 namespace {
 unsigned instances;
-constexpr unsigned instance_limit = 8;
 
 bool charge_metadata(task_resource::Ticket& charge, size_t bytes) {
     return task_resource::reserve(charge, task_resource::Kind::metadata,
@@ -51,6 +50,7 @@ struct Instance {
     OwnedArray<ManifestNode> manifest;
     void* lifetime = nullptr;
     void (*notify)(void*) = nullptr;
+    void (*publication)(void*, bool) = nullptr;
     void (*finalize)(void*) = nullptr;
     vfs::MountBinding binding;
     thread::Mutex lifecycle;
@@ -268,24 +268,16 @@ Instance* create(const Entry* manifest, unsigned count, uint64_t device) {
     task_resource::Ticket charge;
     if (!charge_metadata(charge, sizeof(Instance) + size_t(count) * sizeof(ManifestNode)))
         return nullptr;
-    auto used = __atomic_load_n(&instances, __ATOMIC_ACQUIRE);
-    do {
-        if (used == instance_limit)
-            return nullptr;
-    } while (!__atomic_compare_exchange_n(&instances, &used, used + 1, false, __ATOMIC_ACQ_REL,
-                                          __ATOMIC_ACQUIRE));
     auto* storage = memory::allocate(sizeof(Instance), alignof(Instance));
-    if (!storage) {
-        __atomic_sub_fetch(&instances, 1u, __ATOMIC_RELEASE);
+    if (!storage)
         return nullptr;
-    }
     auto* state = new (storage) Instance;
     if (!state->manifest.allocate(count)) {
         state->~Instance();
         memory::deallocate(state);
-        __atomic_sub_fetch(&instances, 1u, __ATOMIC_RELEASE);
         return nullptr;
     }
+    __atomic_add_fetch(&instances, 1u, __ATOMIC_RELEASE);
     state->charge = static_cast<task_resource::Ticket&&>(charge);
     state->mount.device = device;
     state->mount.attached = false;
@@ -322,20 +314,30 @@ Instance* create(const Entry* manifest, unsigned count, uint64_t device) {
     return state;
 }
 
-void configure(Instance& state, void* lifetime, void (*wake)(void*), void (*finalize)(void*)) {
+void configure(Instance& state, void* lifetime, void (*wake)(void*),
+               void (*publication)(void*, bool), void (*finalize)(void*)) {
     if (state.active || state.retired || state.lifetime)
         debug::panic("servicefs", "late provider configuration");
     state.lifetime = lifetime;
     state.notify = wake;
+    state.publication = publication;
     state.finalize = finalize;
+    if (publication)
+        state.mount.publication_changed = [](vfs::Mount& mount) {
+            auto& state = reinterpret_cast<Instance&>(mount);
+            state.publication(state.lifetime, mount.published_views != 0);
+        };
 }
 
-bool owns_root(Instance& state, const vfs::Path& path) {
-    return path && path.get() == state.mount.root;
+bool owns_root(const vfs::Path& path, void (*publication)(void*, bool)) {
+    if (!path || path->node->mount->filesystem != &filesystem)
+        return false;
+    auto& state = instance(*path->node);
+    return path.get() == state.mount.root && state.publication == publication && active(state);
 }
 
-bool attached(Instance& state) {
-    return vfs::namespace_has_backing(state.mount);
+bool has_pending(const Instance& state) {
+    return __atomic_load_n(&state.queued, __ATOMIC_ACQUIRE);
 }
 
 void retain(Instance& state) {

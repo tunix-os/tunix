@@ -53,7 +53,7 @@ constexpr Profile profiles[]{
     {Role::users, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::network, service_image::policy_abi, 2, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::stream, service_image::policy_abi, 2, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
-    {Role::compatibility, service_image::policy_abi, 2, {0, 0, 0, 0, 0, 8}, {0, 0, 0, 0, 0, 16},
+    {Role::compatibility, service_image::policy_abi, 2, {}, {},
      nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::input, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::terminal, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},

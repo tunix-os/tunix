@@ -3,6 +3,8 @@
 #include <kernel/servicefs.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/object_index.hpp>
+#include <kernel/task_resources.hpp>
 #include <kernel/clock.hpp>
 #include "../proc/user_internal.hpp"
 #include <tunix/compatibility.h>
@@ -11,23 +13,42 @@
 
 namespace kernel::compatibility {
 namespace {
-constexpr unsigned families = 4;
+struct Family;
+struct Tree {
+    Family* family;
+    unsigned kind;
+    servicefs::Instance* instance = nullptr;
+    ObjectNode ready;
+    bool queued = false, attached = false;
 
+    Tree(Family* owner, unsigned index) : family(owner), kind(index) {}
+};
 struct Family {
-    uint64_t identity = 0;
-    servicefs::Instance* trees[2]{};
+    const uint64_t identity;
+    unsigned references = 1;
+    ObjectNode index, orphan;
+    bool closing = false, queued = false;
+    Tree trees[2];
+    task_resource::Ticket charge;
+
+    explicit Family(uint64_t id) : identity(id), trees{{this, 0}, {this, 1}} {}
 };
 
-// Serializes provider ownership and the four publication families. VFS open
+// Serializes provider ownership and publication families. VFS open
 // preparation drops its topology leases before enqueueing service work, so this
 // broker may retire attachments without a topology -> broker lock inversion.
 thread::Mutex gate;
 thread::WaitQueue requests;
 uint64_t generation, next_identity = 1;
-
 int32_t owner_pid;
 uint64_t owner_incarnation, owner_image;
-Family views[families];
+ObjectIndex views;
+
+// VFS callbacks run without the broker gate. They only queue readiness or
+// reclamation hints. The gate owner drops this lock before calling the VFS.
+SpinLock event_lock;
+ObjectIndex ready, orphans;
+unsigned __int128 order;
 
 struct Guard {
     Guard() {
@@ -49,25 +70,44 @@ struct ProviderPin {
     }
 };
 
-// This charge follows the backing, not the namespace or provider's runnable
-// lifetime. Retained snapshots therefore cannot become unaccounted after exit.
-struct Lifetime {
-    user::Process* process;
-    service_instance::Charge charge;
-};
-
-void notify(void*) {
+void notify() {
     __atomic_add_fetch(&generation, uint64_t(1), __ATOMIC_RELEASE);
     requests.wake_all();
 }
 
-void finalize(void* pointer) {
-    auto* lifetime = static_cast<Lifetime*>(pointer);
-    auto* process = lifetime->process;
-    user::service_release_charge(lifetime->charge);
-    lifetime->~Lifetime();
-    memory::deallocate(lifetime);
-    user::put(*process);
+void release(Family& family) {
+    if (__atomic_sub_fetch(&family.references, 1u, __ATOMIC_ACQ_REL))
+        return;
+    family.~Family();
+    memory::deallocate(&family);
+}
+
+void wake_tree(void* pointer) {
+    auto& tree = *static_cast<Tree*>(pointer);
+    {
+        LockedIrq guard(event_lock);
+        if (tree.family->closing || tree.queued)
+            return;
+        ready.insert(tree.ready, ++order, &tree);
+        tree.queued = true;
+    }
+    notify();
+}
+
+void publication(void* pointer, bool attached) {
+    auto& tree = *static_cast<Tree*>(pointer);
+    {
+        LockedIrq guard(event_lock);
+        auto& family = *tree.family;
+        if (family.closing)
+            return;
+        tree.attached = attached;
+        if (family.trees[0].attached || family.trees[1].attached || family.queued)
+            return;
+        orphans.insert(family.orphan, family.identity, &family);
+        family.queued = true;
+    }
+    notify();
 }
 
 bool owns(user::Process& p) {
@@ -76,29 +116,49 @@ bool owns(user::Process& p) {
 }
 
 void close(Family& family) {
-    for (auto*& tree : family.trees) {
-        if (!tree)
-            continue;
-        servicefs::retire(*tree);
-        servicefs::release(tree);
-        tree = nullptr;
+    views.remove(family.index);
+    {
+        LockedIrq guard(event_lock);
+        family.closing = true;
+        if (family.queued)
+            orphans.remove(family.orphan);
+        for (auto& tree : family.trees)
+            if (tree.queued)
+                ready.remove(tree.ready);
     }
-    family.identity = 0;
+    for (auto& tree : family.trees) {
+        if (tree.instance) {
+            servicefs::retire(*tree.instance);
+            servicefs::release(tree.instance);
+        }
+    }
+    release(family);
 }
 
 void close_all() {
     owner_pid = 0;
     owner_incarnation = owner_image = 0;
-    for (auto& family : views)
-        close(family);
-    notify(nullptr);
+    while (auto* node = views.lower_bound(0))
+        close(*static_cast<Family*>(node->object));
+    notify();
 }
 
 void prune() {
-    for (auto& family : views)
-        if (family.identity && !servicefs::attached(*family.trees[0]) &&
-            !servicefs::attached(*family.trees[1]))
-            close(family);
+    for (;;) {
+        Family* family = nullptr;
+        {
+            LockedIrq guard(event_lock);
+            auto* node = orphans.lower_bound(0);
+            if (!node)
+                return;
+            family = static_cast<Family*>(node->object);
+            orphans.remove(*node);
+            family->queued = false;
+            if (family->trees[0].attached || family->trees[1].attached)
+                continue;
+        }
+        close(*family);
+    }
 }
 
 constexpr servicefs::Entry proc[]{{0, 0, "proc"},
@@ -116,26 +176,28 @@ constexpr servicefs::Entry sys[]{{0, 0, "sys"},
                                  {3, TU_COMPAT_CPU_PRESENT, "present"},
                                  {3, TU_COMPAT_CPU_PRESENT, "possible"}};
 
-servicefs::Instance* create(user::Process& provider, unsigned kind) {
-    auto* storage = memory::allocate(sizeof(Lifetime), alignof(Lifetime));
-    if (!storage)
-        return nullptr;
-    auto* lifetime = new (storage) Lifetime{&provider, {}};
-    if (!user::service_publication_charge(provider, lifetime->charge)) {
-        lifetime->~Lifetime();
-        memory::deallocate(lifetime);
-        return nullptr;
+bool create(Tree& tree) {
+    const auto* manifest = tree.kind ? sys : proc;
+    const unsigned count = tree.kind ? sizeof(sys) / sizeof(sys[0]) : sizeof(proc) / sizeof(proc[0]);
+    tree.instance = servicefs::create(manifest, count, 0x434f4d50 + tree.kind);
+    if (!tree.instance)
+        return false;
+    __atomic_add_fetch(&tree.family->references, 1u, __ATOMIC_RELAXED);
+    servicefs::configure(*tree.instance, &tree, wake_tree, publication, [](void* pointer) {
+        release(*static_cast<Tree*>(pointer)->family);
+    });
+    return true;
+}
+
+Tree* next_ready() {
+    LockedIrq guard(event_lock);
+    if (auto* node = ready.lower_bound(0)) {
+        auto* tree = static_cast<Tree*>(node->object);
+        ready.remove(*node);
+        tree->queued = false;
+        return tree;
     }
-    user::retain(provider);
-    const auto* manifest = kind ? sys : proc;
-    const unsigned count = kind ? sizeof(sys) / sizeof(sys[0]) : sizeof(proc) / sizeof(proc[0]);
-    auto* instance = servicefs::create(manifest, count, 0x434f4d50 + kind);
-    if (!instance) {
-        finalize(lifetime);
-        return nullptr;
-    }
-    servicefs::configure(*instance, lifetime, notify, finalize);
-    return instance;
+    return nullptr;
 }
 }
 
@@ -179,11 +241,7 @@ long populate(int scope, user::FsContext& context, uint64_t& transaction) {
     // Nested opt-in replaces only this unpublished private clone's previous
     // compatibility attachments. No source namespace or foreign provider changes.
     for (unsigned i = 0; i < 2; ++i) {
-        bool ours = false;
-        for (auto& existing : views)
-            if (existing.identity && servicefs::owns_root(*existing.trees[i], targets[i]))
-                ours = true;
-        if (ours) {
+        if (servicefs::owns_root(targets[i], publication)) {
             if (auto error = vfs::namespace_detach(*context.mounts, targets[i]))
                 return error;
             targets[i] = {};
@@ -193,23 +251,26 @@ long populate(int scope, user::FsContext& context, uint64_t& transaction) {
         }
     }
     prune();
-    Family* family = nullptr;
-    for (auto& candidate : views)
-        if (!candidate.identity) {
-            family = &candidate;
-            break;
-        }
-    if (!family || next_identity >= UINT64_MAX / 2)
-        return -TU_ENOSPC;
-    family->identity = next_identity++;
+    if (next_identity >= UINT64_MAX / 2)
+        return -TU_EOVERFLOW;
+    task_resource::Ticket charge;
+    if (task_resource::reserve(charge, task_resource::Kind::metadata, task_resource::Origin::user,
+                               sizeof(Family)) != task_resource::Error::none)
+        return -TU_ENOMEM;
+    auto* storage = memory::allocate(sizeof(Family), alignof(Family));
+    if (!storage)
+        return -TU_ENOMEM;
+    auto* family = new (storage) Family(next_identity++);
+    family->charge = static_cast<task_resource::Ticket&&>(charge);
+    views.insert(family->index, family->identity, family);
     long error = 0;
     for (unsigned i = 0; i < 2; ++i) {
-        family->trees[i] = create(*provider.process, i);
-        if (!family->trees[i]) {
+        auto& tree = family->trees[i];
+        if (!create(tree)) {
             error = -TU_ENOMEM;
             break;
         }
-        error = servicefs::publish(*family->trees[i], *context.mounts, targets[i]);
+        error = servicefs::publish(*tree.instance, *context.mounts, targets[i]);
         if (error)
             break;
     }
@@ -218,7 +279,6 @@ long populate(int scope, user::FsContext& context, uint64_t& transaction) {
         return error;
     }
     transaction = family->identity;
-    notify(nullptr);
     return 0;
 }
 
@@ -226,11 +286,8 @@ void cancel(uint64_t identity) {
     if (!identity)
         return;
     Guard guard;
-    for (auto& family : views)
-        if (family.identity == identity) {
-            close(family);
-            break;
-        }
+    if (auto* node = views.find(identity))
+        close(*static_cast<Family*>(node->object));
 }
 
 void retire(user::Process& process) {
@@ -273,12 +330,10 @@ long control(unsigned operation, uintptr_t address) {
         {
             Guard guard;
             if (owns(process))
-                for (auto& family : views) {
-                    if (family.identity && reply.instance / 2 == family.identity) {
-                        tree = family.trees[reply.instance % 2];
-                        servicefs::retain(*tree);
-                        break;
-                    }
+                if (auto* node = views.find(reply.instance / 2)) {
+                    auto& family = *static_cast<Family*>(node->object);
+                    tree = family.trees[reply.instance % 2].instance;
+                    servicefs::retain(*tree);
                 }
         }
         if (!tree)
@@ -303,24 +358,22 @@ long control(unsigned operation, uintptr_t address) {
                 return -TU_EIO;
             prune();
             observed = __atomic_load_n(&generation, __ATOMIC_ACQUIRE);
-            for (auto& family : views) {
-                if (!family.identity)
+            while (auto* tree = next_ready()) {
+                servicefs::Request request;
+                const auto result = servicefs::fetch(*tree->instance, request, clock::now());
+                if (result == -TU_EAGAIN)
                     continue;
-                for (unsigned i = 0; i < 2; ++i) {
-                    servicefs::Request request;
-                    const auto result = servicefs::fetch(*family.trees[i], request, clock::now());
-                    if (result == -TU_EAGAIN)
-                        continue;
-                    if (result)
-                        return result;
-                    const tunix_compat_request wire{family.identity * 2 + i, request.id,
-                                                    request.key, 0};
-                    if (!user::copy_to(*process.space, address, &wire, sizeof(wire))) {
-                        servicefs::requeue(*family.trees[i], request.id);
-                        return -TU_EFAULT;
-                    }
-                    return 0;
+                if (result)
+                    return result;
+                if (servicefs::has_pending(*tree->instance))
+                    wake_tree(tree);
+                const tunix_compat_request wire{tree->family->identity * 2 + tree->kind,
+                                                request.id, request.key, 0};
+                if (!user::copy_to(*process.space, address, &wire, sizeof(wire))) {
+                    servicefs::requeue(*tree->instance, request.id);
+                    return -TU_EFAULT;
                 }
+                return 0;
             }
         }
         const auto changed = [](void* value) {

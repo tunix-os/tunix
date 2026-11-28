@@ -619,17 +619,6 @@ void namespace_retire_backing(Mount& backing) {
 }
 
 namespace kernel::vfs {
-bool namespace_has_backing(Mount& backing) {
-    NamespaceRead admission;
-    for (auto* space = mount_detail::first_space; space; space = space->next)
-        for (auto* view = space->topology.first(); view; view = view->published_next)
-            if (view->backing == &backing)
-                return true;
-    return false;
-}
-}
-
-namespace kernel::vfs {
 Path namespace_backing(uint64_t device) {
     NamespaceRead admission;
     for (auto* space = mount_detail::first_space; space; space = space->next)

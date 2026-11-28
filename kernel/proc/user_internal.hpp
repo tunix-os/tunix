@@ -389,7 +389,6 @@ bool prepare_service_devices(uint64_t epoch, size_t records, size_t nics);
 bool service_device_charge(Process&, uint64_t policy, service_instance::DeviceIdentity,
                            const device::DeviceLimits&,
                            service_instance::Charge&);
-bool service_publication_charge(Process&, service_instance::Charge&);
 void service_release_charge(service_instance::Charge&);
 /** Ambient authority for machine-wide control or minting grants. Existing FDs have their own ceilings. */
 bool may_administer_machine(Process&);

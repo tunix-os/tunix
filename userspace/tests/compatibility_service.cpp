@@ -74,17 +74,17 @@ extern "C" void compatibility_service_tests() {
         const int view = tunix_namespace_compat(scope);
         check(view >= 0 && !tunix_namespace_enter(view), "scoped compatibility view");
         close(view);
-        int retained[3];
+        int retained[12];
         for (auto& fd : retained) {
             fd = tunix_namespace_compat(scope);
-            check(fd >= 0, "bounded compatibility publications");
+            check(fd >= 0, "demand-funded compatibility publications");
         }
-        check(tunix_namespace_compat(scope) == -1 && errno == ENOSPC,
-              "family quota refuses without changing selected view");
+        check(!tunix_namespace_enter(retained[11]), "enter independently published view");
+        content("/proc/sys/kernel/ostype", "Tunix\n");
         for (auto fd : retained)
             close(fd);
         const int reusable = tunix_namespace_compat(scope);
-        check(reusable >= 0, "publication quota reclaims quiescent views");
+        check(reusable >= 0, "quiescent views retire independently");
         close(reusable);
         // Exercise the installed launcher and the real upstream applet through exec.
         const auto launcher = fork();

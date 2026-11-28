@@ -2391,17 +2391,6 @@ service_image::Role active_service_role(Process& p) {
     return service_role(p);
 }
 
-bool service_publication_charge(Process& p, service_instance::Charge& charge) {
-    if (!p.service.held())
-        return false;
-    LockedIrq guard(service_lock);
-    const auto image = __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
-    return !__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE) &&
-           service_ledger.role(p.service, p.incarnation, image) ==
-               service_image::Role::compatibility &&
-           service_ledger.charge(p.service, p.incarnation, image, {0, 0, 0, 0, 0, 1}, charge);
-}
-
 void service_release_charge(service_instance::Charge& charge) {
     LockedIrq guard(service_lock);
     if (!service_ledger.release(charge)) {
