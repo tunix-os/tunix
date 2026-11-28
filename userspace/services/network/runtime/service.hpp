@@ -1315,7 +1315,8 @@ class Runtime {
             const bool listener =
                 streams.is_listener(m.request.endpoint) || streams6.is_listener(m.request.endpoint);
             if ((m.request.operation == socket::Operation::create &&
-                 (m.request.argument[0] == 3 || m.request.argument[0] == 4)) ||
+                 (m.request.argument[0] == 3 || m.request.argument[0] == 4 ||
+                  m.request.argument[0] == socket::resolver_paged_kind)) ||
                 resolver.contains(m.request.endpoint))
                 resolver.request(m, nic::Client::now());
             else if ((m.request.operation == socket::Operation::create &&
@@ -3277,7 +3278,8 @@ class Runtime {
                                  : unsigned(message->request.cookie & (r.layout_.count() - 1));
             if (!message->request.endpoint &&
                 message->request.operation == socket::Operation::create &&
-                (message->request.argument[0] == 3 || message->request.argument[0] == 4) &&
+                (message->request.argument[0] == 3 || message->request.argument[0] == 4 ||
+                 message->request.argument[0] == socket::resolver_paged_kind) &&
                 message->request.payload_bytes == sizeof(tunix_resolve_query)) {
                 const auto& query = *reinterpret_cast<const tunix_resolve_query*>(message->data);
                 owner = unsigned(resolver::Service<Worker>::placement(query, r.fragment_seed_) &

@@ -40,8 +40,9 @@ native asynchronous DNS request FDs through its selected network context.
 is no global libc hosts cache, ambient provider selection or NSS plugin loading.
 Missing/inaccessible hosts files permit DNS; malformed/oversized inputs and I/O
 errors are reported rather than publishing partial matches. Text files cap at
-1 MiB, lines at 4095 bytes, and unique addresses at 64. A single DNS family admits
-up to 32 addresses. Result lists can include TCP and UDP variants for each address.
+1 MiB and lines at 4095 bytes. Address storage grows with matching records.
+DNS replies use paged resolver reads and follow the DNS wire extent and
+configured resolver policy. Result lists can include TCP and UDP variants for each address.
 
 When both families are needed, libc uses one coupled A/AAAA request. Both
 questions use the same candidate and DNS scope; a positive answer remains usable

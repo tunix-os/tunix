@@ -129,8 +129,8 @@ to the minimum TTL and occupy one result slot. Alias traversal and PTR targets
 have separate eight-entry defaults. Explicit CNAME queries return their direct
 target. Exceeding a selected bound reports capacity.
 
-The public v1 service still sets a maximum of 32 addresses per family because
-its result layouts have fixed arrays.
+Legacy fixed-size result reads hold up to 32 addresses per family.
+`TUNIX_RESOLVE_PAGED` exposes larger address sets without changing those layouts.
 
 NOERROR/no-data and NXDOMAIN are distinct. Negative cache lifetime requires an
 authority SOA enclosing the final canonical name; the closest applicable zone
@@ -388,7 +388,8 @@ CREATE reserves a handle; only the kernel's publication ACK starts the lookup.
 Lack of configured upstreams completes with UNAVAILABLE, not a hardcoded public
 resolver. Resource exhaustion after publication is an asynchronous RESOURCE
 result. `poll` reports completion. `read` requires space for the complete fixed
-result and returns exactly one owning result, followed by EOF. The result carries
+result and returns exactly one owning result, followed by EOF in the legacy
+formats. The result carries
 status, answer kind, minimum remaining TTL, canonical name and bounded address or
 target RRset. Unused output bytes are zero. A failed copyout cancels the read offer
 and preserves the result; TTL ages while it remains unread. EOF stays readable.
@@ -397,6 +398,14 @@ Single-question requests retain the 2872-byte V1 result. TU_RESOLVE_ADDRESSES
 uses a 1576-byte result identifying both the selected absolute candidate and
 its canonical name. It carries up to 64 addresses, with a bit per IPv6 entry.
 The native operation submits ordinary A and AAAA wire queries.
+
+Set `TUNIX_RESOLVE_PAGED` on an A, AAAA or coupled query and read successive
+`tunix_resolve_address_page` records. The page identifies the complete result
+size, the IPv6 prefix length, and the page's offset and count. IPv6 addresses
+precede IPv4. The canonical and queried names identify the same snapshot across
+all pages. An unsuccessful lookup returns one empty page with its status.
+Successful copyout commits that page; a failed copy leaves it available for
+retry. The last page is followed by EOF. Libc `getaddrinfo()` uses this format.
 
 Final close detaches that waiter; coalesced peers continue. Detached endpoint IDs
 never recycle, so late completions cannot reach a new handle. Jobs remain charged
@@ -432,11 +441,13 @@ Management snapshots and edits contain static policy. Use `ip dhcp show` to
 inspect each lease's DNS list.
 
 Defaults are a five-second transaction timeout, 500-ms retry, two-second retry
-cap, 10-ms backpressure retry, three rounds, EDNS 1232; eight aliases, 32 addresses,
-eight targets; eight groups, 32 waiters/group; four jobs and four events/turn; scan/reply/stop budgets 64/16/4; 64 cache entries, 4-MiB logical
+cap, 10-ms backpressure retry, three rounds, EDNS 1232; eight aliases, the DNS
+wire extent for addresses, and eight targets; eight groups, 32 waiters/group;
+four jobs and four events/turn; scan/reply/stop budgets 64/16/4; 64 cache entries, 4-MiB logical
 cache budget, 16 reclaim steps, positive TTL cap 86400 and negative cap 900 seconds.
 The header names units explicitly. Snapshot before editing; retry/selection limits
-use their existing validation. Hard owner maxima are 8 groups, 32 waiters/group,
+use their existing validation. The address policy is per IP family, with zero
+selecting the DNS wire extent. Hard owner maxima are 8 groups, 32 waiters/group,
 8 jobs/turn and 4 wire events/turn. Scan/reply/stop maxima are 256/256/8 and must be nonzero. Cache entries cap at 64; reclaim steps are 1–8192;
 TTL caps are at most INT32_MAX. Zero groups/waiters reject new admissions;
 zero cache entries/bytes disables cache insertion. Reductions do not revoke live

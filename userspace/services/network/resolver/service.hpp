@@ -17,14 +17,14 @@ template <class Backend, unsigned Capacity = 64> class Service {
         tunix_resolve_query query{};
         tunix_resolve_result result{};
         tunix_resolve_addresses_result addresses{};
+        unsigned page_offset{};
 
         struct Leg {
             bool done{};
             Resolution reason = Resolution::server_failure;
             AnswerKind kind = AnswerKind::nodata;
             Name canonical;
-            unsigned count{};
-            uint8_t bytes[32][16]{};
+            AddressList bytes;
         } legs[2];
 
         // Frozen request policy, not references into the mutable publication.
@@ -52,9 +52,13 @@ template <class Backend, unsigned Capacity = 64> class Service {
         return nullptr;
     }
 
+    static bool paged(const Session& s) { return s.query.flags & TUNIX_RESOLVE_PAGED; }
+
     static bool name(const tunix_resolve_query& q, Name& out) {
         if (q.version != TUNIX_RESOLVE_VERSION || q.size != sizeof(q) ||
-            (q.flags & ~(TUNIX_RESOLVE_NONBLOCK | TUNIX_RESOLVE_SEARCH)) || !q.name_bytes ||
+            (q.flags & ~(TUNIX_RESOLVE_NONBLOCK | TUNIX_RESOLVE_SEARCH | TUNIX_RESOLVE_PAGED)) ||
+            ((q.flags & TUNIX_RESOLVE_PAGED) && q.type != TU_RESOLVE_A &&
+             q.type != TU_RESOLVE_AAAA && q.type != TU_RESOLVE_ADDRESSES) || !q.name_bytes ||
             q.name_bytes > 255 ||
             (q.type != 1 && q.type != 5 && q.type != 12 && q.type != 28 &&
              q.type != TU_RESOLVE_ADDRESSES) ||
@@ -92,11 +96,24 @@ template <class Backend, unsigned Capacity = 64> class Service {
     }
 
     void result(Session& s, unsigned status, const Answer* a = nullptr) {
-        if (s.query.type == TU_RESOLVE_ADDRESSES) {
+        if (s.query.type == TU_RESOLVE_ADDRESSES || paged(s)) {
             s.addresses = {};
             s.addresses.version = TUNIX_RESOLVE_VERSION;
             s.addresses.size = sizeof(s.addresses);
             s.addresses.status = status;
+            if (a) {
+                auto& r = s.addresses;
+                r.kind = a->kind == AnswerKind::positive ? TU_RESOLVE_POSITIVE
+                       : a->kind == AnswerKind::nodata ? TU_RESOLVE_NODATA : TU_RESOLVE_NXDOMAIN;
+                r.queried_bytes = a->queried.size();
+                r.canonical_bytes = a->canonical.size();
+                memcpy(r.queried, a->queried.data(), r.queried_bytes);
+                memcpy(r.canonical, a->canonical.data(), r.canonical_bytes);
+                r.count = a->count;
+                s.legs[a->type == Type::a].bytes = a->addresses;
+            } else
+                for (auto& leg : s.legs)
+                    leg.bytes.clear();
             s.completed_at = now_;
             s.complete = s.dirty = true;
             return;
@@ -116,6 +133,10 @@ template <class Backend, unsigned Capacity = 64> class Service {
             r.canonical_bytes = a->canonical.size();
             memcpy(r.canonical, a->canonical.data(), r.canonical_bytes);
             if (a->type == Type::a || a->type == Type::aaaa) {
+                if (a->count > TUNIX_RESOLVE_ADDRESSES) {
+                    result(s, TU_RESOLVE_RESOURCE);
+                    return;
+                }
                 r.addresses_count = a->count;
                 for (unsigned i = 0; i < a->count; ++i)
                     memcpy(r.addresses[i], a->addresses[i], a->type == Type::a ? 4 : 16);
@@ -233,9 +254,9 @@ template <class Backend, unsigned Capacity = 64> class Service {
 
     void complete_addresses(Session& s) {
         const bool positive[2]{s.legs[0].reason == Resolution::answer &&
-                                   s.legs[0].kind == AnswerKind::positive && s.legs[0].count,
+                                   s.legs[0].kind == AnswerKind::positive && s.legs[0].bytes.size(),
                                s.legs[1].reason == Resolution::answer &&
-                                   s.legs[1].kind == AnswerKind::positive && s.legs[1].count};
+                                   s.legs[1].kind == AnswerKind::positive && s.legs[1].bytes.size()};
         if (!positive[0] && !positive[1]) {
             for (const auto& leg : s.legs)
                 if (leg.reason != Resolution::answer) {
@@ -270,14 +291,38 @@ template <class Backend, unsigned Capacity = 64> class Service {
         for (unsigned family = 0; family < 2; ++family)
             if (positive[family]) {
                 const auto& leg = s.legs[family];
-                for (unsigned i = 0; i < leg.count; ++i) {
+                if (paged(s)) {
+                    r.count += leg.bytes.size();
+                    continue;
+                }
+                for (unsigned i = 0; i < leg.bytes.size(); ++i) {
                     if (!family)
                         r.ipv6 |= uint64_t(1) << r.count;
-                    memcpy(r.addresses[r.count++], leg.bytes[i], family ? 4 : 16);
+                    memcpy(r.addresses[r.count++], leg.bytes[i], 16);
                 }
             }
         s.completed_at = now_;
         s.complete = s.dirty = true;
+    }
+
+    static unsigned page_count(const Session& s) {
+        const auto left = s.addresses.count - s.page_offset;
+        return left < TUNIX_RESOLVE_PAGE_ADDRESSES ? left : TUNIX_RESOLVE_PAGE_ADDRESSES;
+    }
+
+    static void page(const Session& s, void* output) {
+        const auto& r = s.addresses;
+        tunix_resolve_address_page result{TUNIX_RESOLVE_VERSION, sizeof(result), r.status, r.kind,
+            r.count, r.status == TU_RESOLVE_SUCCESS ? s.legs[0].bytes.size() : 0,
+            s.page_offset, page_count(s), r.canonical_bytes, r.queried_bytes, {}, {}, {}};
+        memcpy(result.canonical, r.canonical, r.canonical_bytes);
+        memcpy(result.queried, r.queried, r.queried_bytes);
+        for (unsigned i = 0; i < result.count; ++i) {
+            const auto index = s.page_offset + i;
+            const bool v6 = index < result.ipv6_total;
+            memcpy(result.addresses[i], s.legs[!v6].bytes[v6 ? index : index - result.ipv6_total], 16);
+        }
+        memcpy(output, &result, sizeof(result));
     }
 
     bool offer(Session& s, socket::Message& m, socket::Operation op) {
@@ -355,13 +400,14 @@ public:
         else if (r.operation == Op::create) {
             tunix_resolve_query query{};
             Name parsed;
-            if (r.endpoint || (r.argument[0] != 3 && r.argument[0] != 4) || r.argument[1] ||
+            if (r.endpoint || r.argument[1] ||
                 r.payload_bytes != sizeof(query))
                 error = EINVAL;
             else {
                 memcpy(&query, m.data, sizeof(query));
-                if (!name(query, parsed) ||
-                    ((query.type == TU_RESOLVE_ADDRESSES) != (r.argument[0] == 4)))
+                const auto kind = query.flags & TUNIX_RESOLVE_PAGED ? socket::resolver_paged_kind
+                                : query.type == TU_RESOLVE_ADDRESSES ? 4u : 3u;
+                if (!name(query, parsed) || r.argument[0] != kind)
                     error = EINVAL;
                 for (const auto& old : sessions_)
                     if (old.used && old.cookie == r.cookie && old.provider == r.incarnation)
@@ -421,16 +467,24 @@ public:
                         *s = {};
                         s = nullptr;
                     }
-                } else if (commit)
-                    s->consumed = true;
+                } else if (commit) {
+                    if (paged(*s)) {
+                        s->page_offset += page_count(*s);
+                        s->consumed = s->page_offset == s->addresses.count;
+                        if (s->consumed)
+                            for (auto& leg : s->legs)
+                                leg.bytes.clear();
+                    } else
+                        s->consumed = true;
+                }
             }
         } else if (!s->published)
             error = EAGAIN;
         else if (r.operation == Op::receive) {
-            if (r.payload_bytes || r.argument[1] != 1 ||
-                r.argument[0] < (s->query.type == TU_RESOLVE_ADDRESSES ? sizeof(s->addresses)
-                                                                       : sizeof(s->result)) ||
-                r.argument[0] > 8164)
+            const bool coupled = s->query.type == TU_RESOLVE_ADDRESSES;
+            const auto size = paged(*s) ? sizeof(tunix_resolve_address_page)
+                            : coupled ? sizeof(s->addresses) : sizeof(s->result);
+            if (r.payload_bytes || r.argument[1] != 1 || r.argument[0] != size)
                 error = EINVAL;
             else if (!s->complete)
                 error = EAGAIN;
@@ -438,15 +492,14 @@ public:
                 if (!offer(*s, m, Op::receive))
                     error = EBUSY;
                 else {
-                    const bool coupled = s->query.type == TU_RESOLVE_ADDRESSES;
-                    const auto size = coupled ? sizeof(s->addresses) : sizeof(s->result);
                     const socket::Datagram d{{}, uint32_t(size), 0};
                     memcpy(m.data, &d, sizeof(d));
-                    memcpy(m.data + sizeof(d),
-                           coupled ? static_cast<const void*>(&s->addresses)
-                                   : static_cast<const void*>(&s->result),
-                           size);
-                    if (!coupled) {
+                    if (paged(*s))
+                        page(*s, m.data + sizeof(d));
+                    else if (coupled)
+                        memcpy(m.data + sizeof(d), &s->addresses, size);
+                    else {
+                        memcpy(m.data + sizeof(d), &s->result, size);
                         auto& returned =
                             *reinterpret_cast<tunix_resolve_result*>(m.data + sizeof(d));
                         const auto elapsed = now >= s->completed_at
@@ -482,13 +535,13 @@ public:
             if (answer) {
                 leg.kind = answer->kind;
                 leg.canonical = answer->canonical;
-                leg.count = answer->count;
                 if (leg.kind == AnswerKind::positive) {
-                    if (leg.count > 32 || answer->type != (request == base ? Type::aaaa : Type::a))
+                    if (answer->type != (request == base ? Type::aaaa : Type::a))
                         backend_.fatal();
-                    for (unsigned i = 0; i < leg.count; ++i)
-                        memcpy(leg.bytes[i], answer->addresses[i],
-                               answer->type == Type::a ? 4 : 16);
+                    if (!paged(*s) && answer->count > TUNIX_RESOLVE_ADDRESSES)
+                        leg.reason = Resolution::capacity;
+                    else
+                        leg.bytes = answer->addresses;
                 }
             }
             if (s->legs[0].done && s->legs[1].done)

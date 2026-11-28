@@ -120,6 +120,7 @@ constexpr unsigned maximum_payload = 8192;
 inline constexpr unsigned ipv4_udp_payload = UINT16_MAX - 20 - 8;
 inline constexpr unsigned ipv6_udp_payload = UINT16_MAX - 8; // Ordinary, non-jumbo IPv6.
 inline constexpr unsigned maximum_datagram_record = ipv6_udp_payload + sizeof(Datagram6);
+inline constexpr unsigned resolver_paged_kind = 7;
 
 /** Kernel socket defaults delivered with a public UDP CREATE. */
 struct DatagramBuffers {

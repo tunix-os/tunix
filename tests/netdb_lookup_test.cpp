@@ -22,13 +22,16 @@ struct File {
 struct Wire {
     tunix_resolve_result reply{};
     tunix_resolve_addresses_result addresses{};
-    bool coupled{}, used{};
+    tunix_resolve_address_page page{};
+    bool paged{}, coupled{}, used{};
 } wires[8];
 
 unsigned queries{}, opens{}, last_flags{};
 unsigned families{};
 bool provider = true;
 unsigned a_status{}, aaaa_status{}, ptr_status{}, aaaa_kind = TU_RESOLVE_POSITIVE;
+unsigned a_count = 1, aaaa_count = 1;
+bool bad_second_page{};
 char last_question[NI_MAXHOST];
 #define CHECK(c)                                                                                   \
     do {                                                                                           \
@@ -49,6 +52,8 @@ void reset() {
     provider = true;
     a_status = aaaa_status = ptr_status = 0;
     aaaa_kind = TU_RESOLVE_POSITIVE;
+    a_count = aaaa_count = 1;
+    bad_second_page = false;
 }
 
 unsigned length(addrinfo* p) {
@@ -93,7 +98,25 @@ extern "C" int close(int fd) {
 
 extern "C" ssize_t read(int fd, void* out, size_t count) {
     if (fd >= 100 && fd < 108) {
-        const auto& w = wires[fd - 100];
+        auto& w = wires[fd - 100];
+        if (w.paged) {
+            auto page = w.page;
+            CHECK(w.used && count >= sizeof(page));
+            const auto left = page.total - page.offset;
+            page.count = left < TUNIX_RESOLVE_PAGE_ADDRESSES ? left : TUNIX_RESOLVE_PAGE_ADDRESSES;
+            for (unsigned i = 0; i < page.count; ++i) {
+                const auto index = page.offset + i;
+                const bool ipv6 = index < page.ipv6_total;
+                CHECK(inet_pton(ipv6 ? AF_INET6 : AF_INET,
+                                ipv6 ? "2001:db8::42" : "192.0.2.42", page.addresses[i]) == 1);
+                page.addresses[i][ipv6 ? 15 : 3] = uint8_t(42 + index);
+            }
+            if (bad_second_page && page.offset)
+                ++page.offset;
+            w.page.offset += page.count;
+            memcpy(out, &page, sizeof(page));
+            return sizeof(page);
+        }
         const auto size = w.coupled ? sizeof(w.addresses) : sizeof(w.reply);
         CHECK(w.used && count >= size);
         memcpy(out,
@@ -124,6 +147,22 @@ extern "C" int tunix_resolve_start(const tunix_resolve_query* q) {
         if (!wires[i].used) {
             wires[i] = {};
             wires[i].used = true;
+            if (q->flags & TUNIX_RESOLVE_PAGED) {
+                wires[i].paged = true;
+                auto& r = wires[i].page;
+                r.version = TUNIX_RESOLVE_VERSION;
+                r.size = sizeof(r);
+                const bool ipv6 = q->type != TU_RESOLVE_A, ipv4 = q->type != TU_RESOLVE_AAAA;
+                r.ipv6_total = ipv6 && !aaaa_status && aaaa_kind == TU_RESOLVE_POSITIVE ? aaaa_count : 0;
+                r.total = r.ipv6_total + (ipv4 && !a_status ? a_count : 0);
+                r.kind = r.total ? unsigned(TU_RESOLVE_POSITIVE) : aaaa_kind;
+                if (!r.total)
+                    r.status = (ipv4 && a_status) ? a_status : ipv6 ? aaaa_status : 0;
+                r.queried_bytes = q->name_bytes;
+                memcpy(r.queried, q->name, q->name_bytes);
+                CHECK(tunix::dns::encode("canonical.example", r.canonical, r.canonical_bytes));
+                return int(100 + i);
+            }
             if (q->type == TU_RESOLVE_ADDRESSES) {
                 wires[i].coupled = true;
                 auto& r = wires[i].addresses;
@@ -181,6 +220,19 @@ int main() {
     CHECK(ntohs(reinterpret_cast<sockaddr_in*>(list->ai_addr)->sin_port) == 80);
     CHECK(ntohs(reinterpret_cast<sockaddr_in*>(list->ai_next->ai_addr)->sin_port) == 81);
     freeaddrinfo(list);
+    reset();
+    a_count = 75;
+    aaaa_count = 101;
+    h.ai_socktype = SOCK_STREAM;
+    CHECK(!getaddrinfo("native.example", nullptr, &h, &list) && length(list) == 176 &&
+          list->ai_family == AF_INET6 && (last_flags & TUNIX_RESOLVE_PAGED));
+    const auto* item = list;
+    for (unsigned i = 0; i < aaaa_count; ++i)
+        item = item->ai_next;
+    CHECK(item->ai_family == AF_INET && !strcmp(list->ai_canonname, "canonical.example"));
+    freeaddrinfo(list);
+    bad_second_page = true;
+    CHECK(getaddrinfo("native.example", nullptr, &h, &list) == EAI_FAIL && !list);
     reset();
     h = {};
     h.ai_flags = AI_CANONNAME;

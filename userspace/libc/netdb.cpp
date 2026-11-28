@@ -140,17 +140,16 @@ int getaddrinfo(const char* node, const char* service, const addrinfo* hints, ad
     } else
         ports[0] = ports[1] = uint16_t(port);
     netdb::Addresses resolved;
-    Address* addresses = resolved.values;
     unsigned& count = resolved.count;
     if (!node) {
         if (lookup_family != AF_INET && have_configured_v6) {
-            auto& address = addresses[count++];
+            auto& address = resolved.values[count++];
             address.family = AF_INET6;
             if (!(hint.ai_flags & AI_PASSIVE))
                 address.bytes[15] = 1;
         }
         if (lookup_family != AF_INET6 && have_configured_v4) {
-            auto& address = addresses[count++];
+            auto& address = resolved.values[count++];
             address.family = AF_INET;
             if (!(hint.ai_flags & AI_PASSIVE)) {
                 address.bytes[0] = 127;
@@ -158,7 +157,7 @@ int getaddrinfo(const char* node, const char* service, const addrinfo* hints, ad
             }
         }
     } else {
-        auto& address = addresses[0];
+        auto& address = resolved.values[0];
         if (parse(node, address)) {
             if (hint.ai_flags & AI_NUMERICHOST)
                 return EAI_NONAME;
@@ -169,6 +168,7 @@ int getaddrinfo(const char* node, const char* service, const addrinfo* hints, ad
         } else
             count = 1;
     }
+    auto* addresses = resolved.values;
     // Mapping is a family-selection rule, never an IPv6 connectivity claim.
     bool have_v6 = false;
     for (unsigned i = 0; i < count; ++i)

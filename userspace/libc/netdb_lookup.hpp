@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <string.h>
 #include <errno.h>
+#include <stdlib.h>
 
 namespace netdb {
 struct Address {
@@ -16,16 +17,45 @@ struct Address {
 };
 
 struct Addresses {
-    Address values[64]{};
+private:
+    Address small_[4]{};
+    unsigned capacity_ = sizeof(small_) / sizeof(*small_);
+
+public:
+    Address* values = small_;
     unsigned count{};
     char canonical[NI_MAXHOST]{};
+
+    Addresses() = default;
+    Addresses(const Addresses&) = delete;
+    Addresses& operator=(const Addresses&) = delete;
+    ~Addresses() { if (values != small_) free(values); }
+
+    void clear() {
+        count = 0;
+        canonical[0] = 0;
+    }
+
+    bool reserve(unsigned wanted) {
+        if (wanted <= capacity_)
+            return true;
+        auto* storage = static_cast<Address*>(malloc(size_t(wanted) * sizeof(Address)));
+        if (!storage)
+            return false;
+        memcpy(storage, values, count * sizeof(Address));
+        if (values != small_)
+            free(values);
+        values = storage;
+        capacity_ = wanted;
+        return true;
+    }
 
     bool add(const Address& a) {
         for (unsigned i = 0; i < count; ++i)
             if (values[i].family == a.family && values[i].scope == a.scope &&
                 !memcmp(values[i].bytes, a.bytes, 16))
                 return true;
-        if (count == 64)
+        if (count == capacity_ && (capacity_ > UINT32_MAX / 2 || !reserve(capacity_ * 2)))
             return false;
         values[count++] = a;
         return true;
@@ -158,7 +188,7 @@ inline int hosts(const char* name, const Address* reverse, Addresses& out) {
         if (!out.count)
             memcpy(out.canonical, canonical, strlen(canonical) + 1);
         if (!out.add(a))
-            return EAI_OVERFLOW;
+            return EAI_MEMORY;
     }
     return file_error(file.error);
 }
@@ -241,12 +271,14 @@ struct Request {
         errno = saved;
     }
 
-    void start(const char* name, unsigned kind) {
+    void start(const char* name, unsigned kind, bool paged = false) {
         type = kind;
         tunix_resolve_query q{};
         q.version = TUNIX_RESOLVE_VERSION;
         q.size = sizeof(q);
         q.type = uint16_t(kind);
+        if (paged)
+            q.flags |= TUNIX_RESOLVE_PAGED;
         if (!tunix::dns::encode(name, q.name, q.name_bytes)) {
             error = EAI_NONAME;
             return;
@@ -283,24 +315,56 @@ struct Request {
         return 0;
     }
 
-    int finish(tunix_resolve_addresses_result& r) {
+    int finish(Addresses& out) {
         if (error) {
             if (error == EAI_SYSTEM)
                 errno = system_error;
             return error;
         }
-        const auto n = read(fd, &r, sizeof(r));
-        if (n < 0)
-            return EAI_SYSTEM;
-        if (n != sizeof(r) || r.version != TUNIX_RESOLVE_VERSION || r.size != sizeof(r) ||
-            r.reserved || r.count > 64 || (r.count < 64 && (r.ipv6 >> r.count)))
-            return EAI_FAIL;
-        const int error = status(r.status);
-        if (error)
-            return error;
-        if (r.kind == TU_RESOLVE_NXDOMAIN || r.kind == TU_RESOLVE_NODATA)
-            return EAI_NONAME;
-        return r.kind == TU_RESOLVE_POSITIVE && r.count ? 0 : EAI_FAIL;
+        tunix_resolve_address_page first{};
+        char queried[NI_MAXHOST];
+        do {
+            tunix_resolve_address_page r{};
+            const auto n = read(fd, &r, sizeof(r));
+            if (n < 0)
+                return EAI_SYSTEM;
+            if (n != sizeof(r) || r.version != TUNIX_RESOLVE_VERSION || r.size != sizeof(r) ||
+                r.offset != out.count || r.offset > r.total || r.total > 2u * UINT16_MAX ||
+                r.ipv6_total > r.total || r.count > TUNIX_RESOLVE_PAGE_ADDRESSES ||
+                r.count > r.total - r.offset)
+                return EAI_FAIL;
+            if (!out.count) {
+                if (const auto failure = status(r.status))
+                    return !r.total ? failure : EAI_FAIL;
+                if (r.kind == TU_RESOLVE_NXDOMAIN || r.kind == TU_RESOLVE_NODATA)
+                    return !r.total ? EAI_NONAME : EAI_FAIL;
+                if (r.kind != TU_RESOLVE_POSITIVE || !r.total ||
+                    (type == TU_RESOLVE_A && r.ipv6_total) ||
+                    (type == TU_RESOLVE_AAAA && r.ipv6_total != r.total) ||
+                    !tunix::dns::decode(r.canonical, r.canonical_bytes, out.canonical,
+                                        sizeof(out.canonical)) ||
+                    !tunix::dns::decode(r.queried, r.queried_bytes, queried, sizeof(queried)))
+                    return EAI_FAIL;
+                if (!out.reserve(r.total))
+                    return EAI_MEMORY;
+                first = r;
+            } else if (r.total != first.total || r.ipv6_total != first.ipv6_total ||
+                       r.status != first.status || r.kind != first.kind ||
+                       r.canonical_bytes != first.canonical_bytes ||
+                       r.queried_bytes != first.queried_bytes ||
+                       memcmp(r.canonical, first.canonical, first.canonical_bytes) ||
+                       memcmp(r.queried, first.queried, first.queried_bytes))
+                return EAI_FAIL;
+            if (!r.count)
+                return EAI_FAIL;
+            for (unsigned i = 0; i < r.count; ++i) {
+                Address a;
+                a.family = out.count < r.ipv6_total ? AF_INET6 : AF_INET;
+                memcpy(a.bytes, r.addresses[i], a.family == AF_INET ? 4 : 16);
+                out.values[out.count++] = a;
+            }
+        } while (out.count < first.total);
+        return 0;
     }
 };
 
@@ -314,7 +378,7 @@ inline int forward(const char* name, int family, int flags, Addresses& out) {
                       (family == AF_INET6 && (flags & AI_V4MAPPED));
     if (applicable)
         return 0;
-    out = {};
+    out.clear();
     // Localhost remains usable without provider admission or filesystem access.
     if (equal(name, "localhost")) {
         Address a;
@@ -330,45 +394,10 @@ inline int forward(const char* name, int family, int flags, Addresses& out) {
         return 0;
     }
     const bool v4 = family != AF_INET6 || (flags & AI_V4MAPPED), v6 = family != AF_INET;
-    if (v4 && v6) {
-        Request coupled;
-        coupled.start(name, TU_RESOLVE_ADDRESSES);
-        tunix_resolve_addresses_result r{};
-        const int error = coupled.finish(r);
-        if (error)
-            return error;
-        char queried[NI_MAXHOST];
-        if (!tunix::dns::decode(r.canonical, r.canonical_bytes, out.canonical,
-                                sizeof(out.canonical)) ||
-            !tunix::dns::decode(r.queried, r.queried_bytes, queried, sizeof(queried)))
-            return EAI_FAIL;
-        for (unsigned i = 0; i < r.count; ++i) {
-            Address a;
-            a.family = (r.ipv6 & (uint64_t(1) << i)) ? AF_INET6 : AF_INET;
-            memcpy(a.bytes, r.addresses[i], a.family == AF_INET ? 4 : 16);
-            if (!out.add(a))
-                return EAI_OVERFLOW;
-        }
-        return 0;
-    }
     Request request;
-    request.start(name, v4 ? TU_RESOLVE_A : TU_RESOLVE_AAAA);
-    tunix_resolve_result r{};
-    error = request.finish(r);
-    if (error)
-        return error;
-    if (!r.addresses_count || r.targets_count ||
-        !tunix::dns::decode(r.canonical, r.canonical_bytes, out.canonical,
-                            sizeof(out.canonical)))
-        return EAI_FAIL;
-    for (unsigned i = 0; i < r.addresses_count; ++i) {
-        Address value;
-        value.family = v4 ? AF_INET : AF_INET6;
-        memcpy(value.bytes, r.addresses[i], v4 ? 4 : 16);
-        if (!out.add(value))
-            return EAI_OVERFLOW;
-    }
-    return 0;
+    request.start(name, v4 && v6 ? TU_RESOLVE_ADDRESSES : v4 ? TU_RESOLVE_A : TU_RESOLVE_AAAA,
+                  true);
+    return request.finish(out);
 }
 
 inline int reverse(const Address& value, char (&host)[NI_MAXHOST]) {

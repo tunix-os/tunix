@@ -46,7 +46,7 @@ static int network_resolver_live() {
                       pollfd ready[2]{{s.fd, POLLIN, 0}, {s.tcp, POLLIN, 0}};
                       if (poll(ready, 2, 100) <= 0)
                           continue;
-                      uint8_t packet[1024];
+                      uint8_t packet[4096];
                       sockaddr_in peer{};
                       socklen_t size = sizeof(peer);
                       const bool tcp = ready[1].revents & POLLIN;
@@ -140,12 +140,26 @@ static int network_resolver_live() {
                       packet[at++] = uint8_t(length);
                       memcpy(packet + at, data, length);
                       at += length;
+                      if (!strcmp(question_name, "many.example") &&
+                          (type == TU_RESOLVE_A || type == TU_RESOLVE_AAAA)) {
+                          const unsigned records = type == TU_RESOLVE_A ? 75 : 90;
+                          const auto rr_bytes = at - question_end;
+                          check(question_end + records * rr_bytes <= sizeof(packet),
+                                "DNS many-address fixture size");
+                          packet[7] = records;
+                          packet[at - 1] = 1;
+                          for (unsigned i = 2; i <= records; ++i) {
+                              memcpy(packet + at, packet + question_end, rr_bytes);
+                              at += rr_bytes;
+                              packet[at - 1] = i;
+                          }
+                      }
                       if (type == TU_RESOLVE_A && !strcmp(question_name, "dual.corp.example")) {
                           packet[7] = 0;
                           at = question_end; // AAAA-only host in the first search domain.
                       }
                       if (tcp) {
-                          uint8_t framed[1026];
+                          uint8_t framed[sizeof(packet) + 2];
                           framed[0] = uint8_t(at >> 8);
                           framed[1] = uint8_t(at);
                           memcpy(framed + 2, packet, at);
@@ -215,6 +229,42 @@ static int network_resolver_live() {
                   !strcmp(reverse_name, "native.example"),
               "DNS libc IPv4/IPv6 PTR lookup");
     freeaddrinfo(list);
+    auto paged = q;
+    paged.type = TU_RESOLVE_ADDRESSES;
+    paged.flags = TUNIX_RESOLVE_PAGED;
+    check(tunix::dns::encode("many.example", paged.name, paged.name_bytes), "DNS paged name");
+    const int page_fd = tunix_resolve_start(&paged);
+    pollfd page_ready{page_fd, POLLIN, 0};
+    check(page_fd >= 0 && poll(&page_ready, 1, 10000) == 1 && (page_ready.revents & POLLIN),
+          "DNS paged descriptor ready");
+    tunix_resolve_address_page page{};
+    check(read(page_fd, &page, sizeof(page)) == sizeof(page) && page.offset == 0 &&
+              page.count == 64 && page.total == 165 && page.ipv6_total == 90,
+          "DNS first page and both family totals");
+    check(read(page_fd, reinterpret_cast<void*>(uintptr_t(1)), sizeof(page)) == -1 && errno == EFAULT,
+          "DNS failed page copyout");
+    check(read(page_fd, &page, sizeof(page)) == sizeof(page) && page.offset == 64 &&
+              page.count == 64 && page.addresses[25][15] == 90 && page.addresses[26][3] == 1,
+          "DNS failed copy retains its page and family ordering");
+    check(read(page_fd, &page, sizeof(page)) == sizeof(page) && page.offset == 128 &&
+              page.count == 37 && page.addresses[36][3] == 75 &&
+              read(page_fd, &page, sizeof(page)) == 0,
+          "DNS final page and EOF");
+    close(page_fd);
+    check(!getaddrinfo("many.example", nullptr, &hints, &list), "DNS libc large answer");
+    unsigned addresses = 0;
+    for (auto* p = list; p; p = p->ai_next, ++addresses)
+        check(p->ai_family == (addresses < 90 ? AF_INET6 : AF_INET), "DNS libc family order");
+    check(addresses == 165, "DNS libc receives every address across pages");
+    freeaddrinfo(list);
+    paged.flags = 0;
+    const int legacy = tunix_resolve_start(&paged);
+    tunix_resolve_addresses_result fixed{};
+    check(legacy >= 0 && read(legacy, &fixed, sizeof(fixed)) == sizeof(fixed) &&
+              fixed.status == TU_RESOLVE_RESOURCE && !fixed.count,
+          "DNS v1 rejects oversized results without truncation");
+    close(legacy);
+    puts("network DNS pages: 165 addresses, failed-copy replay and EOF passed");
     auto domain_rule = [&](unsigned index, const char* name, uint64_t mask, bool search) {
         auto& d = policy.resolver.domains[index];
         d = {};

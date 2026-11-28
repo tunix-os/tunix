@@ -5,11 +5,13 @@
  * These descriptors grant lookup/result access, not network administration or NIC
  * access. See docs/network-dns.md. All name buffers are uncompressed DNS wire
  * labels with a terminal zero, not presentation strings. Unused output bytes are
- * zero. V1 capacities are explicit ABI limits; larger profiles need a new version.
+ * zero. Legacy reads have fixed capacities. Address queries can select the
+ * paged format without changing the legacy result layouts.
  */
 #define TUNIX_RESOLVE_VERSION 1u
 #define TUNIX_RESOLVE_NONBLOCK 1u
 #define TUNIX_RESOLVE_SEARCH 2u
+#define TUNIX_RESOLVE_PAGED 4u
 #define TUNIX_DNS_DOMAIN_SEARCH 1u
 #define TUNIX_RESOLVE_NAME_BYTES 256u
 #define TUNIX_RESOLVE_ADDRESSES 32u
@@ -75,6 +77,19 @@ struct tunix_resolve_addresses_result {
     uint8_t addresses[64][16];
 };
 
+#define TUNIX_RESOLVE_PAGE_ADDRESSES 64u
+
+/** A, AAAA or coupled result with TUNIX_RESOLVE_PAGED. Read successive whole
+ * pages to EOF. Offsets increase only after successful copyout. A negative
+ * answer or lookup failure produces one empty page. IPv6 comes first.
+ */
+struct tunix_resolve_address_page {
+    uint32_t version, size, status, kind;
+    uint32_t total, ipv6_total, offset, count, canonical_bytes, queried_bytes;
+    uint8_t canonical[TUNIX_RESOLVE_NAME_BYTES], queried[TUNIX_RESOLVE_NAME_BYTES];
+    uint8_t addresses[TUNIX_RESOLVE_PAGE_ADDRESSES][16];
+};
+
 /** Scoped upstream identity; interface/attachment both zero selects ordinary routing. */
 struct tunix_dns_server {
     uint32_t address;
@@ -131,8 +146,10 @@ extern "C" {
 /** Return a mandatory-CLOEXEC request FD, or -1/errno. Start reserves a handle;
  * DNS completion (including asynchronous resource/upstream failure) comes from
  * read. poll/select report readiness. Read one complete tunix_resolve_result,
- * or tunix_resolve_addresses_result for TU_RESOLVE_ADDRESSES. A successful read
- * consumes the result; later reads return EOF. Failed copyout preserves it.
+ * or tunix_resolve_addresses_result for TU_RESOLVE_ADDRESSES. With PAGED,
+ * read tunix_resolve_address_page records instead. Each successful read commits
+ * its page or legacy result. Reads after the last record return EOF. Failed
+ * copyout preserves the current record.
  * Final close cancels this waiter without cancelling other shared lookups.
  * Provider loss fails the handle; it never selects a replacement service.
  */
@@ -142,4 +159,5 @@ int tunix_resolve_start(const struct tunix_resolve_query* query);
 static_assert(sizeof(tunix_resolve_query) == 280);
 static_assert(sizeof(tunix_resolve_result) == 2872);
 static_assert(sizeof(tunix_resolve_addresses_result) == 1576);
+static_assert(sizeof(tunix_resolve_address_page) == 1576);
 #endif
