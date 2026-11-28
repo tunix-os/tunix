@@ -30,10 +30,11 @@ template <class Backend> class Service {
         } legs[2];
 
         // Frozen request policy, not references into the mutable publication.
-        SearchCandidates<6> candidates;
-        uint64_t masks[7]{}, deadline{};
-        unsigned candidate{}, next_candidate{};
-        bool scoped[7]{}, used_scope{};
+        SearchCandidates candidates;
+        configuration::SharedArray<Policy::View> policy;
+        uint64_t deadline{};
+        size_t candidate{}, next_candidate{};
+        bool used_scope{};
         bool advance{};
         Lookup frozen;
     };
@@ -43,9 +44,7 @@ template <class Backend> class Service {
     Backend& backend_;
     Policy& policy_;
     Owner<Backend> owner_;
-    tunix_dns_config config_{};
-    uint32_t learned_sources_[8]{};
-    Server endpoints_[8]{};
+    configuration::SharedArray<Policy::View> view_;
     bool stopped_{};
     uint64_t now_{}, route_epoch_ = 1;
 
@@ -76,6 +75,8 @@ template <class Backend> class Service {
     }
 
     void complete(Session& s) {
+        s.candidates = {};
+        s.policy.reset();
         s.completed_at = now_;
         s.complete = s.dirty = true;
         queue(s);
@@ -111,17 +112,21 @@ template <class Backend> class Service {
         return false;
     }
 
-    void refresh() {
-        if (config_.generation == policy_.revision())
-            return;
-        policy_.effective(config_, learned_sources_, endpoints_);
-        const auto& c = config_;
+    bool refresh() {
+        if (view_.size() && view_[0].config.generation == policy_.revision())
+            return true;
+        Policy::View next;
+        policy_.effective(next);
+        if (!view_.replace(&next, 1))
+            return false;
+        const auto& c = view_[0].config;
         if (!owner_.configure_work({c.jobs_per_turn, c.events_per_turn}) ||
             !owner_.configure_pending(
                 {c.groups, c.waiters, 2, c.scan_steps, c.completions, c.stops}) ||
             !owner_.configure_cache(
                 {c.cache_entries, c.reclaim_steps, c.cache_bytes, c.positive_ttl, c.negative_ttl}))
             backend_.fatal();
+        return true;
     }
 
     void result(Session& s, unsigned status, const Answer* a = nullptr) {
@@ -190,24 +195,15 @@ template <class Backend> class Service {
         }
         Lookup l = s.frozen;
         l.key.name = *s.candidates.candidate(s.candidate);
-        s.used_scope |= s.scoped[s.candidate];
-        const auto mask = s.masks[s.candidate];
-        if (!mask) {
-            result(s, TU_RESOLVE_UNAVAILABLE);
+        bool scoped;
+        if (!s.policy[0].select(l.key.name, l.servers, scoped)) {
+            result(s, TU_RESOLVE_RESOURCE);
             return;
         }
-        const auto count = s.frozen.servers.size();
-        if (mask != ((uint64_t(1) << count) - 1)) {
-            configuration::Buffer<Server> selected;
-            for (size_t i = 0; i < count; ++i)
-                if ((mask & (uint64_t(1) << i)) && !selected.append(s.frozen.servers[i])) {
-                    result(s, TU_RESOLVE_RESOURCE);
-                    return;
-                }
-            if (!l.servers.replace(static_cast<configuration::Buffer<Server>&&>(selected))) {
-                result(s, TU_RESOLVE_RESOURCE);
-                return;
-            }
+        s.used_scope |= scoped;
+        if (!l.servers.size()) {
+            result(s, TU_RESOLVE_UNAVAILABLE);
+            return;
         }
         if (s.query.type != TU_RESOLVE_ADDRESSES) {
             const auto admitted = owner_.admit(l, {s.endpoint, s.candidate + 1, s.deadline}, now);
@@ -233,35 +229,29 @@ template <class Backend> class Service {
     }
 
     void begin(Session& s, uint64_t now) {
-        refresh();
+        if (!refresh()) {
+            result(s, TU_RESOLVE_RESOURCE);
+            return;
+        }
+        s.policy = view_;
         Name original;
         if (!name(s.query, original))
             backend_.fatal();
-        const auto& c = config_;
-        Name suffixes[6];
-        unsigned count = 0;
-        for (unsigned i = 0; i < c.domain_count; ++i)
-            if (c.domains[i].flags & TUNIX_DNS_DOMAIN_SEARCH) {
-                size_t at = 0;
-                if (count == 6 || !Name::decode(c.domains[i].name, c.domains[i].name_bytes, at,
-                                                suffixes[count++]))
-                    backend_.fatal();
-            }
-        if (!s.candidates.prepare(original, suffixes, count, c.ndots,
-                                  s.query.flags & TUNIX_RESOLVE_SEARCH))
-            backend_.fatal();
+        const auto& policy = s.policy[0];
+        const auto& c = policy.config;
+        const bool search = s.query.flags & TUNIX_RESOLVE_SEARCH;
+        configuration::Buffer<Name> suffixes;
+        if ((search && !original.root() && !policy.searches(suffixes)) ||
+            !s.candidates.prepare(original, suffixes.entries, suffixes.count, c.ndots, search)) {
+            result(s, TU_RESOLVE_RESOURCE);
+            return;
+        }
         s.candidate = 0;
         s.advance = false;
-        for (unsigned i = 0; i < s.candidates.count(); ++i)
-            s.masks[i] = Policy::select(c, *s.candidates.candidate(i), &s.scoped[i]);
         auto& l = s.frozen;
         l.key.view = {s.provider, route_epoch_, c.generation};
         l.key.policy = c.generation;
         l.key.type = Type(s.query.type);
-        if (!l.servers.replace(endpoints_, c.count)) {
-            result(s, TU_RESOLVE_RESOURCE);
-            return;
-        }
         l.retry = {c.timeout_ns,      c.retry_ns, c.retry_cap_ns,
                    c.backpressure_ns, c.rounds,   c.udp_payload};
         l.selection = {c.aliases, c.addresses, c.targets};
@@ -273,7 +263,8 @@ template <class Backend> class Service {
 
     bool advance_negative(Session& s) {
         auto next = s.candidate + 1;
-        while (next < s.candidates.count() && s.used_scope && !s.scoped[next])
+        while (next < s.candidates.count() && s.used_scope &&
+               !s.policy[0].scoped(*s.candidates.candidate(next)))
             ++next;
         if (next == s.candidates.count())
             return false;
@@ -610,7 +601,8 @@ public:
         const bool runnable = !owner_.drained() && owner_.turn(now, *this).runnable;
         // Visit callbacks with work, regardless of how many completed or idle
         // descriptors remain open. Policy bounds work per turn independently.
-        for (unsigned i = 0; i < config_.completions && work_head_; ++i) {
+        const auto completions = view_.size() ? view_[0].config.completions : 1;
+        for (unsigned i = 0; i < completions && work_head_; ++i) {
             auto& s = *work_head_;
             unlink(s);
             if (s.advance) {

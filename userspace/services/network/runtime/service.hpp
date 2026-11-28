@@ -2101,6 +2101,8 @@ class Runtime {
                 measurement.phase(profile::maintenance_ticks);
                 const auto maintenance_now = nic::Client::now();
                 if (!index) {
+                    if (maintenance_now >= runtime.dns6_retry_)
+                        runtime.publish_learned6();
                     LeaseCompletion completion;
                     while (runtime.lease_completions_.pop(completion)) {
                         auto& link = links[completion.device];
@@ -2161,6 +2163,8 @@ class Runtime {
                             deadline = link.ipv6->deadline();
                     if (resolver.next_deadline() < deadline)
                         deadline = resolver.next_deadline();
+                    if (!index && runtime.dns6_retry_ < deadline)
+                        deadline = runtime.dns6_retry_;
                     for (const auto& slot : pending) {
                         const auto& out = slot.datagram;
                         if (out.packet && !out.ipv6 && out.protocol != 6 && !out.atomic) {
@@ -2256,6 +2260,7 @@ class Runtime {
     pthread_mutex_t configuration6_lock_ = PTHREAD_MUTEX_INITIALIZER;
     StartupArray<ipv6::Configuration> configuration6_;
     uint64_t generation6_ = 1;
+    uint64_t dns6_retry_ = UINT64_MAX; // IPv6 control owner only.
     bool families_dirty_{};
     Tokens tokens_;
     const socket::OwnerLayout layout_;
@@ -2454,29 +2459,48 @@ class Runtime {
                     leases[i].expires_at != leases_[i].expires_at)
                     error = ETIMEDOUT;
         }
+        configuration::SharedArray<resolver::Server> dns;
+        bool dns_prepared = false;
         if (!error) {
-            resolver::Policy::Learned learned[8]{};
-            unsigned servers = 0;
+            bool okay = true;
+            configuration::Buffer<resolver::Server> learned;
+            size_t preference_count = 0;
+            for (unsigned i = 0; i < count_; ++i)
+                if (leases[i].dns_count > preference_count)
+                    preference_count = leases[i].dns_count;
+            // Interleave links while retaining each server's preference order.
+            for (size_t n = 0; n < preference_count && okay; ++n)
+                for (unsigned i = 0; i < count_; ++i) {
+                    const auto& lease = leases[i];
+                    if (!lease.address || lease.expires_at <= now || n >= lease.dns_count)
+                        continue;
+                    const auto* link = base.link(i + 2);
+                    if (!learned.append({lease.dns[n], 53, link->interface_id,
+                                         link->attachment, lease.address})) {
+                        okay = false;
+                        break;
+                    }
+                }
+            dns_prepared = okay &&
+                dns.replace(static_cast<configuration::Buffer<resolver::Server>&&>(learned));
+            if (!dns_prepared && !withdrawal)
+                error = ENOMEM;
+            // Removing an address must succeed even under pressure. Old learned
+            // servers lose admission with their exact lease and source address.
+        }
+        if (!error) {
             for (unsigned i = 0; i < count_; ++i) {
                 if (management::dhcp_enabled(configured_, i) != management::dhcp_enabled(base, i))
                     if (++dhcp_epochs_[i] == 0)
                         workers_[0]->fatal();
                 leases_[i] = leases[i];
             }
-            // Interleave links while retaining each server's preference order.
-            for (unsigned n = 0; n < 8 && servers < 8; ++n)
-                for (unsigned i = 0; i < count_ && servers < 8; ++i) {
-                    const auto& lease = leases_[i];
-                    if (!lease.address || lease.expires_at <= now || n >= lease.dns_count)
-                        continue;
-                    const auto* link = base.link(i + 2);
-                    learned[servers++] = {
-                        {lease.dns[n], 53, 0, link->interface_id, link->attachment}, lease.address};
-                }
             if (new_base)
                 configured_ = static_cast<management::Configuration&&>(*new_base);
             configuration_ = static_cast<management::Configuration&&>(prepared);
-            resolver_policy_.replace_learned(learned);
+            if (dns_prepared)
+                resolver_policy_.replace_learned(
+                    static_cast<configuration::SharedArray<resolver::Server>&&>(dns));
             lease_withdrawal_ = withdrawal;
             ++configuration_generation_;
             configuration_phase(3);
@@ -2565,11 +2589,16 @@ class Runtime {
 
     // Called only by the IPv6 control owner, or while that owner is paused.
     void publish_learned6() {
-        resolver::Server learned[8]{};
-        unsigned count = 0;
+        configuration::Buffer<resolver::Server> learned;
+        configuration::Buffer<resolver::Policy::LearnedSuffix> domains;
         const auto now = nic::Client::now();
-        for (unsigned n = 0; n < 8 && count < 8; ++n)
-            for (unsigned i = 0; i < count_ && count < 8; ++i) {
+        bool okay = true;
+        size_t preference_count = 0;
+        for (const auto& lease : leases6_)
+            if (lease.dns_count > preference_count)
+                preference_count = lease.dns_count;
+        for (size_t n = 0; n < preference_count && okay; ++n)
+            for (unsigned i = 0; i < count_ && okay; ++i) {
                 const auto& lease = leases6_[i];
                 if (n >= lease.dns_count)
                     continue;
@@ -2581,49 +2610,51 @@ class Runtime {
                         available = true;
                         break;
                     }
-                if (!available)
-                    continue;
-                auto& server = learned[count++];
-                server.address = 0;
-                server.port = 53;
-                server.link = attachments_[i].interface;
-                server.generation = attachments_[i].generation;
-                server.address6 = lease.dns[n];
-                server.learned_source6 = source;
-                server.ipv6 = true;
+                if (available)
+                    okay = learned.append({0, 53, attachments_[i].interface,
+                                           attachments_[i].generation, 0,
+                                           lease.dns[n], source, true});
             }
-        resolver::Policy::LearnedSuffix suffixes[12];
-        unsigned suffix_count = 0;
         auto suffix = [&](unsigned i, const resolver::Name& name) {
-            if (suffix_count < 12)
-                suffixes[suffix_count++] = {attachments_[i].interface, attachments_[i].generation,
-                                            name};
+            if (okay)
+                okay = domains.append({attachments_[i].interface, attachments_[i].generation,
+                                       name});
         };
-        for (unsigned i = 0; i < count_; ++i) {
+        for (unsigned i = 0; i < count_ && okay; ++i) {
             const auto& lease = leases6_[i];
-            for (unsigned n = 0; n < lease.search_count; ++n)
+            for (unsigned n = 0; n < lease.search_count && okay; ++n)
                 suffix(i, lease.searches[n]);
             const auto* controller = workers_[0]->links[i].ipv6;
             if (!controller)
                 continue;
             controller->router_dns().servers(now, [&](ipv6::Address address) {
-                if (count == 8)
+                if (!okay)
                     return;
-                for (unsigned n = 0; n < count; ++n)
-                    if (learned[n].link == attachments_[i].interface &&
-                        learned[n].address6 == address)
+                for (const auto& server : learned)
+                    if (server.link == attachments_[i].interface && server.address6 == address)
                         return;
-                auto& server = learned[count++];
-                server.port = 53;
-                server.link = attachments_[i].interface;
-                server.generation = attachments_[i].generation;
-                server.address6 = address;
-                server.ipv6 = true;
+                okay = learned.append({0, 53, attachments_[i].interface,
+                                       attachments_[i].generation, 0, address, {}, true});
             });
             controller->router_dns().searches(now,
                                               [&](const resolver::Name& name) { suffix(i, name); });
         }
-        resolver_policy_.replace_learned6(learned, suffixes, suffix_count);
+        configuration::SharedArray<resolver::Server> servers;
+        configuration::SharedArray<resolver::Policy::LearnedSuffix> suffixes;
+        if (!okay ||
+            !servers.replace(static_cast<configuration::Buffer<resolver::Server>&&>(learned)) ||
+            !suffixes.replace(static_cast<configuration::Buffer<resolver::Policy::LearnedSuffix>&&>(domains))) {
+            if (dns6_retry_ == UINT64_MAX)
+                dprintf(2, "network-srv: unable to publish learned IPv6 DNS\n");
+            dns6_retry_ = now + 1000000000ull;
+            resolver_policy_.mark_learned6_unavailable();
+            notify_all();
+            return;
+        }
+        dns6_retry_ = UINT64_MAX;
+        resolver_policy_.replace_learned6(
+            static_cast<configuration::SharedArray<resolver::Server>&&>(servers),
+            static_cast<configuration::SharedArray<resolver::Policy::LearnedSuffix>&&>(suffixes));
         notify_all();
     }
 

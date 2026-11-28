@@ -17,22 +17,25 @@ public:
         Name name;
         bool operator==(const LearnedSuffix&) const = default;
     };
-    static constexpr unsigned learned_domain = 2; // Internal flag; static replacements reject it.
-    struct Learned {
-        tunix_dns_server server{};
-        uint32_t source{};
-    };
-
 private:
     pthread_mutex_t mutex_ = PTHREAD_MUTEX_INITIALIZER;
     tunix_dns_config config_{};
     uint64_t revision_ = 1;
-    Learned learned_[8]{};
-    Server learned6_[8]{};
-    LearnedSuffix suffixes6_[12]{};
-    unsigned suffix_count6_{};
+    configuration::SharedArray<Server> learned_, learned6_;
+    configuration::SharedArray<LearnedSuffix> suffixes6_;
+    bool learned6_available_ = true;
     bool ipv6_[8]{};
     network::ipv6::Address addresses6_[8]{};
+
+    template<class T> static bool equal(const configuration::SharedArray<T>& a,
+                                       const configuration::SharedArray<T>& b) {
+        if (a.size() != b.size())
+            return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (!(a[i] == b[i]))
+                return false;
+        return true;
+    }
 
     void changed() {
         const auto revision = __atomic_load_n(&revision_, __ATOMIC_RELAXED);
@@ -81,101 +84,181 @@ public:
         pthread_mutex_unlock(&mutex_);
     }
 
-    /** Static general servers or an explicit root route own the general view.
-     * Otherwise fill spare server slots with current, interface-bound leases.
-     * Static domain masks retain their original indices and cannot select learned
-     * servers. This is an internal snapshot, never accepted as a static edit. */
-    void effective(tunix_dns_config& out, uint32_t (&sources)[8], Server* endpoints = nullptr) {
-        pthread_mutex_lock(&mutex_);
-        out = config_;
-        out.generation = __atomic_load_n(&revision_, __ATOMIC_RELAXED);
-        memset(sources, 0, sizeof(sources));
-        if (endpoints)
-            for (unsigned i = 0; i < out.count; ++i) {
-                const auto& value = out.servers[i];
-                endpoints[i] = {value.address, value.port, value.interface_id, value.attachment};
-                endpoints[i].ipv6 = ipv6_[i];
-                endpoints[i].address6 = addresses6_[i];
-            }
-        bool explicit_default = false;
-        if (!select(config_, Name{}, &explicit_default) && !explicit_default)
-            for (const auto& item : learned_)
-                if (item.source && out.count < 8) {
-                    sources[out.count] = item.source;
-                    if (endpoints) endpoints[out.count] = {item.server.address, item.server.port,
-                        item.server.interface_id, item.server.attachment, item.source};
-                    out.servers[out.count++] = item.server;
-                }
-        if (!select(config_, Name{}, &explicit_default) && !explicit_default)
-            for (const auto& item : learned6_)
-                if (item.valid() && out.count < 8) {
-                    if (endpoints) endpoints[out.count] = item;
-                    out.servers[out.count++] = {0, item.port, 0, item.link, item.generation};
-                }
-        unsigned searches = 0;
-        for (unsigned i = 0; i < out.domain_count; ++i) searches += bool(out.domains[i].flags & TUNIX_DNS_DOMAIN_SEARCH);
-        for (unsigned n = 0; n < suffix_count6_; ++n) {
-            const auto& suffix = suffixes6_[n];
-            uint64_t mask = 0;
-            for (unsigned i = config_.count; i < out.count; ++i)
-                if (out.servers[i].interface_id == suffix.link && out.servers[i].attachment == suffix.generation)
-                    mask |= uint64_t(1) << i;
-            if (!mask) continue;
-            tunix_dns_domain* slot = nullptr;
-            bool exists = false;
-            for (unsigned i = 0; i < out.domain_count; ++i) {
-                auto& domain = out.domains[i];
-                if (domain.name_bytes == suffix.name.size() && !memcmp(domain.name, suffix.name.data(), domain.name_bytes)) {
-                    exists = true;
-                    if (domain.flags & learned_domain) slot = &domain;
-                    break;
-                }
-            }
-            if (!exists && out.domain_count < 16) {
-                slot = &out.domains[out.domain_count++];
-                *slot = {};
-                slot->flags = learned_domain;
-                if (searches < 6) { slot->flags |= TUNIX_DNS_DOMAIN_SEARCH; ++searches; }
-                slot->name_bytes = suffix.name.size();
-                memcpy(slot->name, suffix.name.data(), slot->name_bytes);
-            }
-            if (slot) slot->servers |= mask;
+    /** Per-owner immutable inputs. Static masks index the management ABI
+     * entries only. Learned link identities can span any number of entries. */
+    struct View {
+        tunix_dns_config config{};
+        Server statics[8]{};
+        configuration::SharedArray<Server> v4, v6;
+        configuration::SharedArray<LearnedSuffix> suffixes;
+        bool v6_available = true;
+
+        bool learned_enabled() const {
+            bool explicit_default = false;
+            return !Policy::select(config, Name{}, &explicit_default) && !explicit_default;
         }
+
+        bool has_endpoints(const LearnedSuffix& suffix) const {
+            for (const auto& server : v6)
+                if (server.link == suffix.link && server.generation == suffix.generation)
+                    return true;
+            for (const auto& server : v4)
+                if (server.link == suffix.link && server.generation == suffix.generation)
+                    return true;
+            return false;
+        }
+
+        const Name* best_learned(const Name& question) const {
+            const Name* best = nullptr;
+            unsigned depth = 0;
+            for (const auto& suffix : suffixes) {
+                if (!suffix.name.encloses(question))
+                    continue;
+                const auto specificity = labels(suffix.name);
+                if ((!best || specificity > depth) && has_endpoints(suffix)) {
+                    best = &suffix.name;
+                    depth = specificity;
+                }
+            }
+            return best;
+        }
+
+        bool scoped(const Name& question) const {
+            bool static_match;
+            Policy::select(config, question, &static_match);
+            return static_match || (learned_enabled() && best_learned(question));
+        }
+
+        bool select(const Name& question, configuration::SharedArray<Server>& output,
+                    bool& scoped) const {
+            const auto mask = Policy::select(config, question, &scoped);
+            configuration::Buffer<Server> matches;
+            if (scoped || !learned_enabled()) {
+                for (unsigned i = 0; i < config.count; ++i)
+                    if ((mask & (uint64_t(1) << i)) && !matches.append(statics[i]))
+                        return false;
+            } else {
+                const auto* best = best_learned(question);
+                scoped = best != nullptr;
+                if (!v6_available) {
+                    // We cannot determine the authoritative learned scope until
+                    // its replacement publishes. Static policy is independent.
+                    output.reset();
+                    return true;
+                }
+                if (!best && (!v4.size() || !v6.size())) {
+                    output = v4.size() ? v4 : v6;
+                    return true;
+                }
+                auto append = [&](const auto& servers) {
+                    for (const auto& server : servers) {
+                        if (best) {
+                            bool match = false;
+                            for (const auto& suffix : suffixes)
+                                if (suffix.link == server.link && suffix.generation == server.generation &&
+                                    suffix.name == *best) {
+                                    match = true;
+                                    break;
+                                }
+                            if (!match)
+                                continue;
+                        }
+                        if (!matches.append(server))
+                            return false;
+                    }
+                    return true;
+                };
+                if (!append(v4) || !append(v6))
+                    return false;
+            }
+            return output.replace(static_cast<configuration::Buffer<Server>&&>(matches));
+        }
+
+        bool searches(configuration::Buffer<Name>& names) const {
+            for (unsigned i = 0; i < config.domain_count; ++i) {
+                const auto& route = config.domains[i];
+                if (!(route.flags & TUNIX_DNS_DOMAIN_SEARCH))
+                    continue;
+                Name name;
+                size_t at = 0;
+                if (!Name::decode(route.name, route.name_bytes, at, name) || !names.append(name))
+                    return false;
+            }
+            if (learned_enabled())
+                for (const auto& suffix : suffixes) {
+                    bool static_rule = false;
+                    for (unsigned i = 0; i < config.domain_count; ++i) {
+                        const auto& route = config.domains[i];
+                        if (route.name_bytes != suffix.name.size())
+                            continue;
+                        size_t at = 0;
+                        Name name;
+                        if (Name::decode(route.name, route.name_bytes, at, name) &&
+                            name == suffix.name) {
+                            static_rule = true;
+                            break;
+                        }
+                    }
+                    if (!static_rule && has_endpoints(suffix) && !names.append(suffix.name))
+                        return false;
+                }
+            return true;
+        }
+    };
+
+    void effective(View& out) {
+        View next;
+        pthread_mutex_lock(&mutex_);
+        next.config = config_;
+        next.config.generation = __atomic_load_n(&revision_, __ATOMIC_RELAXED);
+        for (unsigned i = 0; i < config_.count; ++i) {
+            const auto& value = config_.servers[i];
+            next.statics[i] = {value.address, value.port, value.interface_id, value.attachment};
+            next.statics[i].ipv6 = ipv6_[i];
+            next.statics[i].address6 = addresses6_[i];
+        }
+        next.v4 = learned_;
+        next.v6 = learned6_;
+        next.suffixes = suffixes6_;
+        next.v6_available = learned6_available_;
         pthread_mutex_unlock(&mutex_);
+        out = static_cast<View&&>(next);
     }
 
-    void replace_learned6(const Server (&learned)[8], const LearnedSuffix* suffixes = nullptr, unsigned count = 0) {
-        if (count > 12 || (count && !suffixes)) __builtin_trap();
+    void replace_learned(configuration::SharedArray<Server> learned) {
+        configuration::SharedArray<Server> previous;
         pthread_mutex_lock(&mutex_);
-        bool different = false;
-        for (unsigned i = 0; i < 8; ++i) {
-            different |= !(learned6_[i] == learned[i]);
-            learned6_[i] = learned[i];
-        }
-        different |= suffix_count6_ != count;
-        for (unsigned i = 0; i < count; ++i) {
-            different |= !(suffixes6_[i] == suffixes[i]);
-            suffixes6_[i] = suffixes[i];
-        }
-        suffix_count6_ = count;
-        if (different) changed();
-        pthread_mutex_unlock(&mutex_);
-    }
-
-    void replace_learned(const Learned (&learned)[8]) {
-        pthread_mutex_lock(&mutex_);
-        bool different = false;
-        for (unsigned i = 0; i < 8; ++i) {
-            const auto& a = learned_[i];
-            const auto& b = learned[i];
-            different |= a.source != b.source || a.server.address != b.server.address ||
-                         a.server.port != b.server.port ||
-                         a.server.interface_id != b.server.interface_id ||
-                         a.server.attachment != b.server.attachment;
-            learned_[i] = b;
-        }
-        if (different)
+        if (!equal(learned_, learned)) {
+            // Keep the old publication alive until after dropping the mutex.
+            previous = learned_;
+            learned_ = learned;
             changed();
+        }
+        pthread_mutex_unlock(&mutex_);
+    }
+
+    void replace_learned6(configuration::SharedArray<Server> learned,
+                          configuration::SharedArray<LearnedSuffix> suffixes) {
+        configuration::SharedArray<Server> previous;
+        configuration::SharedArray<LearnedSuffix> previous_suffixes;
+        pthread_mutex_lock(&mutex_);
+        if (!learned6_available_ || !equal(learned6_, learned) || !equal(suffixes6_, suffixes)) {
+            previous = learned6_;
+            previous_suffixes = suffixes6_;
+            learned6_ = learned;
+            suffixes6_ = suffixes;
+            learned6_available_ = true;
+            changed();
+        }
+        pthread_mutex_unlock(&mutex_);
+    }
+
+    void mark_learned6_unavailable() {
+        pthread_mutex_lock(&mutex_);
+        if (learned6_available_) {
+            learned6_available_ = false;
+            changed();
+        }
         pthread_mutex_unlock(&mutex_);
     }
 
@@ -264,24 +347,15 @@ public:
             *scoped = false;
         if (!c.domain_count)
             return (uint64_t(1) << c.count) - 1;
-        DomainRoutes<16> statics;
-        for (unsigned i = 0; i < c.domain_count; ++i) {
-            const auto& domain = c.domains[i];
-            if (domain.flags & learned_domain) continue;
-            Name name;
-            size_t at = 0;
-            if (!Name::decode(domain.name, domain.name_bytes, at, name) || !statics.add(name, i + 1)) return 0;
-        }
-        const bool static_match = statics.select(question).matched();
         DomainRoutes<16> routes;
         uint64_t referenced = 0;
         for (unsigned i = 0; i < c.domain_count; ++i) {
             const auto& r = c.domains[i];
-            if ((r.flags & learned_domain) && static_match) continue;
             Name n;
             size_t at = 0;
-            if (!Name::decode(r.name, r.name_bytes, at, n) || !routes.add(n, i + 1)) return 0;
-            if (!(r.flags & learned_domain)) referenced |= r.servers;
+            if (!Name::decode(r.name, r.name_bytes, at, n) || !routes.add(n, i + 1))
+                return 0;
+            referenced |= r.servers;
         }
         const auto selected = routes.select(question);
         if (scoped)

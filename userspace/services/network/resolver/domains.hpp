@@ -1,5 +1,6 @@
 #pragma once
 #include "name.hpp"
+#include "../configuration/buffer.hpp"
 
 namespace network::resolver {
 /** Count DNS labels, excluding the root. Names already enforce wire framing. */
@@ -79,16 +80,14 @@ public:
  * search). Every candidate remains a separate absolute cache/coalescing key.
  * An executor must retain one overall deadline and frozen policy for the sequence.
  */
-template <unsigned Suffixes = 6> class SearchCandidates {
-    static_assert(Suffixes && Suffixes <= 16);
-    Name names_[Suffixes + 1];
-    unsigned count_{};
+class SearchCandidates {
+    configuration::Buffer<Name> names_;
 
-    void add(const Name& name) {
-        for (unsigned i = 0; i < count_; ++i)
-            if (names_[i] == name)
-                return;
-        names_[count_++] = name;
+    bool add(const Name& name) {
+        for (const auto& existing : names_)
+            if (existing == name)
+                return true;
+        return names_.append(name);
     }
 
     static bool join(const Name& name, const Name& suffix, Name& out) {
@@ -106,32 +105,32 @@ public:
     /** Prepare atomically. Impossible overlong expansions are omitted, not
      * truncated; the exact absolute name is always retained. ndots is 0..15.
      */
-    bool prepare(const Name& name, const Name* suffixes, unsigned count, unsigned ndots,
+    bool prepare(const Name& name, const Name* suffixes, size_t count, unsigned ndots,
                  bool allow_search) {
-        if (count > Suffixes || (count && !suffixes) || ndots > 15)
+        if ((count && !suffixes) || ndots > 15)
             return false;
         SearchCandidates next;
         const bool exact_first = !allow_search || name.root() || labels(name) - 1 >= ndots;
-        if (exact_first)
-            next.add(name);
+        if (exact_first && !next.add(name))
+            return false;
         if (allow_search && !name.root())
-            for (unsigned i = 0; i < count; ++i) {
+            for (size_t i = 0; i < count; ++i) {
                 Name expanded;
-                if (join(name, suffixes[i], expanded))
-                    next.add(expanded);
+                if (join(name, suffixes[i], expanded) && !next.add(expanded))
+                    return false;
             }
-        if (!exact_first)
-            next.add(name);
-        *this = next;
+        if (!exact_first && !next.add(name))
+            return false;
+        *this = static_cast<SearchCandidates&&>(next);
         return true;
     }
 
-    unsigned count() const {
-        return count_;
+    size_t count() const {
+        return names_.count;
     }
 
-    const Name* candidate(unsigned index) const {
-        return index < count_ ? &names_[index] : nullptr;
+    const Name* candidate(size_t index) const {
+        return index < names_.count ? &names_[index] : nullptr;
     }
 };
 }

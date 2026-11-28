@@ -2753,7 +2753,7 @@ $(BUILD_DIR)/tests/network_dns_tool_test: tests/network_dns_tool_test.cpp usersp
 test: test-network-dns-domains
 test-network-dns-domains: $(BUILD_DIR)/tests/network_dns_domains_test
 	$<
-$(BUILD_DIR)/tests/network_dns_domains_test: tests/network_dns_domains_test.cpp userspace/services/network/resolver/domains.hpp userspace/services/network/resolver/name.hpp
+$(BUILD_DIR)/tests/network_dns_domains_test: tests/network_dns_domains_test.cpp userspace/services/network/resolver/domains.hpp userspace/services/network/resolver/name.hpp userspace/services/network/configuration/buffer.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 

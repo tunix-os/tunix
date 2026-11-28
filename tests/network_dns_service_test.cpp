@@ -310,38 +310,44 @@ Name named(const char* text) {
 
 void learned_policy() {
     Policy policy;
-    tunix_dns_config config{}, effective{};
-    uint32_t sources[8]{};
-    const Policy::Learned learned[8]{{{0x0a000202, 53, 0, 2, 5}, 0x0a00020f}};
+    tunix_dns_config config{};
+    Policy::View view;
+    configuration::SharedArray<Server> learned, selected;
+    const Server peer{0x0a000202, 53, 2, 5, 0x0a00020f};
+    assert(learned.replace(&peer, 1));
     policy.replace_learned(learned);
     policy.snapshot(config);
-    policy.effective(effective, sources);
-    assert(!config.count && effective.count == 1 && effective.generation != config.generation);
-    assert(sources[0] == 0x0a00020f && effective.servers[0].attachment == 5);
+    policy.effective(view);
+    bool scoped;
+    assert(!config.count && view.config.generation != config.generation);
+    assert(view.select(named("public.example"), selected, scoped) &&
+           !scoped && selected.size() == 1 && selected[0] == peer);
 
     config.operation = 1;
     config.servers[0] = {0x0a000205, 53, 0, 3, 7};
     config.count = 1;
     route(config, 0, "corp.example", 1, false);
     assert(!policy.replace(config));
-    policy.effective(effective, sources);
-    assert(effective.count == 2 && !sources[0] && sources[1] == 0x0a00020f);
-    assert(Policy::select(effective, named("service.corp.example")) == 1);
-    assert(Policy::select(effective, named("public.example")) == 2);
+    policy.effective(view);
+    assert(view.select(named("service.corp.example"), selected, scoped) &&
+           scoped && selected.size() == 1 && selected[0].address == 0x0a000205 &&
+           !selected[0].learned_source);
+    assert(view.select(named("public.example"), selected, scoped) &&
+           !scoped && selected.size() == 1 && selected[0] == peer);
 
     config.operation = 1;
     route(config, 1, ".", 0, false);
     assert(!policy.replace(config));
-    policy.effective(effective, sources);
-    assert(effective.count == 1 && !sources[0]);
-    assert(!Policy::select(effective, named("public.example")));
+    policy.effective(view);
+    assert(view.select(named("public.example"), selected, scoped) && scoped && !selected.size());
 
     config.operation = 1;
     config.domains[0] = config.domains[1] = {};
     config.domain_count = 0;
     assert(!policy.replace(config));
-    policy.effective(effective, sources);
-    assert(effective.count == 1 && !sources[0] && effective.servers[0].address == 0x0a000205);
+    policy.effective(view);
+    assert(view.select(named("public.example"), selected, scoped) &&
+           !scoped && selected.size() == 1 && selected[0].address == 0x0a000205);
 }
 
 void domain_validation() {
@@ -611,11 +617,13 @@ void dual_policy() {
     six.addresses6[0][15] = 53;
     six.policy.servers[0] = {0, 53, 0, 2, 9};
     assert(!policy.replace6(six) && policy.has_ipv6());
-    tunix_dns_config effective;
-    uint32_t sources[8];
-    Server endpoints[8];
-    policy.effective(effective, sources, endpoints);
-    assert(effective.count == 1 && endpoints[0].ipv6 && endpoints[0].valid() && endpoints[0].link == 2);
+    Policy::View view;
+    configuration::SharedArray<Server> selected;
+    bool scoped;
+    policy.effective(view);
+    assert(view.select(named("default.example"), selected, scoped) &&
+           !scoped && selected.size() == 1 && selected[0].ipv6 &&
+           selected[0].valid() && selected[0].link == 2);
     six.policy.operation = 1;
     six.policy.servers[0].interface_id = six.policy.servers[0].attachment = 0;
     assert(policy.replace6(six) == EINVAL); // Link-local DNS requires an attachment.
@@ -630,20 +638,54 @@ void dual_policy() {
     config.domains[0].name_bytes = corp.size();
     memcpy(config.domains[0].name, corp.data(), corp.size());
     assert(!policy.replace(config) && !policy.has_ipv6());
-    Server learned[8];
-    learned[0].ipv6 = true;
-    learned[0].address6.bytes[0] = 0xfd;
-    learned[0].address6.bytes[15] = 53;
-    learned[0].link = 2;
-    learned[0].generation = 9;
-    Policy::LearnedSuffix suffixes[2]{{2, 9, named("nested.corp.example")}, {2, 9, named("lab.example")}};
-    policy.replace_learned6(learned, suffixes, 2);
-    policy.effective(effective, sources, endpoints);
-    assert(effective.count == 2 && effective.domain_count == 3);
-    assert(Policy::select(effective, named("host.nested.corp.example")) == 1); // Static authority dominates.
-    assert(Policy::select(effective, named("host.lab.example")) == 2);
-    assert(Policy::select(effective, named("outside.example")) == 2); // Learned search preserves a default.
-    assert(effective.domains[1].flags & TUNIX_DNS_DOMAIN_SEARCH);
+    Server endpoints[19]{};
+    for (unsigned i = 0; i < 19; ++i) {
+        endpoints[i].ipv6 = true;
+        endpoints[i].address6.bytes[0] = 0xfd;
+        endpoints[i].address6.bytes[15] = i + 1;
+        endpoints[i].link = i < 11 ? 2 : 3;
+        endpoints[i].generation = 9;
+    }
+    Policy::LearnedSuffix names[]{
+        {2, 9, named("nested.corp.example")}, {2, 9, named("lab.example")},
+        {2, 9, named("a.example")}, {2, 9, named("b.example")},
+        {2, 9, named("c.example")}, {2, 9, named("d.example")},
+        {2, 9, named("e.example")}, {3, 9, named("sub.lab.example")},
+        {3, 9, named("lab.example")}, {4, 9, named("detached.example")},
+    };
+    configuration::SharedArray<Server> learned;
+    configuration::SharedArray<Policy::LearnedSuffix> suffixes;
+    assert(learned.replace(endpoints, 19) && suffixes.replace(names, 10));
+    policy.replace_learned6(learned, suffixes);
+    policy.effective(view);
+    assert(view.select(named("host.nested.corp.example"), selected, scoped) &&
+           scoped && selected.size() == 1 && selected[0].address == 0x09090909);
+    assert(view.select(named("host.lab.example"), selected, scoped) &&
+           scoped && selected.size() == 19 && selected[18].link == 3);
+    assert(view.select(named("host.sub.lab.example"), selected, scoped) &&
+           scoped && selected.size() == 8 && selected[0].link == 3);
+    assert(view.select(named("host.e.example"), selected, scoped) &&
+           scoped && selected.size() == 11 && selected[10].link == 2);
+    assert(view.select(named("host.detached.example"), selected, scoped) &&
+           !scoped && selected.size() == 19);
+    configuration::Buffer<Name> searches;
+    assert(view.searches(searches) && searches.count == 9);
+    const auto old_revision = view.config.generation;
+    policy.replace_learned6(learned, suffixes);
+    assert(policy.revision() == old_revision); // Repeat advertisements keep live work/cache.
+    policy.mark_learned6_unavailable();
+    policy.effective(view);
+    assert(view.select(named("host.lab.example"), selected, scoped) &&
+           scoped && !selected.size());
+    assert(view.select(named("host.corp.example"), selected, scoped) &&
+           scoped && selected.size() == 1 && selected[0].address == 0x09090909);
+    policy.replace_learned6(learned, suffixes);
+    policy.effective(view);
+    policy.replace_learned6({}, {});
+    assert(policy.revision() != old_revision);
+    assert(view.select(named("host.lab.example"), selected, scoped) && selected.size() == 19);
+    policy.effective(view);
+    assert(view.select(named("host.lab.example"), selected, scoped) && !scoped && !selected.size());
 }
 
 }

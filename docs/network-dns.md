@@ -4,8 +4,8 @@
 Wire parsing, retry/failover, alias continuation, caching and waiter coalescing
 are integrated with ordinary UDP/TCP engines. The application API and typed
 policy controls are described below. Libc hostname/reverse lookup, native configuration tools and boot-file loading
-are integrated. Static domain routes and DHCPv4-learned upstreams share the
-same scoped resolver policy.
+are integrated. Static routes and DHCPv4, DHCPv6 and router-advertisement DNS
+contributions share the same scoped resolver policy.
 
 ## Names and packet views
 
@@ -438,12 +438,17 @@ cannot move a bound source to another attachment while its socket remains live.
 Each admitted transaction sizes its retry and EDNS downgrade state from its
 selected upstream list. The legacy management request's array size does not
 limit that internal state.
-DHCPv4 contributes up to eight server addresses across active leases, ordered
-by server preference and interleaved across interfaces. Each entry is tied to the
+DHCPv4 contributes server addresses across active leases, ordered by server
+preference and interleaved across interfaces. Each entry is tied to the
 lease address and its exact attachment. Static general servers and an explicit
 root rule take precedence over learned servers. Private static domain rules
 keep their original server indices, and their failures remain final. New
 requests use the new resolver view after lease publication or expiry.
+Learned lists use immutable vectors. A learned suffix may match contributions
+on multiple interfaces with the same longest canonical suffix. Each selected
+endpoint retains the attachment generation of its own contribution. Learned
+publication under allocation pressure is retried by the IPv6 control owner.
+New work needing that learned view returns unavailable until publication succeeds.
 Management snapshots and edits contain static policy. Use `ip dhcp show` to
 inspect each lease's DNS list.
 
@@ -569,8 +574,9 @@ from 0 through 15. ndots chooses exact-first versus suffix-first order. Candidat
 are deduplicated; overlong expansions are omitted without truncation. Route-only
 suffixes never enter the search list.
 
-A request freezes its candidates, upstream sets, policy/view identity and one
-overall deadline at publication ACK. Each expanded absolute name has a separate
+A request freezes its candidates, shared routing snapshot, policy/view identity
+and one overall deadline at publication ACK. Upstreams for each attempted
+candidate are selected from that snapshot. Each expanded absolute name has a separate
 cache/coalescing key; an expanded negative answer is never cached under the
 unqualified input. Coalescing remains owner-local: absolute and search requests
 with different original names can occupy different owners. Negative DNS answers

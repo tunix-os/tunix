@@ -38,7 +38,7 @@ void routes() {
 void candidates() {
     const Name suffixes[]{name("corp.example"), name("lab.example"), name("corp.example"),
                           name(".")};
-    SearchCandidates<4> c;
+    SearchCandidates c;
     assert(c.prepare(name("host"), suffixes, 4, 1, true) && c.count() == 3);
     assert(*c.candidate(0) == name("host.corp.example"));
     assert(*c.candidate(1) == name("host.lab.example"));
@@ -50,9 +50,12 @@ void candidates() {
     assert(c.prepare(name("host"), suffixes, 4, 1, false) && c.count() == 1);
     assert(*c.candidate(0) == name("host"));
     assert(c.prepare(name("."), suffixes, 4, 1, true) && c.count() == 1);
-    assert(!c.prepare(name("host"), suffixes, 5, 1, true));
-    assert(c.count() == 1 && c.candidate(0)->root());
     assert(!c.prepare(name("host"), nullptr, 1, 1, true));
+    assert(c.count() == 1 && c.candidate(0)->root());
+    const Name eight[]{name("a"), name("b"), name("c"), name("d"),
+                       name("e"), name("f"), name("g"), name("h")};
+    assert(c.prepare(name("host"), eight, 8, 1, true) && c.count() == 9);
+    assert(*c.candidate(7) == name("host.h") && *c.candidate(8) == name("host"));
     assert(!c.prepare(name("host"), suffixes, 4, 16, true));
     char long_name[254];
     unsigned out = 0;
@@ -71,7 +74,7 @@ void candidates() {
 extern "C" int tunix_network_dns_domains_test() {
     routes();
     candidates();
-    puts("network DNS domains: label-aware routes and bounded immutable search candidates passed");
+    puts("network DNS domains: label-aware routes and immutable search candidate growth passed");
     return 0;
 }
 #ifdef NETWORK_HOST_TEST
