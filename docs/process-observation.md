@@ -265,10 +265,11 @@ signed 32-bit clock IDs work with `clock_gettime` and `clock_getres`, whose norm
 PIDs/thread lifetimes return ESRCH, forbidden targets EPERM, and null output
 pointers EINVAL. The existing built-in self-clock constants need no table entry.
 
-IDs are process-bound weak references. Each process owns a fixed 256-entry table,
-charged as part of its metadata; lookup/read is bounded and adds no persistent
-process/task pin. Repeated lookup of the same target returns the same ID. Fork
-copies the table, token sequence and observation floors; exec preserves them.
+IDs are process-bound weak references. Entries allocate on demand in a
+process-local index keyed by both token and target. Repeated lookup of the
+same target returns the same ID. Published entries hold no task or process pin.
+Fork copies the entries, token sequence and observation floors. Exec preserves
+them.
 Copying an integer to an unrelated process does not transfer its interpretation
 or permissions. Same-process threads share the table; cross-process CLONE_VM
 children receive an independent copy. Controlled service launches start empty.
@@ -291,11 +292,13 @@ reference. Permission is a snapshot at lookup/read, not a persistent grant.
 Zombie processes and exiting/retired threads are expired targets. Stale/unknown
 clock reads and resolution queries return EINVAL. Exec preserves references to
 surviving identities, but references to terminated or rekeyed threads expire.
-A full table sweeps dead targets before refusing new identities with EAGAIN;
-permission loss alone does not reclaim a live target. Tokens begin at 16, increase
-monotonically, and never wrap or reuse a stale ID. Exhausting the process's 31-bit
-token space returns EOVERFLOW. Existing references remain usable. These are explicit
-resource limits, not a claim to implement the complete POSIX CPU-time options.
+A read that proves a target expired releases its record. Admission sweeps
+expired targets as the table grows and retries once under allocation pressure.
+A live target keeps its token across permission changes. Tokens begin at 16,
+increase monotonically and never reuse an old value. Exhausting the signed
+31-bit token space returns EOVERFLOW, and existing references remain usable.
+Tunix preserves these generation-qualified references across PID/TID reuse.
+[Linux CPU clock encoding and lookup](https://github.com/torvalds/linux/blob/v6.12/kernel/time/posix-cpu-timers.c)
 
 Thread sampling uses the atomic bounded publication fast path. A contended reader
 locks the thread briefly: an off-stack thread can be sampled directly; an on-stack

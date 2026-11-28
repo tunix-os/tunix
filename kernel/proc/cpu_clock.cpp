@@ -76,33 +76,40 @@ long clock_reference(uint64_t operation, uintptr_t address) {
         return error;
     if (!caller.clock_lock.lock())
         return -TU_EIO;
-    auto id = caller.clocks.insert(identity);
-    if (!id) {
-        // Only dead targets can release slots. Permission loss is not death;
-        // retaining the identity permits a later authorized read of the same ID.
-        for (auto& entry : caller.clocks.entries) {
-            if (!entry.id)
-                continue;
-            auto saved = entry.target;
+    auto id = caller.clocks.find(identity);
+    if (!id && caller.clocks.next <= INT32_MAX) {
+        const auto expired = [](tunix_clock_target saved) {
             Target old;
-            if (resolve(saved, old, false) == -TU_ESRCH)
-                entry = {};
-        }
+            return resolve(saved, old, false) == -TU_ESRCH;
+        };
+        caller.clocks.sweep(expired);
         id = caller.clocks.insert(identity);
+        if (!id) {
+            caller.clocks.sweep(expired, true);
+            id = caller.clocks.insert(identity);
+        }
     }
     const bool exhausted = caller.clocks.next > INT32_MAX;
     caller.clock_lock.unlock();
-    return id ? id : exhausted ? -TU_EOVERFLOW : -TU_EAGAIN;
+    return id ? id : exhausted ? -TU_EOVERFLOW : -TU_ENOMEM;
+}
+
+static void retire_clock_reference(Process& process, int32_t id) {
+    if (process.clock_lock.lock()) {
+        process.clocks.erase(id);
+        process.clock_lock.unlock();
+    }
 }
 
 static long clock_identity(Process& caller, int32_t id, tunix_clock_target& identity) {
     if (!caller.clock_lock.lock())
         return -TU_EIO;
     const auto* entry = caller.clocks.get(id);
+    const bool present = entry != nullptr;
     if (entry)
         identity = entry->target;
     caller.clock_lock.unlock();
-    return entry ? 0 : -TU_EINVAL;
+    return present ? 0 : -TU_EINVAL;
 }
 
 long referenced_timer_clock(int32_t id, Task*& task) {
@@ -113,8 +120,13 @@ long referenced_timer_clock(int32_t id, Task*& task) {
     if (identity.pid != caller.pid)
         return -TU_ENOTSUP;
     Target target;
-    if (auto error = resolve(identity, target, true))
-        return error == -TU_ESRCH ? -TU_EINVAL : error;
+    const auto error = resolve(identity, target, true);
+    if (error == -TU_ESRCH) {
+        retire_clock_reference(caller, id);
+        return -TU_EINVAL;
+    }
+    if (error)
+        return error;
     task = target.task;
     target.task = nullptr;
     return 0;
@@ -127,8 +139,12 @@ long referenced_clock(int32_t id, uint64_t* value) {
         return error;
     Target target;
     const auto error = resolve(identity, target, true);
+    if (error == -TU_ESRCH) {
+        retire_clock_reference(caller, id);
+        return -TU_EINVAL;
+    }
     if (error)
-        return error == -TU_ESRCH ? -TU_EINVAL : error;
+        return error;
     if (!value)
         return 0;
     account::Usage usage;

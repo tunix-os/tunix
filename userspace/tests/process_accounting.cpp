@@ -226,6 +226,40 @@ void* clock_exec_worker(void*) {
     _exit(254);
 }
 
+void* park_clock_target(void* opaque) {
+    const auto fd = int(uintptr_t(opaque));
+    char unused;
+    ssize_t result;
+    do {
+        result = read(fd, &unused, 1);
+    } while (result < 0 && errno == EINTR);
+    check(!result, "parked target wait reaches EOF");
+    return nullptr;
+}
+
+void clock_reference_growth() {
+    constexpr unsigned workers = 320;
+    pthread_t threads[workers];
+    clockid_t ids[workers];
+    int park[2];
+    check(!pipe(park), "parked clock target pipe");
+    for (unsigned i = 0; i < workers; ++i) {
+        check(!pthread_create(&threads[i], nullptr, park_clock_target,
+                              reinterpret_cast<void*>(uintptr_t(park[0]))),
+              "parked clock thread");
+        check(!pthread_getcpuclockid(threads[i], &ids[i]) && (!i || ids[i] > ids[i - 1]),
+              "simultaneous clock-reference growth");
+    }
+    timespec sample{};
+    check(!clock_gettime(ids[workers - 1], &sample), "clock beyond the old table size");
+    check(!close(park[1]), "release parked clock targets");
+    for (auto thread : threads)
+        check(!pthread_join(thread, nullptr), "collect parked clock target");
+    check(!close(park[0]) && clock_gettime(ids[workers - 1], &sample) == -1 && errno == EINVAL,
+          "retire the last clock identity");
+    print("userspace: 320 simultaneous weak CPU clock references passed\n");
+}
+
 void clock_reference_tests() {
     clockid_t self, again;
     errno = EBUSY;
@@ -345,6 +379,7 @@ void clock_reference_tests() {
 
 void posix_accounting_tests() {
     clock_reference_tests();
+    clock_reference_growth();
     auto invalid = usage();
     invalid.reserved = 1;
     check(tunix_usage_query(&invalid) == -1 && errno == EINVAL, "usage reserved validation");

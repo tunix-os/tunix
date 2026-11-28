@@ -1786,9 +1786,9 @@ $(BUILD_DIR)/tests/libc_usage_test: tests/libc_usage_test.cpp $(BUILD_DIR)/tests
 test: test-clock-references
 test-clock-references: $(BUILD_DIR)/tests/clock_references_test
 	"$<"
-$(BUILD_DIR)/tests/clock_references_test: tests/clock_references_test.cpp kernel/include/kernel/clock_references.hpp include/tunix/cpu_clock.h
+$(BUILD_DIR)/tests/clock_references_test: tests/clock_references_test.cpp tests/hardware_heap.cpp kernel/include/kernel/clock_references.hpp include/tunix/cpu_clock.h include/tunix/internal/object_index.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Ikernel/include -Iinclude "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Ikernel/include -Iinclude "$<" tests/hardware_heap.cpp -o "$@"
 
 .PHONY: test-ps
 test: test-ps

@@ -226,8 +226,8 @@ with successful registry removal under the relationship lock. Preserve failed
 copyout, automatic-collection and reparenting semantics. test-libc-usage covers
 production libc conversion/error boundaries; test-process-info covers live POSIX
 accounting. Scheduler self-tests force the sampling RPC on every online CPU.
-CPU-clock lookup uses a 256-entry process-bound weak-reference table, inherited
-on fork and retained by exec. Tokens never wrap/reuse; task references include
+CPU-clock lookup uses a demand-allocated process-bound weak-reference index,
+copied on fork and retained by exec. Tokens never wrap/reuse; task references include
 the kernel thread incarnation, not only TID slot generation. Permissions are
 rechecked on reads. Remote sampling pins placement only after observing on-stack
 ownership, then drops locks before RPC. test-clock-references covers cache/floor/
