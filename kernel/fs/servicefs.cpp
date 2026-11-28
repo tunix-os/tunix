@@ -3,6 +3,9 @@
 #include <kernel/vfs_namespace.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/object_index.hpp>
+#include <kernel/owned_array.hpp>
+#include <kernel/task_resources.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
 #include <new>
@@ -12,7 +15,13 @@ namespace {
 unsigned instances;
 constexpr unsigned instance_limit = 8;
 
+bool charge_metadata(task_resource::Ticket& charge, size_t bytes) {
+    return task_resource::reserve(charge, task_resource::Kind::metadata,
+                                  task_resource::Origin::kernel, bytes) == task_resource::Error::none;
+}
+
 struct Snapshot {
+    task_resource::Ticket charge, payload_charge;
     bool complete = false;
     long result = 0;
     size_t bytes = 0;
@@ -20,28 +29,36 @@ struct Snapshot {
 };
 
 struct Slot {
+    ObjectNode identity, pending;
     Request request{};
-    Snapshot* snapshot = nullptr;
-    bool fetched = false;
+    Snapshot& snapshot;
+    thread::WaitQueue completion;
+    bool fetched = false, indexed = false;
+
+    explicit Slot(Snapshot& value) : snapshot(value) {}
+};
+
+struct ManifestNode {
+    vfs::Node node{};
+    vfs::Dentry entry{};
+    char name[sizeof(Entry::name)]{};
 };
 }
 
 struct Instance {
     vfs::Mount mount{}; // First member: mount's final callback owns this allocation.
-    vfs::Node nodes[max_nodes]{};
-    vfs::Dentry entries[max_nodes]{};
-    Entry manifest[max_nodes]{};
-    unsigned count = 0;
+    task_resource::Ticket charge;
+    OwnedArray<ManifestNode> manifest;
     void* lifetime = nullptr;
     void (*notify)(void*) = nullptr;
     void (*finalize)(void*) = nullptr;
     vfs::MountBinding binding;
     thread::Mutex lifecycle;
     SpinLock lock;
-    thread::WaitQueue events, completions;
-    Slot requests[max_pending]{};
+    thread::WaitQueue events;
+    ObjectIndex requests, pending;
     uint64_t next_id = 0;
-    unsigned snapshots = 0, queued = 0, staging_replies = 0;
+    bool queued = false;
     bool active = false, retired = false;
 };
 
@@ -60,13 +77,46 @@ bool equal(const char* a, const char* b) {
     return *a == *b;
 }
 
+bool active(const Instance& state) {
+    return __atomic_load_n(&state.active, __ATOMIC_ACQUIRE);
+}
+
+void update_pending(Instance& state) {
+    __atomic_store_n(&state.queued, state.pending.count() != 0, __ATOMIC_RELEASE);
+}
+
+Slot* fetched(Instance& state, uint64_t id) {
+    auto* node = state.requests.find(id);
+    auto* slot = node ? static_cast<Slot*>(node->object) : nullptr;
+    return slot && slot->fetched && !slot->snapshot.complete ? slot : nullptr;
+}
+
+void unlink(Instance& state, Slot& slot) {
+    if (!slot.indexed)
+        return;
+    if (!slot.fetched) {
+        state.pending.remove(slot.pending);
+        update_pending(state);
+    }
+    state.requests.remove(slot.identity);
+    slot.indexed = false;
+}
+
+// The caller reacquires state.lock before its request frame can disappear.
+void finish(Instance& state, Slot& slot, long result) {
+    unlink(state, slot);
+    slot.snapshot.result = result;
+    __atomic_store_n(&slot.snapshot.complete, true, __ATOMIC_RELEASE);
+    slot.completion.wake_one();
+}
+
 long lookup(vfs::Dentry& directory, const char* name, vfs::Path& output) {
     auto& state = instance(*directory.node);
     if (!__atomic_load_n(&state.active, __ATOMIC_ACQUIRE))
         return -TU_EIO;
-    for (unsigned i = 1; i < state.count; ++i)
-        if (state.entries[i].parent == &directory && equal(name, state.entries[i].name)) {
-            output = vfs::Path(&state.entries[i]);
+    for (size_t i = 1; i < state.manifest.size; ++i)
+        if (auto& child = state.manifest[i].entry; child.parent == &directory && equal(name, child.name)) {
+            output = vfs::Path(&child);
             return 0;
         }
     return -TU_ENOENT;
@@ -89,9 +139,9 @@ long entry(vfs::File& file, int64_t cookie, tunix_dirent& output) {
         name = remaining ? ".." : ".";
     } else {
         remaining -= 2;
-        for (unsigned i = 1; i < state.count; ++i)
-            if (state.entries[i].parent == file.entry.get() && !remaining--) {
-                selected = &state.entries[i];
+        for (size_t i = 1; i < state.manifest.size; ++i)
+            if (auto& child = state.manifest[i].entry; child.parent == file.entry.get() && !remaining--) {
+                selected = &child;
                 name = selected->name;
                 break;
             }
@@ -112,58 +162,48 @@ const vfs::Filesystem filesystem{"servicefs", lookup, entry, true, false};
 
 long prepare(vfs::File& file, unsigned, const security::Credentials& credentials) {
     auto& state = instance(*file.node);
-    {
-        LockedIrq guard(state.lock);
-        if (!__atomic_load_n(&state.active, __ATOMIC_ACQUIRE))
-            return -TU_EIO;
-        if (state.snapshots == max_snapshots)
-            return -TU_EAGAIN;
-        ++state.snapshots;
-    }
-    auto* storage = memory::allocate(sizeof(Snapshot), alignof(Snapshot));
-    auto* snapshot = storage ? new (storage) Snapshot : nullptr;
-    if (!snapshot) {
-        LockedIrq guard(state.lock);
-        --state.snapshots;
+    if (!active(state))
+        return -TU_EIO;
+    task_resource::Ticket charge;
+    if (!charge_metadata(charge, sizeof(Snapshot)))
         return -TU_ENOMEM;
-    }
+    auto* storage = memory::allocate(sizeof(Snapshot), alignof(Snapshot));
+    if (!storage)
+        return -TU_ENOMEM;
+    auto* snapshot = new (storage) Snapshot;
+    snapshot->charge = static_cast<task_resource::Ticket&&>(charge);
     file.context = snapshot;
-    Slot* slot = nullptr;
+    // The caller owns the request until the open returns. Provider messages
+    // carry its immutable identity and never gain a pointer to the caller.
+    Slot slot(*snapshot);
     {
         LockedIrq guard(state.lock);
-        if (!__atomic_load_n(&state.active, __ATOMIC_ACQUIRE))
+        if (!active(state))
             return -TU_EIO;
         if (state.next_id == UINT64_MAX)
             return -TU_EOVERFLOW;
-        for (auto& candidate : state.requests)
-            if (!candidate.snapshot) {
-                slot = &candidate;
-                break;
-            }
-        if (!slot)
-            return -TU_EAGAIN;
-        slot->request = {++state.next_id, unsigned(file.node->device), credentials};
-        slot->snapshot = snapshot;
-        __atomic_add_fetch(&state.queued, 1u, __ATOMIC_RELEASE);
+        const auto id = ++state.next_id;
+        slot.request = {id, unsigned(file.node->device), credentials};
+        state.requests.insert(slot.identity, id, &slot);
+        state.pending.insert(slot.pending, id, &slot);
+        slot.indexed = true;
+        update_pending(state);
     }
     state.events.wake_one();
     if (state.notify) state.notify(state.lifetime);
     const auto done = [](void* pointer) {
-        return __atomic_load_n(&static_cast<Snapshot*>(pointer)->complete, __ATOMIC_ACQUIRE);
+        return __atomic_load_n(&static_cast<const Snapshot*>(pointer)->complete, __ATOMIC_ACQUIRE);
     };
-    const auto waited = state.completions.wait(done, snapshot, clock::now() + 5000000000ull, true);
+    const auto waited = slot.completion.wait(done, snapshot, clock::now() + 5000000000ull, true);
     long result;
     {
         LockedIrq guard(state.lock);
         result = snapshot->complete                          ? snapshot->result
                  : waited == thread::WaitResult::interrupted ? -TU_EINTR
                                                              : -TU_EIO;
-        if (!slot->fetched)
-            __atomic_sub_fetch(&state.queued, 1u, __ATOMIC_RELEASE);
-        *slot = {};
+        unlink(state, slot);
     }
-    // A late reply cannot find this identity, even if the slot is immediately
-    // reused. File release owns snapshot cleanup on every preparation failure.
+    // File release owns snapshot cleanup on every preparation failure.
     return result;
 }
 
@@ -188,10 +228,10 @@ long read(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
 void close(vfs::File& file) {
     if (!file.context)
         return;
-    memory::deallocate(static_cast<Snapshot*>(file.context)->data);
-    memory::deallocate(file.context);
-    LockedIrq guard(instance(*file.node).lock);
-    --instance(*file.node).snapshots;
+    auto* snapshot = static_cast<Snapshot*>(file.context);
+    memory::deallocate(snapshot->data);
+    snapshot->~Snapshot();
+    memory::deallocate(snapshot);
 }
 
 constexpr vfs::Operations files = [] {
@@ -208,7 +248,8 @@ constexpr vfs::Operations directories{};
 }
 
 Instance* create(const Entry* manifest, unsigned count, uint64_t device) {
-    if (!manifest || !count || count > max_nodes || manifest[0].key || manifest[0].parent)
+    if (!manifest || !count || count > (SIZE_MAX - sizeof(Instance)) / sizeof(ManifestNode) ||
+        manifest[0].key || manifest[0].parent)
         return nullptr;
     for (unsigned i = 0; i < count; ++i) {
         const auto& entry = manifest[i];
@@ -224,6 +265,9 @@ Instance* create(const Entry* manifest, unsigned count, uint64_t device) {
             if (manifest[j].parent == entry.parent && equal(manifest[j].name, entry.name))
                 return nullptr;
     }
+    task_resource::Ticket charge;
+    if (!charge_metadata(charge, sizeof(Instance) + size_t(count) * sizeof(ManifestNode)))
+        return nullptr;
     auto used = __atomic_load_n(&instances, __ATOMIC_ACQUIRE);
     do {
         if (used == instance_limit)
@@ -236,11 +280,17 @@ Instance* create(const Entry* manifest, unsigned count, uint64_t device) {
         return nullptr;
     }
     auto* state = new (storage) Instance;
-    state->count = count;
+    if (!state->manifest.allocate(count)) {
+        state->~Instance();
+        memory::deallocate(state);
+        __atomic_sub_fetch(&instances, 1u, __ATOMIC_RELEASE);
+        return nullptr;
+    }
+    state->charge = static_cast<task_resource::Ticket&&>(charge);
     state->mount.device = device;
     state->mount.attached = false;
     state->mount.filesystem = &filesystem;
-    state->mount.root = &state->entries[0];
+    state->mount.root = &state->manifest[0].entry;
     state->mount.destroy = [](vfs::Mount* mount) {
         auto* state = reinterpret_cast<Instance*>(mount);
         auto finalize = state->finalize;
@@ -251,8 +301,9 @@ Instance* create(const Entry* manifest, unsigned count, uint64_t device) {
         if (finalize) finalize(lifetime);
     };
     for (unsigned i = 0; i < count; ++i) {
-        state->manifest[i] = manifest[i];
-        auto& node = state->nodes[i];
+        auto& record = state->manifest[i];
+        __builtin_memcpy(record.name, manifest[i].name, sizeof(record.name));
+        auto& node = record.node;
         node = {&state->mount,
                 i + 1,
                 uint32_t(manifest[i].key ? TU_S_IFREG | 0444 : TU_S_IFDIR | 0555),
@@ -262,8 +313,8 @@ Instance* create(const Entry* manifest, unsigned count, uint64_t device) {
                 manifest[i].key ? &files : &directories};
         node.destroy = [](vfs::Node*) {};
         vfs::retain(state->mount);
-        auto& entry = state->entries[i];
-        entry = {state->manifest[i].name, &state->entries[manifest[i].parent], &node};
+        auto& entry = record.entry;
+        entry = {record.name, &state->manifest[manifest[i].parent].entry, &node};
         entry.destroy = [](vfs::Dentry*) {};
         if (i)
             vfs::retain(*entry.parent);
@@ -280,7 +331,7 @@ void configure(Instance& state, void* lifetime, void (*wake)(void*), void (*fina
 }
 
 bool owns_root(Instance& state, const vfs::Path& path) {
-    return path && path.get() == &state.entries[0] && path->node->mount == &state.mount;
+    return path && path.get() == state.mount.root;
 }
 
 bool attached(Instance& state) {
@@ -306,7 +357,7 @@ long publish(Instance& state, const vfs::Path& covered) {
     long error = -TU_EBUSY;
     if (!state.retired && !__atomic_load_n(&state.active, __ATOMIC_ACQUIRE)) {
         __atomic_store_n(&state.active, true, __ATOMIC_RELEASE);
-        error = state.binding.attach(covered, vfs::Path(&state.entries[0]));
+        error = state.binding.attach(covered, vfs::Path(state.mount.root));
         if (error)
             __atomic_store_n(&state.active, false, __ATOMIC_RELEASE);
     }
@@ -321,7 +372,7 @@ long publish(Instance& state, vfs::MountNamespace& space, const vfs::Path& cover
     if (!state.retired && !__atomic_load_n(&state.active, __ATOMIC_ACQUIRE)) {
         __atomic_store_n(&state.active, true, __ATOMIC_RELEASE);
         vfs::Path attachment;
-        error = vfs::namespace_attach(space, covered, vfs::Path(&state.entries[0]), attachment,
+        error = vfs::namespace_attach(space, covered, vfs::Path(state.mount.root), attachment,
                     vfs::mount_readonly | vfs::mount_nosuid | vfs::mount_noexec | vfs::mount_nodev);
         if (error)
             __atomic_store_n(&state.active, false, __ATOMIC_RELEASE);
@@ -337,20 +388,23 @@ void retire(Instance& state) {
         {
             LockedIrq guard(state.lock);
             __atomic_store_n(&state.active, false, __ATOMIC_RELEASE);
-            for (auto& slot : state.requests)
-                if (slot.snapshot && !slot.snapshot->complete) {
-                    slot.snapshot->result = -TU_EIO;
-                    __atomic_store_n(&slot.snapshot->complete, true, __ATOMIC_RELEASE);
-                }
         }
         state.events.wake_all();
-        state.completions.wake_all();
+        // Close admission before draining. Each wake holds the IRQ lock for
+        // one request, even when a provider retires under a large open burst.
+        for (;;) {
+            LockedIrq guard(state.lock);
+            auto* node = state.requests.lower_bound(0);
+            if (!node)
+                break;
+            finish(state, *static_cast<Slot*>(node->object), -TU_EIO);
+        }
         // Also catch a legacy boot attachment imported into scoped topology.
         vfs::namespace_retire_backing(state.mount);
         state.binding.detach();
         state.retired = true;
-        for (unsigned i = state.count; i; --i)
-            vfs::release(&state.entries[i - 1]);
+        for (size_t i = state.manifest.size; i; --i)
+            vfs::release(&state.manifest[i - 1].entry);
     }
     state.lifecycle.unlock();
 }
@@ -359,20 +413,20 @@ long fetch(Instance& state, Request& output, uint64_t deadline) {
     for (;;) {
         {
             LockedIrq guard(state.lock);
-            if (!__atomic_load_n(&state.active, __ATOMIC_ACQUIRE))
+            if (!active(state))
                 return -TU_EIO;
-            for (auto& slot : state.requests)
-                if (slot.snapshot && !slot.fetched && !slot.snapshot->complete) {
-                    slot.fetched = true;
-                    __atomic_sub_fetch(&state.queued, 1u, __ATOMIC_RELEASE);
-                    output = slot.request;
-                    return 0;
-                }
+            if (auto* node = state.pending.lower_bound(0)) {
+                auto& slot = *static_cast<Slot*>(node->object);
+                state.pending.remove(*node);
+                update_pending(state);
+                slot.fetched = true;
+                output = slot.request;
+                return 0;
+            }
         }
         const auto ready = [](void* pointer) {
             auto& state = *static_cast<Instance*>(pointer);
-            return !__atomic_load_n(&state.active, __ATOMIC_ACQUIRE) ||
-                   __atomic_load_n(&state.queued, __ATOMIC_ACQUIRE);
+            return !active(state) || __atomic_load_n(&state.queued, __ATOMIC_ACQUIRE);
         };
         const auto waited = state.events.wait(ready, &state, deadline, true);
         if (waited != thread::WaitResult::ready)
@@ -381,74 +435,59 @@ long fetch(Instance& state, Request& output, uint64_t deadline) {
 }
 
 bool requeue(Instance& state, uint64_t id) {
-    bool found = false;
     {
         LockedIrq guard(state.lock);
-        if (!__atomic_load_n(&state.active, __ATOMIC_ACQUIRE))
+        auto* slot = active(state) ? fetched(state, id) : nullptr;
+        if (!slot)
             return false;
-        for (auto& slot : state.requests)
-            if (slot.snapshot && slot.fetched && !slot.snapshot->complete &&
-                slot.request.id == id) {
-                slot.fetched = false;
-                __atomic_add_fetch(&state.queued, 1u, __ATOMIC_RELEASE);
-                found = true;
-                break;
-            }
+        slot->fetched = false;
+        state.pending.insert(slot->pending, id, slot);
+        update_pending(state);
     }
-    if (found) {
-        state.events.wake_one();
-        if (state.notify)
-            state.notify(state.lifetime);
-    }
-    return found;
+    state.events.wake_one();
+    if (state.notify)
+        state.notify(state.lifetime);
+    return true;
 }
 
 long reply(Instance& state, uint64_t id, const void* bytes, size_t size, long error) {
     if (size > max_bytes || (size && !bytes) || error > 0 || error < -4095 || (error && size))
         return -TU_EINVAL;
-    const auto find = [&]() -> Slot* {
-        for (auto& slot : state.requests)
-            if (slot.snapshot && slot.fetched && !slot.snapshot->complete && slot.request.id == id)
-                return &slot;
-        return nullptr;
-    };
     {
         LockedIrq guard(state.lock);
-        if (!__atomic_load_n(&state.active, __ATOMIC_ACQUIRE))
+        if (!active(state))
             return -TU_EIO;
-        if (!find())
+        if (!fetched(state, id))
             return -TU_EINVAL;
-        if (state.staging_replies == max_pending)
-            return -TU_EAGAIN;
-        ++state.staging_replies;
     }
-    // Allocate/copy outside the broker lock. Cancellation may retire the request
-    // meanwhile, so do not carry a slot or snapshot pointer across this work.
+    // Cancellation can retire the request while the reply is copied. Carry
+    // only the identity and transfer the byte reservation with the payload.
+    task_resource::Ticket charge;
+    if (size && !charge_metadata(charge, size))
+        return -TU_ENOMEM;
     auto* data = size ? static_cast<uint8_t*>(memory::allocate(size, alignof(uint64_t))) : nullptr;
+    if (size && !data)
+        return -TU_ENOMEM;
     if (data)
         __builtin_memcpy(data, bytes, size);
     long result = 0;
     {
         LockedIrq guard(state.lock);
-        --state.staging_replies;
-        auto* found = find();
-        if (!__atomic_load_n(&state.active, __ATOMIC_ACQUIRE))
+        auto* found = fetched(state, id);
+        if (!active(state))
             result = -TU_EIO;
         else if (!found)
             result = -TU_EINVAL;
-        else if (size && !data)
-            result = -TU_ENOMEM;
         else {
-            auto& snapshot = *found->snapshot;
+            auto& snapshot = found->snapshot;
+            snapshot.payload_charge = static_cast<task_resource::Ticket&&>(charge);
             snapshot.data = data;
             data = nullptr;
             snapshot.bytes = size;
-            snapshot.result = error;
-            __atomic_store_n(&snapshot.complete, true, __ATOMIC_RELEASE);
+            finish(state, *found, error);
         }
     }
     memory::deallocate(data);
-    state.completions.wake_all();
     return result;
 }
 }

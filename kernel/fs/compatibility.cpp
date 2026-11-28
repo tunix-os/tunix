@@ -3,6 +3,7 @@
 #include <kernel/servicefs.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/task_resources.hpp>
 #include <kernel/clock.hpp>
 #include "../proc/user_internal.hpp"
 #include <tunix/compatibility.h>
@@ -24,27 +25,13 @@ struct Family {
 thread::Mutex gate;
 thread::WaitQueue requests;
 uint64_t generation, next_identity = 1;
-unsigned staging_replies;
 
 struct ReplyBuffer {
+    task_resource::Ticket charge;
     void* data = nullptr;
-    bool held = false;
-
-    bool reserve() {
-        auto used = __atomic_load_n(&staging_replies, __ATOMIC_RELAXED);
-        do {
-            if (used == servicefs::max_pending)
-                return false;
-        } while (!__atomic_compare_exchange_n(&staging_replies, &used, used + 1, false,
-                                              __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
-        held = true;
-        return true;
-    }
 
     ~ReplyBuffer() {
         memory::deallocate(data);
-        if (held)
-            __atomic_sub_fetch(&staging_replies, 1u, __ATOMIC_RELEASE);
     }
 };
 
@@ -293,8 +280,10 @@ long control(unsigned operation, uintptr_t address) {
             reply.error < -4095 || (reply.error && reply.bytes))
             return -TU_EINVAL;
         ReplyBuffer buffer;
-        if (!buffer.reserve())
-            return -TU_EAGAIN;
+        if (reply.bytes && task_resource::reserve(buffer.charge, task_resource::Kind::metadata,
+                                                  task_resource::Origin::user, reply.bytes) !=
+                               task_resource::Error::none)
+            return -TU_ENOMEM;
         buffer.data = reply.bytes ? memory::allocate(reply.bytes, alignof(uint64_t)) : nullptr;
         auto* data = buffer.data;
         if (reply.bytes && !data)

@@ -6,7 +6,6 @@ namespace kernel::servicefs {
  * Trusted bridge API. A later authenticated service transport must own a pin
  * throughout each call; a manifest or request identity is not itself authority.
  */
-constexpr unsigned max_nodes = 32, max_pending = 8, max_snapshots = 32;
 constexpr size_t max_bytes = 64 * 1024;
 
 struct Entry {

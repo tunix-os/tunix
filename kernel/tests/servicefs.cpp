@@ -2,6 +2,7 @@
 #include <kernel/mount_namespace.hpp>
 #include <kernel/vfs_namespace.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/owned_array.hpp>
 #include <kernel/console.hpp>
 #include <kernel/clock.hpp>
 
@@ -230,12 +231,14 @@ void self_test() {
     require(reply(*replacement, expired.id, "late", 4) == -TU_EINVAL);
     require(fetch(*replacement, expired, clock::now()) == -TU_EAGAIN);
 
-    // Fill the request queue with real blocked opens. An extra open must fail
-    // without publishing an FD; retirement wakes all admitted callers.
-    Waiting queued[max_pending]{};
-    thread::Thread* openers[max_pending]{};
-    Request requests[max_pending]{};
-    for (unsigned i = 0; i < max_pending; ++i) {
+    // Exceed both former admission ceilings, keeping successful snapshots
+    // open while retirement wakes the other admitted callers.
+    constexpr unsigned simultaneous = 40, completed = 36;
+    OwnedArray<Waiting> queued;
+    require(queued.allocate(simultaneous));
+    thread::Thread* openers[simultaneous]{};
+    uint64_t ids[simultaneous]{};
+    for (unsigned i = 0; i < simultaneous; ++i) {
         queued[i].files = files;
         openers[i] = thread::create(
             [](void* pointer) {
@@ -243,23 +246,42 @@ void self_test() {
                 state.result = vfs::open(*state.files, vfs::root(), "/lib/snapshot", TU_O_RDONLY);
             },
             &queued[i]);
-        require(openers[i] && !fetch(*replacement, requests[i], clock::now() + 1000000000ull));
-        require(requests[i].id && (i == 0 || requests[i].id > requests[i - 1].id));
+        Request request;
+        require(openers[i] && !fetch(*replacement, request, clock::now() + 1000000000ull));
+        ids[i] = request.id;
+        require(ids[i] && (i == 0 || ids[i] > ids[i - 1]));
     }
-    require(vfs::open(*files, vfs::root(), "/lib/snapshot", TU_O_RDONLY) == -TU_EAGAIN);
+    for (unsigned i = 0; i < completed; ++i) {
+        require(!reply(*replacement, ids[i], "snapshot", 8));
+        require(thread::join(*openers[i]) == thread::WaitResult::ready && queued[i].result >= 0);
+        require(thread::reap(*openers[i]));
+    }
     retire(*replacement);
-    for (unsigned i = 0; i < max_pending; ++i) {
+    for (unsigned i = completed; i < simultaneous; ++i) {
         require(thread::join(*openers[i]) == thread::WaitResult::ready &&
                 queued[i].result == -TU_EIO);
         require(thread::reap(*openers[i]));
-        require(!requeue(*replacement, requests[i].id));
+        require(!requeue(*replacement, ids[i]));
     }
+    for (unsigned i = 0; i < completed; ++i)
+        require(!vfs::close(*files, queued[i].result));
     release(replacement);
     vfs::put(old_directory);
     vfs::put(file);
     require(!vfs::close(*files, directory) && !vfs::close(*files, fd));
-    vfs::release(files);
     require(retained_instances() == before);
+    OwnedArray<Entry> expanded;
+    require(expanded.allocate(65));
+    expanded[0] = manifest[0];
+    for (unsigned i = 1; i < expanded.size; ++i)
+        expanded[i] = {0, 0, {'d', char('0' + i / 10), char('0' + i % 10), 0}};
+    auto* large = create(expanded.data, expanded.size, 85);
+    require(large && !publish(*large, covered));
+    auto final = vfs::open(*files, vfs::root(), "/lib/d64", TU_O_RDONLY);
+    require(final >= 0 && !vfs::close(*files, final));
+    retire(*large);
+    release(large);
+    vfs::release(files);
     Instance* bounded[8]{};
     for (auto& held : bounded) {
         held = create(manifest, 2, 83);

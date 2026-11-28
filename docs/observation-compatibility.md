@@ -59,7 +59,7 @@ A failed preparation invokes normal File release and returns the reserved FD slo
 The existing `open` callback still runs under topology protection; it must not
 perform service RPC. The nonfailing `opened` callback remains post-publication.
 
-For a provider incarnation, pending requests need bounded slots, deadlines,
+For a provider incarnation, pending requests need resource accounting, deadlines,
 interruptible cancellation and non-reused request IDs. A reply after cancellation
 must not complete a newer request. Provider exit detaches its mount, rejects new
 requests, and wakes pending opens with an error. Already completed immutable file
@@ -72,12 +72,13 @@ Views contain public CPU inventory/accounting and static kernel identity only. P
 must wait for a request-scoped kernel authorization design; the service does not
 receive blanket authority to impersonate callers or read foreign argv/credentials.
 
-The trusted backend is implemented in `kernel/fs/servicefs.cpp`, with its internal
-API in `kernel/include/kernel/servicefs.hpp`. The signed provider uses the bounded broker in `kernel/fs/compatibility.cpp`. Its immutable manifests admit 32 nodes, with
-parents preceding children and no symlinks or writable/executable nodes. Each
-instance permits eight pending opens, 32 retained snapshots of at most 64 KiB,
-and eight transient reply buffers; at most eight instances may remain retained.
-These are explicit bounds, not claims of a general-purpose FUSE implementation.
+The trusted backend lives in `kernel/fs/servicefs.cpp` and the signed broker in
+`kernel/fs/compatibility.cpp`. Immutable manifests allocate one record per
+entry. Parents precede children, and symlinks and writable or executable
+entries are unsupported. Pending opens use their caller's kernel stack and an
+index keyed by request identity. Snapshot objects, payloads and transient reply
+buffers charge the kernel metadata budget by bytes. Snapshots are at most
+64 KiB each. Up to eight filesystem instances may remain retained.
 
 Open waits are interruptible with a five-second deadline. Transport copyout can
 requeue the same fetched request. Replies are allocated and copied outside the
@@ -88,7 +89,7 @@ no materialized snapshot length. Completed snapshots retain their mount backing.
 
 Kernel self-tests exercise the production backend with a kernel-thread provider:
 request/requeue/reply, failed read copyout, snapshot fstat/seek/read, timeout and
-late reply, queue/instance limits, provider retirement during open, retained data,
+late reply, manifest and concurrent-open growth, provider retirement during open, retained data,
 and replacement mounts with stale directory handles. The separate signed-provider tests below cover authentication, restart and the
 selected formats.
 
@@ -170,8 +171,8 @@ No unbounded retry or automatic restart hides these limits.
 
 ENROLL/FETCH/REPLY require the exact active signed role and image incarnation.
 FETCH exposes only a public key and non-recycled instance/request IDs; it does
-not delegate caller credentials. Failed copyout requeues the exact request. Eight
-bounded reply-staging slots cap concurrent copies before identity revalidation.
+not delegate caller credentials. Failed copyout requeues the exact request.
+Reply-staging bytes remain charged through identity revalidation.
 The 20 ms fetch deadline allows supervision polling; individual opens retain their
 five-second interruptible deadline. Provider death removes its attachments across
 private clones, closes old directories with EIO and preserves completed snapshots.
