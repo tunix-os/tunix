@@ -295,8 +295,10 @@ bool prepare_slot() {
 }
 
 Control* allocate_tls() {
-    const size_t before = (layout->extent + page - 1) & ~(page - 1);
-    const size_t bytes = before + ((sizeof(Control) + page - 1) & ~(page - 1));
+    size_t before, bytes;
+    if (!tunix::tls::aligned_size(layout->extent, page, before) ||
+        !tunix::tls::page_storage(before, sizeof(Control), bytes))
+        return nullptr;
     auto* storage = static_cast<uint8_t*>(mapping(bytes));
     if (!storage)
         return nullptr;

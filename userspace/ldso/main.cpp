@@ -347,9 +347,14 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
     require(tunix::tls::valid(*bootstrap), "bootstrap layout");
     size_t template_bytes = 0;
     for (unsigned i = 0; i < object_count; ++i)
-        if (objects[i].tls)
+        if (objects[i].tls) {
+            require(objects[i].tls->file_bytes <= SIZE_MAX - template_bytes,
+                    "TLS templates overflow");
             template_bytes += objects[i].tls->file_bytes;
-    const size_t bytes = (sizeof(tunix::tls::Layout) + template_bytes + 4095) & ~size_t(4095);
+        }
+    size_t bytes;
+    require(tunix::tls::page_storage(template_bytes, sizeof(tunix::tls::Layout), bytes),
+            "TLS descriptor extent");
     auto* layout = static_cast<tunix::tls::Layout*>(
         mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
     require(layout != MAP_FAILED, "TLS descriptor allocation");
@@ -422,8 +427,9 @@ extern "C" uintptr_t link_image(uintptr_t* stack) {
     size_t bootstrap_templates = 0;
     for (unsigned i = 0; i < bootstrap->count; ++i)
         bootstrap_templates += bootstrap->modules[i].initialized;
-    const size_t bootstrap_bytes =
-        (sizeof(*bootstrap) + bootstrap_templates + 4095) & ~size_t(4095);
+    size_t bootstrap_bytes;
+    require(tunix::tls::page_storage(bootstrap_templates, sizeof(*bootstrap), bootstrap_bytes),
+            "bootstrap descriptor extent");
     require(!munmap(const_cast<tunix::tls::Layout*>(bootstrap), bootstrap_bytes),
             "bootstrap descriptor retirement");
     require(loader_slot, "loader handoff slot");

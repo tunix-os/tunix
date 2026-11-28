@@ -68,7 +68,8 @@ table size up to [Linux's 64 KiB executable-loader limit](https://github.com/tor
 Each mapped ELF table must fit its readable load segment. The dynamic table
 must contain a `DT_NULL` entry within its file-backed extent. Startup callback
 arrays use their declared size, with each target checked against executable
-segments. TLS templates are at most 64 KiB, aligned to at most 4096 bytes. Module
+segments. TLS storage follows the checked segments and zero-fill sizes.
+TLS alignment is at most 4096 bytes. Module
 and handle identities never wrap or reuse; exhaustion returns an error.
 
 Unsupported features are rejected: lazy binding, `RTLD_NEXT`, `RTLD_NODELETE`,

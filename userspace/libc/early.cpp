@@ -134,8 +134,9 @@ extern "C" __attribute__((no_stack_protector)) void __tunix_early_start(uintptr_
         if (!tls || !tunix::tls::valid(*tls) || tls->count != 1)
             fail();
         const auto bytes = object.tls->file_bytes;
-        const auto extent = (sizeof(*tls) + bytes + 4095) & ~size_t(4095);
-        if (mprotect(tls, extent, PROT_READ | PROT_WRITE))
+        size_t extent;
+        if (!tunix::tls::page_storage(bytes, sizeof(*tls), extent) ||
+            mprotect(tls, extent, PROT_READ | PROT_WRITE))
             fail();
         copy_bytes(reinterpret_cast<void*>(tls->modules[0].initializer),
                    reinterpret_cast<void*>(object.base + object.tls->address), bytes);

@@ -434,7 +434,9 @@ void* tls_address(unsigned i, size_t offset) {
         if (block.memory)
             munmap(block.memory, block.bytes);
         block = {};
-        const size_t bytes = (object.tls->memory_bytes + 4095) & ~size_t(4095);
+        size_t bytes;
+        if (!tunix::tls::page_storage(object.tls->memory_bytes, 0, bytes))
+            return nullptr;
         auto* memory =
             mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (memory == MAP_FAILED)

@@ -6,8 +6,13 @@ extern "C" void loader_event(int);
 extern "C" int __cxa_thread_atexit_impl(void (*)(void*), void*, void*);
 extern "C" {
 __thread int loader_tls = 11;
+static __thread volatile unsigned char loader_zero[96 * 1024];
 
 int loader_touch() {
+    auto& last = loader_zero[sizeof(loader_zero) - 1];
+    if (last != (loader_tls == 11 ? 0 : loader_tls))
+        return -1;
+    last = static_cast<unsigned char>(loader_tls + 1);
     return ++loader_tls;
 }
 }

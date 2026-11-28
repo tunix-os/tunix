@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include <stddef.h>
+#include <tunix/tls_layout.hpp>
 
 namespace tunix::loader {
 // Checked mapped-object metadata shared by startup and runtime loading. Parsing
@@ -130,7 +131,6 @@ inline bool inspect(Object& output, size_t& extent, const char*& error) {
     size_t tls_bytes = extent;
     error = nullptr;
     VERIFY(object.phdr && valid_program_header_count(object.count), "program header count");
-    VERIFY(extent <= 16 * (65536 + 4096), "TLS extent");
     for (unsigned i = 0; i < object.count; ++i) {
         const auto& p = object.phdr[i];
         if (p.type == 2) {
@@ -142,7 +142,8 @@ inline bool inspect(Object& output, size_t& extent, const char*& error) {
             object.dynamic_count = p.file_bytes / sizeof(Dynamic);
         }
         if (p.type == 7) {
-            VERIFY(!object.tls && p.file_bytes <= p.memory_bytes && p.memory_bytes <= 65536 &&
+            VERIFY(!object.tls && p.address <= UINTPTR_MAX - object.base &&
+                       p.file_bytes <= p.memory_bytes &&
                        p.alignment <= 4096 &&
                        (!p.alignment ||
                         (!(p.alignment & (p.alignment - 1)) && !(p.address % p.alignment))) &&
@@ -150,8 +151,9 @@ inline bool inspect(Object& output, size_t& extent, const char*& error) {
                    "TLS range");
             object.tls = &p;
             const size_t alignment = p.alignment ? p.alignment : 1;
-            tls_bytes = (tls_bytes + p.memory_bytes + alignment - 1) & ~(alignment - 1);
-            VERIFY(tls_bytes <= 16 * (65536 + 4096), "TLS extent");
+            VERIFY(p.memory_bytes <= SIZE_MAX - tls_bytes &&
+                       tls::aligned_size(tls_bytes + p.memory_bytes, alignment, tls_bytes),
+                   "TLS extent");
             object.tls_offset = tls_bytes;
         }
     }

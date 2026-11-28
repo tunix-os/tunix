@@ -654,7 +654,7 @@ bool load_object(Space& space, const Image& image, Loaded& result, bool interpre
             if (result.interpreter[0] != '/')
                 return false;
         } else if (segment.type == 7) {
-            if (result.tls || segment.memory_bytes > 65536 || segment.alignment > 4096 ||
+            if (result.tls || segment.alignment > 4096 ||
                 (segment.alignment && ((segment.alignment & (segment.alignment - 1)) ||
                                        segment.address % segment.alignment)))
                 return false;
@@ -901,13 +901,15 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
         // Variant-II static TLS precedes the thread pointer. The existing
         // bootstrap TCB keeps self at FS:0 and errno at FS:8.
         const size_t alignment = main.tls && main.tls->alignment ? main.tls->alignment : 1;
-        const auto extent =
-            main.tls ? (main.tls->memory_bytes + alignment - 1) & ~(alignment - 1) : 0;
-        const auto tls_bytes = (extent + 4095) & ~size_t(4095);
-        const auto tls_base = map_anonymous(*space, 0, tls_bytes + 4096, read | write);
+        size_t extent = 0, bootstrap_bytes;
+        if ((main.tls &&
+             !tunix::tls::aligned_size(main.tls->memory_bytes, alignment, extent)) ||
+            !tunix::tls::page_storage(extent, 4096, bootstrap_bytes))
+            goto fail;
+        const auto tls_base = map_anonymous(*space, 0, bootstrap_bytes, read | write);
         if (!tls_base)
             goto fail;
-        tls = tls_base + tls_bytes;
+        tls = tls_base + bootstrap_bytes - 4096;
         if (!copy_to(*space, tls, &tls, sizeof(tls)))
             goto fail;
         tunix::tls::Layout layout{};
@@ -915,9 +917,11 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
         layout.bytes = sizeof(layout);
         layout.extent = extent;
         layout.bootstrap = tls_base;
-        layout.bootstrap_bytes = tls_bytes + 4096;
+        layout.bootstrap_bytes = bootstrap_bytes;
         const size_t template_bytes = main.tls ? main.tls->file_bytes : 0;
-        const size_t descriptor_bytes = (sizeof(layout) + template_bytes + 4095) & ~size_t(4095);
+        size_t descriptor_bytes;
+        if (!tunix::tls::page_storage(template_bytes, sizeof(layout), descriptor_bytes))
+            goto fail;
         space->tls_layout = map_anonymous(*space, 0, descriptor_bytes, read | write);
         if (!space->tls_layout)
             goto fail;
