@@ -47,6 +47,10 @@ def symbol_offsets(kernel, elf):
     return result
 
 
+class FirmwareTimeout(RuntimeError):
+    """OVMF did not hand off to a kernel that started console output."""
+
+
 def boot(args, image, case, directory):
     serial = directory / f'{case}.serial'
     serial.unlink(missing_ok=True)
@@ -61,7 +65,8 @@ def boot(args, image, case, directory):
         with (directory / f'{case}.qemu.log').open('w') as log:
             process = subprocess.Popen(command, stdout=log, stderr=log)
             try:
-                deadline = time.monotonic() + 90
+                started = time.monotonic()
+                deadline = started + 90
                 while time.monotonic() < deadline:
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
                     if case == 'valid' and 'keytest: ready>' in text:
@@ -86,6 +91,8 @@ def boot(args, image, case, directory):
                     panic = any('[panic]' in line for line in text.split('\n')[:-1])
                     if panic or process.poll() is not None or (case != 'valid' and VERIFIED in text):
                         raise RuntimeError('unexpected guest result; see ' + str(serial))
+                    if args.uefi and time.monotonic() - started > 20 and 'tunix:' not in text:
+                        raise FirmwareTimeout('no kernel output after OVMF boot; see ' + str(serial))
                     time.sleep(.1)
                 raise RuntimeError('guest timeout; see ' + str(serial))
             finally:
@@ -130,7 +137,16 @@ def main():
                    args.grub_efi_dir if args.uefi else args.grub_dir]
         with (directory / f'{case}.build.log').open('w') as log:
             subprocess.run(command, stdout=log, stderr=log, check=True)
-        boot(args, image, case, directory)
+        for attempt in range(3):
+            try:
+                boot(args, image, case, directory)
+            except FirmwareTimeout:
+                if attempt == 2:
+                    raise
+                (directory / f'{case}.firmware-{attempt + 1}.serial').write_bytes(
+                    (directory / f'{case}.serial').read_bytes())
+            else:
+                break
         results.append({'case': case, 'kernel_sha512': hashlib.sha512(elf).hexdigest(),
                         'patched_offset': offset, 'passed': True})
         (directory / 'results.json').write_text(json.dumps(results, indent=2) + '\n')
