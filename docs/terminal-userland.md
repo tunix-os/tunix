@@ -57,6 +57,10 @@ prepares byte-transparent input/output without a syscall; the `cfget*speed` and
 metadata round-trips through tcsetattr/tcgetattr; it does not program a UART or
 throttle throughput. `tcdrain` orders a service drain before its reply.
 
+Canonical input holds up to 4,096 bytes including the delimiter, matching
+[Linux's line discipline](https://github.com/torvalds/linux/blob/v6.12/drivers/tty/n_tty.c).
+Noncanonical admission reserves one byte for a subsequent canonical delimiter.
+Long line erases stream their echo through the ordinary output path.
 Noncanonical VMIN remains 0 or 1 and VTIME remains zero. Libraries can use
 poll/select for deadlines. Serial parity/break modes and software flow control
 remain unsupported. [PTYs](pty.md) support independent window metadata and

@@ -105,7 +105,7 @@ int main() {
     assert(d.configure(config, false) == Result::accepted);
 
     // Full noncanonical queues are retryable and never overwrite unread bytes.
-    for (size_t i = 0; i < Discipline::capacity; ++i)
+    for (size_t i = 0; i < Discipline::capacity - 1; ++i)
         assert(d.input('a').result == Result::accepted);
     assert(d.input('b').result == Result::backpressure);
     assert(!d.consume(Discipline::capacity + 1));
@@ -131,15 +131,43 @@ int main() {
     assert(bytes[sizeof(bytes) - 2] == '\r' && bytes[sizeof(bytes) - 1] == '\n');
     d.flush_output();
 
-    // Worst-case tab erase fits an empty output queue and can make progress.
+    // Maximum canonical input reserves its last byte for the line delimiter.
     config = Settings{};
+    config.echo = false;
     assert(d.configure(config, true) == Result::accepted);
     for (size_t i = 0; i < Discipline::line_capacity - 1; ++i)
+        assert(d.input('a').result == Result::accepted);
+    assert(d.input('x').result == Result::accepted && !d.readable());
+    assert(d.input('\n').result == Result::accepted);
+    r = d.peek(bytes, sizeof(bytes));
+    assert(r.bytes == Discipline::line_capacity && bytes[r.bytes - 1] == '\n');
+    for (size_t i = 0; i < r.bytes - 1; ++i)
+        assert(bytes[i] == 'a');
+    assert(d.consume(r.tokens));
+
+    // Erasing a full line of tabs can emit more than the byte queue can hold.
+    config = Settings{};
+    assert(d.configure(config, true) == Result::accepted);
+    for (size_t i = 0; i < Discipline::line_capacity - 1; ++i) {
         feed(d, "\t");
-    d.flush_output();
+        d.flush_output();
+    }
+    const uint8_t prefix = 'X';
+    assert(d.write(&prefix, 1) == 1);
     assert(d.input(21).result == Result::accepted);
-    assert(d.output(bytes, sizeof(bytes)) == 3 * 8 * (Discipline::line_capacity - 1) + 2);
-    d.flush_output();
+    assert(d.input('a').result == Result::backpressure && !d.input_writable() &&
+           !d.output_writable() && !d.write(&prefix, 1));
+    constexpr size_t erase_bytes = 3 * 8 * (Discipline::line_capacity - 1);
+    size_t at = 0;
+    while (const auto count = d.output(bytes, 999)) {
+        for (size_t i = 0; i < count; ++i, ++at) {
+            const auto expected = at == 0 ? 'X' : at <= erase_bytes ? "\b \b"[(at - 1) % 3]
+                                          : at == erase_bytes + 1 ? '\r' : '\n';
+            assert(bytes[i] == expected);
+        }
+        assert(d.consume_output(count));
+    }
+    assert(at == erase_bytes + 3 && d.input_writable() && d.output_writable());
     feed(d, "overflow");
     d.lost_input();
     feed(d, "clean\n");
@@ -160,14 +188,14 @@ int main() {
     config.canonical = false;
     config.echo = false;
     assert(d.configure(config, true) == Result::accepted);
-    for (size_t i = 0; i < Discipline::capacity; ++i)
+    for (size_t i = 0; i < Discipline::capacity - 1; ++i)
         assert(d.input('q').result == Result::accepted);
     config.canonical = true;
     assert(d.configure(config, false) == Result::accepted);
     feed(d, "pending");
     config.canonical = false;
     assert(d.configure(config, false) == Result::backpressure && d.settings().canonical);
-    assert(d.consume(Discipline::capacity));
+    assert(d.consume(Discipline::capacity - 1));
     assert(d.configure(config, false) == Result::accepted);
     line(d, "pending");
     config.canonical = true;

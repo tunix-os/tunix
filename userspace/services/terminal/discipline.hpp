@@ -31,7 +31,7 @@ struct InputResult {
 // credit BEFORE accepting input that can return a signal event.
 class Discipline {
 public:
-    static constexpr size_t capacity = 4096, line_capacity = 256, output_capacity = 8192;
+    static constexpr size_t capacity = 4096, line_capacity = capacity, output_capacity = 8192;
 
     const Settings& settings() const {
         return settings_;
@@ -43,12 +43,13 @@ public:
 
     /// Conservative one-byte admission hints; actual input remains transactional.
     bool input_writable() const {
-        return capacity - queued_ > used_ &&
+        return !kill_remaining() &&
+               (settings_.canonical ? capacity - queued_ > used_ : queued_ < capacity - 1) &&
                (!settings_.echo || output_capacity - output_used_ >= 8);
     }
 
     bool output_writable() const {
-        return output_capacity - output_used_ >= 2;
+        return !kill_remaining() && output_capacity - output_used_ >= 2;
     }
 
     // Peek then acknowledge: a failed client copy or cancelled request must not
@@ -76,6 +77,10 @@ private:
     uint8_t line_[line_capacity]{}, widths_[line_capacity]{}, output_[output_capacity]{};
     size_t head_ = 0, queued_ = 0, used_ = 0;
     size_t output_head_ = 0, output_used_ = 0;
+    // A full-line erase can expand well beyond the ordinary output queue.
+    // Keep its ordered echo as a run instead of materializing every byte.
+    size_t kill_erase_ = 0, kill_newline_ = 0, kill_sent_ = 0;
+    size_t kill_remaining() const { return kill_erase_ + kill_newline_ - kill_sent_; }
     bool literal_ = false; ///< IEXTEN/VLNEXT quotes exactly one input byte.
     void append(uint16_t value);
     void commit(bool eof);

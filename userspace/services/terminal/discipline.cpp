@@ -79,6 +79,8 @@ InputResult Discipline::input(uint8_t byte) {
         }
         return {Result::accepted, signal};
     }
+    if (kill_remaining())
+        return {Result::backpressure};
 
     if (!quoted && settings_.canonical && settings_.extensions && matches(settings_.literal_next)) {
         literal_ = true;
@@ -89,17 +91,22 @@ InputResult Discipline::input(uint8_t byte) {
     const bool eof = !quoted && settings_.canonical && matches(settings_.eof);
     const bool delimiter = !quoted && (byte == '\n' || matches(settings_.eol));
     // Reserve worst-case echo space before mutating any state. This leaves
-    // input retryable under backpressure, including a full-line erase.
-    size_t echo_space = 0;
+    // input retryable under backpressure. Full-line erases have their own
+    // compact output run and do not need ordinary byte-queue space.
+    size_t echo_space = 0, kill_erase = 0, kill_newline = 0;
     if (settings_.echo && !eof) {
         echo_space = 8;
         if (erase_key && settings_.erase_echo)
             echo_space = used_ ? 3 * widths_[used_ - 1] : 0;
         if (kill_key) {
-            echo_space = settings_.kill_echo ? 2 : 0;
             if (settings_.erase_echo)
                 for (size_t i = 0; i < used_; ++i)
-                    echo_space += 3 * widths_[i];
+                    kill_erase += 3 * widths_[i];
+            if (settings_.kill_echo)
+                kill_newline = settings_.output_post && settings_.nl_to_crnl ? 2 : 1;
+            echo_space = kill_erase + kill_newline;
+            if (echo_space > output_capacity)
+                echo_space = 0;
         }
     } else if (byte == '\n' && settings_.echo_newline)
         echo_space = 2;
@@ -110,7 +117,8 @@ InputResult Discipline::input(uint8_t byte) {
                               : eof                ? used_ + 1
                               : delimiter          ? used_ + 1
                                                    : 0;
-        if (needed > capacity - queued_)
+        const size_t limit = settings_.canonical ? capacity : capacity - 1;
+        if (needed && (queued_ >= limit || needed > limit - queued_))
             return {Result::backpressure};
     }
 
@@ -124,19 +132,21 @@ InputResult Discipline::input(uint8_t byte) {
                 echo(byte);
         }
     } else if (kill_key) {
-        while (used_) {
-            --used_;
-            if (settings_.echo && settings_.erase_echo)
-                erase(widths_[used_]);
+        used_ = 0;
+        if (kill_erase + kill_newline > output_capacity) {
+            kill_erase_ = kill_erase;
+            kill_newline_ = kill_newline;
+        } else {
+            erase(kill_erase / 3);
+            if (kill_newline)
+                emit('\n');
         }
-        if (settings_.echo && settings_.kill_echo)
-            emit('\n');
     } else if (eof) {
         commit(true);
     } else if (settings_.canonical) {
         // Reserve one byte for the delimiter; excess ordinary bytes are ignored,
         // matching the bounded console policy, without echoing invisible input.
-        if (delimiter || used_ < line_capacity - 1) {
+        if (used_ < line_capacity && (delimiter || used_ < line_capacity - 1)) {
             line_[used_] = byte;
             widths_[used_++] =
                 (settings_.echo || (byte == '\n' && settings_.echo_newline)) ? echo(byte) : 0;
@@ -204,18 +214,31 @@ size_t Discipline::output(uint8_t* destination, size_t size) const {
     const auto count = size < output_used_ ? size : output_used_;
     for (size_t i = 0; i < count; ++i)
         destination[i] = output_[(output_head_ + i) % output_capacity];
-    return count;
+    const auto remaining = kill_remaining();
+    const auto tail = size - count < remaining ? size - count : remaining;
+    for (size_t i = 0; i < tail; ++i) {
+        const auto offset = kill_sent_ + i;
+        destination[count + i] = offset < kill_erase_ ? "\b \b"[offset % 3]
+                                 : kill_newline_ == 2 && offset == kill_erase_ ? '\r' : '\n';
+    }
+    return count + tail;
 }
 
 bool Discipline::consume_output(size_t bytes) {
-    if (bytes > output_used_)
+    if (bytes > output_used_ + kill_remaining())
         return false;
-    output_head_ = (output_head_ + bytes) % output_capacity;
-    output_used_ -= bytes;
+    const auto queued = bytes < output_used_ ? bytes : output_used_;
+    output_head_ = (output_head_ + queued) % output_capacity;
+    output_used_ -= queued;
+    kill_sent_ += bytes - queued;
+    if (!kill_remaining())
+        kill_erase_ = kill_newline_ = kill_sent_ = 0;
     return true;
 }
 
 size_t Discipline::write(const uint8_t* source, size_t size) {
+    if (kill_remaining())
+        return 0;
     size_t done = 0;
     while (done < size) {
         const size_t needed =
@@ -234,6 +257,7 @@ void Discipline::flush_input() {
 
 void Discipline::flush_output() {
     output_head_ = output_used_ = 0;
+    kill_erase_ = kill_newline_ = kill_sent_ = 0;
 }
 
 void Discipline::lost_input() {
