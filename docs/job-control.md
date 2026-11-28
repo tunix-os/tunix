@@ -75,9 +75,10 @@ does not grant a role. The private service operation authenticates the live role
 and registered owner, never a supplied PID. Signal requests can target only the
 current terminal foreground group, and only INT, QUIT or TSTP.
 
-`kernel/tty/service.cpp` owns 32 copied request slots and a 4096-byte raw-input queue.
-Each slot owns its bytes and a monotonic correlation ID. No caller buffer or stack
-pointer survives submission. Credit waits and completion waits hold no descriptor,
+`kernel/tty/service.cpp` queues copied requests in per-owner FIFOs and indexes
+them by a monotonic correlation ID. The caller's kernel frame retains each
+request until reply or retirement. Keyboard data arrives from `input-srv`
+through the shared input ring. Completion waits hold no descriptor,
 file-position, relationship or broker lock. The broker lock can query the role
 ledger; role revocation drops the ledger lock before closing the broker. No user
 copy, display output or signal posting occurs while the broker lock is held.
@@ -91,8 +92,8 @@ kill, collect and restart after the singleton ledger charge is reclaimed.
 
 The console owner serializes its production `Discipline` and `Transactions` engines;
 two additional logical owners handle [PTYs](pty.md) with independent line state.
-They have a 4096-token input queue, 256-byte canonical line/transfer bound and
-8192-byte output queue. Output drains before completion, so TCSADRAIN has no
+They have a 4096-token input queue and canonical line limit, an independent
+256-byte protocol transfer size, and an 8192-byte output queue. Output drains before completion, so TCSADRAIN has no
 outstanding service transmit queue. Configuration/flush replies publish readiness.
 The kernel copies read results before acknowledging delivery. Failed copyout
 preserves input; duplicate/stale/wrong-connection acknowledgments cannot consume it.

@@ -32,7 +32,7 @@ enum {
     TU_TERMINAL_VT_COUNT = 63, // Linux virtual-console capacity, with Tunix numbering from zero.
     TU_TERMINAL_PTY_LANES = 2,
     // Worker message operations occupy a separate namespace from syscall commands.
-    TU_TERMINAL_INPUT = 1,
+    TU_TERMINAL_INPUT = 1, /* Reserved legacy copied keyboard input. */
     TU_TERMINAL_READ = 2,
     TU_TERMINAL_ACK = 3,
     TU_TERMINAL_WRITE = 4,

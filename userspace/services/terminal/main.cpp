@@ -499,11 +499,6 @@ int run(int argc, char** argv) {
             break;
         case TU_TERMINAL_DIRECT_POLL:
             break;
-        case TU_TERMINAL_INPUT:
-            for (unsigned i = 0; i < m.size; ++i)
-                if (!console.input_byte(m.data[i]))
-                    return 5;
-            break;
         case TU_TERMINAL_RESET:
             terminal.configure(terminal_service::Settings{}, true);
             terminal.flush_output();

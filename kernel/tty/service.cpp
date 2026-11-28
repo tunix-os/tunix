@@ -19,7 +19,6 @@
 
 namespace kernel::terminal::service {
 namespace {
-constexpr unsigned input_capacity = 4096;
 constexpr unsigned lanes = TU_TERMINAL_PTY_LANES + 1;
 
 // The caller's kernel frame owns the request and wire envelope through reply
@@ -51,8 +50,6 @@ uint64_t access_epochs[TU_TERMINAL_VT_COUNT]{};
 unsigned active_vt = 0;
 static_assert(TU_TERMINAL_VT_COUNT <= 63); // Syscall returns a nonnegative long on success.
 uint64_t visited_vts = 1;
-uint8_t input_bytes[input_capacity];
-unsigned input_head = 0, input_size = 0;
 bool direct_kicked[lanes]{};
 bool lost = false, connected = false;
 bool ready[TU_TERMINAL_VT_COUNT]{}, tostop[TU_TERMINAL_VT_COUNT]{};
@@ -61,8 +58,7 @@ bool work(void* pointer) {
     const auto lane = unsigned(reinterpret_cast<uintptr_t>(pointer));
     return !__atomic_load_n(&connected, __ATOMIC_ACQUIRE) ||
            __atomic_load_n(&pending[lane], __ATOMIC_ACQUIRE) ||
-           (!lane && (__atomic_load_n(&input_size, __ATOMIC_ACQUIRE) ||
-                      __atomic_load_n(&lost, __ATOMIC_ACQUIRE))) ||
+           (!lane && __atomic_load_n(&lost, __ATOMIC_ACQUIRE)) ||
            __atomic_load_n(&direct_kicked[lane], __ATOMIC_ACQUIRE);
 }
 
@@ -103,8 +99,6 @@ Request* disconnect_locked() {
         first_pending[lane] = last_pending[lane] = nullptr;
         __atomic_store_n(&pending[lane], false, __ATOMIC_RELEASE);
     }
-    input_head = 0;
-    __atomic_store_n(&input_size, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&lost, false, __ATOMIC_RELEASE);
     auto* retired = active_requests;
     active_requests = nullptr;
@@ -160,12 +154,10 @@ void authority_changed(unsigned vt) {
     polls[vt].notify();
 }
 
-void discard_input(unsigned vt) {
+void discard_input_loss(unsigned vt) {
     LockedIrq guard(lock);
     if (vt != active_vt)
         return;
-    input_head = 0;
-    __atomic_store_n(&input_size, 0u, __ATOMIC_RELEASE);
     __atomic_store_n(&lost, false, __ATOMIC_RELEASE);
 }
 
@@ -210,19 +202,6 @@ void output(const uint8_t* bytes, size_t size) {
     if constexpr (TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY)
         display::write_terminal(text);
     serial::write_raw(text);
-}
-
-void input(char byte) {
-    {
-        LockedIrq guard(lock);
-        if (input_size == input_capacity) {
-            __atomic_store_n(&lost, true, __ATOMIC_RELEASE);
-        } else {
-            input_bytes[(input_head + input_size) % input_capacity] = uint8_t(byte);
-            __atomic_add_fetch(&input_size, 1u, __ATOMIC_RELEASE);
-        }
-    }
-    events[0].wake_one();
 }
 
 void lost_input() {
@@ -463,17 +442,6 @@ long control(uint64_t operation, uintptr_t buffer) {
                     message.operation = TU_TERMINAL_DIRECT_POLL;
                     message.lane = lane;
                     __atomic_store_n(&direct_kicked[lane], false, __ATOMIC_RELEASE);
-                    found = true;
-                } else if (!found && !lane && input_size) {
-                    message.terminal = tunix_terminal_vt_wire(active_vt);
-                    message.operation = TU_TERMINAL_INPUT;
-                    message.size = input_size < TU_TERMINAL_TRANSFER
-                                       ? input_size
-                                       : unsigned(TU_TERMINAL_TRANSFER);
-                    for (unsigned i = 0; i < message.size; ++i)
-                        message.data[i] = input_bytes[(input_head + i) % input_capacity];
-                    input_head = (input_head + message.size) % input_capacity;
-                    __atomic_sub_fetch(&input_size, message.size, __ATOMIC_RELEASE);
                     found = true;
                 }
             }

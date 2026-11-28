@@ -226,7 +226,7 @@ void hangup(Instance& target) {
         pty::reset(target);
         return;
     }
-    service::discard_input(console_index(target));
+    service::discard_input_loss(console_index(target));
     tunix_terminal_message message{};
     message.terminal = wire(target);
     message.operation = TU_TERMINAL_RESET;
@@ -240,10 +240,6 @@ void hangup() {
 
 void signal_foreground(int signo, unsigned index) {
     user::terminal_signal(console(index).authority, signo);
-}
-
-void input(char value) {
-    service::input(value);
 }
 
 void lost_input() {

@@ -8,7 +8,6 @@ struct Space;
 }
 
 namespace kernel::terminal::service {
-void input(char);
 void lost_input();
 bool online();
 bool readable(unsigned vt = 0);
@@ -17,7 +16,7 @@ bool diagnostic();
 long wait_input(uint64_t epoch, unsigned vt = 0);
 uint64_t authority_epoch(unsigned vt = 0);
 void authority_changed(unsigned vt = 0);
-void discard_input(unsigned vt = 0);
+void discard_input_loss(unsigned vt = 0);
 ipc::PollSource* poll_source(unsigned vt = 0);
 long call(tunix_terminal_message&, uint64_t expected_incarnation = 0);
 user::Space* pin_owner(uint64_t& incarnation);

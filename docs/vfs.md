@@ -299,15 +299,16 @@ port is disabled; a future mouse driver must coordinate shared controller access
 The hard handler drains available bytes into a preallocated 256-byte queue and
 wakes a scheduler-managed kernel worker. The existing IRQ dispatcher owns LAPIC EOI. No user
 code, allocation, decoding, logging, terminal echo or blocking occurs in the
-hard handler. The worker decodes scan codes and appends bytes to the kernel
-broker's bounded raw-input queue under a short spinlock. The userspace service
-drains that queue and performs editing, echo and line processing. Driver/route storage is kernel-owned and permanent; opening or
+hard handler. The worker decodes scan codes and publishes normalized reports
+through the shared PS/2 and USB input inventory. `input-srv` sends mapped
+keystrokes to `terminal-srv` through their shared ring. The terminal service
+performs editing, echo and line processing. Driver/route storage is kernel-owned and permanent; opening or
 closing a terminal does not change hardware ownership. It stays separate from
 the existing userspace PIT IRQ capability/API.
 
 Queue overflow/parity errors reset decoder modifier/prefix state and discard the
 unfinished terminal line. The terminal has a 4096-entry committed input queue
-and 256-byte line buffer (255 ordinary bytes plus a delimiter). Overflow drops
+and a 4096-byte line buffer. Overflow drops
 a whole newly completed line. Noncanonical overflow can discard bytes; there is
 no public overflow-counter ioctl yet. These are bounded initial capacities, not unbounded buffering promises.
 

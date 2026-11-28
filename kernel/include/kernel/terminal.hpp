@@ -65,7 +65,6 @@ void hangup(Instance&);
 void signal_foreground(int, unsigned index = 0);
 long open_alias();
 void opened(Instance&, unsigned flags); // Only after successful physical terminal descriptor publication.
-void input(char value); // Ordinary kernel thread context, not hard IRQ context.
 void lost_input();      // Discard an unfinished line after keyboard queue overflow.
 unsigned readiness(Instance&);
 ipc::PollSource* poll_source(Instance&);
