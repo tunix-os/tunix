@@ -152,12 +152,16 @@ users cannot request their nonrevocable marker. Ordinary PTYs retain their own
 existing lifecycle rules. There is no per-UID logout kill that could terminate a
 different login by the same person.
 
-New default homes are private 0700 directories. `/etc/skel` regular files,
-directories and literal symlinks are copied before publication, bounded to 256
-entries, eight directory levels and 4 MiB. Writable/untrusted skeleton entries and
-special devices are rejected. A root-only pending-home record supports rollback
-or completion; children are transferred first and top ownership last. Once a home
-is user-owned, recovery does not recurse into it or give it to a replacement UID.
+New default homes are private 0700 directories. The service copies regular
+files, directories and literal symlinks from `/etc/skel` before publication.
+It streams file data and allocates traversal state per open directory. File
+descriptor, memory and filesystem admission govern the walk. Writable or
+untrusted skeleton entries and unsupported file types are rejected.
+[Linux Shadow skeleton copying](https://github.com/shadow-maint/shadow/blob/4.17.4/lib/copydir.c)
+
+A root-only pending-home record supports rollback or completion. Children
+transfer first and top-directory ownership transfers last. Recovery stops
+walking a home once the top directory belongs to its new user.
 
 ## Native tools and service API
 

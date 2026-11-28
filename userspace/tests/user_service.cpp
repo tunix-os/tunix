@@ -360,6 +360,23 @@ extern "C" void user_service_tests() {
     check(!account.error && account.uid == 1000, "canonical accounts survive restart");
     client.close();
     tool(users.scope(), "/usr/sbin/groupadd", "toolgroup");
+    char wide[128] = "/etc/skel";
+    for (unsigned depth = 0; depth < 12; ++depth) {
+        strcat(wide, "/d");
+        check(!mkdir(wide, 0755), "wide skeleton depth");
+    }
+    for (unsigned i = 0; i < 270; ++i) {
+        char path[160];
+        snprintf(path, sizeof(path), "%s/%u", wide, i);
+        const int entry = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        check(entry >= 0 && !close(entry), "wide skeleton entry");
+    }
+    char bulk_path[160];
+    snprintf(bulk_path, sizeof(bulk_path), "%s/bulk", wide);
+    constexpr off_t extent = 5 * 1024 * 1024;
+    const int bulk = open(bulk_path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    check(bulk >= 0 && !ftruncate(bulk, extent) && pwrite(bulk, "Z", 1, extent - 1) == 1 &&
+              !close(bulk), "wide skeleton byte extent");
     tool(users.scope(), "/usr/sbin/useradd", "-m", "tooluser");
     tool(users.scope(), "/usr/sbin/usermod", "-c", "Tool User", "tooluser");
     tool(users.scope(), "/usr/bin/userctl", "member", "toolgroup", "tooluser", "add");
@@ -370,6 +387,13 @@ extern "C" void user_service_tests() {
               !stat("/home/tooluser", &home) && home.st_uid == created.uid &&
               (home.st_mode & 0777) == 0700,
           "native useradd private group and prepared home");
+    snprintf(bulk_path, sizeof(bulk_path), "/home/tooluser%s/bulk", wide + sizeof("/etc/skel") - 1);
+    const int copied = open(bulk_path, O_RDONLY);
+    char last = 0;
+    check(copied >= 0 && !fstat(copied, &home) && home.st_size == extent &&
+              home.st_uid == created.uid && pread(copied, &last, 1, extent - 1) == 1 &&
+              last == 'Z' && !close(copied), "wide skeleton contents and ownership");
+    puts("user-service: wide and deep home skeleton passed");
     client.close();
     tool(users.scope(), "/usr/sbin/userdel", "tooluser");
     tool(users.scope(), "/usr/sbin/groupdel", "tooluser");

@@ -2,186 +2,242 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 namespace service::users::home {
 namespace {
-constexpr unsigned maximum_entries = 256, maximum_depth = 8;
-constexpr uint64_t maximum_bytes = 4 * 1024 * 1024;
 enum class Operation { copy, transfer, discard };
 
-struct Walk {
-    uint32_t owner, uid, gid;
-    unsigned entries = 0;
-    uint64_t bytes = 0;
+/** Owns one live directory iterator at each depth. Temporary state follows
+ * the tree, while descriptor and filesystem admission govern real resources.
+ */
+class Walk {
+    struct Frame {
+        Frame* parent;
+        DIR* stream;
+        int target;
+        struct stat info;
+        char name[sizeof(dirent::d_name)];
+    };
 
-    int directory(int source, int destination, unsigned depth, Operation operation) {
-        if (depth > maximum_depth)
-            return E2BIG;
-        struct stat root{};
-        if (fstat(source, &root))
-            return errno;
-        if (!S_ISDIR(root.st_mode) ||
-            (root.st_uid != owner && (operation != Operation::transfer || root.st_uid != uid)) ||
-            (operation == Operation::copy && (root.st_mode & 0022)))
-            return EPERM;
-        const int scan = openat(source, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        DIR* stream = scan < 0 ? nullptr : fdopendir(scan);
-        if (!stream) {
-            const int error = errno;
-            if (scan >= 0)
-                close(scan);
+    uint32_t owner_, uid_, gid_;
+    Operation operation_;
+    Frame* top_ = nullptr;
+    struct stat destination_{};
+
+    static bool same_inode(const struct stat& a, const struct stat& b) {
+        return a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+    }
+
+    bool trusted(const struct stat& info) const {
+        return (info.st_uid == owner_ ||
+                (operation_ == Operation::transfer && info.st_uid == uid_)) &&
+               (operation_ != Operation::copy || S_ISLNK(info.st_mode) ||
+                !(info.st_mode & 0022));
+    }
+
+    // Takes ownership of source and target on either return path.
+    int descend(int source, int target, const char* name) {
+        struct stat info{};
+        int error = 0;
+        if (fstat(source, &info))
+            error = errno;
+        else if (!S_ISDIR(info.st_mode) || !trusted(info))
+            error = EPERM;
+        else if (operation_ == Operation::copy && same_inode(info, destination_))
+            error = ELOOP;
+        for (auto* parent = top_; parent && !error; parent = parent->parent)
+            if (same_inode(info, parent->info))
+                error = ELOOP;
+
+        auto* frame = error ? nullptr : static_cast<Frame*>(malloc(sizeof(Frame)));
+        if (!error && !frame)
+            error = ENOMEM;
+        DIR* stream = error ? nullptr : fdopendir(source);
+        if (!error && !stream)
+            error = errno;
+        if (error) {
+            free(frame);
+            close(source);
+            if (target >= 0)
+                close(target);
             return error;
         }
+        *frame = {top_, stream, target, info, {}};
+        if (name)
+            strcpy(frame->name, name);
+        top_ = frame;
+        return 0;
+    }
+
+    int ascend(bool finish) {
+        auto* frame = top_;
+        top_ = frame->parent;
         int error = 0;
-        for (;;) {
-            errno = 0;
-            const dirent* entry = readdir(stream);
-            if (!entry) {
-                error = errno;
-                break;
+        if (finish && operation_ == Operation::copy && top_ &&
+            (fchmod(frame->target, frame->info.st_mode & 0777) || fsync(frame->target)))
+            error = errno;
+        closedir(frame->stream);
+        if (frame->target >= 0)
+            close(frame->target);
+        if (finish && top_ && operation_ == Operation::discard &&
+            unlinkat(dirfd(top_->stream), frame->name, AT_REMOVEDIR))
+            error = errno;
+        if (finish && top_ && operation_ == Operation::transfer &&
+            fchownat(dirfd(top_->stream), frame->name, uid_, gid_, AT_SYMLINK_NOFOLLOW))
+            error = errno;
+        free(frame);
+        return error;
+    }
+
+    int open_child(int source, int destination, const char* name) {
+        constexpr int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+        const int child = openat(source, name, flags);
+        if (child < 0)
+            return errno;
+        int target = -1;
+        if (operation_ == Operation::copy) {
+            if (!mkdirat(destination, name, 0700))
+                target = openat(destination, name, flags);
+            if (target < 0) {
+                const int error = errno;
+                close(child);
+                return error;
             }
-            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
-                continue;
-            if (++entries > maximum_entries) {
-                error = E2BIG;
-                break;
-            }
-            struct stat info{};
-            if (fstatat(source, entry->d_name, &info, AT_SYMLINK_NOFOLLOW)) {
-                error = errno;
-                break;
-            }
-            // During recovery some children may already have been transferred;
-            // the outer root-owned 0700 directory still excludes their owner.
-            if (info.st_uid != owner && (operation != Operation::transfer || info.st_uid != uid)) {
-                error = EPERM;
-                break;
-            }
-            if (operation == Operation::copy && !S_ISLNK(info.st_mode) && (info.st_mode & 0022)) {
-                error = EPERM;
-                break;
-            }
-            if (S_ISDIR(info.st_mode)) {
-                const int child =
-                    openat(source, entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-                int target = -1;
-                if (child < 0)
-                    error = errno;
-                if (!error && operation == Operation::copy) {
-                    if (mkdirat(destination, entry->d_name, 0700))
-                        error = errno;
-                    else {
-                        target = openat(destination, entry->d_name,
-                                        O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-                        if (target < 0)
-                            error = errno;
-                    }
-                }
-                if (!error)
-                    error = directory(child, target, depth + 1, operation);
-                if (!error && operation == Operation::copy &&
-                    (fchmod(target, info.st_mode & 0777) || fsync(target)))
-                    error = errno;
-                if (target >= 0)
-                    close(target);
-                if (child >= 0)
-                    close(child);
-                if (!error && operation == Operation::discard &&
-                    unlinkat(source, entry->d_name, AT_REMOVEDIR))
-                    error = errno;
-            } else if (operation == Operation::copy && S_ISREG(info.st_mode)) {
-                if (info.st_size < 0 || uint64_t(info.st_size) > maximum_bytes - bytes)
-                    error = E2BIG;
-                const int input =
-                    error ? -1 : openat(source, entry->d_name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-                if (!error && input < 0)
-                    error = errno;
-                const int output =
-                    error ? -1
-                          : openat(destination, entry->d_name,
-                                   O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-                if (!error && output < 0)
-                    error = errno;
-                char buffer[8192];
-                while (!error) {
-                    const auto count = read(input, buffer, sizeof(buffer));
-                    if (count < 0 && errno == EINTR)
-                        continue;
-                    if (count < 0) {
-                        error = errno;
-                        break;
-                    }
-                    if (!count)
-                        break;
-                    if (uint64_t(count) > maximum_bytes - bytes) {
-                        error = E2BIG;
-                        break;
-                    }
-                    bytes += uint64_t(count);
-                    size_t offset = 0;
-                    while (offset < size_t(count)) {
-                        const auto written = write(output, buffer + offset, size_t(count) - offset);
-                        if (written < 0 && errno == EINTR)
-                            continue;
-                        if (written <= 0) {
-                            error = written < 0 ? errno : EIO;
-                            break;
-                        }
-                        offset += size_t(written);
-                    }
-                }
-                if (!error && (fchmod(output, info.st_mode & 0777) || fsync(output)))
-                    error = errno;
-                if (input >= 0)
-                    close(input);
-                if (output >= 0)
-                    close(output);
-            } else if (operation == Operation::copy && S_ISLNK(info.st_mode)) {
-                char target[4097];
-                const auto size = readlinkat(source, entry->d_name, target, sizeof(target) - 1);
-                if (size < 0)
-                    error = errno;
-                else if (size == sizeof(target) - 1)
-                    error = ENAMETOOLONG;
-                else {
-                    target[size] = 0;
-                    if (symlinkat(target, destination, entry->d_name))
-                        error = errno;
-                }
-            } else if (!S_ISREG(info.st_mode) && !S_ISLNK(info.st_mode)) {
-                error = ENOTSUP;
-            }
-            if (!error && operation == Operation::transfer &&
-                fchownat(source, entry->d_name, uid, gid, AT_SYMLINK_NOFOLLOW))
-                error = errno;
-            if (!error && operation == Operation::discard && !S_ISDIR(info.st_mode) &&
-                unlinkat(source, entry->d_name, 0))
-                error = errno;
-            if (error)
-                break;
         }
-        closedir(stream);
+        return descend(child, target, name);
+    }
+
+    int copy_file(int source, int destination, const char* name) {
+        const int input = openat(source, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (input < 0)
+            return errno;
+        struct stat info{};
+        int error = 0;
+        if (fstat(input, &info))
+            error = errno;
+        else if (!S_ISREG(info.st_mode) || !trusted(info))
+            error = EPERM;
+
+        const int output = error ? -1 : openat(destination, name,
+            O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (!error && output < 0)
+            error = errno;
+        char buffer[8192];
+        while (!error) {
+            const auto count = read(input, buffer, sizeof(buffer));
+            if (count < 0 && errno == EINTR)
+                continue;
+            if (count <= 0) {
+                error = count < 0 ? errno : 0;
+                break;
+            }
+            for (size_t offset = 0; offset < size_t(count);) {
+                const auto written = write(output, buffer + offset, size_t(count) - offset);
+                if (written < 0 && errno == EINTR)
+                    continue;
+                if (written <= 0) {
+                    error = written < 0 ? errno : EIO;
+                    break;
+                }
+                offset += size_t(written);
+            }
+        }
+        if (!error && (fchmod(output, info.st_mode & 0777) || fsync(output)))
+            error = errno;
+        if (output >= 0)
+            close(output);
+        close(input);
+        return error;
+    }
+
+    static int copy_link(int source, int destination, const char* name) {
+        char target[PATH_MAX];
+        const auto size = readlinkat(source, name, target, sizeof(target));
+        if (size < 0)
+            return errno;
+        if (size == sizeof(target))
+            return ENAMETOOLONG;
+        target[size] = 0;
+        return symlinkat(target, destination, name) ? errno : 0;
+    }
+
+    int step() {
+        auto& frame = *top_;
+        errno = 0;
+        const auto* entry = readdir(frame.stream);
+        if (!entry)
+            return errno ? errno : ascend(true);
+        const char* name = entry->d_name;
+        if (!strcmp(name, ".") || !strcmp(name, ".."))
+            return 0;
+        const int source = dirfd(frame.stream);
+        struct stat info{};
+        if (fstatat(source, name, &info, AT_SYMLINK_NOFOLLOW))
+            return errno;
+        if (!trusted(info))
+            return EPERM;
+        if (S_ISDIR(info.st_mode))
+            return open_child(source, frame.target, name);
+        if (!S_ISREG(info.st_mode) && !S_ISLNK(info.st_mode))
+            return ENOTSUP;
+        switch (operation_) {
+        case Operation::copy:
+            return S_ISLNK(info.st_mode) ? copy_link(source, frame.target, name)
+                                         : copy_file(source, frame.target, name);
+        case Operation::transfer:
+            return fchownat(source, name, uid_, gid_, AT_SYMLINK_NOFOLLOW) ? errno : 0;
+        case Operation::discard:
+            return unlinkat(source, name, 0) ? errno : 0;
+        }
+        return EINVAL;
+    }
+
+public:
+    Walk(uint32_t owner, uint32_t uid, uint32_t gid, Operation operation)
+        : owner_(owner), uid_(uid), gid_(gid), operation_(operation) {}
+
+    int directory(int source, int destination) {
+        constexpr int flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+        const int root = openat(source, ".", flags);
+        if (root < 0)
+            return errno;
+        // Own both root handles so descent and error unwinding use one path.
+        const int target = destination < 0 ? -1 : openat(destination, ".", flags);
+        if (destination >= 0 && (target < 0 || fstat(target, &destination_))) {
+            const int error = errno;
+            if (target >= 0)
+                close(target);
+            close(root);
+            return error;
+        }
+        int error = descend(root, target, nullptr);
+        while (top_ && !error)
+            error = step();
+        while (top_)
+            ascend(false);
         return error;
     }
 };
 }
 
 int populate(int destination, int skeleton, uint32_t owner) {
-    Walk walk{owner, 0, 0};
-    const int error = walk.directory(skeleton, destination, 0, Operation::copy);
+    Walk walk{owner, 0, 0, Operation::copy};
+    const int error = walk.directory(skeleton, destination);
     return error ? error : fsync(destination) ? errno : 0;
 }
 
 int transfer(int destination, uint32_t owner, uint32_t uid, uint32_t gid) {
-    Walk walk{owner, uid, gid};
-    return walk.directory(destination, -1, 0, Operation::transfer);
+    Walk walk{owner, uid, gid, Operation::transfer};
+    return walk.directory(destination, -1);
 }
 
 int discard(int destination, uint32_t owner) {
-    Walk walk{owner, 0, 0};
-    return walk.directory(destination, -1, 0, Operation::discard);
+    Walk walk{owner, 0, 0, Operation::discard};
+    return walk.directory(destination, -1);
 }
 }

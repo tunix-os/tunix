@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #include <filesystem>
 #include <fstream>
@@ -35,10 +36,45 @@ int main() {
     assert(home::populate(destination, source, getuid()) == EPERM);
     assert(!home::discard(destination, getuid()));
     assert(!chmod((skel / ".config" / "hello").c_str(), 0644));
+    auto deep = skel;
+    auto copied = target;
+    for (unsigned i = 0; i < 24; ++i) {
+        deep /= "level";
+        copied /= "level";
+        fs::create_directory(deep);
+        assert(!chmod(deep.c_str(), 0755));
+    }
+    for (unsigned i = 0; i < 300; ++i) {
+        const auto entry = deep / std::to_string(i);
+        std::ofstream(entry) << i;
+        assert(!chmod(entry.c_str(), 0644));
+    }
+    constexpr off_t extent = 5 * 1024 * 1024;
+    const int bulk = open((deep / "bulk").c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
+    assert(bulk >= 0 && !ftruncate(bulk, extent) && pwrite(bulk, "Z", 1, extent - 1) == 1 &&
+           !close(bulk));
+
+    struct rlimit nofile{};
+    assert(!getrlimit(RLIMIT_NOFILE, &nofile));
+    const rlimit low{24, nofile.rlim_max};
+    assert(!setrlimit(RLIMIT_NOFILE, &low));
+    assert(home::populate(destination, source, getuid()) == EMFILE);
+    assert(!setrlimit(RLIMIT_NOFILE, &nofile));
+    assert(!home::discard(destination, getuid()) && fs::is_empty(target));
+    assert(!home::populate(destination, source, getuid()));
+    assert(!home::transfer(destination, getuid(), getuid(), getgid()));
+    assert(fs::exists(copied / "299") && fs::file_size(copied / "bulk") == extent);
+    std::ifstream file(copied / "bulk");
+    file.seekg(extent - 1);
+    assert(file.get() == 'Z');
+    file.close();
+    assert(!home::discard(destination, getuid()) && fs::is_empty(target));
+    assert(home::populate(source, source, getuid()) == ELOOP);
+
     assert(!mkfifo((skel / "pipe").c_str(), 0600));
     assert(home::populate(destination, source, getuid()) == ENOTSUP);
     close(source);
     close(destination);
     fs::remove_all(root);
-    puts("user-home: bounded skeleton, literal links, recovery and ownership passed");
+    puts("user-home: wide and deep skeletons, streamed copy, descriptor pressure and recovery passed");
 }
