@@ -6,8 +6,6 @@ namespace kernel::servicefs {
  * Trusted bridge API. A later authenticated service transport must own a pin
  * throughout each call; a manifest or request identity is not itself authority.
  */
-constexpr size_t max_bytes = 64 * 1024;
-
 struct Entry {
     unsigned parent; ///< Parent precedes child; entry zero is the root directory.
     unsigned key;    ///< Zero is a directory; nonzero keys select provider content.
@@ -42,6 +40,8 @@ void retire(Instance&); // Detach and close admission; completed snapshots survi
  */
 long fetch(Instance&, Request&, uint64_t deadline);
 bool requeue(Instance&, uint64_t id);
+/// Copy directly into charged snapshot backing. A failed copy leaves the request pending.
+long reply(Instance&, uint64_t id, vfs::Transfer&, size_t size, long error = 0);
 long reply(Instance&, uint64_t id, const void* bytes, size_t size, long error = 0);
 unsigned retained_instances();
 void self_test();

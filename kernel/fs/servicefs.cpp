@@ -17,7 +17,7 @@ constexpr unsigned instance_limit = 8;
 
 bool charge_metadata(task_resource::Ticket& charge, size_t bytes) {
     return task_resource::reserve(charge, task_resource::Kind::metadata,
-                                  task_resource::Origin::kernel, bytes) == task_resource::Error::none;
+                                  task_resource::Origin::user, bytes) == task_resource::Error::none;
 }
 
 struct Snapshot {
@@ -450,8 +450,8 @@ bool requeue(Instance& state, uint64_t id) {
     return true;
 }
 
-long reply(Instance& state, uint64_t id, const void* bytes, size_t size, long error) {
-    if (size > max_bytes || (size && !bytes) || error > 0 || error < -4095 || (error && size))
+long reply(Instance& state, uint64_t id, vfs::Transfer& transfer, size_t size, long error) {
+    if (size > PTRDIFF_MAX || (size && !transfer.in) || error > 0 || error < -4095 || (error && size))
         return -TU_EINVAL;
     {
         LockedIrq guard(state.lock);
@@ -468,8 +468,10 @@ long reply(Instance& state, uint64_t id, const void* bytes, size_t size, long er
     auto* data = size ? static_cast<uint8_t*>(memory::allocate(size, alignof(uint64_t))) : nullptr;
     if (size && !data)
         return -TU_ENOMEM;
-    if (data)
-        __builtin_memcpy(data, bytes, size);
+    if (size && !transfer.in(transfer.context, 0, data, size)) {
+        memory::deallocate(data);
+        return -TU_EFAULT;
+    }
     long result = 0;
     {
         LockedIrq guard(state.lock);
@@ -489,5 +491,16 @@ long reply(Instance& state, uint64_t id, const void* bytes, size_t size, long er
     }
     memory::deallocate(data);
     return result;
+}
+
+long reply(Instance& state, uint64_t id, const void* bytes, size_t size, long error) {
+    if (size && !bytes)
+        return -TU_EINVAL;
+    vfs::Transfer transfer{const_cast<void*>(bytes), nullptr,
+                           [](void* from, size_t, void* out, size_t length) {
+                               __builtin_memcpy(out, from, length);
+                               return true;
+                           }};
+    return reply(state, id, transfer, size, error);
 }
 }

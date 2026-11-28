@@ -3,7 +3,6 @@
 #include <kernel/servicefs.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
-#include <kernel/task_resources.hpp>
 #include <kernel/clock.hpp>
 #include "../proc/user_internal.hpp"
 #include <tunix/compatibility.h>
@@ -25,15 +24,6 @@ struct Family {
 thread::Mutex gate;
 thread::WaitQueue requests;
 uint64_t generation, next_identity = 1;
-
-struct ReplyBuffer {
-    task_resource::Ticket charge;
-    void* data = nullptr;
-
-    ~ReplyBuffer() {
-        memory::deallocate(data);
-    }
-};
 
 int32_t owner_pid;
 uint64_t owner_incarnation, owner_image;
@@ -276,34 +266,32 @@ long control(unsigned operation, uintptr_t address) {
         tunix_compat_reply reply;
         if (!user::copy_from(*process.space, &reply, address, sizeof(reply)))
             return -TU_EFAULT;
-        if (reply.reserved || reply.bytes > servicefs::max_bytes || reply.error > 0 ||
+        if (reply.reserved || reply.bytes > PTRDIFF_MAX || reply.error > 0 ||
             reply.error < -4095 || (reply.error && reply.bytes))
             return -TU_EINVAL;
-        ReplyBuffer buffer;
-        if (reply.bytes && task_resource::reserve(buffer.charge, task_resource::Kind::metadata,
-                                                  task_resource::Origin::user, reply.bytes) !=
-                               task_resource::Error::none)
-            return -TU_ENOMEM;
-        buffer.data = reply.bytes ? memory::allocate(reply.bytes, alignof(uint64_t)) : nullptr;
-        auto* data = buffer.data;
-        if (reply.bytes && !data)
-            return -TU_ENOMEM;
-        if (reply.bytes && !user::copy_from(*process.space, data, reply.data, reply.bytes)) {
-            return -TU_EFAULT;
-        }
-        long result = -TU_EIO;
+        servicefs::Instance* tree = nullptr;
         {
             Guard guard;
             if (owns(process))
                 for (auto& family : views) {
-                    for (unsigned i = 0; i < 2; ++i) {
-                        if (!family.identity || reply.instance != family.identity * 2 + i)
-                            continue;
-                        result = servicefs::reply(*family.trees[i], reply.request, data,
-                                                  reply.bytes, reply.error);
+                    if (family.identity && reply.instance / 2 == family.identity) {
+                        tree = family.trees[reply.instance % 2];
+                        servicefs::retain(*tree);
+                        break;
                     }
                 }
         }
+        if (!tree)
+            return -TU_EIO;
+        // Retirement can close the pinned tree during copyin. The backend
+        // checks the request identity again before publishing its snapshot.
+        struct Payload { user::Space& space; uintptr_t address; } payload{*process.space, reply.data};
+        vfs::Transfer transfer{&payload, nullptr, [](void* pointer, size_t, void* out, size_t bytes) {
+            auto& payload = *static_cast<Payload*>(pointer);
+            return user::copy_from(payload.space, out, payload.address, bytes);
+        }};
+        const auto result = servicefs::reply(*tree, reply.request, transfer, reply.bytes, reply.error);
+        servicefs::release(tree);
         return result;
     }
     const auto deadline = clock::now() + 20000000; // Bound stop-pipe responsiveness/pruning.

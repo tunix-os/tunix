@@ -251,8 +251,17 @@ void self_test() {
         ids[i] = request.id;
         require(ids[i] && (i == 0 || ids[i] > ids[i - 1]));
     }
+    constexpr size_t large_bytes = 96 * 1024;
+    vfs::Transfer bad_payload{nullptr, nullptr, [](void*, size_t, void*, size_t) { return false; }};
+    require(reply(*replacement, ids[0], bad_payload, large_bytes) == -TU_EFAULT);
+    vfs::Transfer payload{nullptr, nullptr, [](void*, size_t, void* out, size_t size) {
+        __builtin_memset(out, 'z', size);
+        return true;
+    }};
+    require(!reply(*replacement, ids[0], payload, large_bytes));
     for (unsigned i = 0; i < completed; ++i) {
-        require(!reply(*replacement, ids[i], "snapshot", 8));
+        if (i)
+            require(!reply(*replacement, ids[i], "snapshot", 8));
         require(thread::join(*openers[i]) == thread::WaitResult::ready && queued[i].result >= 0);
         require(thread::reap(*openers[i]));
     }
@@ -263,6 +272,13 @@ void self_test() {
         require(thread::reap(*openers[i]));
         require(!requeue(*replacement, ids[i]));
     }
+    vfs::File* large_snapshot;
+    require(!vfs::get(*files, queued[0].result, TU_RIGHT_READ, large_snapshot));
+    vfs::stat(*large_snapshot, metadata);
+    require(metadata.st_size == large_bytes && vfs::seek(*large_snapshot, -1, TU_SEEK_END) ==
+                                                  long(large_bytes - 1) &&
+            vfs::read(*large_snapshot, copied, 1) == 1 && output[0] == 'z');
+    vfs::put(large_snapshot);
     for (unsigned i = 0; i < completed; ++i)
         require(!vfs::close(*files, queued[i].result));
     release(replacement);

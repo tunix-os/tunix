@@ -76,13 +76,16 @@ The trusted backend lives in `kernel/fs/servicefs.cpp` and the signed broker in
 `kernel/fs/compatibility.cpp`. Immutable manifests allocate one record per
 entry. Parents precede children, and symlinks and writable or executable
 entries are unsupported. Pending opens use their caller's kernel stack and an
-index keyed by request identity. Snapshot objects, payloads and transient reply
-buffers charge the kernel metadata budget by bytes. Snapshots are at most
-64 KiB each. Up to eight filesystem instances may remain retained.
+index keyed by request identity. Snapshot objects and payloads charge the kernel
+metadata budget by bytes. The provider grows its formatting buffer with the
+output, and the kernel copies each accepted reply directly into its snapshot
+backing. Up to eight filesystem instances may remain retained.
 
 Open waits are interruptible with a five-second deadline. Transport copyout can
 requeue the same fetched request. Replies are allocated and copied outside the
 broker lock, then published only if the exact pending identity still exists.
+Allocation pressure fails the affected open with ENOMEM and leaves the service
+available for later requests.
 Duplicate, cancelled and retired replies cannot affect later opens. File metadata
 and SEEK_END use the description's snapshot length, while pathname metadata has
 no materialized snapshot length. Completed snapshots retain their mount backing.
