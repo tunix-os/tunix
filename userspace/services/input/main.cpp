@@ -17,8 +17,9 @@ struct Device {
     input::hid::Keyboard keyboard;
     input::hid::Keys keys;
     uint64_t output = 0;
+    uint16_t led_bytes = 0;
     uint8_t applied_leds = 255, pending_leds = 0, led_id = 0;
-    bool active = false, has_leds = false;
+    bool active = false;
 };
 
 Device* devices;
@@ -96,17 +97,17 @@ void attach(const tunix_input_description& description) {
            description.report_bytes, unsigned(d.active));
     if (!d.active)
         return;
-    uint8_t output[1024];
     for (unsigned id = 0; id < 256; ++id) {
-        if (!d.keyboard.leds(id, 0, output, sizeof(output)))
+        const auto bytes = d.keyboard.leds_size(id);
+        if (!bytes)
             continue;
         // One LED output report per keyboard is the initial supported policy.
-        if (d.has_leds) {
-            d.has_leds = false;
+        if (d.led_bytes) {
+            d.led_bytes = 0;
             break;
         }
         d.led_id = id;
-        d.has_leds = true;
+        d.led_bytes = bytes;
     }
 }
 
@@ -133,9 +134,9 @@ bool outputs() {
     auto** link = &orphan_outputs;
     while (*link) {
         auto* pending = *link;
-        tunix_input_output output{};
+        tunix_input_output_buffer output{};
         output.ticket = pending->ticket;
-        if (tunix_input_service(TU_INPUT_OUTPUT_RESULT, &output)) {
+        if (tunix_input_service(TU_INPUT_OUTPUT_RESULT_BUFFERED, &output)) {
             if (errno != EAGAIN)
                 return false;
             link = &pending->next;
@@ -146,12 +147,12 @@ bool outputs() {
     }
     for (auto* device = devices; device; device = device->next) {
         auto& d = *device;
-        if (!d.active || !d.has_leds)
+        if (!d.active || !d.led_bytes)
             continue;
-        tunix_input_output output{};
+        tunix_input_output_buffer output{};
         if (d.output) {
             output.ticket = d.output;
-            if (tunix_input_service(TU_INPUT_OUTPUT_RESULT, &output)) {
+            if (tunix_input_service(TU_INPUT_OUTPUT_RESULT_BUFFERED, &output)) {
                 if (errno == EAGAIN)
                     continue;
                 return false;
@@ -160,7 +161,7 @@ bool outputs() {
             if (output.result) {
                 printf("input: LED request failed interface=%u result=%ld\n",
                        d.handle.index, (long)output.result);
-                d.has_leds = false;
+                d.led_bytes = 0;
                 continue;
             }
             if (d.applied_leds == 255)
@@ -176,16 +177,21 @@ bool outputs() {
         output = {};
         output.handle = d.handle;
         output.report_id = d.led_id;
-        output.bytes = d.keyboard.leds(d.led_id, layout.leds(), output.data, sizeof(output.data));
-        if (!output.bytes) {
-            d.has_leds = false;
-            continue;
-        }
-        if (tunix_input_service(TU_INPUT_OUTPUT, &output)) {
-            if (errno == EAGAIN)
+        uint8_t small[64];
+        auto* data = d.led_bytes <= sizeof(small) ? small : static_cast<uint8_t*>(malloc(d.led_bytes));
+        if (!data)
+            return false;
+        output.bytes = d.keyboard.leds(d.led_id, layout.leds(), data, d.led_bytes);
+        output.data_address = uintptr_t(data);
+        const auto error = !output.bytes ? EMSGSIZE
+                           : tunix_input_service(TU_INPUT_OUTPUT_BUFFERED, &output) ? errno : 0;
+        if (data != small)
+            free(data);
+        if (error) {
+            if (error == EAGAIN)
                 continue;
-            if (errno == ENODEV) {
-                d.has_leds = false;
+            if (error == ENODEV || error == ENOTSUP || error == EMSGSIZE) {
+                d.led_bytes = 0;
                 continue;
             }
             return false;

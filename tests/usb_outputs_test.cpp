@@ -7,18 +7,22 @@ using namespace kernel::usb::runtime;
 int main() {
     Outputs queue;
     std::vector<Outputs::Slot> slots(257);
+    uint8_t report[4097]{7};
+    report[4096] = 143;
     for (auto& slot : slots) {
         slot.output.interface = {2, 3};
         slot.output.bytes = 1;
-        slot.output.data[0] = 7;
+        slot.output.data = report;
         slot.output.route.controller = 70001;
     }
     uint64_t ticket;
+    slots[0].output.bytes = sizeof(report);
     assert(!queue.submit(0, slots[0], ticket));
     assert(queue.submit(9, slots[0], ticket));
     Output running;
     assert(!queue.take(70000, running) && queue.take(70001, running));
-    assert(running.ticket == ticket && running.data[0] == 7);
+    assert(running.ticket == ticket && running.bytes == sizeof(report) &&
+           running.data[0] == 7 && running.data[4096] == 143);
     long result;
     assert(!queue.collect(9, ticket, result));
     assert(!queue.retire(9)); // Running orphan remains owned by the controller.

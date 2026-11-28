@@ -1,4 +1,5 @@
 #include "../userspace/services/input/hid/keyboard.hpp"
+#include <tunix/internal/hid_geometry.hpp>
 #include <cassert>
 #include <cstdio>
 #include <memory>
@@ -37,6 +38,9 @@ int main() {
     Keys keys;
     uint8_t report[8]{2, 0, 4};
     assert(keyboard->parse(boot, sizeof(boot)));
+    tunix::hid::ReportGeometry geometry;
+    assert(tunix::hid::report_geometry(boot, sizeof(boot), geometry) &&
+           geometry.input == 8 && geometry.output == 1 && geometry.feature == 0);
     uint8_t led[8]{};
     assert(keyboard->leds(0, 3, led, sizeof(led)) == 1 && led[0] == 3);
     assert(!keyboard->leds(1, 3, led, sizeof(led)));
@@ -59,6 +63,8 @@ int main() {
     std::vector<uint8_t> ids{0x85, 7};
     ids.insert(ids.end(), boot, boot + sizeof(boot));
     assert(keyboard->parse(ids.data(), ids.size()));
+    assert(tunix::hid::report_geometry(ids.data(), ids.size(), geometry) &&
+           geometry.input == 9 && geometry.output == 2);
     assert(keyboard->leds(7, 2, led, sizeof(led)) == 2 && led[0] == 7 && led[1] == 2);
     uint8_t numbered[9]{7, 0, 0, 5};
     assert(keyboard->report(numbered, 9, keys) == Result::changed && keys.contains(5));
@@ -95,6 +101,8 @@ int main() {
     std::vector<uint8_t> large_report(264 * 32 + 1);
     large_report.back() = 1;
     assert(keyboard->parse(padded.data(), padded.size()));
+    assert(tunix::hid::report_geometry(padded.data(), padded.size(), geometry) &&
+           geometry.input == large_report.size() && geometry.output == large_report.size());
     assert(keyboard->report(large_report.data(), large_report.size(), keys) ==
                Result::changed && keys.contains(4));
     assert(keyboard->leds(0, 1, large_report.data(), large_report.size()) == large_report.size());
@@ -102,6 +110,8 @@ int main() {
     padded[8] = 0;
     padded[9] = 2; // 512 256-bit elements exceed the report-bit budget.
     assert(!keyboard->parse(padded.data(), padded.size()));
+    assert(!tunix::hid::report_geometry(padded.data(), padded.size(), geometry) &&
+           geometry.input == large_report.size());
     // All 255 numbered keyboard reports can contribute the same key.
     std::vector<uint8_t> all_ids{5, 7, 0xa1, 1, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 1};
     for (unsigned id = 1; id <= 255; ++id)

@@ -183,6 +183,8 @@ long output_submit(uint64_t owner, Outputs::Slot& slot, uint64_t& ticket) {
     auto* interface = registry.lookup(slot.output.interface);
     if (!interface)
         return -TU_ENODEV;
+    if (slot.output.bytes > interface->description.output_bytes)
+        return -TU_EMSGSIZE;
     // Use Linux usbhid FIFO depths for interrupt OUT and control SET_REPORT.
     // Each live interface pays
     // for its own outstanding requests and releases the charge on collection.

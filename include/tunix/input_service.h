@@ -18,7 +18,7 @@ enum tunix_input_operation {
     TU_INPUT_WAIT,
     TU_INPUT_KICK_TERMINAL,
     TU_INPUT_TRACE_PUBLISH, TU_INPUT_TRACE_CONSUME, /* Profiling scalar sequence. */
-    TU_INPUT_NEXT_BUFFERED
+    TU_INPUT_NEXT_BUFFERED, TU_INPUT_OUTPUT_BUFFERED, TU_INPUT_OUTPUT_RESULT_BUFFERED
 };
 
 enum tunix_input_event_kind {
@@ -43,7 +43,7 @@ struct tunix_input_description {
     struct tunix_input_handle handle;
     uint32_t cursor, reserved;
     uint8_t number, subclass, protocol, endpoint;
-    uint16_t report_bytes, packet_bytes;
+    uint16_t report_bytes, packet_bytes; /* Descriptor length and maximum delivered report bytes. */
     uint8_t descriptor[4096];
 };
 
@@ -72,6 +72,16 @@ struct tunix_input_output {
     uint16_t bytes;
     uint8_t report_id, reserved;
     uint8_t data[1024];
+};
+
+/* The kernel copies outgoing report bytes before publishing the ticket. The
+ * control/interrupt worker owns this copy until the request is retired. */
+struct tunix_input_output_buffer {
+    struct tunix_input_handle handle;
+    uint64_t ticket, data_address;
+    int32_t result;
+    uint16_t bytes;
+    uint8_t report_id, reserved;
 };
 #ifdef __cplusplus
 extern "C" {

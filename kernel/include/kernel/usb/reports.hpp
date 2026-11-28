@@ -7,7 +7,7 @@
 namespace kernel::usb::runtime {
 // Keep one cursor value for end-of-enumeration and one identity for PS/2.
 constexpr unsigned ps2_index = UINT32_MAX - 1;
-constexpr unsigned report_capacity = 1024, descriptor_capacity = tunix::hid::descriptor_bytes;
+constexpr unsigned descriptor_capacity = tunix::hid::descriptor_bytes;
 
 struct Handle {
     uint32_t index = 0;
@@ -23,7 +23,7 @@ struct OutputRoute {
 struct Description {
     Handle handle;
     uint8_t number = 0, subclass = 0, protocol = 0, endpoint = 0;
-    uint16_t report_bytes = 0, packet_bytes = 0;
+    uint16_t report_bytes = 0, packet_bytes = 0, output_bytes = 0;
     uint8_t descriptor[descriptor_capacity]{};
 };
 enum class EventKind : uint8_t { attached, report, detached, lost };

@@ -8,7 +8,7 @@ struct Output {
     uint64_t ticket = 0;
     uint16_t bytes = 0;
     uint8_t report_id = 0;
-    uint8_t data[report_capacity]{};
+    const uint8_t* data = nullptr; ///< Borrowed from the running ticket's persistent Slot.
 };
 
 // Externally serialized copied request ledger. Retiring a consumer drops queued

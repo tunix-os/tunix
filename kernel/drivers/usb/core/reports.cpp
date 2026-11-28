@@ -95,6 +95,7 @@ bool Registry::publish(unsigned index, Interface& item, Handle& handle) {
     if (index == UINT32_MAX || generation_ == UINT64_MAX ||
         !description.report_bytes || description.report_bytes > descriptor_capacity ||
         !description.packet_bytes || description.packet_bytes > tunix::hid::report_bytes ||
+        description.output_bytes > tunix::hid::report_bytes ||
         !interfaces_.insert(item.node, index, &item))
         return false;
     handle = {index, ++generation_};

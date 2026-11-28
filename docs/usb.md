@@ -57,8 +57,17 @@ offsets. It allocates keyboard fields on demand and treats non-keyboard data as
 opaque. Raw input events keep small payloads inline and allocate larger reports
 at their exact size. The signed service retries a short buffer with the
 required size before the kernel advances the queue. Allocation pressure emits
-an ordered loss event so keys cannot remain stuck. Current xHCI report
-delivery still uses a single packet.
+an ordered loss event so keys cannot remain stuck. The older inline ABI retains
+its original size. Buffered output allocates the command together with its data
+and keeps the copy through hardware completion.
+
+xHCI sizes its DMA buffers from the largest input and output reports declared by
+the HID descriptor. The endpoint descriptor still governs wire packet size and
+service interval. Per-slot IOVA reserves aligned ranges for reports up to 16 KiB,
+while physical pages are mapped for actual transfer buffers. Control SET_REPORT
+can use the controller's serialized large staging area. Disable Slot and IOMMU
+invalidation precede DMA backing retirement. This follows the sizing policy of
+[Linux usbhid](https://github.com/torvalds/linux/blob/v6.12/drivers/hid/usbhid/hid-core.c).
 Interface identifiers carry monotonic generations. Disconnect closes publication
 before Disable Slot, and only successful command completion permits slot/buffer
 reuse. Unknown completions, malformed devices and uncertain hardware completion

@@ -131,25 +131,48 @@ long control(unsigned operation, uintptr_t pointer) {
             output.descriptor[i] = description.descriptor[i];
         return user::copy_to(*process.space, pointer, &output, sizeof(output)) ? 0 : -TU_EFAULT;
     }
-    if (operation == TU_INPUT_OUTPUT || operation == TU_INPUT_OUTPUT_RESULT) {
-        tunix_input_output message{};
-        if (!user::copy_from(*process.space, &message, pointer, sizeof(message)))
-            return -TU_EFAULT;
+    if (operation == TU_INPUT_OUTPUT || operation == TU_INPUT_OUTPUT_RESULT ||
+        operation == TU_INPUT_OUTPUT_BUFFERED || operation == TU_INPUT_OUTPUT_RESULT_BUFFERED) {
+        const bool buffered = operation == TU_INPUT_OUTPUT_BUFFERED ||
+                              operation == TU_INPUT_OUTPUT_RESULT_BUFFERED;
+        const bool submit = operation == TU_INPUT_OUTPUT || operation == TU_INPUT_OUTPUT_BUFFERED;
+        tunix_input_output legacy{};
+        tunix_input_output_buffer message{};
+        if (buffered) {
+            if (!user::copy_from(*process.space, &message, pointer, sizeof(message)))
+                return -TU_EFAULT;
+        } else {
+            if (!user::copy_from(*process.space, &legacy, pointer, sizeof(legacy)))
+                return -TU_EFAULT;
+            message = {legacy.handle, legacy.ticket, 0, legacy.result, legacy.bytes,
+                       legacy.report_id, legacy.reserved};
+        }
         if (message.reserved || message.handle.reserved)
             return -TU_EINVAL;
-        if (operation == TU_INPUT_OUTPUT) {
-            if (message.ticket || !message.bytes || message.bytes > sizeof(message.data))
+        if (submit) {
+            const size_t maximum = buffered ? tunix::hid::report_bytes : sizeof(legacy.data);
+            if (message.ticket || !message.bytes || message.bytes > maximum ||
+                (buffered && !message.data_address))
                 return -TU_EINVAL;
-            auto* storage = memory::allocate(sizeof(runtime::Outputs::Slot), alignof(runtime::Outputs::Slot));
+            auto* storage = memory::allocate(sizeof(runtime::Outputs::Slot) + message.bytes,
+                                             alignof(runtime::Outputs::Slot));
             if (!storage)
                 return -TU_ENOMEM;
             auto* slot = new (storage) runtime::Outputs::Slot{};
+            auto* data = reinterpret_cast<uint8_t*>(slot + 1);
+            if (buffered) {
+                if (!user::copy_from(*process.space, data, message.data_address, message.bytes)) {
+                    memory::deallocate(slot);
+                    return -TU_EFAULT;
+                }
+            } else {
+                __builtin_memcpy(data, legacy.data, message.bytes);
+            }
             auto& request = slot->output;
             request.interface = {message.handle.index, message.handle.generation};
             request.report_id = message.report_id;
             request.bytes = message.bytes;
-            for (unsigned i = 0; i < message.bytes; ++i)
-                request.data[i] = message.data[i];
+            request.data = data;
             long error;
             {
                 LockedIrq held(lock);
@@ -167,7 +190,10 @@ long control(unsigned operation, uintptr_t pointer) {
                 return -TU_EAGAIN;
             message.result = result;
         }
-        if (user::copy_to(*process.space, pointer, &message, sizeof(message)))
+        legacy.ticket = message.ticket;
+        legacy.result = message.result;
+        if (buffered ? user::copy_to(*process.space, pointer, &message, sizeof(message))
+                     : user::copy_to(*process.space, pointer, &legacy, sizeof(legacy)))
             return 0;
         // A caller losing its completion ticket must not consume queue capacity
         // indefinitely. Running hardware requests retain their own ledger slot.

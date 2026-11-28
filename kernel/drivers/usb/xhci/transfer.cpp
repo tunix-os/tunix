@@ -101,9 +101,11 @@ bool control(Controller& c, Controller::Device& device, Setup setup, size_t& act
     if (stalled)
         *stalled = false;
     actual = 0;
-    const bool large_configuration = setup.type == 128 && setup.request == 6 &&
-                                     (setup.value >> 8) == 2 && setup.length > 4096;
-    if ((!large_configuration && setup.length > 4096) || !device.slot)
+    const bool large_payload = setup.length > 4096;
+    const bool supports_large = (setup.type == 128 && setup.request == 6 && (setup.value >> 8) == 2) ||
+                                (setup.type == 0x21 && setup.request == 9 &&
+                                 (setup.value >> 8) == 2 && setup.length <= tunix::hid::report_bytes);
+    if ((large_payload && !supports_large) || !device.slot)
         return false;
     const bool in = setup.type & 128;
     const uint64_t packet = setup.type | (uint64_t(setup.request) << 8) |
@@ -114,7 +116,7 @@ bool control(Controller& c, Controller::Device& device, Setup setup, size_t& act
     Trb trbs[3]{{packet, 8, (2u << 10) | (1u << 6) | (setup.length ? (in ? 3u : 2u) << 16 : 0)}};
     unsigned count = 1;
     if (setup.length)
-        trbs[count++] = {iova(large_configuration ? c.payload_page : device.page + 3), setup.length,
+        trbs[count++] = {iova(large_payload ? c.payload_page : device.page + 3), setup.length,
                          (3u << 10) | (in ? 1u << 16 : 0) | (1u << 5) | (1u << 2)};
     trbs[count++] = {0, 0, (4u << 10) | (1u << 5) | ((!setup.length || !in) ? 1u << 16 : 0)};
     uint64_t terminal;

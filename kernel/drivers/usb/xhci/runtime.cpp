@@ -5,6 +5,7 @@
 #include <kernel/debug.hpp>
 #include <new>
 #include <tunix/abi.h>
+#include <tunix/internal/hid_geometry.hpp>
 
 namespace kernel::usb::xhci::detail {
 namespace {
@@ -35,7 +36,7 @@ void close_root(Controller& c, unsigned port) {
 
 namespace {
 bool arm(Controller& c, Controller::Device& d, Controller::Device::Hid& h) {
-    const Trb request{iova(h.page + 1), h.bytes, (1u << 10) | (1u << 5) | (1u << 2)};
+    const Trb request{iova(h.input_page), h.bytes, (1u << 10) | (1u << 5) | (1u << 2)};
     uint64_t ignored;
     if (!h.ring.submit(&request, 1, ignored))
         return false;
@@ -48,19 +49,21 @@ bool arm(Controller& c, Controller::Device& d, Controller::Device::Hid& h) {
 bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& config) {
     if (d.hub)
         return true;
-    unsigned possible = 0;
+    unsigned possible = 0, ring_pages = 0;
     for (unsigned a = 0; a < config.alternate_count; ++a) {
         const auto& alt = config.alternates[a];
-        if (supported_hid(alt) && alt.interrupt_endpoint(true))
+        if (supported_hid(alt) && alt.interrupt_endpoint(true)) {
             ++possible;
+            ring_pages += 1 + bool(alt.interrupt_endpoint(false));
+        }
     }
     if (!possible)
         return true;
     OwnedArray<runtime::Description> descriptions;
     if (!descriptions.allocate(possible) || !d.hid.allocate(possible) ||
-        !allocate_dma(c, d.hid_dma, d.page + base_pages, possible * 4))
+        !allocate_dma(c, d.hid_dma, d.page + base_pages, ring_pages))
         return false;
-    unsigned count = 0;
+    unsigned count = 0, next_ring = d.page + base_pages;
     for (unsigned a = 0; a < config.alternate_count; ++a) {
         const auto& interface = config.alternates[a];
         if (!supported_hid(interface))
@@ -76,28 +79,26 @@ bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& conf
         description.endpoint = endpoint->address;
         description.packet_bytes = endpoint->packet & 0x7ff;
         description.report_bytes = interface.report_bytes;
-        if (!description.packet_bytes || description.packet_bytes > runtime::report_capacity)
-            return false;
         auto& h = d.hid[count];
         h.endpoint = (endpoint->address & 15) * 2 + 1;
-        h.bytes = description.packet_bytes;
-        h.page = d.page + base_pages + count * 4;
+        h.input_page = d.page + hid_buffer_base + count * 2 * hid_report_pages;
+        h.output_page = h.input_page + hid_report_pages;
         h.interface_number = interface.number;
-        if (!h.ring.initialize(reinterpret_cast<Trb*>(page(c, h.page)), iova(h.page), 256) ||
+        const auto ring = next_ring++;
+        if (!h.ring.initialize(reinterpret_cast<Trb*>(page(c, ring)), iova(ring), 256) ||
             !interrupt_context(page(c, d.page), 4096, c.capability.context64, page(c, d.page + 1),
-                               d.rate, *endpoint, iova(h.page)))
+                               d.rate, *endpoint, iova(ring)))
             return false;
         Trb done;
         if (!command(c, {iova(d.page), 0, (12u << 10) | (uint32_t(d.slot) << 24)}, done))
             return false;
         if (output_endpoint) {
             h.output_endpoint = (output_endpoint->address & 15) * 2;
-            h.output_bytes = output_endpoint->packet & 0x7ff;
-            if (!h.output.initialize(reinterpret_cast<Trb*>(page(c, h.page + 2)), iova(h.page + 2),
-                                     256) ||
+            const auto ring = next_ring++;
+            if (!h.output.initialize(reinterpret_cast<Trb*>(page(c, ring)), iova(ring), 256) ||
                 !interrupt_context(page(c, d.page), 4096, c.capability.context64,
                                    page(c, d.page + 1), d.rate, *output_endpoint,
-                                   iova(h.page + 2)) ||
+                                   iova(ring)) ||
                 !command(c, {iova(d.page), 0, (12u << 10) | (uint32_t(d.slot) << 24)}, done))
                 return false;
         }
@@ -119,15 +120,35 @@ bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& conf
         const auto* bytes = page(c, d.page + 3);
         for (unsigned n = 0; n < actual; ++n)
             description.descriptor[n] = bytes[n];
+        auto& h = d.hid[i];
+        tunix::hid::ReportGeometry geometry;
+        if (!tunix::hid::report_geometry(bytes, actual, geometry)) {
+            KLOG(info, "usb", "HID report size rejected slot=%u interface=%u",
+                 uint64_t(d.slot), uint64_t(description.number));
+            continue;
+        }
+        // Keep room for the endpoint packet as well as multi-packet reports.
+        h.bytes = geometry.input > description.packet_bytes ? geometry.input
+                                                              : description.packet_bytes;
+        h.output_bytes = geometry.output;
+        description.packet_bytes = h.bytes;
+        description.output_bytes = h.output_bytes;
+        if (!allocate_dma(c, h.input_dma, h.input_page, (h.bytes + 4095) / 4096) ||
+            (h.output_endpoint && h.output_bytes &&
+             !allocate_dma(c, h.output_dma, h.output_page, (h.output_bytes + 4095) / 4096)))
+            return false;
     }
     // Publish only after every selected interface is configured. The kernel
     // transports report bytes unchanged; userspace owns HID interpretation.
     for (unsigned i = 0; i < count; ++i) {
         auto& h = d.hid[i];
+        if (!h.input_dma.base)
+            continue;
         const runtime::OutputRoute route{c.ordinal, d.slot, uint8_t(i), h.output_endpoint != 0};
         if (!runtime::publish_usb(route, descriptions[i], h.handle)) {
             for (unsigned j = 0; j < i; ++j)
-                runtime::withdraw(d.hid[j].handle);
+                if (d.hid[j].active)
+                    runtime::withdraw(d.hid[j].handle);
             return false;
         }
         h.active = true;
@@ -136,7 +157,7 @@ bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& conf
              uint64_t(d.route.route), uint64_t(descriptions[i].protocol));
     }
     for (unsigned i = 0; i < count; ++i)
-        if (!arm(c, d, d.hid[i]))
+        if (d.hid[i].active && !arm(c, d, d.hid[i]))
             return false;
     KLOG(info, "usb", "HID interfaces published controller=%u slot=%u count=%u",
          uint64_t(c.ordinal), uint64_t(d.slot), uint64_t(count));
@@ -206,7 +227,7 @@ bool runtime_event(Controller& c, const Trb& event) {
         if ((code != 1 && code != 13) || residual > h.bytes || !h.ring.complete(event.parameter))
             return rejected("completion");
         const unsigned bytes = h.bytes - residual;
-        if (bytes && !runtime::report(h.handle, page(c, h.page + 1), bytes))
+        if (bytes && !runtime::report(h.handle, static_cast<uint8_t*>(h.input_dma.base), bytes))
             return rejected("report-publication");
         if (bytes && TUNIX_USB_RUNTIME_TEST)
             KLOG(info, "usb-test", "report generation=%u bytes=%u total=%u", h.handle.generation,
@@ -261,9 +282,13 @@ bool send_output(Controller& c, const runtime::Output& request, long& result) {
     if (!h.active || h.handle.index != request.interface.index ||
         h.handle.generation != request.interface.generation)
         return true;
+    if (request.bytes > h.output_bytes) {
+        result = -TU_EMSGSIZE;
+        return true;
+    }
     if (!h.output_endpoint) {
-        for (unsigned i = 0; i < request.bytes; ++i)
-            page(c, d.page + 3)[i] = request.data[i];
+        auto* data = page(c, request.bytes > 4096 ? c.payload_page : d.page + 3);
+        __builtin_memcpy(data, request.data, request.bytes);
         size_t actual;
         const bool completed = control(
             c, d, {0x21, 9, uint16_t(0x200 | request.report_id), h.interface_number, request.bytes},
@@ -271,13 +296,8 @@ bool send_output(Controller& c, const runtime::Output& request, long& result) {
         result = d.retiring ? -TU_ENODEV : completed && actual == request.bytes ? 0 : -TU_EIO;
         return completed || d.retiring;
     }
-    if (request.bytes > h.output_bytes) {
-        result = -TU_EMSGSIZE;
-        return true;
-    }
-    for (unsigned i = 0; i < request.bytes; ++i)
-        page(c, h.page + 3)[i] = request.data[i];
-    const Trb transfer{iova(h.page + 3), request.bytes, (1u << 10) | (1u << 5)};
+    __builtin_memcpy(h.output_dma.base, request.data, request.bytes);
+    const Trb transfer{iova(h.output_page), request.bytes, (1u << 10) | (1u << 5)};
     uint64_t ticket;
     if (!h.output.submit(&transfer, 1, ticket))
         return false;

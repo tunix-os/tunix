@@ -314,13 +314,19 @@ Result Keyboard::report(const uint8_t* data, size_t bytes, Keys& output) {
 }
 
 namespace input::hid {
+size_t Keyboard::leds_size(uint8_t id) const {
+    if (!valid_ || opaque_output_[id] || !output_bits_[id])
+        return 0;
+    for (unsigned i = 0; i < led_count_; ++i)
+        if (leds_[i].id == id)
+            return (output_bits_[id] + 7) / 8 + (ids_ ? 1 : 0);
+    return 0;
+}
+
 size_t Keyboard::leds(uint8_t id, uint8_t mask, uint8_t* output, size_t capacity) const {
-    if (!valid_ || opaque_output_[id] || !output_bits_[id] || !output)
+    const auto bytes = leds_size(id);
+    if (!output || !bytes || bytes > capacity)
         return 0;
-    const size_t bytes = (output_bits_[id] + 7) / 8 + (ids_ ? 1 : 0);
-    if (bytes > capacity)
-        return 0;
-    bool found = false;
     for (size_t i = 0; i < bytes; ++i)
         output[i] = 0;
     if (ids_)
@@ -329,10 +335,9 @@ size_t Keyboard::leds(uint8_t id, uint8_t mask, uint8_t* output, size_t capacity
         const auto& led = leds_[i];
         if (led.id != id)
             continue;
-        found = true;
         if (mask & (1u << (led.usage - 1)))
             output[(ids_ ? 1 : 0) + led.offset / 8] |= 1u << (led.offset % 8);
     }
-    return found ? bytes : 0;
+    return bytes;
 }
 }

@@ -24,9 +24,13 @@ inline bool supported_hid(const AlternateDescription& alt) {
 // EP1..15 IN are the possible HID inputs per USB device. Reserve IOVA
 // using wire geometry; only mapped pages consume RAM.
 constexpr unsigned input_endpoints = 15, base_pages = 6;
-constexpr unsigned slot_stride = base_pages + 4 * input_endpoints;
-// Each HID or BOT interface consumes a distinct IN endpoint. HID pages grow
-// from the start and extra bulk-ring pairs from the end of this same range.
+constexpr unsigned hid_report_pages = (tunix::hid::report_bytes + 4095) / 4096;
+constexpr unsigned hid_ring_pages = 2 * input_endpoints;
+constexpr unsigned hid_buffer_base =
+    (base_pages + hid_ring_pages + hid_report_pages - 1) / hid_report_pages * hid_report_pages;
+constexpr unsigned slot_stride = hid_buffer_base + 2 * input_endpoints * hid_report_pages;
+// Each HID or BOT interface consumes a distinct IN endpoint. Bulk ring pairs
+// can occupy the unused HID slots at the top of this address range.
 constexpr unsigned bulk_offset(unsigned pages) { return slot_stride - pages; }
 
 struct Controller {
@@ -68,7 +72,8 @@ struct Controller {
             uint8_t endpoint = 0, output_endpoint = 0, interface_number = 0;
             uint16_t output_bytes = 0;
             uint16_t bytes = 0;
-            unsigned page = 0;
+            unsigned input_page = 0, output_page = 0;
+            memory::PageAllocation input_dma{}, output_dma{};
             bool active = false;
             uint64_t reports = 0;
         };

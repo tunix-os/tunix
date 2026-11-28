@@ -1670,7 +1670,7 @@ $(BUILD_DIR)/tests/usb_reports_test: tests/usb_reports_test.cpp kernel/drivers/u
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/usb_reports_test.cpp kernel/drivers/usb/core/reports.cpp -o "$@"
 
-$(BUILD_DIR)/tests/hid_keyboard_test: tests/hid_keyboard_test.cpp userspace/services/input/hid/keyboard.cpp userspace/services/input/hid/keyboard.hpp include/tunix/internal/hid_limits.hpp
+$(BUILD_DIR)/tests/hid_keyboard_test: tests/hid_keyboard_test.cpp userspace/services/input/hid/keyboard.cpp userspace/services/input/hid/keyboard.hpp include/tunix/internal/hid_limits.hpp include/tunix/internal/hid_geometry.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Iinclude -fsanitize=address,undefined -fno-omit-frame-pointer tests/hid_keyboard_test.cpp userspace/services/input/hid/keyboard.cpp -o "$@"
 .PHONY: test-hid-keyboard

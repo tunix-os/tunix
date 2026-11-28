@@ -86,6 +86,9 @@ bool release_slot_dma(Controller& c, Controller::Device& d) {
         }
         return !allocation.base || memory::free_pages(allocation);
     };
+    for (auto& hid : d.hid)
+        if (!release(hid.input_dma, hid.input_page) || !release(hid.output_dma, hid.output_page))
+            return false;
     return release(d.extra_bulk_dma, d.page + bulk_offset(d.extra_bulk_dma.count)) &&
            release(d.hid_dma, d.page + base_pages) && release(d.base_dma, d.page);
 }
@@ -159,7 +162,10 @@ bool enroll(iommu::Engine* engines, size_t n, const iommu::TakeoverPlan& plan, p
         const unsigned pointer_pages = (c.capability.scratchpads + 511) / 512;
         const unsigned common = 4 + pointer_pages + c.capability.scratchpads;
         c.payload_page = ((common + 16) & ~15u) - 1;
-        c.device_page = c.payload_page + storage::BulkOnly::payload_bytes / 4096;
+        const auto slots = c.payload_page + storage::BulkOnly::payload_bytes / 4096;
+        // iova(page) adds one page. Report buffers start on 16-KiB boundaries
+        // so one Normal TRB cannot cross xHCI's 64-KiB buffer boundary.
+        c.device_page = (slots + hid_report_pages) / hid_report_pages * hid_report_pages - 1;
         const unsigned end_page = 1 + c.device_page + slot_stride * c.capability.slots;
         if (!c.devices.allocate(c.capability.slots) || !inventory::provision(i, c.capability.slots) ||
             !c.engine || !c.engine->attach(c.domain, c.source, (end_page + 511) / 512) ||

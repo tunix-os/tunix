@@ -3,7 +3,8 @@
 namespace kernel::usb::runtime {
 bool Outputs::submit(uint64_t owner, Slot& slot, uint64_t& ticket) {
     ticket = 0;
-    if (!owner || !slot.output.bytes || slot.output.bytes > report_capacity || generation_ == UINT64_MAX)
+    if (!owner || !slot.output.data || !slot.output.bytes ||
+        slot.output.bytes > tunix::hid::report_bytes || generation_ == UINT64_MAX)
         return false;
     const auto id = ++generation_;
     slot.owner = owner;

@@ -121,6 +121,10 @@ failure as well as successful growth, including removal while DMA is outstanding
   immutable lease vector survives owner handoff and is retired at lease expiry.
   The current resolver and DHCP status ABI still bound the DNS server list.
   [dhcpcd's DHCPv4 option and route handling](https://github.com/NetworkConfiguration/dhcpcd/blob/v10.1.0/src/dhcp.c)
+- USB HID sizes report buffers from the validated descriptor under Linux's
+  16 KiB report limit. The signed input service uses a negotiated capacity
+  for reads and variable-sized copied output tickets. xHCI allocates DMA
+  backing for the actual direction sizes. [Linux usbhid startup](https://github.com/torvalds/linux/blob/v6.12/drivers/hid/usbhid/hid-core.c)
 - Linux zswap provisions codec contexts per CPU and kswapd runs per memory node.
   Tunix provisions one refault workspace and reserve slot per online CPU. Its
   pressure coordinator can wake migratable compression helpers under severe

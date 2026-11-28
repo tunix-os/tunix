@@ -29,6 +29,7 @@ public:
     bool parse(const uint8_t*, size_t);
     Result report(const uint8_t*, size_t, Keys&);
     void reset();
+    size_t leds_size(uint8_t id) const;
     // Return the complete output report size (including a nonzero report ID),
     // or zero when this ID has no safe, supported LED-only output layout.
     size_t leds(uint8_t id, uint8_t mask, uint8_t* output, size_t capacity) const;
