@@ -1970,7 +1970,8 @@ long Source::sync(uint64_t offset, size_t bytes, vfs::SyncIntent intent) {
     // Full/data-only both include packed inode records: size, block pointers,
     // permission stripping and timestamps share storage. Extra metadata is legal.
     (void)intent;
-    if (domain->metadata_dependencies && (domain->full_sync_required || sync_ranges.overflow)) {
+    if (domain->metadata_dependencies &&
+        (domain->full_sync_required || sync_ranges.needs_full_sync())) {
         const auto error = domain->sync();
         if (error && error != -TU_EAGAIN)
             domain->writer->poison(error);
@@ -1980,10 +1981,9 @@ long Source::sync(uint64_t offset, size_t bytes, vfs::SyncIntent intent) {
         if (auto error = user::revoke_file(*this, 0, UINT64_MAX, user::FileRevoke::write_protect))
             return error;
         auto error = cache::writeback(cache, cache::maximum_capacity, 0, true).error;
-        for (unsigned i = 0; i < sync_ranges.used && !error; ++i) {
-            const auto& r = sync_ranges.ranges[i];
+        for (auto* range = sync_ranges.first(); range && !error; range = sync_ranges.next(*range)) {
             error = cache::writeback(*domain->backing(), cache::maximum_capacity, domain->epoch(),
-                                     false, r.first, r.count)
+                                     false, range->first, range->count)
                         .error;
         }
         if (!error && bytes) {
@@ -2022,7 +2022,7 @@ void Source::destroy(bool abandon_unlinked_data) {
         return;
     domain->lock();
     closed = true;
-    if (domain->metadata_dependencies && (sync_ranges.used || sync_ranges.overflow))
+    if (domain->metadata_dependencies && (sync_ranges.count() || sync_ranges.needs_full_sync()))
         domain->full_sync_required = true; // A future reopen cannot lose its dependency proof.
     if (cache.mappings.count())
         debug::panic("file-cache", "live mappings at final retirement");
@@ -2040,6 +2040,7 @@ void Source::destroy(bool abandon_unlinked_data) {
     // Closing admission and removing all indexed pages prevents new candidates.
     while (__atomic_load_n(&cache.references, __ATOMIC_ACQUIRE) != 1)
         thread::yield();
+    sync_ranges.clear();
     if (read_ahead) {
         read_ahead->~ReadAhead();
         memory::deallocate(read_ahead);

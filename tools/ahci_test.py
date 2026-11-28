@@ -591,6 +591,7 @@ def run(args):
                                    'partition-test: stable media admission, stale cache invalidation and last-slice exclusion passed' in text and
                                    'partition-test: exclusive writable epochs, unaligned writes, flush and reopen passed' in text and
                                    'partition-test: selective sync, completed dependencies and fallback closure passed' in text and
+                                   'partition-test: 161 disjoint dependencies kept sync inode-scoped' in text and
                                    'partition-test: shared media, disjoint volumes, overlap refusal and retained readonly slices passed' in text and
                                    'vfs: grouped physical ownership, inactive overlap and subpage retirement passed' in text and
                                    'vfs: batched ownership rollback, pinned-range refusal and reclaim fallback passed' in text)

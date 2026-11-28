@@ -10,20 +10,27 @@ int main() {
     r.add(10, 2);
     r.add(20, 2);
     r.add(12, 8);
-    assert(r.used == 1 && r.ranges[0].first == 10 && r.ranges[0].count == 12);
+    assert(r.count() == 1 && r.first()->first == 10 && r.first()->count == 12);
     r.add(0, 1);
     r.add(40, 2);
     r.add(0, 42);
-    assert(r.used == 1 && r.ranges[0].count == 42);
+    assert(r.count() == 1 && r.first()->count == 42);
     r.clear();
-    for (unsigned i = 0; i < SyncRanges::capacity; ++i)
-        r.add(i * 2, 1);
-    assert(!r.overflow && r.used == SyncRanges::capacity);
-    r.add(10000, 1);
-    assert(r.overflow);
+    constexpr size_t sparse = 4096;
+    for (size_t i = sparse; i; --i)
+        r.add((i - 1) * 2, 1);
+    assert(!r.needs_full_sync() && r.count() == sparse);
+    auto* range = r.first();
+    for (size_t i = 0; i < sparse; ++i) {
+        assert(range && range->first == i * 2 && range->count == 1);
+        range = r.next(*range);
+    }
+    assert(!range);
+    r.add(0, sparse * 2);
+    assert(r.count() == 1 && r.first()->first == 0 && r.first()->count == sparse * 2);
     r.clear();
     r.add(UINT64_MAX, 1);
-    assert(r.overflow);
+    assert(r.needs_full_sync());
     // Deterministic randomized union must never omit a published dependency.
     uint32_t random = 1;
     for (unsigned trial = 0; trial < 1000; ++trial) {
@@ -36,11 +43,11 @@ int main() {
             for (unsigned i = first; i < first + count; ++i)
                 expected[i] = true;
         }
-        assert(!r.overflow);
+        assert(!r.needs_full_sync());
         for (unsigned i = 0; i < 256; ++i) {
             bool found = false;
-            for (unsigned n = 0; n < r.used; ++n)
-                found |= i >= r.ranges[n].first && i - r.ranges[n].first < r.ranges[n].count;
+            for (auto* region = r.first(); region; region = r.next(*region))
+                found |= i >= region->first && i - region->first < region->count;
             assert(found == expected[i]);
         }
     }

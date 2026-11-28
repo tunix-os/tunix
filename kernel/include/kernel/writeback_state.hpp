@@ -1,9 +1,12 @@
 #pragma once
+#include <kernel/heap.hpp>
+#include <kernel/object_index.hpp>
 #include <stdint.h>
+#include <new>
 
 namespace kernel::cache {
-/** Physical-page dependency union. The inode owner serializes mutation; overflow
- * requests a complete mount drain instead of dropping an unrepresented range.
+/** Physical-page dependency union. The inode owner serializes mutation in
+ * sleepable context. Failed range admission requests a complete mount drain.
  * @see [Synchronization contracts](filesystem-sync.md)
  */
 struct SyncRanges {
@@ -12,51 +15,99 @@ struct SyncRanges {
         uint64_t count; ///< Number of pages in this half-open range.
     };
 
-    static constexpr unsigned capacity = 128;
-    Range ranges[capacity]{};
-    unsigned used = 0; ///< Sorted, disjoint entries in ranges; adjacency is coalesced.
-    bool overflow = false; ///< Sticky until full closure succeeds; never omit dependencies.
+    SyncRanges() = default;
+    SyncRanges(const SyncRanges&) = delete;
+    SyncRanges& operator=(const SyncRanges&) = delete;
+    ~SyncRanges() { clear(); }
+
+    size_t count() const { return ranges_.count(); }
+    bool needs_full_sync() const { return untracked_; }
+    void require_full_sync() { untracked_ = true; }
+    const Range* first() const { return range(ranges_.lower_bound(0)); }
+    const Range* next(const Range& previous) const {
+        return range(ranges_.lower_bound(previous.first + 1));
+    }
 
     /// Reset after successful persistence, or before admitting any publications.
     void clear() {
-        used = 0;
-        overflow = false;
+        while (auto* node = ranges_.lower_bound(0))
+            erase(*static_cast<Entry*>(node->object));
+        untracked_ = false;
     }
 
     void add(uint64_t first, uint64_t count) {
-        if (!count || overflow)
+        if (!count || untracked_)
             return;
         if (count > UINT64_MAX - first) {
-            overflow = true;
+            require_full_sync();
             return;
         }
         auto end = first + count;
-        unsigned at = 0;
-        while (at < used && ranges[at].first + ranges[at].count < first)
-            ++at;
-        unsigned last = at;
-        while (last < used && ranges[last].first <= end) {
-            if (ranges[last].first < first)
-                first = ranges[last].first;
-            if (ranges[last].first + ranges[last].count > end)
-                end = ranges[last].first + ranges[last].count;
-            ++last;
-        }
-        if (at == last && used == capacity) {
-            overflow = true;
-            return;
-        }
-        if (last == at) {
-            for (unsigned i = used; i > at; --i)
-                ranges[i] = ranges[i - 1];
-            ++used;
+        // The predecessor may overlap or adjoin the new beginning. Otherwise
+        // only a successor can be merged. Reuse an existing record if possible.
+        auto* node = ranges_.floor(first);
+        const auto* previous = range(node);
+        if (previous && end <= previous->first + previous->count)
+            return; // Packed inode records and bitmaps are often redirtied.
+        if (!previous || previous->first + previous->count < first)
+            node = ranges_.lower_bound(first);
+        Entry* owner;
+        if (node && node->key <= end) {
+            owner = static_cast<Entry*>(node->object);
+            ranges_.remove(*node);
+            if (owner->range.first < first)
+                first = owner->range.first;
+            const auto old_end = owner->range.first + owner->range.count;
+            if (old_end > end)
+                end = old_end;
+        } else if (!inline_used_) {
+            owner = &inline_;
+            inline_used_ = true;
         } else {
-            for (unsigned i = last; i < used; ++i)
-                ranges[at + 1 + i - last] = ranges[i];
-            used -= last - at - 1;
+            auto* storage = memory::allocate(sizeof(Entry), alignof(Entry));
+            if (!storage) {
+                require_full_sync();
+                return;
+            }
+            owner = new (storage) Entry;
         }
-        ranges[at] = {first, end - first};
+        while (auto* successor = ranges_.lower_bound(first)) {
+            if (successor->key > end)
+                break;
+            auto& entry = *static_cast<Entry*>(successor->object);
+            const auto old_end = entry.range.first + entry.range.count;
+            if (old_end > end)
+                end = old_end;
+            erase(entry);
+        }
+        owner->range = {first, end - first};
+        ranges_.insert(owner->node, first, owner);
     }
+
+private:
+    struct Entry {
+        ObjectNode node;
+        Range range{};
+    };
+
+    static const Range* range(const ObjectNode* node) {
+        return node ? &static_cast<const Entry*>(node->object)->range : nullptr;
+    }
+
+    void erase(Entry& entry) {
+        ranges_.remove(entry.node);
+        if (&entry == &inline_)
+            inline_used_ = false;
+        else {
+            entry.~Entry();
+            memory::deallocate(&entry);
+        }
+    }
+
+    ObjectIndex ranges_;
+    Entry inline_;
+    bool inline_used_ = false;
+    bool untracked_ = false;
 };
 
 /** Lock-free error publication and per-open-description observation. Saturation

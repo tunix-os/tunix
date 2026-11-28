@@ -114,6 +114,9 @@ failure as well as successful growth, including removal while DMA is outstanding
   budget. Tunix's copied image ABI charges bytes and metadata to the existing
   RAM-derived user-backing budget. Embedded cache owners are allocated and
   indexed on demand. [Linux kernel file reader](https://github.com/torvalds/linux/blob/v6.12/fs/kernel_read_file.c)
+- Linux tracks metadata writeback dependencies on each inode's mapping. Tunix
+  tracks coalesced physical ranges with demand-allocated index nodes. A wide
+  dependency set can stay inode-scoped. [Linux buffer dependencies](https://github.com/torvalds/linux/blob/v6.12/fs/buffer.c)
 - DHCPv4 router and classless route lists follow validated option bytes. One
   immutable lease vector survives owner handoff and is retired at lease expiry.
   The current resolver and DHCP status ABI still bound the DNS server list.

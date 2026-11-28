@@ -303,27 +303,34 @@ void self_test() {
         require(!writer.read(0, &byte_a, 1) && !writer.read(8192, &byte_b, 1));
         require(!writer.write(0, &byte_a, 1, &a));
         require(!writer.write(8192, &byte_b, 1, &b));
-        require(backing->dirty_pages == 2 && a.sync_ranges.used && b.sync_ranges.used);
+        // Background completion can leave clean/nonresident dependency ranges.
+        // Retain more than the old ledger capacity without flushing the other inode.
+        const auto first_page = domain->base() / 4096;
+        for (unsigned i = 0; i < 160; ++i)
+            a.sync_ranges.add(first_page + 4 + i * 2, 1);
+        require(backing->dirty_pages == 2 && a.sync_ranges.count() == 161 &&
+                !a.sync_ranges.needs_full_sync() && b.sync_ranges.count());
         require(!a.sync(0, 0, vfs::SyncIntent::data));
-        require(backing->dirty_pages == 1 && !a.sync_ranges.used && b.sync_ranges.used);
+        require(backing->dirty_pages == 1 && !a.sync_ranges.count() && b.sync_ranges.count());
+        console::write("partition-test: 161 disjoint dependencies kept sync inode-scoped\n");
         require(!b.sync(0, 0, vfs::SyncIntent::full) && !backing->dirty_pages);
         // Completion/reclaim cannot forget the need for an explicit device fence.
         require(!writer.write(0, &byte_a, 1, &a));
         require(!cache::writeback(*backing, cache::maximum_capacity, domain->epoch()).error);
-        require(a.sync_ranges.used && !backing->dirty_pages);
+        require(a.sync_ranges.count() && !backing->dirty_pages);
         // No-effect fence refusal must retain the proof even with no dirty pages.
         // Bootstrap owns the domain; no background worker has started yet.
         const auto real_flush = backing->flush;
         backing->flush = [](void*) -> long { return -TU_EAGAIN; };
         require(a.sync(0, 0, vfs::SyncIntent::full) == -TU_EAGAIN);
-        require(a.sync_ranges.used && !backing->failure);
+        require(a.sync_ranges.count() && !backing->failure);
         backing->flush = real_flush;
-        require(!a.sync(0, 0, vfs::SyncIntent::full) && !a.sync_ranges.used);
+        require(!a.sync(0, 0, vfs::SyncIntent::full) && !a.sync_ranges.count());
         require(!writer.write(0, &byte_a, 1, &a));
         require(!writer.write(8192, &byte_b, 1, &b));
-        a.sync_ranges.overflow = true;
+        a.sync_ranges.require_full_sync();
         require(!a.sync(0, 0, vfs::SyncIntent::full));
-        require(!backing->dirty_pages && !a.sync_ranges.overflow && !b.sync_ranges.used);
+        require(!backing->dirty_pages && !a.sync_ranges.needs_full_sync() && !b.sync_ranges.count());
         require(!writer.write(0, &byte_a, 1)); // Unknown structural owner forces closure.
         require(!writer.write(8192, &byte_b, 1, &b));
         require(domain->full_sync_required && !a.sync(0, 0, vfs::SyncIntent::data));

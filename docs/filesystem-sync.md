@@ -64,17 +64,17 @@ distinguishes waiting for mapped writeback from asynchronous dirty tracking.
 ## Selective synchronization and limits
 
 Buffered ext2 attributes regular writes, growth, truncate and shared-write
-admission to a stable inode source. Its bounded union of 128 physical-page
-ranges includes data, inode records, indirect blocks, allocation bitmaps and
-free-space counters. Canonical data completes before these dependencies and one
-final device fence. Completed or reclaimed pages do not erase the union; only a
-successful fence does. Shared physical pages can persist neighboring metadata.
+admission to a stable inode source. Its union of physical-page ranges includes
+data, inode records, indirect blocks, allocation bitmaps and free-space
+counters. Disjoint ranges allocate on demand and adjacent ranges coalesce.
+Canonical data completes before these dependencies and one final device fence.
+Completed or reclaimed pages leave the union intact until a successful fence.
+Shared physical pages can persist neighboring metadata.
 
-Untracked namespace/attribute edits, ledger overflow, or retirement of a source
+Untracked namespace/attribute edits, ledger allocation failure or retirement of a source
 with pending dependencies require a whole-mount closure. Directory sync uses that
-closure; successful completion resets all ledgers. This is a conservative
-performance limit, not a reduced sync guarantee. Selection narrows I/O; sync still
-holds filesystem/domain mutation exclusion. `MS_SYNC` on buffered ext2 uses
+closure. Successful completion resets all ledgers. Selection narrows I/O
+under filesystem/domain mutation exclusion. `MS_SYNC` on buffered ext2 uses
 the inode closure (possibly more than the requested range); FAT32 retains its
 full-domain mapped sync. Data-only synchronization still writes packed inode
 fields, including timestamps; separate timestamp-only dirtiness is not tracked.
@@ -125,7 +125,7 @@ writes. Tests must distinguish these cases.
 | Current code or fixture | Current behavior |
 | --- | --- |
 | `kernel/fs/ext2_mutation.cpp`: default ext2 edits use one buffered publication gate | Synchronous mode retains structural rounds and runtime allocation/reuse exclusion. |
-| `kernel/fs/ext2_vfs.cpp::sync_file`, FAT32 equivalent, and `file_pages::Source::sync` | Buffered ext2 uses per-inode physical dependency ranges with a full-mount fallback for unknown/overflowing ownership. FAT32 and synchronous ext2 retain their prior inode/entry closure. |
+| `kernel/fs/ext2_vfs.cpp::sync_file`, FAT32 equivalent, and `file_pages::Source::sync` | Buffered ext2 uses per-inode physical dependency ranges and falls back to a full-mount flush if it cannot establish the dependency set. FAT32 and synchronous ext2 retain inode/entry closure. |
 | `kernel/sys/files.cpp` and `vfs::Operations::sync(File&, SyncIntent)` | Full/data-only intent travels through VFS to the backend. Packed inode records can persist additional timestamps in either mode. |
 | `cache::writeback`, dirty versions and physical/inode alias ownership | Buffered ext2 completes selected owners/ranges, then issues one final device fence even when background completion/reclaim removed all dirty pages. |
 | `userspace/tests/filesystem.cpp` persistence and namespace cases | Existing live tests cover flags, mapped writes, fsync and fdatasync. Ext2 fixtures now explicitly synchronize their parent directories; fsbench also synchronizes truncate and final namespace changes outside operation timing. |

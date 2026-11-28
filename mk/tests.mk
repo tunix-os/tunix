@@ -2536,9 +2536,9 @@ $(BUILD_DIR)/tests/block_write_test: tests/block_write_test.cpp kernel/block/wri
 test: test-writeback-state
 test-writeback-state: $(BUILD_DIR)/tests/writeback_state_test
 	$<
-$(BUILD_DIR)/tests/writeback_state_test: tests/writeback_state_test.cpp kernel/include/kernel/writeback_state.hpp
+$(BUILD_DIR)/tests/writeback_state_test: tests/writeback_state_test.cpp tests/hardware_heap.cpp kernel/include/kernel/writeback_state.hpp include/tunix/internal/object_index.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include $< -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include $< tests/hardware_heap.cpp -o "$@"
 
 
 .PHONY: test-block-pipeline
