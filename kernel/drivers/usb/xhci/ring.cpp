@@ -123,13 +123,20 @@ bool TransferRing::complete(uint64_t terminal) {
     return true;
 }
 
-bool EventRing::initialize(Trb* ring, uint64_t base, unsigned count) {
-    if (ring_ || !valid(ring, base, count))
+bool EventRing::initialize(Trb* ring, uint64_t base, unsigned count, unsigned segments) {
+    if (ring_ || !ring || !segments || segments > 32768 || count < 16 || count > 4096)
         return false;
-    clear(ring, count);
+    const auto bytes = uint64_t(count) * segments * sizeof(Trb);
+    if (base > UINT64_MAX - bytes || uintptr_t(ring) > UINTPTR_MAX - bytes)
+        return false;
+    for (unsigned i = 0; i < segments; ++i)
+        if (!valid(ring + i * count, base + uint64_t(i) * count * sizeof(Trb), count))
+            return false;
+    clear(ring, count * segments);
     ring_ = ring;
     base_ = base;
-    entries_ = count;
+    entries_ = count * segments;
+    segment_entries_ = count;
     return true;
 }
 

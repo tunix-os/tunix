@@ -28,13 +28,20 @@ slot reuse gets a new ID and generation changes invalidate paginated queries.
 
 Hard IRQ work acknowledges the controller and wakes its permanent scheduler-managed worker.
 The worker owns command/control transfers, copies completed interrupt reports,
-rearms IN transfers and checks root/hub attachment at 100-ms intervals. Each enrolled controller receives its own boot-long state. The controller advertises its slot count and scratchpad requirements. Each occupied slot
+rearms IN transfers and checks root/hub attachment at 100-ms intervals. Each
+enrolled controller receives its own boot-long state. The controller advertises
+its slot count, scratchpad requirements and maximum event-segment count. The
+primary interrupter uses two page-sized event segments when available and one
+when the controller advertises only one. The consumer flips its cycle after
+the last ERST entry. [Linux xHCI event ring setup](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/host/xhci-mem.c#L2103-L2135)
+
+Each occupied slot
 receives storage for its selected interfaces. USB 2 hubs support up to 31 ports and five xHCI
 route tiers. Endpoints at the final tier remain usable. A hub there stays unbound because its children cannot be addressed. Software retains port numbers above 15 even where a route nibble saturates; configuration
 descriptors use the full USB 16-bit total length and retain all validated
 alternate settings in heap storage sized from the descriptor stream. Count distinct interface IDs during that walk so an incorrect bNumInterfaces cannot hide a sibling. Configuration and interface descriptors may extend their standard headers; advance by the validated wire length. Large
 configurations share the controller's aligned bulk staging window. The input
-service ABI carries HID report descriptors up to 4096 bytes. Directly attached SuperSpeed
+service ABI carries HID report descriptors up to 16 KiB. Directly attached SuperSpeed
 Bulk-Only devices use USB 3 root ports. Hub and HID support use USB 2.
 Linux v6.12 counts alternate settings per interface and allocates their storage
 from the parsed counts, retaining up to 128 settings per interface. Tunix checks uniqueness of each interface/alternate

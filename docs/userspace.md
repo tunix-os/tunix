@@ -370,11 +370,12 @@ Exec unshares CLONE_FILES before CLOEXEC processing and a nonleader becomes the
 public group leader. Spinlocks cover only metadata; allocation, blocking copies,
 root retirement and RPCs occur outside them.
 
-Current CPU capacity remains 32. Kernel Thread and ownership-group objects are
-heap allocated, with default H1/FIFO budgets of 4096 total threads, 1024 owners
-and 1024 MiB of charged object/stack/xstate storage. H2 retains 128 threads/owners
-and 64 MiB. Userspace leaves a
-reserved share of 32 threads, eight owners and 4 MiB for kernel work; retired
+CPU-local state and native affinity bitmaps follow discovered CPUs. Kernel
+thread and process objects are heap allocated. Automatic admission uses one
+eighth of managed RAM for charged backing and derives the thread and process
+counts from the per-thread cost, within the scheduler accounting envelope.
+Build overrides can select smaller budgets for testing. Userspace leaves 32
+thread slots, eight process slots and up to 4 MiB for kernel work. Retired
 objects remain charged until reclaimed. Public PID/TID slots are sparse and
 generation-aware; parent/child and process-group membership use intrusive indexes.
 A group ID stays reserved after its leader exits until the group becomes empty.

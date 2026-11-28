@@ -67,7 +67,8 @@ private:
     uint32_t cycle_ = 1;
 };
 
-// One segment event consumer. Caller updates ERDP/EHB after processing a batch.
+// Event consumer over equal-sized, contiguous segments described by the ERST.
+// Caller updates ERDP/EHB after processing a batch.
 // Consumer never modifies hardware-owned TRBs. Controller stop and DMA drain
 // are required before destroying the supplied backing or reinitializing it.
 class EventRing {
@@ -75,17 +76,21 @@ public:
     EventRing() = default;
     EventRing(const EventRing&) = delete;
     EventRing& operator=(const EventRing&) = delete;
-    bool initialize(Trb*, uint64_t iova, unsigned entries);
+    bool initialize(Trb*, uint64_t iova, unsigned segment_entries, unsigned segments = 1);
     bool pop(Trb&);
 
     uint64_t dequeue() const {
         return base_ + head_ * sizeof(Trb);
     }
 
+    unsigned dequeue_segment() const {
+        return (head_ / segment_entries_) & 7; // ERDP's three-bit DESI hint.
+    }
+
 private:
     Trb* ring_ = nullptr;
     uint64_t base_ = 0;
-    unsigned entries_ = 0, head_ = 0;
+    unsigned entries_ = 0, head_ = 0, segment_entries_ = 0;
     uint32_t cycle_ = 1;
 };
 }

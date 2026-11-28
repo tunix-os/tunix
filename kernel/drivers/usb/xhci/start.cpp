@@ -6,6 +6,23 @@ namespace {
 bool address(uint64_t value, unsigned alignment, bool wide) {
     return value && !(value & (alignment - 1)) && (wide || !(value >> 32));
 }
+
+bool event_memory(const BootMemory& memory, const Capability& capability) {
+    if (!memory.event_segments || memory.event_segments > capability.event_segments ||
+        memory.event_entries < 16 || memory.event_entries > 4096 ||
+        !address(memory.erst, 64, capability.address64))
+        return false;
+    const auto bytes = uint64_t(memory.event_entries) * 16;
+    if (memory.events > UINT64_MAX - bytes * memory.event_segments)
+        return false;
+    for (unsigned i = 0; i < memory.event_segments; ++i) {
+        const auto base = memory.events + i * bytes;
+        if (!address(base, 64, capability.address64) ||
+            bytes > 65536 - (base & 65535))
+            return false;
+    }
+    return true;
+}
 }
 
 bool start(device::ControllerControl io, const Capability& expected, const BootMemory& m,
@@ -20,11 +37,11 @@ bool start(device::ControllerControl io, const Capability& expected, const BootM
         c.doorbells != expected.doorbells || c.version != expected.version ||
         c.slots != expected.slots || c.ports != expected.ports ||
         c.scratchpads != expected.scratchpads || c.interrupters != expected.interrupters ||
+        c.event_segments != expected.event_segments ||
         c.context64 != expected.context64 || c.address64 != expected.address64 ||
-        c.extended != expected.extended || !m.slots || m.slots > c.slots || m.event_entries < 16 ||
-        m.event_entries > 4096 || !address(m.dcbaa, 64, c.address64) ||
-        !address(m.commands, 64, c.address64) || !address(m.events, 64, c.address64) ||
-        !address(m.erst, 64, c.address64) || m.event_entries * 16 > 65536 - (m.events & 65535))
+        c.extended != expected.extended || !m.slots || m.slots > c.slots ||
+        !address(m.dcbaa, 64, c.address64) ||
+        !address(m.commands, 64, c.address64) || !event_memory(m, c))
         return t.fail(StopError::invalid);
     const auto sample = [&](uint32_t at, uint32_t& value) {
         out.failed_offset = at;
@@ -63,7 +80,8 @@ bool start(device::ControllerControl io, const Capability& expected, const BootM
     const auto intr = c.runtime + 0x20;
     if (!write(c.operation + 0x38, m.slots) || !write64(c.operation + 0x30, m.dcbaa) ||
         !write64(c.operation + 0x18, m.commands | 1) || !write(intr, 0) || !write(intr + 4, 0) ||
-        !write(intr + 8, 1) || !write64(intr + 0x10, m.erst) || !write64(intr + 0x18, m.events) ||
+        !write(intr + 8, m.event_segments) || !write64(intr + 0x10, m.erst) ||
+        !write64(intr + 0x18, m.events) ||
         !write(intr, 2))
         return false;
     if (!write(c.operation, 5) || !poll(c.operation + 4, 1, 0))

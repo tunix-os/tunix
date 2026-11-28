@@ -10,6 +10,7 @@ struct BootMemory {
     uint64_t dcbaa, commands, events, erst;
     uint32_t event_entries;
     uint8_t slots;
+    uint16_t event_segments = 1;
 };
 
 // ControllerStart retains publication even if a write or readback fails. This

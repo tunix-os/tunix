@@ -72,6 +72,7 @@ int main() {
     assert(good.words[0x58 / 4] == (memory.commands | 1));
     assert(good.words[0x1030 / 4] == memory.erst);
     assert(good.words[0x1038 / 4] == memory.events);
+    assert(good.words[0x1028 / 4] == 1);
     assert(out.transition.published && !out.failed_offset);
     assert(!start(good.io(), c, memory, out, good.gate()));
     for (unsigned i = 1; i <= good.writes; ++i) {
@@ -102,5 +103,19 @@ int main() {
     ControllerStart timed;
     assert(!start(stuck.io(), c, memory, timed, stuck.gate()));
     assert(timed.transition.error == device::StopError::timeout && timed.transition.published);
+
+    auto multiple = memory;
+    multiple.event_segments = 2;
+    multiple.erst += 4096;
+    Model single;
+    ControllerStart exceeded;
+    assert(!start(single.io(), c, multiple, exceeded, single.gate()) && !single.writes);
+    Model dual;
+    dual.words[2] = 1u << 4; // HCSPARAMS2: 2^1 ERST entries.
+    Capability dual_capacity;
+    assert(inspect(dual.io().registers, dual_capacity) && dual_capacity.event_segments == 2);
+    ControllerStart admitted;
+    assert(start(dual.io(), dual_capacity, multiple, admitted, dual.gate()));
+    assert(dual.words[0x1028 / 4] == 2 && dual.words[0x1038 / 4] == multiple.events);
     puts("PASS: xHCI startup ordering, running-controller refusal and retained reset failures");
 }

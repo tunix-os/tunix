@@ -61,6 +61,20 @@ int main() {
         }
         assert(!e.pop(value));
     }
+    alignas(64) Trb two_segments[512]{};
+    EventRing dual;
+    assert(!dual.initialize(two_segments, 0xfa00, 64, 2)); // Second segment crosses 64 KiB.
+    assert(dual.initialize(two_segments, 0xf000, 256, 2));
+    for (unsigned round = 0; round < 3; ++round) {
+        for (unsigned i = 0; i < 512; ++i) {
+            two_segments[i] = {round, i, (33u << 10) | ((round + 1) & 1)};
+            assert(dual.pop(value) && value.parameter == round && value.status == i);
+            const unsigned next = (i + 1) % 512;
+            assert(dual.dequeue() == 0xf000 + next * sizeof(Trb));
+            assert(dual.dequeue_segment() == next / 256);
+        }
+        assert(!dual.pop(value));
+    }
     alignas(64) Trb transfer[16]{};
     TransferRing t;
     assert(t.initialize(transfer, 0x3000, 16));

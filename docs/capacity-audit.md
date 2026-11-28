@@ -151,6 +151,10 @@ failure as well as successful growth, including removal while DMA is outstanding
   16 KiB report limit. The signed input service uses a negotiated capacity
   for reads and variable-sized copied output tickets. xHCI allocates DMA
   backing for the actual direction sizes. [Linux usbhid startup](https://github.com/torvalds/linux/blob/v6.12/drivers/hid/usbhid/hid-core.c)
+- xHCI reads the maximum Event Ring Segment Table size from HCSPARAMS2.
+  Its primary interrupter starts with two 256-TRB segments, capped by the
+  controller's advertised capacity. The cycle changes only at the full ring
+  wrap. [Linux xHCI event ring provisioning](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/host/xhci-mem.c#L2103-L2135)
 - Linux zswap provisions codec contexts per CPU and kswapd runs per memory node.
   Tunix provisions one refault workspace and reserve slot per online CPU. Its
   pressure coordinator can wake migratable compression helpers under severe

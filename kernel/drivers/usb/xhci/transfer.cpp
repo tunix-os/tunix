@@ -26,7 +26,7 @@ bool set_configuration(Controller& c, Controller::Device& d, uint8_t value) {
 
 void acknowledge(Controller& c) {
     const auto pointer = c.events.dequeue();
-    write(c, c.capability.runtime + 0x38, uint32_t(pointer) | 8);
+    write(c, c.capability.runtime + 0x38, uint32_t(pointer) | c.events.dequeue_segment() | 8);
     write(c, c.capability.runtime + 0x3c, uint32_t(pointer >> 32));
 }
 

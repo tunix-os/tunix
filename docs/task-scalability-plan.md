@@ -235,9 +235,10 @@ population, memory, placement and repeat controls; use fresh output directories.
 
 ## Remaining limits and follow-ups
 
-Current limits include 32 CPUs, configurable global admission budgets,
-2^20-member H1/runtime arithmetic; intentionally bounded H2; process-count and IPC
-object limits independent of pthread capacity. The measured maximum is 65,536
+Current limits include RAM-derived global admission budgets, 2^20-member
+H1/runtime arithmetic, and process-count and IPC object limits independent
+of pthread capacity. CPU-local storage and native affinity masks follow
+discovery. The measured task maximum for this study is 65,536
 application pthreads, not 65,536 separate address spaces or millions of tasks.
 Fork repair, process-wide termination and broadcast delivery still have work
 proportional to their affected state. Futex buckets may still scan unrelated keys.

@@ -6,6 +6,7 @@ struct Capability {
     uint32_t operation = 0, runtime = 0, doorbells = 0, extended = 0;
     uint16_t slots = 0, ports = 0, interrupters = 0, scratchpads = 0;
     uint16_t version = 0;
+    uint16_t event_segments = 0; ///< Maximum number of ERST entries.
     bool address64 = false, context64 = false;
 };
 

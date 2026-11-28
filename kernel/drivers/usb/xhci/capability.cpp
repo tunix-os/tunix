@@ -26,6 +26,7 @@ bool inspect(device::ControllerReader io, Capability& output) {
     c.interrupters = (structural >> 8) & 2047;
     c.ports = structural >> 24;
     c.scratchpads = ((structural2 >> 27) & 31) | ((structural2 >> 16) & 0x3e0);
+    c.event_segments = 1u << ((structural2 >> 4) & 15);
     c.address64 = capability & 1;
     c.context64 = capability & 4;
     c.extended = (capability >> 16) * 4;
