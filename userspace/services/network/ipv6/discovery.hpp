@@ -35,9 +35,8 @@ struct Discovery {
         uint32_t lifetime{};
     };
 
-    unsigned dns_count{}, search_count{};
-    Dns dns[8]{};
-    Search searches[6]{};
+    network::configuration::Buffer<Dns> dns;
+    network::configuration::Buffer<Search> searches;
 };
 
 /** Host-side RFC 4861 validation, including RFC 6980's prohibition of every
@@ -126,34 +125,33 @@ inline bool discovery(const Packet& packet, Discovery& output) {
                     return false;
             }
         } else if (kind == 25 && result.type == 134) {
-            // RFC 8106 malformed DNS options do not invalidate other RA state.
-            if (length >= 24 && length % 16 == 8 && result.dns_count + (length - 8) / 16 <= 8) {
-                Discovery::Dns values[8];
-                const unsigned count = (length - 8) / 16;
-                bool valid = true;
-                for (unsigned i = 0; i < count; ++i) {
-                    memcpy(values[i].address.bytes, p + offset + 8 + i * 16, 16);
-                    values[i].lifetime = read32(p + offset + 4);
-                    valid &= values[i].address.unicast() && !values[i].address.loopback();
+            // One malformed RFC 8106 option cannot alter the previous entries.
+            if (length >= 24 && length % 16 == 8) {
+                const auto begin = result.dns.count;
+                const auto lifetime = read32(p + offset + 4);
+                for (size_t at = offset + 8; at < offset + length; at += 16) {
+                    Address address;
+                    memcpy(address.bytes, p + at, sizeof(address.bytes));
+                    if (!address.unicast() || address.loopback()) {
+                        result.dns.count = begin;
+                        break;
+                    }
+                    if (!result.dns.append({address, lifetime}))
+                        return false;
                 }
-                if (valid)
-                    for (unsigned i = 0; i < count; ++i)
-                        result.dns[result.dns_count++] = values[i];
             }
         } else if (kind == 31 && result.type == 134) {
             if (length >= 16) {
-                Discovery::Search values[6];
-                unsigned count = 0;
+                const auto begin = result.searches.count;
+                const auto lifetime = read32(p + offset + 4);
                 const auto parsed = resolver::name_list(
                     p + offset + 8, length - 8, true, [&](const resolver::Name& name) {
-                        if (count == 6)
-                            return false;
-                        values[count++] = {name, read32(p + offset + 4)};
-                        return true;
+                        return result.searches.append({name, lifetime});
                     });
-                if (parsed == resolver::NameList::okay && result.search_count + count <= 6)
-                    for (unsigned i = 0; i < count; ++i)
-                        result.searches[result.search_count++] = values[i];
+                if (parsed == resolver::NameList::capacity)
+                    return false;
+                if (parsed == resolver::NameList::malformed)
+                    result.searches.count = begin;
             }
         } else if (kind == 5 && result.type == 134) {
             if (length != 8 || has_mtu)

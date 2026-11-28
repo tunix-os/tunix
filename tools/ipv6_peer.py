@@ -31,6 +31,7 @@ class IPv6Peer:
         self.duid = bytes.fromhex('00030001020000000002')
         self.dhcp = 0
         self.dns = 0
+        self.dns_questions = set()
         self.fragments = {}
         self.tcp = TcpPeer(port)
         self.tcp_sources = {}
@@ -104,7 +105,8 @@ class IPv6Peer:
                 self.solicitations += 1
                 pio = bytes([3, 4, 64, 0xc0]) + struct.pack('!III', 3600, 1800, 0) + self.prefix
                 ra = bytes([134, 0, 0, 0, 64, 0xc0]) + struct.pack('!HII', 600, 30000, 1000)
-                rdnss = bytes([25, 3, 0, 0]) + struct.pack('!I', 120) + self.server
+                servers = [self.server, *(address(f'fd42:ffff::{i:x}') for i in range(1, 12))]
+                rdnss = bytes([25, 1 + 2 * len(servers), 0, 0]) + struct.pack('!I', 120) + b''.join(servers)
                 dnssl = bytes([31, 3, 0, 0]) + struct.pack('!I', 120) + b'\x06router\x07invalid\0'
                 return [self.icmp(source, ra + bytes([1, 1]) + self.mac + pio + rdnss + dnssl)]
             if kind == 135 and len(payload) >= 24:
@@ -217,7 +219,9 @@ class IPv6Peer:
             ia += b''.join(option(5, binding + struct.pack('!II', 20, 30))
                            for binding in self.bindings)
             reply += option(3, ia)
-        reply += option(23, self.server) + option(24, b'\x03lab\x07invalid\0')
+        servers = self.server + b''.join(address(f'fd42:fffe::{i:x}') for i in range(1, 9))
+        domains = b'\x03lab\x07invalid\0' + b''.join(b'\x02x' + bytes([48 + i, 0]) for i in range(8))
+        reply += option(23, servers) + option(24, domains)
         udp = struct.pack('!HHHH', 547, 546, 8 + len(reply), 0) + reply
         value = checksum(pseudo(self.local, source, 17, udp)) or 65535
         udp = udp[:6] + struct.pack('!H', value) + udp[8:]
@@ -238,6 +242,7 @@ class IPv6Peer:
         kind, klass = struct.unpack('!HH', query[at:at + 4])
         at += 4
         name = b'.'.join(labels).lower()
+        self.dns_questions.add(name)
         if klass != 1 or kind not in (1, 28):
             raise RuntimeError('IPv6 DNS peer: unsupported question')
         positive = name in (b'lease6.lab.invalid', b'ra6.router.invalid')

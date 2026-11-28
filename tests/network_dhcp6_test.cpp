@@ -8,7 +8,7 @@ Identity identity;
 Address address{{0x20, 1, 0xd, 0xb8, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8}};
 
 struct Builder {
-    uint8_t bytes[maximum_message]{};
+    uint8_t bytes[2 * maximum_message]{};
     size_t size = 4;
 
     Builder() {
@@ -89,8 +89,8 @@ void replies() {
     memcpy(message.option(24, sizeof(domain)), domain, sizeof(domain));
     Reply reply;
     assert(message.decode(reply) == Decode::okay && reply.has_ia && reply.addresses.size() == 1 &&
-           reply.addresses[0].address == address && reply.dns_count == 1 &&
-           reply.search_count == 1);
+           reply.addresses[0].address == address && reply.dns.size() == 1 &&
+           reply.searches.size() == 1);
     for (size_t size = 0; size < message.size; ++size) {
         Reply untouched;
         untouched.preference = 123;
@@ -119,6 +119,36 @@ void replies() {
     write32(refresh.option(82, 4), 2); // Invalid max-RT is ignored, not trusted.
     assert(refresh.decode(reply) == Decode::okay && reply.information_refresh == 600 &&
            reply.solicit_max == 3600);
+}
+
+void wide_dns_options() {
+    Builder message;
+    message.ids();
+    message.association();
+    constexpr unsigned servers = 19, domains = 12;
+    auto* dns = message.option(23, servers * sizeof(Address));
+    for (unsigned i = 0; i < servers; ++i) {
+        memcpy(dns + i * sizeof(Address), address.bytes, sizeof(Address));
+        dns[(i + 1) * sizeof(Address) - 1] = i + 1;
+    }
+    auto* search = message.option(24, 3 * domains);
+    for (unsigned i = 0; i < domains; ++i) {
+        search[i * 3] = 1;
+        search[i * 3 + 1] = 'a' + i;
+        search[i * 3 + 2] = 0;
+    }
+    // Receive capacity follows the input datagram. The separate transmit
+    // budget can still hold every associated address in a Renew.
+    message.option(1000, maximum_message);
+    Lease lease;
+    {
+        Reply reply;
+        assert(message.decode(reply) == Decode::okay);
+        assert(reply.dns.size() == servers && reply.searches.size() == domains);
+        assert(make_lease(reply, false, 0, lease));
+    }
+    assert(lease.dns[servers - 1].bytes[15] == servers);
+    assert(lease.searches[domains - 1].data()[1] == 'a' + domains - 1);
 }
 
 void leases() {
@@ -286,6 +316,7 @@ extern "C" int tunix_network_dhcp6_test() {
     identity = {Duid::ethernet({{0x52, 0x54, 0, 1, 2, 3}}), 0x123456, 7};
     messages();
     replies();
+    wide_dns_options();
     leases();
     client();
     wide_association();

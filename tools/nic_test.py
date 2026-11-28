@@ -396,6 +396,8 @@ def run(args):
                             (args.output / (label + '.ipv6.json')).write_text(json.dumps(ipv6_stats, indent=2) + '\n')
                             if [peer.datagrams for peer in ipv6] != [6, 3] or any(peer.dhcp < 2 for peer in ipv6):
                                 raise RuntimeError(f'missing independent IPv6/DHCPv6 wire traffic: {ipv6_stats}')
+                            if not any(b'ra6.x7' in peer.dns_questions for peer in ipv6):
+                                raise RuntimeError('missing DNS query beyond the former six-suffix limit')
                             if args.dhcp6_bindings > 1 and any(
                                     peer.requested_bindings != args.dhcp6_bindings or
                                     not set(peer.bindings) <= peer.probed for peer in ipv6):

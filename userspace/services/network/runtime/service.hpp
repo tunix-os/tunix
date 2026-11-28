@@ -2595,12 +2595,12 @@ class Runtime {
         bool okay = true;
         size_t preference_count = 0;
         for (const auto& lease : leases6_)
-            if (lease.dns_count > preference_count)
-                preference_count = lease.dns_count;
+            if (lease.dns.size() > preference_count)
+                preference_count = lease.dns.size();
         for (size_t n = 0; n < preference_count && okay; ++n)
             for (unsigned i = 0; i < count_ && okay; ++i) {
                 const auto& lease = leases6_[i];
-                if (n >= lease.dns_count)
+                if (n >= lease.dns.size())
                     continue;
                 ipv6::Address source;
                 bool available = !lease.addresses.size();
@@ -2616,14 +2616,19 @@ class Runtime {
                                            lease.dns[n], source, true});
             }
         auto suffix = [&](unsigned i, const resolver::Name& name) {
-            if (okay)
-                okay = domains.append({attachments_[i].interface, attachments_[i].generation,
-                                       name});
+            if (!okay)
+                return;
+            const resolver::Policy::LearnedSuffix item{attachments_[i].interface,
+                                                       attachments_[i].generation, name};
+            for (const auto& previous : domains)
+                if (previous == item)
+                    return;
+            okay = domains.append(item);
         };
         for (unsigned i = 0; i < count_ && okay; ++i) {
             const auto& lease = leases6_[i];
-            for (unsigned n = 0; n < lease.search_count && okay; ++n)
-                suffix(i, lease.searches[n]);
+            for (const auto& name : lease.searches)
+                suffix(i, name);
             const auto* controller = workers_[0]->links[i].ipv6;
             if (!controller)
                 continue;

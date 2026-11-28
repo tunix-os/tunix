@@ -813,7 +813,7 @@ void router_dns() {
     Packet value;
     Discovery discovery_value;
     assert(decode({packet, length}, value) == Decode::okay && discovery(value, discovery_value));
-    assert(discovery_value.dns_count == 1 && discovery_value.search_count == 1);
+    assert(discovery_value.dns.count == 1 && discovery_value.searches.count == 1);
     autoconf::RouterDns dns;
     assert(dns.advertise(router, discovery_value, 0));
     unsigned servers = 0, searches = 0;
@@ -832,6 +832,53 @@ void router_dns() {
     dns.servers(1, [&](Address) { ++servers; });
     assert(servers == 1); // One router cannot withdraw its peer's identical server.
     assert(dns.tick(60 * Configuration::second) && dns.deadline() == UINT64_MAX);
+}
+
+void wide_router_dns() {
+    constexpr unsigned servers = 12, searches = 12;
+    constexpr unsigned rdnss_bytes = 8 + 16 * servers;
+    constexpr unsigned dnssl_bytes = 8 + ((3 * searches + 7) / 8) * 8;
+    uint8_t message[16 + rdnss_bytes + dnssl_bytes]{134}, packet[40 + sizeof(message)];
+    auto* rdnss = message + 16;
+    rdnss[0] = 25;
+    rdnss[1] = rdnss_bytes / 8;
+    write32(rdnss + 4, 600);
+    for (unsigned i = 0; i < servers; ++i) {
+        auto value = target;
+        value.bytes[15] = i + 1;
+        memcpy(rdnss + 8 + 16 * i, value.bytes, 16);
+    }
+    auto* dnssl = rdnss + rdnss_bytes;
+    dnssl[0] = 31;
+    dnssl[1] = dnssl_bytes / 8;
+    write32(dnssl + 4, 600);
+    for (unsigned i = 0; i < searches; ++i) {
+        dnssl[8 + 3 * i] = 1;
+        dnssl[9 + 3 * i] = 'a' + i;
+    }
+    Address router{{0xfe, 0x80}};
+    router.bytes[15] = 2;
+    write16(message + 2, checksum(router, all_nodes, 58, {message, sizeof(message)}));
+    const auto length =
+        encode(router, all_nodes, 58, 255, {message, sizeof(message)}, packet, sizeof(packet));
+    Packet value;
+    Discovery discovered;
+    assert(decode({packet, length}, value) == Decode::okay && discovery(value, discovered));
+    assert(discovered.dns.count == servers && discovered.searches.count == searches);
+
+    autoconf::RouterDns dns;
+    for (unsigned i = 0; i < 6; ++i) {
+        router.bytes[15] = 2 + i;
+        assert(dns.advertise(router, discovered, 0));
+    }
+    unsigned retained = 0;
+    dns.servers(0, [&](Address) { ++retained; });
+    assert(retained == 64);
+    retained = 0;
+    dns.searches(0, [&](const resolver::Name&) { ++retained; });
+    assert(retained == 64);
+    assert(dns.tick(600 * Configuration::second) && dns.deadline() == UINT64_MAX);
+    assert(dns.advertise(router, discovered, 601 * Configuration::second));
 }
 
 void mld_queries() {
@@ -892,6 +939,7 @@ extern "C" int tunix_network_ipv6_test() {
     fragment_budget_growth();
     link_engine();
     router_dns();
+    wide_router_dns();
     mld_queries();
     puts("network IPv6: addresses, extension bounds, fragments and transport checksums passed");
     return 0;

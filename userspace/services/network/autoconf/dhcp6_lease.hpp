@@ -14,10 +14,9 @@ struct AddressLease {
 struct Lease {
     Duid server;
     uint64_t renew_at = never, rebind_at = never, information_until = never;
-    unsigned dns_count{}, search_count{};
     configuration::SharedArray<AddressLease> addresses;
-    Address dns[dns_limit]{};
-    resolver::Name searches[search_limit];
+    configuration::SharedArray<Address> dns;
+    configuration::SharedArray<resolver::Name> searches;
 
     uint64_t deadline() const {
         uint64_t next = renew_at < rebind_at ? renew_at : rebind_at;
@@ -50,18 +49,14 @@ inline bool deadline(uint64_t now, uint32_t seconds, uint64_t& out) {
  * leaves the old lease intact. Timers with invalid ordering reject the IA_NA. */
 inline bool make_lease(const Reply& reply, bool information_only, uint64_t now, Lease& output) {
     if (reply.message != Message::reply || !reply.server.valid() || reply.status ||
-        reply.dns_count > dns_limit ||
-        reply.search_count > search_limit || now == never ||
+        now == never ||
         (!information_only &&
          (!reply.has_ia || reply.ia_status || (reply.t1 && reply.t2 && reply.t1 > reply.t2))))
         return false;
     Lease next;
     next.server = reply.server;
-    next.dns_count = reply.dns_count;
-    next.search_count = reply.search_count;
-    memcpy(next.dns, reply.dns, sizeof(next.dns));
-    for (unsigned i = 0; i < reply.search_count; ++i)
-        next.searches[i] = reply.searches[i];
+    next.dns = reply.dns;
+    next.searches = reply.searches;
     if (information_only) {
         if (!deadline(now, reply.information_refresh, next.information_until))
             return false;

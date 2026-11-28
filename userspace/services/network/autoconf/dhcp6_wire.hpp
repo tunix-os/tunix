@@ -11,8 +11,8 @@ using internet::write16;
 using internet::write32;
 using ipv6::Address;
 inline constexpr uint16_t client_port = 546, server_port = 547;
-inline constexpr unsigned dns_limit = 8, search_limit = 6;
-inline constexpr size_t maximum_message = 1232;
+// Outbound control packets fit the IPv6 minimum link MTU without fragmentation.
+inline constexpr size_t maximum_message = 1280 - 40 - 8;
 inline constexpr size_t binding_option_bytes = 28; // TLV header + IPv6 address + two lifetimes.
 
 enum class Message : uint8_t {
@@ -74,10 +74,9 @@ struct Reply {
     bool has_ia{}, rapid_commit{};
     uint32_t t1{}, t2{}, information_refresh = 86400;
     uint32_t solicit_max = 3600, information_max = 3600;
-    unsigned dns_count{}, search_count{};
     configuration::SharedArray<Binding> addresses;
-    Address dns[dns_limit]{};
-    resolver::Name searches[search_limit];
+    configuration::SharedArray<Address> dns;
+    configuration::SharedArray<resolver::Name> searches;
 };
 
 namespace detail {
@@ -203,16 +202,20 @@ inline Decode association(Bytes value, uint32_t iaid, Reply& out) {
 }
 
 inline Decode search(Bytes value, Reply& out) {
-    const auto result =
+    configuration::Buffer<resolver::Name> domains;
+    const auto parsed =
         resolver::name_list(value.data, value.size, false, [&](const resolver::Name& name) {
-            if (out.search_count == search_limit)
-                return false;
-            out.searches[out.search_count++] = name;
-            return true;
+            for (const auto& previous : domains)
+                if (previous == name)
+                    return true;
+            return domains.append(name);
         });
-    return result == resolver::NameList::okay       ? Decode::okay
-           : result == resolver::NameList::capacity ? Decode::capacity
-                                                    : Decode::malformed;
+    if (parsed == resolver::NameList::malformed)
+        return Decode::malformed;
+    if (parsed == resolver::NameList::capacity ||
+        !out.searches.replace(static_cast<configuration::Buffer<resolver::Name>&&>(domains)))
+        return Decode::capacity;
+    return Decode::okay;
 }
 
 }
@@ -223,7 +226,7 @@ inline Decode search(Bytes value, Reply& out) {
 inline Decode decode_reply(Bytes bytes, const Identity& identity, Reply& output) {
     if (!bytes.data || bytes.size < 4)
         return Decode::malformed;
-    if (bytes.size > maximum_message)
+    if (bytes.size > UINT16_MAX - 8)
         return Decode::capacity;
     const auto message = Message(bytes.data[0]);
     const uint32_t transaction = uint32_t(bytes.data[1]) << 16 | read16(bytes.data + 2);
@@ -268,19 +271,28 @@ inline Decode decode_reply(Bytes bytes, const Identity& identity, Reply& output)
                 return Decode::malformed;
             reply.rapid_commit = true;
             break;
-        case 23:
+        case 23: {
             bit = 32;
-            if (!value.size || value.size % 16)
+            if (!value.size || value.size % sizeof(Address))
                 return Decode::malformed;
-            if (value.size / 16 > dns_limit)
+            configuration::Buffer<Address> dns;
+            if (!dns.reserve(value.size / sizeof(Address)))
                 return Decode::capacity;
-            reply.dns_count = value.size / 16;
-            for (unsigned i = 0; i < reply.dns_count; ++i) {
-                memcpy(reply.dns[i].bytes, value.data + i * 16, 16);
-                if (!reply.dns[i].unicast() || reply.dns[i].loopback())
+            for (size_t offset = 0; offset < value.size; offset += sizeof(Address)) {
+                Address address;
+                memcpy(address.bytes, value.data + offset, sizeof(address.bytes));
+                if (!address.unicast() || address.loopback())
                     return Decode::malformed;
+                bool duplicate = false;
+                for (const auto& previous : dns)
+                    duplicate |= previous == address;
+                if (!duplicate)
+                    dns.append(address);
             }
+            if (!reply.dns.replace(static_cast<configuration::Buffer<Address>&&>(dns)))
+                return Decode::capacity;
             break;
+        }
         case 24:
             bit = 64;
             result = detail::search(value, reply);

@@ -124,6 +124,13 @@ one router cannot withdraw another's contribution. Static matched scopes win
 and never fall through on failure. Global static upstreams replace learned
 general-purpose upstreams. See [DNS policy](network-dns.md) for mixed-family
 files, options and scope administration.
+DHCPv6 lists follow the received option lengths. The transmit limit follows
+the IPv6 minimum MTU independently. RA option parsing uses the validated packet
+extent. Live RA contributions allocate on demand with systemd-networkd's
+64-entry budget per kind and link. A retained contribution is keyed by router
+and value, so duplicate values from independent routers have independent timers.
+[systemd DHCPv6 lease parsing](https://github.com/systemd/systemd/blob/v257/src/libsystemd-network/sd-dhcp6-lease.c)
+[systemd-networkd RA admission](https://github.com/systemd/systemd/blob/v257/src/network/networkd-ndisc.c)
 
 `/etc/network/interfaces` accepts separate `inet` and `inet6` stanzas for one
 interface. An `auto` directive selects both; IPv4 and IPv6 policy apply in order,
