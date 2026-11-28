@@ -7,9 +7,18 @@ The shared orchestrator is `userspace/services/network/runtime/service.hpp`.
 It integrates the UDP/TCP protocol modules, direct application I/O, protected NIC
 transport, configuration and receive-buffer refill. `main.cpp` owns startup and
 the external supervisor; the runtime owns its dispatcher, packet owners and one
-receive-pool refiller. All ordinary threads are scheduler managed. Startup fixes
-1/2/4/8/16 logical socket owners; this is functional support, not proof of linear
-throughput scaling or support for live worker-count changes.
+receive-pool refiller. All ordinary threads are scheduler managed. Startup
+selects a power-of-two count of logical socket owners. The IPv4 ID partition
+geometry bounds the configured count at 65,536. Effective thread and memory
+admission remains subject to the guest's resources. Worker counts stay fixed
+for a provider incarnation. The AMD UEFI NIC suite exercises 32 logical
+owners with eight vCPUs.
+
+Cross-owner packet queues allocate on first publication. A producer funds
+only its used destination lanes, and consumers acquire the published queue
+address without allocating or taking a queue-publication lock. The broker
+coalesces direct hints in a provider-local FIFO, with an inline mask return for
+small layouts and batches of owner numbers for larger layouts.
 
 The lower-level N1 primitives below live inside one trusted service process.
 They are not the shared NIC wire ABI and must not be mapped writable by an

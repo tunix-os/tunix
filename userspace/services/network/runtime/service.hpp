@@ -49,22 +49,24 @@ template <class T> void dispose(T* value) {
     }
 }
 
-// Startup-owned arrays for admitted interfaces. Keep addresses stable while
+// Startup-owned arrays for admitted interfaces and workers. Keep addresses stable while
 // workers and transport callbacks borrow elements.
-template <class T> class InterfaceArray {
+template <class T> class StartupArray {
     T* data_ = nullptr;
     unsigned count_ = 0;
 
 public:
-    InterfaceArray() = default;
-    InterfaceArray(const InterfaceArray&) = delete;
-    InterfaceArray& operator=(const InterfaceArray&) = delete;
-    ~InterfaceArray() {
+    StartupArray() = default;
+    StartupArray(const StartupArray&) = delete;
+    StartupArray& operator=(const StartupArray&) = delete;
+    ~StartupArray() {
         for (auto& entry : *this)
             entry.~T();
         free(data_);
     }
     bool initialize(unsigned count) {
+        if (data_)
+            return false;
         if (!count)
             return true;
         void* storage = nullptr;
@@ -72,7 +74,9 @@ public:
             posix_memalign(&storage, alignof(T) < sizeof(void*) ? sizeof(void*) : alignof(T),
                            sizeof(T) * count))
             return false;
-        data_ = new (storage) T[count]{};
+        data_ = static_cast<T*>(storage);
+        for (unsigned i = 0; i < count; ++i)
+            new (data_ + i) T{};
         count_ = count;
         return true;
     }
@@ -82,6 +86,29 @@ public:
     const T* end() const { return count_ ? data_ + count_ : data_; }
     T& operator[](unsigned i) { return data_[i]; }
     const T& operator[](unsigned i) const { return data_[i]; }
+};
+
+/** A single worker sets and drains hints for its own destinations. */
+class OwnerBits {
+    StartupArray<uint64_t> words_;
+
+public:
+    bool initialize(unsigned owners) { return words_.initialize((owners + 63) / 64); }
+    void set(unsigned owner) { words_[owner / 64] |= uint64_t(1) << (owner % 64); }
+    void clear(unsigned owner) { words_[owner / 64] &= ~(uint64_t(1) << (owner % 64)); }
+    void clear_all() {
+        for (auto& word : words_)
+            word = 0;
+    }
+
+    template<class Visit> void each(Visit visit) {
+        unsigned first = 0;
+        for (auto word : words_) {
+            for (; word; word &= word - 1)
+                visit(first + __builtin_ctzll(word));
+            first += 64;
+        }
+    }
 };
 
 /** Startup-fixed socket owners and runtime-sized delegated NIC state.
@@ -227,7 +254,7 @@ class Runtime {
         // local to the same allocator. Reuse is independent of this limit.
         ByteBudget packet_budget{internet::Frames::default_limit * 2048ull};
         Pool pool;
-        PendingOutput pending[16]{};
+        StartupArray<PendingOutput> pending;
         internet::Owner::Routes routes; // Owner-private immutable configuration snapshot.
         bool loopback = true;
         internet::IdHistory ids;
@@ -238,22 +265,23 @@ class Runtime {
         tcp::Server<Worker, Receive> streams;
         udp::Server<Pool, Worker, IPv6Family> server6;
         tcp::Server<Worker, Receive, IPv6Family> streams6;
-        InterfaceArray<ipv6::Configuration> configuration6;
+        StartupArray<ipv6::Configuration> configuration6;
         uint64_t generation6{};
-        bool input6_turn[16]{};
+        StartupArray<bool> input6_turn;
         // A NIC drain builds one same-flow handoff at a time. On the other side,
         // each segment still consumes one unit of the fair cross-owner budget.
-        TcpInput incoming_tcp[16]{}, building_tcp{};
+        StartupArray<TcpInput> incoming_tcp;
+        TcpInput building_tcp{};
         uint8_t building_bytes[tcp_batch_bytes];
         unsigned building_owner{};
-        tcp::HandoffBacklog<TcpInput> backlog[16];
+        StartupArray<tcp::HandoffBacklog<TcpInput>> backlog;
         unsigned retained_batches{};
-        unsigned pending_tcp{}; // Producer-only destination mask.
-        bool awaiting_space[16]{}; // Consumer clears the armed edge after a pop.
+        OwnerBits pending_tcp;
+        StartupArray<bool> awaiting_space; // Consumer clears the armed edge after a pop.
         bool receiving_batch{};
         uint64_t ingress_now{};
         bool batching_hints{};
-        unsigned pending_hints{}; // Published work or returned lane credit, by destination.
+        OwnerBits pending_hints; // Work or returned credit by destination.
         resolver::Service<Worker> resolver;
         direct::Owner direct;
         pthread_t thread{};
@@ -429,8 +457,8 @@ class Runtime {
                 }
             }
         };
-        InterfaceArray<Link> links;
-        InterfaceArray<pollfd> control_descriptors;
+        StartupArray<Link> links;
+        StartupArray<pollfd> control_descriptors;
 
         uint64_t frame_handoffs{}, frame_drops{};
         profile::Counters profile_local, profile_published;
@@ -453,7 +481,10 @@ class Runtime {
               streams6(i, r.tcp_directory6_, *this, r.tokens_, &receive_pool),
               resolver(*this, r.resolver_policy_) {
             if (!links.initialize(r.count_) || !configuration6.initialize(r.count_) ||
-                !control_descriptors.initialize(r.count_) ||
+                !control_descriptors.initialize(r.count_) || !pending.initialize(r.worker_count_) ||
+                !input6_turn.initialize(r.worker_count_) || !incoming_tcp.initialize(r.worker_count_) ||
+                !backlog.initialize(r.worker_count_) || !awaiting_space.initialize(r.worker_count_) ||
+                !pending_tcp.initialize(r.worker_count_) || !pending_hints.initialize(r.worker_count_) ||
                 !ids.initialize(i, r.worker_count_,
                                 TUNIX_NIC_MULTI_TEST ? 0 : internet::DatagramIds::lifetime))
                 fatal();
@@ -480,17 +511,16 @@ class Runtime {
         // Include our own lane: a callback can publish behind the current scan.
         void hint(unsigned owner) {
             if (batching_hints)
-                pending_hints |= 1u << owner;
+                pending_hints.set(owner);
             else
                 runtime.workers_[owner]->notify();
         }
 
         void flush_hints() {
-            while (pending_hints) {
-                const auto owner = unsigned(__builtin_ctz(pending_hints));
-                pending_hints &= pending_hints - 1;
+            pending_hints.each([&](unsigned owner) {
+                pending_hints.clear(owner);
                 runtime.workers_[owner]->notify();
-            }
+            });
         }
 
         bool queue_output(Output& packet, unsigned owner) {
@@ -675,7 +705,7 @@ class Runtime {
                 const auto result = udp::route(
                     packet, interface + 2, 1, pool, runtime.bindings6_, [&](unsigned to) {
                         destination = to;
-                        return to < runtime.layout_.count() ? &runtime.input6_[index][to] : nullptr;
+                        return to < runtime.layout_.count() ? runtime.input6_.producer(index, to) : nullptr;
                     });
                 if (result == Input::delivered)
                     runtime.workers_[destination]->notify();
@@ -963,20 +993,22 @@ class Runtime {
         }
 
         bool try_publish_tcp(unsigned owner, TcpInput& batch, const uint8_t* data, unsigned size) {
-            auto& lane = runtime.tcp_input_[index][owner];
-            const auto occupied = lane.occupancy();
-            if (occupied >= lane.capacity / 2) {
+            auto* lane = runtime.tcp_input_.producer(index, owner);
+            if (!lane)
+                return false;
+            const auto occupied = lane->occupancy();
+            if (occupied >= lane->capacity / 2) {
                 // Fund one observed flight ahead while the lane still has room.
                 // This is a refill watermark, not a limit on retained traffic.
                 const auto demand = unsigned(occupied) + retained_batches / 2;
                 if (receive_pool.cached() < demand / 2)
                     receive_pool.request(demand - receive_pool.cached());
             }
-            if (occupied >= lane.capacity) return false;
+            if (occupied >= lane->capacity) return false;
             batch.packet = pool.create(data, size);
             if (!batch.packet) return false;
             // Only this producer advances tail. Available space cannot disappear.
-            if (!lane.push(batch)) fatal();
+            if (!lane->push(batch)) fatal();
             hint(owner);
             return true;
         }
@@ -992,7 +1024,7 @@ class Runtime {
             if (queue.retain(receive_pool, batch, bytes.data, bytes.size)) {
                 if (profile::active) ++profile_local.values[profile::tcp_deferred];
                 ++retained_batches;
-                pending_tcp |= 1u << owner;
+                pending_tcp.set(owner);
                 return;
             }
             if (profile::active) {
@@ -1003,8 +1035,7 @@ class Runtime {
 
         bool retry_tcp() {
             bool progress = false;
-            for (unsigned mask = pending_tcp; mask; mask &= mask - 1) {
-                const unsigned owner = __builtin_ctz(mask);
+            pending_tcp.each([&](unsigned owner) {
                 auto& q = backlog[owner];
                 // Arm before checking space: a racing pop either sees the arm
                 // or its released slot is visible to this producer's recheck.
@@ -1017,15 +1048,16 @@ class Runtime {
                     --retained_batches;
                     progress = true;
                 }
-                if (q.empty()) pending_tcp &= ~(1u << owner);
-            }
+                if (q.empty()) pending_tcp.clear(owner);
+            });
             return progress;
         }
 
         void discard_backlog() {
             for (auto& q : backlog)
                 while (!q.empty()) q.release(receive_pool);
-            pending_tcp = retained_batches = 0;
+            pending_tcp.clear_all();
+            retained_batches = 0;
         }
 
         void flush_tcp() {
@@ -1111,7 +1143,7 @@ class Runtime {
             unsigned destination = 0;
             const auto result = udp::route(ip, 1, w.pool, w.runtime.bindings_, [&](unsigned to) {
                 destination = to;
-                return to < w.runtime.layout_.count() ? &w.runtime.input_[w.index][to] : nullptr;
+                return to < w.runtime.layout_.count() ? w.runtime.input_.producer(w.index, to) : nullptr;
             });
             if (result == Input::delivered)
                 w.runtime.workers_[destination]->notify();
@@ -1835,7 +1867,7 @@ class Runtime {
                         fatal();
                     recovery_fenced = true;
                 }
-                configuration_boundary(pending);
+                configuration_boundary(pending.begin());
                 refresh6();
                 receive_pool.collect();
                 // These cache operations cannot allocate or wait. Growth/fresh
@@ -1946,7 +1978,7 @@ class Runtime {
                     runtime.worker_count_ * 6,
                     runtime.work_settings_.load(runtime::WorkSettings::cross_items),
                     runtime.work_settings_.load(runtime::WorkSettings::timer_items),
-                    [&](unsigned lane) { return cross_step(lane % 6, lane / 6, pending, batch_now); },
+                    [&](unsigned lane) { return cross_step(lane % 6, lane / 6, pending.begin(), batch_now); },
                     [&] {
                         flush_hints();
                         const auto now = batch_now = nic::Client::now();
@@ -2222,7 +2254,7 @@ class Runtime {
     udp::Bindings<16, 64, IPv6Family> bindings6_;
     tcp::Directory<16, IPv6Family> tcp_directory6_;
     pthread_mutex_t configuration6_lock_ = PTHREAD_MUTEX_INITIALIZER;
-    InterfaceArray<ipv6::Configuration> configuration6_;
+    StartupArray<ipv6::Configuration> configuration6_;
     uint64_t generation6_ = 1;
     bool families_dirty_{};
     Tokens tokens_;
@@ -2230,17 +2262,17 @@ class Runtime {
     const unsigned count_;
     unsigned worker_count_;
     cpu_set_t allowed_{};
-    InterfaceArray<unsigned> groups_;
-    struct QueueFeatures { bool tso[16]{}; };
-    InterfaceArray<QueueFeatures> tso_; // Negotiated per NIC queue and published to packet owners.
-    InterfaceArray<internet::Attachment> attachments_;
+    StartupArray<unsigned> groups_;
+    struct QueueFeatures { StartupArray<bool> tso; };
+    StartupArray<QueueFeatures> tso_; // Negotiated per NIC queue and published to packet owners.
+    StartupArray<internet::Attachment> attachments_;
     const uint32_t fragment_seed_ = arc4random();
     management::Configuration configuration_;
     management::Configuration configured_;
-    InterfaceArray<dhcp4::Lease> leases_;
-    InterfaceArray<dhcp4::Lease> proposed_leases_;
-    InterfaceArray<autoconf::dhcp6::Lease> leases6_;
-    InterfaceArray<uint64_t> dhcp_epochs_;
+    StartupArray<dhcp4::Lease> leases_;
+    StartupArray<dhcp4::Lease> proposed_leases_;
+    StartupArray<autoconf::dhcp6::Lease> leases6_;
+    StartupArray<uint64_t> dhcp_epochs_;
     bool lease_withdrawal_{};
     runtime::OwnerQueue<LeaseUpdate, 4> lease_updates_;
     runtime::OwnerQueue<LeaseCompletion, 4> lease_completions_;
@@ -2254,9 +2286,9 @@ class Runtime {
     runtime::WorkSettings work_settings_;
     unsigned worker_batch_ = 16; // Published only at the existing owner quiescence boundary.
     uint64_t configuration_phase_{}, configuration_serial_{};
-    uint64_t configuration_ack_[16]{};
-    InterfaceArray<uint64_t> macs_;
-    runtime::OwnerQueue<socket::Message*, 32> commands_[16];
+    StartupArray<uint64_t> configuration_ack_;
+    StartupArray<uint64_t> macs_;
+    StartupArray<runtime::OwnerQueue<socket::Message*, 32>> commands_;
     runtime::OwnerMatrix<Delivery<Pool>, 32> input_;
     runtime::OwnerMatrix<Delivery<Pool, IPv6Family>, 32> input6_;
     runtime::OwnerMatrix<TcpInput, 32> tcp_input_;
@@ -2273,7 +2305,7 @@ class Runtime {
     size_t ipv4_tx_queue_len_ = internet::Frames::default_limit;
     size_t slaac_limit_ = ipv6::Configuration::default_slaac_address_limit;
     ipv6::EgressSettings ipv6_egress_;
-    Worker* workers_[16]{};
+    StartupArray<Worker*> workers_;
     pthread_t refiller_{};
     bool refiller_stop_{};
     tunix::service::CompletionNotification refiller_event_;
@@ -2334,7 +2366,7 @@ class Runtime {
             workers_[0]->fatal();
     }
 
-    template <class Queue, class Item> bool push(Queue& lane, Item& item, unsigned owner) {
+    template <class Queue, class Item> bool push(Queue&& lane, Item& item, unsigned owner) {
         if (!lane.push(item))
             return false;
         workers_[owner]->notify();
@@ -2343,7 +2375,7 @@ class Runtime {
 
     bool stop_{}, dispatcher_stop_{};
 
-    static long control(socket::Control operation, socket::Message* m = nullptr,
+    static long control(socket::Control operation, void* m = nullptr,
                         uint64_t scope = 0) {
         const long result = tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET,
                                            unsigned(operation), (uintptr_t)m, scope, 0, 0);
@@ -3246,14 +3278,26 @@ class Runtime {
             r.apply_lease_updates();
             if (__atomic_exchange_n(&r.families_dirty_, false, __ATOMIC_ACQ_REL))
                 r.publish_families();
-            const auto work = control(socket::Control::take_work);
-            if (work < 0) r.workers_[0]->fatal();
-            unsigned lanes = unsigned(work) & (socket::copied_work - 1);
-            while (lanes) {
-                r.workers_[__builtin_ctz(lanes)]->notify();
-                lanes &= lanes - 1;
+            bool copied = false, more = false;
+            if (r.layout_.count() <= socket::legacy_owners) {
+                const auto work = control(socket::Control::take_work);
+                if (work < 0)
+                    r.workers_[0]->fatal();
+                for (unsigned lanes = unsigned(work) & (socket::copied_work - 1); lanes; lanes &= lanes - 1)
+                    r.workers_[__builtin_ctz(lanes)]->notify();
+                copied = work & socket::copied_work;
+            } else {
+                socket::WorkBatch work;
+                if (control(socket::Control::take_work_batch, &work) < 0)
+                    r.workers_[0]->fatal();
+                for (unsigned i = 0; i < work.count; ++i)
+                    r.workers_[work.owners[i]]->notify();
+                copied = work.flags & socket::WorkBatch::copied;
+                more = work.flags & socket::WorkBatch::more;
             }
-            if (!(work & socket::copied_work)) {
+            if (!copied) {
+                if (more)
+                    continue;
                 if (!__atomic_load_n(&r.dispatcher_stop_, __ATOMIC_ACQUIRE) &&
                     control(socket::Control::wait_event, nullptr, uint64_t(observed)) < 0 &&
                     errno != EINTR)
@@ -3334,6 +3378,8 @@ public:
             if (!query.open(6 + i, nullptr, 0, 0, nic::min_entries))
                 _exit(1);
             groups_[i] = query.groups;
+            if (!tso_[i].tso.initialize(query.groups))
+                _exit(1);
             link_groups += query.groups;
             if (query.groups > worker_count_)
                 worker_count_ = query.groups;
@@ -3349,7 +3395,8 @@ public:
         constexpr uint64_t quote_bytes_per_family = 212992;
         default_quote_bytes_ = link_groups * 2 * quote_bytes_per_family;
         quote_budget_.limit(default_quote_bytes_);
-        if (!input_.initialize(worker_count_) ||
+        if (!workers_.initialize(worker_count_) || !commands_.initialize(worker_count_) ||
+            !configuration_ack_.initialize(worker_count_) || !input_.initialize(worker_count_) ||
             !input6_.initialize(worker_count_) || !tcp_input_.initialize(worker_count_) ||
             !output_.initialize(worker_count_) || !stream_output_.initialize(worker_count_) ||
             !errors_.initialize(worker_count_) ||

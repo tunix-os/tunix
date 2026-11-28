@@ -36,7 +36,8 @@ public:
      * full lifetime; zero delay is reserved for isolated, drained-peer fixtures.
      * Even those fixtures must supply the TX retirement fence. */
     bool initialize(unsigned owner, unsigned owners, uint64_t delay = DatagramIds::lifetime) {
-        if (initialized_ || !owners || owners > 16 || (owners & (owners - 1)) || owner >= owners)
+        if (initialized_ || !owners || owners > DatagramIds::value_count ||
+            (owners & (owners - 1)) || owner >= owners)
             return false;
         recovery_delay_ = delay;
         owner_ = owner;

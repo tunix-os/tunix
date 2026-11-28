@@ -127,6 +127,8 @@ CPPFLAGS += -DTUNIX_NIC_QUEUE_PAIRS=$(NIC_QUEUE_PAIRS)
 NIC_BOOT_TEST ?= 0
 NIC_MULTI_TEST ?= 0
 NETWORK_OWNERS ?= 2
+# Owner partition geometry is bounded by the wire IPv4 identification space.
+NETWORK_OWNER_COUNTS := 1 2 4 8 16 32 64 128 256 512 1024 2048 4096 8192 16384 32768 65536
 # Diagnostic workers cross CPUs and exercise a timer before entering their loop.
 WORKER_MIGRATION_TEST ?= 0
 ifneq ($(filter $(WORKER_MIGRATION_TEST),0 1),$(WORKER_MIGRATION_TEST))
@@ -163,8 +165,8 @@ endif
 ifeq ($(filter $(NETWORK_BENCH_WAIT),3 4),)
 $(error NETWORK_BENCH_WAIT must be MWAITX=3 or WAITPKG=4)
 endif
-ifeq ($(filter $(NETWORK_OWNERS),1 2 4 8 16),)
-$(error NETWORK_OWNERS must be 1, 2, 4, 8 or 16)
+ifeq ($(filter $(NETWORK_OWNERS),$(NETWORK_OWNER_COUNTS)),)
+$(error NETWORK_OWNERS must be a positive power of two up to 65536)
 endif
 ifeq ($(NIC_MULTI_TEST),1)
 ifneq ($(NIC_BOOT_TEST),1)

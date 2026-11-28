@@ -15,7 +15,7 @@ def transcript(owners, cpus):
 
 class Placement(unittest.TestCase):
     def test_valid_counts(self):
-        for owners in (1, 2, 4, 8, 16):
+        for owners in (1, 2, 4, 8, 16, 32):
             for cpus in (2, 4, 8, 16):
                 result = verify_placement(transcript(owners, cpus), owners, cpus)
                 self.assertEqual(result['socket_owners'], owners)
@@ -39,7 +39,7 @@ class Placement(unittest.TestCase):
                 verify_nic_groups(bad, 2, 2)
 
     def test_idle_evidence(self):
-        for owners in (1, 2, 4, 8, 16):
+        for owners in (1, 2, 4, 8, 16, 32):
             text = ''.join(f'network-srv: idle owner={i} waits=12 timed=4\n'
                            for nics in (2, 1) for i in range(max(owners, nics)))
             self.assertEqual(len(verify_idle(text, owners)), max(owners, 2) + owners)

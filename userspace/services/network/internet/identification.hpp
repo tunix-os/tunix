@@ -15,13 +15,14 @@ class DatagramIds {
 
 public:
     static constexpr uint64_t lifetime = 120000000000ull;
+    static constexpr unsigned value_count = 1u << 16;
 
     /** Startup-only disjoint ID space for owners of the same interface. This
      * retains the quiet-time wrap rule without a shared per-packet allocator. */
     bool partition(unsigned index, unsigned count) {
-        if (issued_ || drained_ || !count || count > 16 || index >= count) return false;
+        if (issued_ || drained_ || !count || count > value_count || index >= count) return false;
         partition_ = index; partitions_ = count;
-        capacity_ = (65535 - index) / count + 1;
+        capacity_ = (value_count - 1 - index) / count + 1;
         return true;
     }
 

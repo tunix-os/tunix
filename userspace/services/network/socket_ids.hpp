@@ -11,7 +11,7 @@ class OwnerLayout {
 
 public:
     explicit constexpr OwnerLayout(unsigned count = 2) : count_(count) {
-        if (!count || count > 16 || (count & (count - 1))) {
+        if (!count || count > (1u << 16) || (count & (count - 1))) {
             count_ = 0;
             return;
         }

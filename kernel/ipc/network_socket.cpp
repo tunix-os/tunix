@@ -7,6 +7,7 @@
 #include <kernel/debug.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/object_index.hpp>
+#include <kernel/owned_array.hpp>
 #include <kernel/preempt.hpp>
 #include <kernel/ram_copy.hpp>
 #include <kernel/tuning.hpp>
@@ -93,9 +94,37 @@ struct Provider {
     Endpoint *release_head{}, *release_tail{}, *release_unfetched{};
     bool prefer_release = false; // Bounded alternation against continuous RPC admission.
     unsigned families = 0;
-    unsigned direct_lanes = 0;
+    struct Lane {
+        unsigned next = 0;
+        bool queued = false;
+    };
+    OwnedArray<Lane> direct_lanes;
+    unsigned direct_head = 0, direct_tail = 0; // One-based indices.
     size_t queued_commands = 0;
     bool takes_work = false;
+
+    bool kick(unsigned owner) {
+        auto& lane = direct_lanes[owner];
+        if (lane.queued)
+            return false;
+        lane.queued = true;
+        if (direct_tail)
+            direct_lanes[direct_tail - 1].next = owner + 1;
+        else
+            direct_head = owner + 1;
+        direct_tail = owner + 1;
+        return true;
+    }
+
+    unsigned take_owner() {
+        const auto owner = direct_head - 1;
+        auto& lane = direct_lanes[owner];
+        direct_head = lane.next;
+        if (!direct_head)
+            direct_tail = 0;
+        lane = {};
+        return owner;
+    }
 };
 
 ObjectIndex providers;
@@ -996,9 +1025,8 @@ const service_binding::Backend binding_backend{
         {
             LockedIrq guard(lock);
             auto* p = provider(incarnation);
-            if (!p || lane >= p->owners || (p->takes_work && (p->direct_lanes & (1u << lane))))
+            if (!p || lane >= p->owners || (!p->kick(lane) && p->takes_work))
                 return;
-            p->direct_lanes |= 1u << lane;
         }
         signal_provider();
     },
@@ -1408,7 +1436,7 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         return -TU_EINVAL;
     if (command == unsigned(wire::Control::bind_provider)) {
         const unsigned owners = scope ? unsigned(scope) : 2;
-        if (address || scope > 16 || !owners || (owners & (owners - 1)))
+        if (address || scope > wire::ipv4_identification_values || !owners || (owners & (owners - 1)))
             return -TU_EINVAL;
         auto* storage = memory::allocate(sizeof(Provider), alignof(Provider));
         if (!storage)
@@ -1418,10 +1446,14 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         record.incarnation = process.incarnation;
         record.active = true;
         record.owners = owners;
-        {
+        if (record.direct_lanes.allocate(owners)) {
             LockedIrq guard(lock);
             if (providers.insert(record.index, record.incarnation, &record))
                 return 0;
+        } else {
+            record.~Provider();
+            memory::deallocate(&record);
+            return -TU_ENOMEM;
         }
         record.~Provider();
         memory::deallocate(&record);
@@ -1438,10 +1470,38 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
         LockedIrq guard(lock);
         auto* p = provider(process.incarnation);
         if (!p) return -TU_EIO;
+        if (p->owners > wire::legacy_owners)
+            return -TU_EINVAL;
         p->takes_work = true;
-        const auto work = p->direct_lanes | (p->queued_commands ? wire::copied_work : 0u);
-        p->direct_lanes = 0;
+        auto work = p->queued_commands ? wire::copied_work : 0u;
+        while (p->direct_head)
+            work |= 1u << p->take_owner();
         return work;
+    }
+    if (command == unsigned(wire::Control::take_work_batch)) {
+        wire::WorkBatch work;
+        {
+            LockedIrq guard(lock);
+            auto* p = provider(process.incarnation);
+            if (!p)
+                return -TU_EIO;
+            p->takes_work = true;
+            while (p->direct_head && work.count < wire::WorkBatch::maximum)
+                work.owners[work.count++] = p->take_owner();
+            work.flags = (p->direct_head ? wire::WorkBatch::more : 0u) |
+                         (p->queued_commands ? wire::WorkBatch::copied : 0u);
+        }
+        if (user::copy_to(*process.space, address, &work, sizeof(work)))
+            return 0;
+        {
+            LockedIrq guard(lock);
+            if (auto* p = provider(process.incarnation))
+                for (unsigned i = 0; i < work.count; ++i)
+                    p->kick(work.owners[i]);
+        }
+        if (work.count)
+            signal_provider();
+        return -TU_EFAULT;
     }
     if (command == unsigned(wire::Control::wake)) {
         signal_provider();

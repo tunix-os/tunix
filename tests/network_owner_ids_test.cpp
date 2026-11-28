@@ -12,7 +12,7 @@
 static void matrices(unsigned count) {
     using Value = std::unique_ptr<uint64_t>;
     network::runtime::OwnerMatrix<Value, 8> lanes;
-    assert(!lanes.initialize(0) && !lanes.initialize(17));
+    assert(!lanes.initialize(0) && !lanes.initialize(65537));
     assert(lanes.initialize(count) && !lanes.initialize(count));
     std::vector<std::thread> workers;
     constexpr unsigned rounds = 256;
@@ -47,7 +47,7 @@ static void matrices(unsigned count) {
 
 int main() {
     using namespace network::socket;
-    for (unsigned count : {0, 3, 5, 17, 32}) {
+    for (unsigned count : {0, 3, 5, 17, 131072}) {
         OwnerLayout bad(count);
         Tokens tokens(1, count);
         assert(!bad.count() && !bad.encode(1, 0) && bad.owner(1) == UINT32_MAX);
@@ -56,7 +56,7 @@ int main() {
     Tokens legacy;
     assert(legacy.endpoint(0) == 2 && legacy.endpoint(1) == 5);
     assert(!legacy.endpoint(2) && legacy.endpoint(0) == 6);
-    for (unsigned count : {1, 2, 4, 8, 16}) {
+    for (unsigned count : {1, 2, 4, 8, 16, 32}) {
         matrices(count);
         OwnerLayout layout(count);
         Tokens tokens(1, count);

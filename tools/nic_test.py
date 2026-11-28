@@ -442,7 +442,7 @@ if __name__ == '__main__':
     parser.add_argument('--check-three-bindings', action='store_true',
                         help='verify enrollment and concurrent signed driver launch for three NICs')
     parser.add_argument('--cpus', type=int, choices=[2, 4, 8, 16], default=2)
-    parser.add_argument('--owners', type=int, choices=[1, 2, 4, 8, 16])
+    parser.add_argument('--owners', type=int, choices=tuple(1 << n for n in range(17)))
     parser.add_argument('--expected-groups', type=int, choices=[1, 2, 4, 8, 16], default=1)
     parser.add_argument('--interactive', action='store_true')
     parser.add_argument('--tcp-peer', choices=['scripted', 'linux', 'freebsd'], default='scripted')

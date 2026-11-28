@@ -127,7 +127,7 @@ struct DatagramBuffers {
     uint32_t receive, send;
 };
 enum class Control : unsigned {
-    bind_provider,  ///< Signed role enrolls exact incarnation; scope=1/2/4/8/16 owners (0=legacy two).
+    bind_provider,  ///< Signed role enrolls exact incarnation and a power-of-two owner count.
     next,           ///< Nonblocking fetch of a copied command or prepaid final release.
     reply,          ///< Complete one request. Scope points to a large UDP offer's packet bytes.
     readiness,      ///< Ordered level-state publication for one provider endpoint.
@@ -144,9 +144,21 @@ enum class Control : unsigned {
     direct_complete,  ///< Response sequences are published; wake shared-I/O waiters.
     take_work,       ///< Capture pending direct owner hints and copied-work availability.
     management_vector,
-    fetch_datagram ///< Exact fetched send request. Scope is the provider's destination VA.
+    fetch_datagram, ///< Exact fetched send request. Scope is the provider's destination VA.
+    take_work_batch ///< Dequeue an advisory batch of owner indices without a packed owner mask.
 };
 inline constexpr unsigned copied_work = 1u << 16; // Lower bits select logical socket owners.
+inline constexpr unsigned legacy_owners = 16;
+inline constexpr unsigned ipv4_identification_values = 1u << 16;
+
+/** The batch length is a transfer quantum. work_more tells the dispatcher to
+ * fetch again without parking. Copied-command readiness is independent. */
+struct WorkBatch {
+    static constexpr unsigned maximum = 64;
+    static constexpr unsigned more = 1, copied = 2;
+    uint32_t count = 0, flags = 0;
+    uint32_t owners[maximum]{};
+};
 
 /** Valid only until the provider replies. The address is a broker-created
  * read-only alias of a sealed object in the exact provider's address space. */

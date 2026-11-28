@@ -536,7 +536,7 @@ void bounded_states() {
     }
     DatagramIds invalid_partition;
     assert(!invalid_partition.partition(0, 0) && !invalid_partition.partition(16, 16) &&
-           !invalid_partition.partition(0, 17));
+           !invalid_partition.partition(0, DatagramIds::value_count + 1));
     static Owner passive({{1, 3, 3}, ours, 24, 1500}, our_mac, route_table({1, 3, 3}), test_fragment_budget(), test_quote_budget());
     learn_peer(passive, peer, ours, true);
     assert(!passive.stats.arp_replies);
