@@ -1450,31 +1450,24 @@ void rewind(FILE* file) {
     clearerr(file);
 }
 
-ssize_t __tunix_getdelim_limit(char** output, size_t* capacity, int delimiter, FILE* file, size_t limit) {
+ssize_t getdelim(char** output, size_t* capacity, int delimiter, FILE* file) {
     if (!output || !capacity) {
         errno = EINVAL;
         return -1;
     }
     flush_prompts(file);
     Guard guard(file);
+    constexpr size_t max_buffer = PTRDIFF_MAX - 1;
     size_t used = 0;
     for (;;) {
-        if (used == limit) {
-            if (read_character(file) != EOF) {
-                fail(file, EOVERFLOW);
-                return -1;
-            }
-            (*output)[used] = 0;
-            return file->error ? -1 : ssize_t(used);
+        if (used >= max_buffer - 1) {
+            fail(file, EOVERFLOW);
+            return -1;
         }
-        if (!*output || *capacity - (used < *capacity ? used : *capacity) < 2) {
+        const size_t required = used + 2;
+        if (!*output || *capacity < required) {
             size_t next = *output ? *capacity : 0;
-            if (next > size_t(INT64_MAX) / 2) {
-                fail(file, EOVERFLOW);
-                return -1;
-            }
-            next = next < 128 ? 128 : next * 2;
-            if (next > limit + 1) next = limit + 1;
+            next = next < 128 ? 128 : next > max_buffer / 2 ? max_buffer : next * 2;
             auto* replacement = static_cast<char*>(realloc(*output, next));
             if (!replacement) {
                 file->error = true;
@@ -1483,8 +1476,8 @@ ssize_t __tunix_getdelim_limit(char** output, size_t* capacity, int delimiter, F
             *output = replacement;
             *capacity = next;
         }
-        size_t room = *capacity - used - 1;
-        if (room > limit - used) room = limit - used;
+        const auto storage = *capacity < max_buffer ? *capacity : max_buffer;
+        const auto room = storage - used - 1;
         const size_t got = read_span(file, *output + used, room, delimiter);
         if (!got) {
             (*output)[used] = 0;
@@ -1496,10 +1489,6 @@ ssize_t __tunix_getdelim_limit(char** output, size_t* capacity, int delimiter, F
             return ssize_t(used);
         }
     }
-}
-
-ssize_t getdelim(char** output, size_t* capacity, int delimiter, FILE* file) {
-    return __tunix_getdelim_limit(output, capacity, delimiter, file, INT64_MAX);
 }
 
 ssize_t getline(char** output, size_t* capacity, FILE* file) {
