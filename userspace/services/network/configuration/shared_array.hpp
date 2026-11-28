@@ -49,6 +49,15 @@ public:
         return true;
     }
 
+    bool replace(const T* entries, size_t count) {
+        Buffer<T> copy;
+        if (!copy.reserve(count))
+            return false;
+        for (size_t i = 0; i < count; ++i)
+            copy.append(entries[i]); // Exact backing was reserved above.
+        return replace(static_cast<Buffer<T>&&>(copy));
+    }
+
     size_t size() const { return storage_ ? storage_->entries.count : 0; }
     const T* begin() const { return storage_ ? storage_->entries.begin() : nullptr; }
     const T* end() const { return storage_ ? storage_->entries.end() : nullptr; }

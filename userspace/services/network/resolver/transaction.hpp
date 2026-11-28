@@ -67,6 +67,7 @@
  */
 
 #pragma once
+#include "../configuration/buffer.hpp"
 #include "../ip_address.hpp"
 #include "wire.hpp"
 
@@ -154,11 +155,15 @@ struct RetryPolicy {
 class Transaction {
     enum class Phase { unused, ready, waiting, done } phase_ = Phase::unused;
     Question question_;
-    Server servers_[8]{};
+    struct Peer {
+        Server server;
+        bool no_edns = false;
+    };
+    configuration::Buffer<Peer> servers_;
     RetryPolicy policy_;
     Attempt attempt_;
-    unsigned count_{}, server_{}, round_{};
-    uint8_t no_edns_{};
+    size_t server_{};
+    unsigned round_{};
     Transport transport_ = Transport::udp;
     Resolution last_failure_ = Resolution::timeout;
     uint64_t deadline_{}, attempt_deadline_{}, blocked_until_{}, interval_{};
@@ -174,7 +179,7 @@ class Transaction {
     }
 
     bool edns() const {
-        return policy_.udp_payload && !(no_edns_ & (1u << server_));
+        return policy_.udp_payload && !servers_[server_].no_edns;
     }
 
     template <class Io> void retire(Io& io) {
@@ -203,7 +208,7 @@ class Transaction {
     template <class Io> void advance(Resolution failure, Io& io) {
         last_failure_ = failure;
         retire(io);
-        if (++server_ == count_) {
+        if (++server_ == servers_.count) {
             server_ = 0;
             if (++round_ == policy_.rounds) {
                 finish(last_failure_, io);
@@ -225,28 +230,27 @@ public:
      * Failed admission leaves the object unused. ID entropy is drawn only when
      * preparing an attempt, never from an application-supplied question ID.
      */
-    bool begin(uint64_t request, const Name& name, Type type, const Server* servers, unsigned count,
+    bool begin(uint64_t request, const Name& name, Type type, const Server* servers, size_t count,
                const RetryPolicy& policy, uint64_t now, uint64_t caller_deadline = UINT64_MAX) {
-        if (phase_ != Phase::unused || !request || !servers || !count || count > 8 ||
+        if (phase_ != Phase::unused || !request || !servers || !count ||
             !policy.valid() || now == UINT64_MAX || caller_deadline <= now ||
             (type != Type::a && type != Type::aaaa && type != Type::ptr && type != Type::cname))
             return false;
-        for (unsigned i = 0; i < count; ++i) {
+        for (size_t i = 0; i < count; ++i) {
             if (!servers[i].valid())
                 return false;
-            for (unsigned j = 0; j < i; ++j)
+            for (size_t j = 0; j < i; ++j)
                 if (servers[i] == servers[j])
                     return false;
         }
         const auto expiry = add(now, policy.timeout_ns);
-        if (expiry <= now)
+        if (expiry <= now || !servers_.reserve(count))
             return false;
         question_.name = name;
         question_.type = type;
-        for (unsigned i = 0; i < count; ++i)
-            servers_[i] = servers[i];
+        for (size_t i = 0; i < count; ++i)
+            servers_.append({servers[i]});
         policy_ = policy;
-        count_ = count;
         attempt_.request = request;
         deadline_ = expiry;
         if (caller_deadline < deadline_)
@@ -307,7 +311,7 @@ public:
             finish(Resolution::capacity, io);
             return;
         }
-        switch (io.start(attempt_, transport_, servers_[server_], View{bytes, size})) {
+        switch (io.start(attempt_, transport_, servers_[server_].server, View{bytes, size})) {
         case Submission::accepted:
             accepted_ = true;
             phase_ = Phase::waiting;
@@ -347,7 +351,7 @@ public:
     Input receive(Attempt key, Transport transport, const Server& from, View packet, uint64_t now,
                   Io& io) {
         if (phase_ != Phase::waiting || !(key == attempt_) || transport != transport_ ||
-            !(from == servers_[server_]))
+            !(from == servers_[server_].server))
             return Input::ignored;
         if (now >= deadline_) {
             finish(Resolution::timeout, io);
@@ -357,7 +361,7 @@ public:
             (read16(packet.data + 2) & 0xf84f) == 0x8001 && !read16(packet.data + 4) &&
             !read16(packet.data + 6) && !read16(packet.data + 8) && !read16(packet.data + 10)) {
             if (edns()) {
-                no_edns_ |= uint8_t(1u << server_);
+                servers_[server_].no_edns = true;
                 retry_same(transport_, io);
             } else
                 advance(Resolution::server_failure, io);
@@ -379,7 +383,7 @@ public:
         if (match == Match::unsupported ||
             (match == Match::okay && (response.rcode == 1 || response.rcode == 16))) {
             if (edns()) {
-                no_edns_ |= uint8_t(1u << server_);
+                servers_[server_].no_edns = true;
                 retry_same(transport_, io);
             } else
                 advance(Resolution::server_failure, io);

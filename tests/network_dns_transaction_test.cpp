@@ -307,6 +307,32 @@ void edns_error_variants() {
     assert(io.deliver(collision, 102) == Input::completed);
 }
 
+void wide_upstreams() {
+    Server upstreams[12];
+    for (unsigned i = 0; i < 12; ++i)
+        upstreams[i] = {0xc0000201 + i, 53, 0, 0};
+    Transaction tx;
+    Io io;
+    Random random;
+    assert(tx.begin(22, name(), Type::a, upstreams, 12, policy(), 100));
+    uint64_t now = 100;
+    for (unsigned i = 0; i < 11; ++i) {
+        tx.drive(now, io, random);
+        assert(io.last().server == upstreams[i] && read16(io.last().bytes + 10) == 1);
+        if (i == 10) {
+            const auto bare = io.bare_formerr();
+            assert(tx.receive(io.last().key, Transport::udp, upstreams[i], bare, ++now, io) ==
+                   Input::advanced);
+            tx.drive(now, io, random);
+            assert(io.last().server == upstreams[i] && read16(io.last().bytes + 10) == 0);
+        }
+        assert(io.deliver(tx, ++now, 5) == Input::advanced);
+    }
+    tx.drive(now, io, random);
+    assert(io.last().server == upstreams[11] && read16(io.last().bytes + 10) == 1);
+    assert(io.deliver(tx, ++now) == Input::completed && io.stops == 13);
+}
+
 void semantic_feedback() {
     Transaction tx;
     Io io;
@@ -380,6 +406,7 @@ extern "C" int tunix_network_dns_transaction_test() {
     failover_and_retry();
     edns_and_tcp();
     edns_error_variants();
+    wide_upstreams();
     semantic_feedback();
     pressure_and_deadlines();
     puts(

@@ -435,6 +435,9 @@ is not an additional capability. Scoped servers bind an eligible source on their
 including when a globally preferred route uses another link. Stale/down or
 unroutable scopes fail instead of borrowing another link. Network configuration
 cannot move a bound source to another attachment while its socket remains live.
+Each admitted transaction sizes its retry and EDNS downgrade state from its
+selected upstream list. The legacy management request's array size does not
+limit that internal state.
 DHCPv4 contributes up to eight server addresses across active leases, ordered
 by server preference and interleaved across interfaces. Each entry is tied to the
 lease address and its exact attachment. Static general servers and an explicit

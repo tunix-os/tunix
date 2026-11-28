@@ -50,8 +50,7 @@ Lookup lookup(const char* text = "native.example") {
     Lookup l;
     assert(Name::parse(text, strlen(text), l.key.name));
     l.key.view = {1, 2, 3};
-    l.servers[0] = peer;
-    l.count = 1;
+    assert(l.servers.replace(&peer, 1));
     l.retry.udp_payload = 0;
     l.retry.retry_ns = l.retry.retry_cap_ns = l.retry.timeout_ns;
     return l;

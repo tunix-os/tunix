@@ -2,6 +2,7 @@
 #include "continuation.hpp"
 #include "pending.hpp"
 #include "socket_transport.hpp"
+#include "../configuration/shared_array.hpp"
 
 namespace network::resolver {
 /** Trusted immutable lookup policy. The admission layer supplies view/epoch and
@@ -11,18 +12,17 @@ namespace network::resolver {
  */
 struct Lookup {
     LookupKey key;
-    Server servers[8];
-    unsigned count{};
+    configuration::SharedArray<Server> servers;
     RetryPolicy retry;
     SelectionPolicy selection;
 
     bool valid() const {
-        if (!key.valid() || !count || count > 8 || !retry.valid() || !selection.valid())
+        if (!key.valid() || !servers.size() || !retry.valid() || !selection.valid())
             return false;
-        for (unsigned i = 0; i < count; ++i) {
+        for (size_t i = 0; i < servers.size(); ++i) {
             if (!servers[i].valid())
                 return false;
-            for (unsigned j = 0; j < i; ++j)
+            for (size_t j = 0; j < i; ++j)
                 if (servers[i] == servers[j])
                     return false;
         }
@@ -30,7 +30,7 @@ struct Lookup {
     }
 
     bool same_policy(const Lookup& other) const {
-        if (!(key == other.key) || count != other.count ||
+        if (!(key == other.key) || servers.size() != other.servers.size() ||
             retry.timeout_ns != other.retry.timeout_ns || retry.retry_ns != other.retry.retry_ns ||
             retry.retry_cap_ns != other.retry.retry_cap_ns ||
             retry.backpressure_ns != other.retry.backpressure_ns ||
@@ -39,7 +39,7 @@ struct Lookup {
             selection.addresses != other.selection.addresses ||
             selection.targets != other.selection.targets)
             return false;
-        for (unsigned i = 0; i < count; ++i)
+        for (size_t i = 0; i < servers.size(); ++i)
             if (!(servers[i] == other.servers[i]))
                 return false;
         return true;
@@ -190,8 +190,9 @@ private:
             return false;
         j.transaction.~Transaction();
         new (&j.transaction) Transaction;
-        return j.transaction.begin(j.wire, j.path.next_name(), j.lookup.key.type, j.lookup.servers,
-                                   j.lookup.count, j.lookup.retry, now_, j.deadline);
+        return j.transaction.begin(j.wire, j.path.next_name(), j.lookup.key.type,
+                                   j.lookup.servers.begin(), j.lookup.servers.size(),
+                                   j.lookup.retry, now_, j.deadline);
     }
 
     /** Run only AFTER drive/receive/cancel returns and its producer stop finished. */

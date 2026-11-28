@@ -192,13 +192,22 @@ template <class Backend> class Service {
         l.key.name = *s.candidates.candidate(s.candidate);
         s.used_scope |= s.scoped[s.candidate];
         const auto mask = s.masks[s.candidate];
-        l.count = 0;
-        for (unsigned i = 0; i < s.frozen.count; ++i)
-            if (mask & (uint64_t(1) << i))
-                l.servers[l.count++] = s.frozen.servers[i];
-        if (!l.count) {
+        if (!mask) {
             result(s, TU_RESOLVE_UNAVAILABLE);
             return;
+        }
+        const auto count = s.frozen.servers.size();
+        if (mask != ((uint64_t(1) << count) - 1)) {
+            configuration::Buffer<Server> selected;
+            for (size_t i = 0; i < count; ++i)
+                if ((mask & (uint64_t(1) << i)) && !selected.append(s.frozen.servers[i])) {
+                    result(s, TU_RESOLVE_RESOURCE);
+                    return;
+                }
+            if (!l.servers.replace(static_cast<configuration::Buffer<Server>&&>(selected))) {
+                result(s, TU_RESOLVE_RESOURCE);
+                return;
+            }
         }
         if (s.query.type != TU_RESOLVE_ADDRESSES) {
             const auto admitted = owner_.admit(l, {s.endpoint, s.candidate + 1, s.deadline}, now);
@@ -249,8 +258,10 @@ template <class Backend> class Service {
         l.key.view = {s.provider, route_epoch_, c.generation};
         l.key.policy = c.generation;
         l.key.type = Type(s.query.type);
-        l.count = c.count;
-        for (unsigned i = 0; i < c.count; ++i) l.servers[i] = endpoints_[i];
+        if (!l.servers.replace(endpoints_, c.count)) {
+            result(s, TU_RESOLVE_RESOURCE);
+            return;
+        }
         l.retry = {c.timeout_ns,      c.retry_ns, c.retry_cap_ns,
                    c.backpressure_ns, c.rounds,   c.udp_payload};
         l.selection = {c.aliases, c.addresses, c.targets};

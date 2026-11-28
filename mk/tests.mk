@@ -2677,7 +2677,7 @@ $(BUILD_DIR)/tests/network_dns_wire_test: tests/network_dns_wire_test.cpp $(wild
 test: test-network-dns-transactions
 test-network-dns-transactions: $(BUILD_DIR)/tests/network_dns_transaction_test
 	$<
-$(BUILD_DIR)/tests/network_dns_transaction_test: tests/network_dns_transaction_test.cpp $(wildcard userspace/services/network/resolver/*.hpp)
+$(BUILD_DIR)/tests/network_dns_transaction_test: tests/network_dns_transaction_test.cpp $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/configuration/*.hpp)
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2717,7 +2717,7 @@ $(BUILD_DIR)/tests/network_dns_socket_test: tests/network_dns_socket_test.cpp te
 test: test-network-dns-owner
 test-network-dns-owner: $(BUILD_DIR)/tests/network_dns_owner_test
 	$<
-$(BUILD_DIR)/tests/network_dns_owner_test: tests/network_dns_owner_test.cpp tests/support/network_dns_fixture.hpp $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/owner_table.hpp
+$(BUILD_DIR)/tests/network_dns_owner_test: tests/network_dns_owner_test.cpp tests/support/network_dns_fixture.hpp $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/owner_table.hpp $(wildcard userspace/services/network/configuration/*.hpp)
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2730,7 +2730,7 @@ test-lto-toolchain:
 test: test-network-dns-service
 test-network-dns-service: $(BUILD_DIR)/tests/network_dns_service_test
 	$<
-$(BUILD_DIR)/tests/network_dns_service_test: tests/network_dns_service_test.cpp tests/support/network_dns_fixture.hpp include/tunix/resolver.h $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/owner_table.hpp
+$(BUILD_DIR)/tests/network_dns_service_test: tests/network_dns_service_test.cpp tests/support/network_dns_fixture.hpp include/tunix/resolver.h $(wildcard userspace/services/network/resolver/*.hpp) $(wildcard userspace/services/network/udp/*.hpp) $(wildcard userspace/services/network/tcp/*.hpp) userspace/services/owner_table.hpp $(wildcard userspace/services/network/configuration/*.hpp)
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -pthread -o "$@"
 
