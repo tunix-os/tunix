@@ -13,6 +13,7 @@ extern "C" const unsigned char tunix_observeso_start[], tunix_observeso_end[];
 #include <kernel/vfs_namespace.hpp>
 #include <kernel/vfs_mutation.hpp>
 #include <kernel/terminal.hpp>
+#include <tunix/terminal_service.h>
 #include <kernel/heap.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/preempt.hpp>
@@ -82,7 +83,8 @@ constexpr unsigned busybox_names_count = sizeof(busybox_names) / sizeof(busybox_
 #else
 constexpr unsigned busybox_names_count = 0;
 #endif
-constexpr unsigned fd_directory = base_nodes + busybox_names_count + 7;
+constexpr unsigned other_ttys = base_nodes + busybox_names_count + 4;
+constexpr unsigned fd_directory = other_ttys + TU_TERMINAL_VT_COUNT - 1;
 
 // The caller's table supplies the live identity on lookup and publication.
 // Keep common aliases cheap and allocate other names only while a path owns them.
@@ -503,9 +505,6 @@ struct Device {
 const Device devices[] = {
     {"console", 5, 1, &tty_ops, 6},
     {"tty0", 4, 0, &tty_device_ops, 7},
-    {"tty1", 4, 1, &tty_device_ops, base_nodes + busybox_names_count + 4},
-    {"tty2", 4, 2, &tty_device_ops, base_nodes + busybox_names_count + 5},
-    {"tty3", 4, 3, &tty_device_ops, base_nodes + busybox_names_count + 6},
     {"null", 1, 3, &null_ops, 8},
     {"zero", 1, 5, &zero_ops, 9},
     {"tty", 5, 0, &tty_alias_ops, 19 + TUNIX_BASH},
@@ -630,6 +629,13 @@ bool initialize() {
                         0,
                         device.operations};
         dentries[slot] = {device.name, &dentries[2], &nodes[slot]};
+    }
+    terminal::initialize_consoles();
+    for (unsigned index = 1; index < TU_TERMINAL_VT_COUNT; ++index) {
+        const auto slot = other_ttys + index - 1;
+        nodes[slot] = {&dev_mount, 100 + index, TU_S_IFCHR | 0600u,
+                       (uint64_t(4) << 32) | index, nullptr, 0, &tty_device_ops};
+        dentries[slot] = {terminal::console(index).authority.device_name, &dentries[2], &nodes[slot]};
     }
     directory_node(fd_directory, "fd", 2, dev_mount, 11000);
     for (unsigned i = 0; i < initial_descriptors; ++i)

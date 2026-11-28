@@ -1685,9 +1685,9 @@ test-usb-outputs: $(BUILD_DIR)/tests/usb_outputs_test
 	"$<"
 test: test-usb-outputs
 
-$(BUILD_DIR)/tests/input_layout_test: tests/input_layout_test.cpp userspace/services/input/layout.cpp userspace/services/input/layout.hpp userspace/services/input/hid/keyboard.hpp
+$(BUILD_DIR)/tests/input_layout_test: tests/input_layout_test.cpp userspace/services/input/layout.cpp userspace/services/input/layout.hpp userspace/services/input/hid/keyboard.hpp include/tunix/input_ring.h
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer tests/input_layout_test.cpp userspace/services/input/layout.cpp -o "$@"
+	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -Iinclude -fsanitize=address,undefined -fno-omit-frame-pointer tests/input_layout_test.cpp userspace/services/input/layout.cpp -o "$@"
 .PHONY: test-input-layout
 test-input-layout: $(BUILD_DIR)/tests/input_layout_test
 	"$<"

@@ -41,13 +41,16 @@ Request* active_requests = nullptr;
 Request *first_pending[lanes]{}, *last_pending[lanes]{};
 thread::WaitQueue events[lanes], completions;
 ipc::PollSource polls[TU_TERMINAL_VT_COUNT];
-void notify() { for (auto& poll : polls) poll.notify(); }
+void notify_all() { for (auto& poll : polls) poll.notify(); }
 user::Process* owner = nullptr;
 uint64_t next_id = 1;
 bool pending[lanes]{};
 uint64_t incarnation = 0;
-uint64_t access_epochs[TU_TERMINAL_VT_COUNT]{1, 1, 1, 1};
-unsigned active_vt = 0, visited_vts = 1;
+// The published epoch is the count of transitions plus the initial epoch.
+uint64_t access_epochs[TU_TERMINAL_VT_COUNT]{};
+unsigned active_vt = 0;
+static_assert(TU_TERMINAL_VT_COUNT <= 63); // Syscall returns a nonnegative long on success.
+uint64_t visited_vts = 1;
 uint8_t input_bytes[input_capacity];
 unsigned input_head = 0, input_size = 0;
 bool direct_kicked[lanes]{};
@@ -122,7 +125,7 @@ void retire_requests(Request* retired, uint64_t generation) {
         event.wake_all();
     completions.wake_all();
     direct::wake();
-    notify();
+    notify_all();
 }
 
 }
@@ -148,13 +151,13 @@ bool diagnostic() {
 }
 
 uint64_t authority_epoch(unsigned vt) {
-    return __atomic_load_n(&access_epochs[vt], __ATOMIC_ACQUIRE);
+    return __atomic_load_n(&access_epochs[vt], __ATOMIC_ACQUIRE) + 1;
 }
 
 void authority_changed(unsigned vt) {
     __atomic_add_fetch(&access_epochs[vt], uint64_t(1), __ATOMIC_ACQ_REL);
     completions.wake_all();
-    notify();
+    polls[vt].notify();
 }
 
 void discard_input(unsigned vt) {
@@ -351,7 +354,7 @@ long control(uint64_t operation, uintptr_t buffer) {
         if (owner != &process || !connected)
             return -TU_EIO;
         active_vt = selection.argument;
-        __atomic_fetch_or(&visited_vts, 1u << active_vt, __ATOMIC_RELEASE);
+        __atomic_fetch_or(&visited_vts, UINT64_C(1) << active_vt, __ATOMIC_RELEASE);
         return 0;
     }
     if (operation == TU_TERMINAL_PTY_REGISTER)
@@ -513,7 +516,8 @@ long control(uint64_t operation, uintptr_t buffer) {
                 completions.wake_all();
                 if (message.id)
                     direct::wake();
-                notify();
+                if (!message.lane && tunix_terminal_is_vt(message.terminal))
+                    polls[tunix_terminal_vt_index(message.terminal)].notify();
             }
             return 0;
         }

@@ -2,6 +2,8 @@
 #include <stdint.h>
 #define TU_INPUT_RING_CAPACITY 128
 enum { TU_INPUT_TEXT = 0, TU_INPUT_VT_SELECT = 1 };
+/* A VT_SELECT byte is an absolute index or one of these relative actions. */
+enum { TU_INPUT_VT_PREVIOUS = 254, TU_INPUT_VT_NEXT = 255 };
 
 struct tunix_input_ring_control {
     uint32_t open, version;

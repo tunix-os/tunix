@@ -23,6 +23,7 @@ private:
     hid::Keys keys_;
     uint8_t locks_ = 0, repeat_ = 0;
     uint64_t next_ = 0;
+    int console_action(unsigned usage) const;
     bool emit(unsigned usage, Emit, void*);
 };
 }

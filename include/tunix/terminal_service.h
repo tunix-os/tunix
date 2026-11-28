@@ -29,7 +29,7 @@ enum {
     TU_TERMINAL_VT_VISITED = 19, // Signed init only: latched demand-start mask.
     TU_TERMINAL_VT_BLOCK = 20, // Physical owner: same deadline convention as PTY_BLOCK.
     TU_TERMINAL_GEOMETRY = 21, // Signed owner: returns columns in argument and rows in size.
-    TU_TERMINAL_VT_COUNT = 4,
+    TU_TERMINAL_VT_COUNT = 63, // Linux virtual-console capacity, with Tunix numbering from zero.
     TU_TERMINAL_PTY_LANES = 2,
     // Worker message operations occupy a separate namespace from syscall commands.
     TU_TERMINAL_INPUT = 1,
@@ -73,6 +73,18 @@ long tunix_terminal_service(unsigned operation, struct tunix_terminal_message* m
 
 /* Physical VTs have boot-lifetime identities disjoint from allocated PTYs.
  * tty0 preserves its original wire identity for existing service clients. */
+/* Caller provides room for "tty62" and its terminator. */
+static inline void tunix_terminal_vt_name(unsigned index, char name[6]) {
+    name[0] = 't';
+    name[1] = 't';
+    name[2] = 'y';
+    unsigned at = 3;
+    if (index >= 10)
+        name[at++] = (char)('0' + index / 10);
+    name[at++] = (char)('0' + index % 10);
+    name[at] = 0;
+}
+
 #define TU_TERMINAL_VT_BASE UINT64_C(0x8000000000000000)
 static inline uint64_t tunix_terminal_vt_wire(unsigned index) {
     return index ? TU_TERMINAL_VT_BASE | index : 0;

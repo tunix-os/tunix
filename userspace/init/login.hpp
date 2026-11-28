@@ -1,6 +1,7 @@
 #pragma once
 #include "../services/supervisor.hpp"
 #include <tunix/user_service.h>
+#include <tunix/terminal_service.h>
 
 namespace login {
 /** Init-owned login lifecycle. Passwords stay in the worker/user-srv; init
@@ -25,7 +26,8 @@ private:
         bool restore_pending = false;
         uint64_t closing = 0, reconcile_after = 0;
         uint64_t incarnation = 0, retry = 0;
-    } consoles_[4]{};
+    };
+    Console* consoles_[TU_TERMINAL_VT_COUNT]{};
 
     int nic_ = -1, compatibility_ = -1;
     uint64_t retry_ = 0, started_ = 0;

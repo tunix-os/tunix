@@ -129,13 +129,19 @@ surviving workers, including their original terminal generation and start time. 
 existing shell data paths. Provider restart is bounded; startup errors leave PID 1
 alive for diagnostics/power control rather than unlocking a console.
 
-Four physical endpoints `/dev/tty0`–`/dev/tty3` have independent line disciplines,
-foreground sessions, screen/parser/cursor state and direct clients. Alt-F1–F4
-switches through a role-private input record, never an application's escape
-sequence. One terminal/input service pair serves all four; inactive screens and
-unfinished input remain private to their original VT. Login workers start only
-after first activation. Init observes the latched activation mask through its
-existing 100-ms control-maintenance loop; terminal I/O adds no per-byte check.
+Tunix offers 63 physical endpoints from `/dev/tty0` through `/dev/tty62`, matching
+the Linux virtual-console capacity. Alt-F1 through Alt-F12 select the first
+12. Alt-Left and Alt-Right cycle through the full range. The input service
+sends one role-private action per key press.
+[Linux console limit](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/vt.h)
+
+One terminal/input service pair serves the console set. Opening a terminal
+data path or selecting a VT allocates its line discipline, screen and parser
+state on demand. Ordinary work scans visit allocated consoles. Inactive screens,
+unfinished input and foreground sessions stay with their own endpoint. Login
+workers start on first activation. Init checks the activation mask in its
+existing 100 ms maintenance loop. Terminal I/O adds no per-byte check.
+[Linux console allocation](https://github.com/torvalds/linux/blob/v6.12/drivers/tty/vt/vt.c)
 
 Logout withdraws direct bindings, resets modes/input, restores root-owned 0600
 devfs metadata and advances a distinct open-description epoch. Previously opened

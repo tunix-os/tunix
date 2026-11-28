@@ -2,6 +2,7 @@
 #include <cassert>
 #include <string>
 #include <cstdio>
+#include <tunix/input_ring.h>
 using namespace input;
 
 bool emit(void* context, const uint8_t* data, size_t bytes) {
@@ -65,5 +66,22 @@ int main() {
     // A repeated key report does not create a second seat transition.
     selected = 99;
     assert(layout.update(keys, 1, emit, &selected) && selected == 99);
+    assert(layout.repeat_deadline() == UINT64_MAX);
+    layout.reset();
+    keys = {};
+    keys.set(0xe2);
+    keys.set(69);
+    assert(layout.update(keys, 0, emit, &selected) && selected == 11);
+    layout.reset();
+    keys = {};
+    keys.set(0xe2);
+    keys.set(80);
+    assert(layout.update(keys, 0, emit, &selected) && selected == TU_INPUT_VT_PREVIOUS);
+    assert(layout.repeat_deadline() == UINT64_MAX);
+    layout.reset();
+    keys = {};
+    keys.set(0xe2);
+    keys.set(79);
+    assert(layout.update(keys, 0, emit, &selected) && selected == TU_INPUT_VT_NEXT);
     puts("PASS: merged-key US layout, locks, control signals, cursor keys and bounded repeat");
 }

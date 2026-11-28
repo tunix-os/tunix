@@ -14,11 +14,13 @@ struct Instance {
     void (*release_owner)(void*) = nullptr;
     SpinLock metadata_lock{}; ///< Physical devfs ownership, independent of session/FD authority.
     uint32_t inode_uid = 0, inode_gid = 0, inode_mode = 0600;
+    unsigned physical_index = UINT32_MAX; ///< Physical identity only.
     uint64_t open_epoch = 1; ///< Retires descriptions only on hangup, not foreground changes.
 };
 
 /** Boot-lifetime physical VT. User-visible descriptions remain revocable;
  * these kernel objects are never freed or retargeted on logout. */
+void initialize_consoles(); ///< Before devfs publication.
 Instance& console(unsigned index = 0);
 bool physical(const Instance&);
 unsigned console_index(const Instance&);

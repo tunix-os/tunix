@@ -11,10 +11,8 @@
 namespace kernel::terminal {
 namespace {
 constinit Instance consoles[TU_TERMINAL_VT_COUNT]{
-    {{nullptr, nullptr, 1, 1, "tty0", &consoles[0]}},
-    {{nullptr, nullptr, 1, TU_TERMINAL_VT_BASE | 1, "tty1", &consoles[1]}},
-    {{nullptr, nullptr, 1, TU_TERMINAL_VT_BASE | 2, "tty2", &consoles[2]}},
-    {{nullptr, nullptr, 1, TU_TERMINAL_VT_BASE | 3, "tty3", &consoles[3]}}};
+    {.authority = {nullptr, nullptr, 1, 1, "tty0", &consoles[0]}, .physical_index = 0}};
+char console_names[TU_TERMINAL_VT_COUNT - 1][6];
 auto& console_instance = consoles[0];
 // Serializes mapping enrollment/lifecycle, never ordinary endpoint data calls.
 thread::RwLock binding_gate;
@@ -62,22 +60,30 @@ void unlock_authority() {
     binding_gate.unlock();
 }
 
+void initialize_consoles() {
+    for (unsigned index = 1; index < TU_TERMINAL_VT_COUNT; ++index) {
+        auto& target = consoles[index];
+        auto& name = console_names[index - 1];
+        tunix_terminal_vt_name(index, name);
+        target.physical_index = index;
+        target.authority = {nullptr, nullptr, 1, tunix_terminal_vt_wire(index), name, &target};
+    }
+}
+
 Instance& console(unsigned index) {
-    return consoles[index < TU_TERMINAL_VT_COUNT ? index : 0];
+    if (index >= TU_TERMINAL_VT_COUNT)
+        debug::panic("tty", "invalid physical console index");
+    return consoles[index];
 }
 
 bool physical(const Instance& target) {
-    for (const auto& candidate : consoles)
-        if (&candidate == &target)
-            return true;
-    return false;
+    return target.physical_index < TU_TERMINAL_VT_COUNT;
 }
 
 unsigned console_index(const Instance& target) {
-    for (unsigned i = 0; i < TU_TERMINAL_VT_COUNT; ++i)
-        if (&consoles[i] == &target)
-            return i;
-    debug::panic("tty", "physical index requested for PTY");
+    if (!physical(target))
+        debug::panic("tty", "physical index requested for PTY");
+    return target.physical_index;
 }
 
 uint64_t wire(const Instance& target) {

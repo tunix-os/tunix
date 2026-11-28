@@ -1,4 +1,5 @@
 #include "layout.hpp"
+#include <tunix/input_ring.h>
 
 namespace input {
 void Layout::reset() {
@@ -7,12 +8,24 @@ void Layout::reset() {
     next_ = 0;
 }
 
+int Layout::console_action(unsigned key) const {
+    if (!switch_console || !(keys_.contains(0xe2) || keys_.contains(0xe6)))
+        return -1;
+    if (key >= 58 && key <= 69)
+        return int(key - 58); // HID Keyboard F1 through F12.
+    if (key == 79)
+        return TU_INPUT_VT_NEXT;
+    if (key == 80)
+        return TU_INPUT_VT_PREVIOUS;
+    return -1;
+}
+
 bool Layout::emit(unsigned key, Emit output, void* context) {
     const bool shift = keys_.contains(0xe1) || keys_.contains(0xe5);
     const bool control = keys_.contains(0xe0) || keys_.contains(0xe4);
     const bool alt = keys_.contains(0xe2) || keys_.contains(0xe6);
-    if (alt && key >= 58 && key <= 61 && switch_console)
-        return switch_console(context, key - 58);
+    if (const int action = console_action(key); action >= 0)
+        return switch_console(context, unsigned(action));
     uint8_t data[8];
     unsigned size = 0;
     if (alt)
@@ -168,7 +181,7 @@ bool Layout::update(const hid::Keys& keys, uint64_t now, Emit output, void* cont
             reset();
             return false;
         }
-        repeat_ = usage;
+        repeat_ = console_action(usage) < 0 ? usage : 0;
         next_ = now + 500000000;
     }
     return true;
@@ -177,6 +190,11 @@ bool Layout::update(const hid::Keys& keys, uint64_t now, Emit output, void* cont
 bool Layout::tick(uint64_t now, Emit output, void* context) {
     if (!repeat_ || now < next_)
         return true;
+    // Adding Alt to an already held arrow does not auto-cycle login consoles.
+    if (console_action(repeat_) >= 0) {
+        repeat_ = 0;
+        return true;
+    }
     // Never replay a backlog after scheduling delay or service suspension.
     next_ = now + 33000000;
     return emit(repeat_, output, context);

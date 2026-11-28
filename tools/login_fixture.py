@@ -182,6 +182,31 @@ class LoginFixture:
         elif self.stage == 18 and has_shell_prompt(observed):
             if '\nfirst:first\n' not in observed or not any(line.strip() == 'tty0' for line in observed.splitlines()):
                 raise RuntimeError('original VT shell state was not retained: ' + observed)
+            self.after = len(text)
+            self.keyboard.key('alt-left')
+            self.stage = 35
+        elif self.stage == 35:
+            self.advance(text, ' login: ', 'tester')
+        elif self.stage == 36:
+            self.advance(text, 'Password: ', self.password)
+        elif self.stage == 37 and has_shell_prompt(observed):
+            self.after = len(text)
+            command = r"printf '\033[2J\033[3;4HVTHI alive\n'; ps -p $$ -o tty=; who"
+            self.keyboard.type_text(command + '\n')
+            self.stage = 38
+        elif self.stage == 38 and has_shell_prompt(observed):
+            roster = [line for line in observed.splitlines() if 'pid=' in line]
+            if not any(line.strip() == 'tty62' for line in observed.splitlines()) or len(roster) != 5:
+                raise RuntimeError('highest VT routing or roster mismatch: ' + observed)
+            verify_display(self.qmp, self.serial, 'VTHI alive', uefi=self.uefi, attributes=[7] * 10)
+            self.after = len(text)
+            self.keyboard.key('alt-right')
+            self.keyboard.type_text('echo wrapped:$VT_MARK; ps -p $$ -o tty=\n')
+            self.stage = 39
+        elif self.stage == 39 and has_shell_prompt(observed):
+            if '\nwrapped:first\n' not in observed or not any(
+                    line.strip() == 'tty0' for line in observed.splitlines()):
+                raise RuntimeError('VT focus did not wrap back to the original session: ' + observed)
             if any(secret in text for secret in ('gui-fixture-phrase', 'changed-fixture-phrase',
                                                 'wrong-fixture-phrase', 'fixture-root-phrase', 'sensitive-fragment')):
                 raise RuntimeError('password was echoed during VT login')
@@ -190,5 +215,5 @@ class LoginFixture:
     def report(self):
         return dict(provisioned=True, uid=1000, wrong_password_rejected=True,
                     shadow_denied=True, logout_respawn=True, persistent_relogin=True,
-                    password_echo=False, own_password_change=True, nonroot_account_admin=True, interrupted_echo_restored=True, simultaneous_vts=4, trusted_keyboard_switch=True, screens_verified=True,
+                    password_echo=False, own_password_change=True, nonroot_account_admin=True, interrupted_echo_restored=True, simultaneous_vts=5, highest_vt=62, trusted_keyboard_switch=True, screens_verified=True,
                     admin_reset_locked_root=True, four_sessions_restored=True)

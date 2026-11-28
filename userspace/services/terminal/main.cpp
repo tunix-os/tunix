@@ -10,6 +10,7 @@
 #include <tunix/terminal_settings.hpp>
 #include <tunix/service.h>
 #include <errno.h>
+#include <new>
 #include <unistd.h>
 #include <string.h>
 #include <stdio.h>
@@ -30,6 +31,7 @@ struct Console {
     uint64_t trace_id = 0;
 #endif
     unsigned index = 0;
+    Console* next = nullptr;
     bool active = false;
     terminal_service::Line line;
     terminal_service::Screen screen;
@@ -239,27 +241,60 @@ struct Console {
     }
 };
 
-constinit Console consoles[TU_TERMINAL_VT_COUNT]{};
-unsigned active_vt = 0;
-Console* selected = &consoles[0];
+Console* consoles[TU_TERMINAL_VT_COUNT]{};
+Console* allocated = nullptr;
+Console* selected = nullptr;
+unsigned columns, rows, active_vt;
 
-bool select_console(unsigned index) {
+Console* open_console(unsigned index) {
+    if (consoles[index])
+        return consoles[index];
+
+    const auto cells = size_t(columns) * rows;
+    auto* storage = malloc(sizeof(Console));
+    auto* grid = static_cast<tunix_terminal_cell*>(calloc(cells, 2 * sizeof(tunix_terminal_cell)));
+    auto* damage = static_cast<bool*>(calloc(rows, sizeof(bool)));
+    if (!storage || !grid || !damage) {
+        free(damage);
+        free(grid);
+        free(storage);
+        return nullptr;
+    }
+    auto* console = new (storage) Console{};
+    console->index = index;
+    console->screen.initialize(columns, rows, grid, damage);
+    console->next = allocated;
+    allocated = consoles[index] = console;
+    return console;
+}
+
+bool select_console(unsigned action) {
+    unsigned index = action;
+    if (action == TU_INPUT_VT_PREVIOUS)
+        index = (active_vt + TU_TERMINAL_VT_COUNT - 1) % TU_TERMINAL_VT_COUNT;
+    else if (action == TU_INPUT_VT_NEXT)
+        index = (active_vt + 1) % TU_TERMINAL_VT_COUNT;
     if (index >= TU_TERMINAL_VT_COUNT)
         return false;
     if (index == active_vt)
         return true;
+    auto* console = open_console(index);
+    if (!console)
+        return true; // Keep the current screen and keyboard focus under memory pressure.
+    tunix_terminal_message message{};
+    message.argument = index;
+    if (tunix_terminal_service(TU_TERMINAL_VT_SELECT, &message))
+        return false;
     // Each VT retains its own unfinished line and parser state. Switching
-    // changes only keyboard focus and the viewport, never session authority.
+    // changes only keyboard focus and the viewport.
     selected->active = false;
     active_vt = index;
-    selected = &consoles[index];
+    selected = console;
     selected->active = true;
     for (unsigned y = 0; y < selected->screen.height; ++y)
         selected->screen.dirty[y] = true;
     selected->last_cursor = UINT32_MAX;
-    tunix_terminal_message message{};
-    message.argument = index;
-    return !tunix_terminal_service(TU_TERMINAL_VT_SELECT, &message) && selected->drain();
+    return selected->drain();
 }
 
 input::Link input_link;
@@ -267,13 +302,13 @@ uint32_t input_lost = 0;
 bool input_open = false;
 
 bool input_work(bool& progress) {
-    unsigned changed = 0;
+    uint64_t changed = 0;
     if (!input_link.connect())
         return false;
     const bool open = input_link.open();
     if (open != input_open) {
         selected->line.terminal.lost_input();
-        changed |= 1u << active_vt;
+        changed |= UINT64_C(1) << active_vt;
         input_open = open;
         input_lost = 0;
     }
@@ -289,7 +324,7 @@ bool input_work(bool& progress) {
     if (lost != input_lost) {
         input_lost = lost;
         selected->line.terminal.lost_input();
-        changed |= 1u << active_vt;
+        changed |= UINT64_C(1) << active_vt;
         head = tail;
         progress = true;
     }
@@ -306,7 +341,7 @@ bool input_work(bool& progress) {
             selected->trace_id = producer->trace_ids[head % TU_INPUT_RING_CAPACITY];
             tunix_input_service(TU_INPUT_TRACE_CONSUME, reinterpret_cast<void*>(selected->trace_id));
 #endif
-            changed |= 1u << active_vt;
+            changed |= UINT64_C(1) << active_vt;
             for (unsigned i = 0; i < record.bytes; ++i)
                 if (!selected->input_byte(record.data[i]))
                     return false;
@@ -319,9 +354,8 @@ bool input_work(bool& progress) {
     // One ring batch may cross focus changes. Publish every touched endpoint,
     // including a now-inactive reader; otherwise its completed line could stay
     // asleep until another key arrives on that VT.
-    for (auto& console : consoles) {
-        if (!(changed & (1u << console.index)))
-            continue;
+    for (; changed; changed &= changed - 1) {
+        auto& console = *consoles[__builtin_ctzll(changed)];
         if (!console.drain())
             return false;
 #if TUNIX_SCHED_WAKE_PROFILE
@@ -344,8 +378,8 @@ long fetch_work(bool progress, tunix_terminal_message& m) {
     m.token = selected->blink.next_phase;
     if (selected->cursor_retry < m.token)
         m.token = selected->cursor_retry;
-    for (auto& console : consoles) {
-        for (auto& client : console.clients) {
+    for (auto* console = allocated; console; console = console->next) {
+        for (auto& client : console->clients) {
             if (client.read_token && client.read_deadline < m.token)
                 m.token = client.read_deadline;
             if (!__atomic_load_n(&client.control->open, __ATOMIC_ACQUIRE))
@@ -367,8 +401,8 @@ long fetch_work(bool progress, tunix_terminal_message& m) {
     const auto next = pending ? TU_TERMINAL_NEXT_NOWAIT :
                       legacy ? TU_TERMINAL_NEXT_TIMED : TU_TERMINAL_VT_BLOCK;
     const long fetched = tunix_terminal_service(next, &m);
-    for (auto& console : consoles)
-        for (auto& client : console.clients)
+    for (auto* console = allocated; console; console = console->next)
+        for (auto& client : console->clients)
             __atomic_store_n(&client.response->owner_armed, 0u, __ATOMIC_RELEASE);
     if (input_link.open())
         __atomic_store_n(&input_link.consumer->owner_armed, 0u, __ATOMIC_RELEASE);
@@ -388,15 +422,17 @@ int run(int argc, char** argv) {
     tunix_terminal_message geometry{};
     if (tunix_terminal_service(TU_TERMINAL_GEOMETRY, &geometry) < 0)
         return 1;
-    const auto columns = geometry.argument, rows = geometry.size;
-    const size_t cells = size_t(columns) * rows;
-    for (auto& vt : consoles) {
-        auto* grid = static_cast<tunix_terminal_cell*>(calloc(cells, 2 * sizeof(tunix_terminal_cell)));
-        auto* damage = static_cast<bool*>(calloc(rows, sizeof(bool)));
-        if (!grid || !damage)
-            return 1;
-        vt.screen.initialize(columns, rows, grid, damage);
-    }
+    columns = geometry.argument;
+    rows = geometry.size;
+    if (!columns || !rows || size_t(columns) * rows > SIZE_MAX / (2 * sizeof(tunix_terminal_cell)))
+        return 1;
+    selected = open_console(0);
+    if (!selected)
+        return 1;
+    tunix_terminal_message startup{};
+    if (tunix_terminal_service(TU_TERMINAL_VT_SELECT, &startup))
+        return 1;
+    selected->active = true;
 #if TUNIX_SELF_TESTS
     tunix_terminal_message invalid{};
     invalid.argument = geometry.argument * geometry.size;
@@ -418,14 +454,11 @@ int run(int argc, char** argv) {
 #endif
     if (!terminal_service::start_pty_workers())
         return 10;
-    for (unsigned i = 0; i < TU_TERMINAL_VT_COUNT; ++i)
-        consoles[i].index = i;
-    consoles[0].active = true;
     for (;;) {
         bool progress = false;
-        for (auto& console : consoles) {
+        for (auto* console = allocated; console; console = console->next) {
             bool changed = false;
-            if (!console.drain() || !console.direct_work(changed))
+            if (!console->drain() || !console->direct_work(changed))
                 return 6;
             progress |= changed;
         }
@@ -442,7 +475,16 @@ int run(int argc, char** argv) {
             continue;
         if (!tunix_terminal_is_vt(m.terminal))
             return 11;
-        auto& console = consoles[tunix_terminal_vt_index(m.terminal)];
+        auto* opened = open_console(tunix_terminal_vt_index(m.terminal));
+        if (!opened) {
+            m.result = -TU_ENOMEM;
+            m.readable = 0;
+            m.settings = {};
+            if (tunix_terminal_service(TU_TERMINAL_REPLY, &m) < 0)
+                return 4;
+            continue;
+        }
+        auto& console = *opened;
         auto& terminal = console.line.terminal;
         m.result = 0;
         switch (m.operation) {

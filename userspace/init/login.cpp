@@ -6,6 +6,7 @@
 #include <tunix/process_info.h>
 #include <tunix.h>
 #include <fcntl.h>
+#include <new>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -75,8 +76,8 @@ int policy(bool& autologin) {
     for (unsigned i = 0; i < 5; ++i)
         if (sources[i] >= 0 && (saved[i] = fcntl(sources[i], F_DUPFD_CLOEXEC, 32)) < 0)
             _exit(1);
-    char device[] = "/dev/tty0";
-    device[8] += index;
+    char device[sizeof("/dev/tty62")] = "/dev/";
+    tunix_terminal_vt_name(index, device + sizeof("/dev/") - 1);
     const int terminal = open(device, O_RDWR | O_NOCTTY);
     if (terminal < 0 || setsid() != getpid() || ioctl(terminal, TU_TIOCSCTTY, 0))
         _exit(1);
@@ -138,7 +139,7 @@ bool Manager::start(int nic, int compatibility) {
 }
 
 void Manager::spawn(unsigned index) {
-    auto& console = consoles_[index];
+    auto& console = *consoles_[index];
     if (!running_ || console.child >= 0 || console.closing || now() < console.retry)
         return;
     int endpoints[2];
@@ -231,9 +232,10 @@ void Manager::collected(int pid, int status) {
         retry_ = now() + 1000000000;
         printf("init: account service exited; existing sessions remain active\n");
     }
-    for (auto& console : consoles_) {
-        if (pid != console.child)
+    for (auto* entry : consoles_) {
+        if (!entry || pid != entry->child)
             continue;
+        auto& console = *entry;
         console.closing = console.incarnation;
         console.reconcile_after = 0;
         console.admitted = {};
@@ -269,8 +271,9 @@ void Manager::tick() {
         }
         running_ = true;
         started_ = now();
-        for (auto& console : consoles_)
-            console.restore_pending = console.child >= 0;
+        for (auto* console : consoles_)
+            if (console)
+                console->restore_pending = console->child >= 0;
         printf("init: signed account service ready; %s\n",
                autologin_ ? "explicit root autologin" : "authenticated login");
     }
@@ -289,12 +292,20 @@ void Manager::tick() {
     }
     // Control-plane discovery shares init's existing maintenance cadence. No
     // per-byte RPC, new polling thread or permanent per-VT worker is introduced.
-    for (auto& console : consoles_)
-        reconcile(console);
     const long visited = tunix_terminal_service(TU_TERMINAL_VT_VISITED, nullptr);
-    if (visited > 0)
-        for (unsigned i = 0; i < TU_TERMINAL_VT_COUNT; ++i)
-            if (visited & (1u << i))
-                spawn(i);
+    if (visited > 0) {
+        for (auto pending = uint64_t(visited); pending; pending &= pending - 1) {
+            const unsigned index = __builtin_ctzll(pending);
+            auto*& console = consoles_[index];
+            if (!console) {
+                auto* storage = malloc(sizeof(Console));
+                if (!storage)
+                    continue;
+                console = new (storage) Console{};
+            }
+            reconcile(*console);
+            spawn(index);
+        }
+    }
 }
 }
