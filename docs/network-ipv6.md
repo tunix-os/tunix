@@ -29,6 +29,14 @@ hop drops the old path's MTU from the current lookup. TCP adapts its MSS.
 UDP and ICMP can source-fragment within the admitted datagram bound. Echo
 responses retain the full admitted payload; diagnostic quotes stay within the
 minimum-MTU packet bound.
+Transmit keeps one demand-allocated payload per queued datagram. A ready
+next hop gets one frame per turn before rotating behind other ready peers.
+The fragment cursor advances only after the NIC accepts the frame. Unresolved
+next hops use Linux's 212,992-byte default and evict their oldest queued
+datagrams under pressure. Each link queue also has an aggregate byte budget.
+Expiry, link reset and failed neighbor discovery release queued payloads.
+[Linux neighbor queues](https://github.com/torvalds/linux/blob/v6.12/net/core/neighbour.c#L1146-L1160)
+
 Incomplete, nonpoisoned reassembly with a retained first fragment emits a
 rate-limited Time Exceeded response after 60 seconds.
 

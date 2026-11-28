@@ -113,7 +113,11 @@ class Runtime {
     static constexpr unsigned tx_frames_key = arp_key + 3;
     static constexpr unsigned quote_bytes_key = tx_frames_key + 1;
     static constexpr unsigned slaac_limit_key = quote_bytes_key + 1;
-    static constexpr unsigned tuning_keys = slaac_limit_key + 1;
+    static constexpr unsigned ipv6_tx_key = slaac_limit_key + 1;
+    static constexpr unsigned ipv6_unresolved_key = ipv6_tx_key + 1;
+    static constexpr unsigned tuning_keys = ipv6_unresolved_key + 1;
+    static constexpr const char* ipv6_tx_name = "net.ipv6.tx_queue_bytes";
+    static constexpr const char* ipv6_unresolved_name = "net.ipv6.neigh.unres_qlen_bytes";
     static constexpr const char* slaac_limit_name = "net.ipv6.slaac_max_addresses";
     static constexpr const char* quote_bytes_name = "net.icmp.quote_history_bytes";
     static constexpr const char* tx_frames_name = "net.ipv4.tx_queue_len";
@@ -1769,7 +1773,8 @@ class Runtime {
                 {
                     link.ipv6 = allocate<ipv6::Controller<Link>>(link, runtime.ipv6_fragment_budget_,
                                                                  runtime.quote_budget_, !index,
-                                                                 runtime.slaac_limit_);
+                                                                 runtime.slaac_limit_,
+                                                                 runtime.ipv6_egress_);
                     if (!link.ipv6)
                         fatal();
                     internet::Mac first;
@@ -2236,6 +2241,7 @@ class Runtime {
     internet::NeighborSettings arp_settings_;
     size_t ipv4_tx_queue_len_ = internet::Frames::default_limit;
     size_t slaac_limit_ = ipv6::Configuration::default_slaac_address_limit;
+    ipv6::EgressSettings ipv6_egress_;
     Worker* workers_[16]{};
     pthread_t refiller_{};
     bool refiller_stop_{};
@@ -2817,6 +2823,10 @@ class Runtime {
                 key = quote_bytes_key;
             else if (!strcmp(t.name, slaac_limit_name))
                 key = slaac_limit_key;
+            else if (!strcmp(t.name, ipv6_tx_name))
+                key = ipv6_tx_key;
+            else if (!strcmp(t.name, ipv6_unresolved_name))
+                key = ipv6_unresolved_key;
             else if (strcmp(t.name, "net.worker_batch")) {
                 for (unsigned i = 0; i < tx_frames_key - arp_key; ++i)
                     if (!strcmp(t.name, arp_controls[i].name))
@@ -2880,7 +2890,11 @@ class Runtime {
                     return;
                 }
                 configuration_phase(1);
-                if (key == slaac_limit_key)
+                if (key == ipv6_tx_key)
+                    ipv6_egress_.queue_bytes = t.value;
+                else if (key == ipv6_unresolved_key)
+                    ipv6_egress_.unresolved_bytes = t.value;
+                else if (key == slaac_limit_key)
                     slaac_limit_ = t.value;
                 else if (key == quote_bytes_key)
                     quote_budget_.limit(t.value);
@@ -3024,7 +3038,17 @@ class Runtime {
                     configuration_phase(0);
                 }
             }
-            if (key == slaac_limit_key) {
+            if (key == ipv6_tx_key || key == ipv6_unresolved_key) {
+                const auto member = key == ipv6_tx_key ? &ipv6::EgressSettings::queue_bytes
+                                                       : &ipv6::EgressSettings::unresolved_bytes;
+                t.flags = TU_SYSCTL_WRITABLE;
+                t.value = ipv6_egress_.*member;
+                t.initial = ipv6::default_egress_settings.*member;
+                t.minimum = 0;
+                t.maximum = SIZE_MAX;
+                strcpy(t.name, key == ipv6_tx_key ? ipv6_tx_name : ipv6_unresolved_name);
+                strcpy(t.unit, "bytes");
+            } else if (key == slaac_limit_key) {
                 t.flags = TU_SYSCTL_WRITABLE;
                 t.value = slaac_limit_;
                 t.initial = ipv6::Configuration::default_slaac_address_limit;

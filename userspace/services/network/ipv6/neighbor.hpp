@@ -1,5 +1,6 @@
 #pragma once
 #include "discovery.hpp"
+#include "egress.hpp"
 #include "../neighbor_index.hpp"
 
 namespace network::ipv6 {
@@ -10,7 +11,7 @@ class Neighbors {
 public:
     enum class State { empty, incomplete, reachable, stale, delay, probe, failed };
 
-    struct Entry {
+    struct Entry : EgressPeer {
         Address address;
         internet::Mac mac;
         State state{};
@@ -59,7 +60,7 @@ private:
             auto** link = &head;
             while (auto* node = *link) {
                 // Leave unresolved work and active reachability probes alone.
-                const auto eligible = node->state == State::stale
+                const auto eligible = node->head ? UINT64_MAX : node->state == State::stale
                     ? after(node->last_used, collection_interval)
                     : node->state == State::failed ? node->deadline : UINT64_MAX;
                 if (eligible != UINT64_MAX && now >= eligible) {
@@ -111,10 +112,11 @@ public:
             retry_ = retry;
     }
 
+    Entry* find(Address address) { return index_.lookup(address); }
     const Entry* find(Address address) const { return index_.lookup(address); }
 
     /// Borrowed result, valid until a subsequent mutation can reclaim it.
-    const Entry* resolve(Address address, uint64_t now, bool* timers_changed = nullptr) {
+    Entry* resolve(Address address, uint64_t now, bool* timers_changed = nullptr) {
         if (!address.unicast())
             return nullptr;
         if (auto* node = index_.lookup(address)) {
@@ -214,7 +216,10 @@ public:
                 continue;
             }
             if (entry.state == State::stale || entry.state == State::failed) {
-                index_.discard(entry);
+                if (entry.head)
+                    index_.arm(entry, after(now, collection_interval));
+                else
+                    index_.discard(entry);
                 continue;
             }
             if (entry.state == State::delay) {

@@ -83,6 +83,8 @@ authorized caller explicitly reapplies policy.
 | `net.tcp.recv_autotune` | 1; 0–1 | FreeBSD-derived automatic receive growth for future sockets without explicit sizing |
 | `net.icmp.quote_history_bytes` | 212,992 bytes per address family per discovered NIC queue group | Shared budget for both families' ICMP transmit history. Reductions limit growth and retain previously charged slots until the owner drains or closes. |
 | `net.ipv6.slaac_max_addresses` | 16 addresses per link | Common admission policy for all links. Existing addresses count toward new SLAAC additions. Zero disables the check. |
+| `net.ipv6.tx_queue_bytes` | 1,514,000 bytes per link queue owner | Total queued datagram payload and record bytes. A reduction leaves existing records to drain. Zero disables queued output while preserving immediate sends. |
+| `net.ipv6.neigh.unres_qlen_bytes` | 212,992 bytes per next hop | Within the aggregate transmit budget, unresolved peers may evict their own oldest queued datagrams to admit a new one. Zero disables unresolved admission. |
 | `net.ipv4.tx_queue_len` | 1,000 frames per owner | Admission limit for the demand-allocated IPv4 Ethernet queue. A lower target allows queued frames to drain before it admits more. |
 | `net.ipv4.neigh.gc_thresh2`, `net.ipv4.neigh.gc_thresh3` | 512 / 1024 entries per owner | Soft collection and hard admission thresholds. Collection preserves neighbors with pending packets. |
 | `net.ipv4.neigh.unres_qlen_bytes` | 212992 bytes per next hop | Charges pending packet bytes and record overhead. A reduction applies to new admission. |

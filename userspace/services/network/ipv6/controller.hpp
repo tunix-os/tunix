@@ -79,8 +79,9 @@ template <class Output> class Controller {
 public:
     Controller(Output& output, FragmentBudget& fragments, ByteBudget& quotes,
                bool control_owner = true,
-               const size_t& slaac_limit = Configuration::default_slaac_address_limit)
-        : output_(output), engine_(*this, fragments, quotes, slaac_limit),
+               const size_t& slaac_limit = Configuration::default_slaac_address_limit,
+               const EgressSettings& egress = default_egress_settings)
+        : output_(output), engine_(*this, fragments, quotes, slaac_limit, egress),
           control_owner_(control_owner) {
         engine_.control_owner(control_owner);
     }
@@ -303,7 +304,7 @@ public:
     }
 
     void tick(uint64_t now) {
-        if (!dirty_ && now < next_)
+        if (!dirty_ && now < next_ && !engine_.output_ready())
             return;
         now_ = now;
         engine_.tick(now);

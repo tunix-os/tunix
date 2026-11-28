@@ -16,22 +16,18 @@ template <class Output> class Owner {
     static constexpr uint64_t second = 1000000000;
     Output& output_;
     const size_t& slaac_limit_;
+    const EgressSettings& egress_settings_;
     internet::Mac mac_;
     Configuration configuration_;
     Neighbors neighbors_;
     Multicast multicast_;
     Reassembly reassembly_;
     configuration::Buffer<uint8_t> assembled_;
-    uint8_t frame_[1514]{}, control_[8192]{};
+    uint8_t frame_[1514]{}, control_[1460]{};
 
-    struct Pending {
-        bool active{};
-        Address source, destination, next;
-        uint8_t protocol{}, hop_limit{};
-        uint16_t length{};
-        uint64_t until{};
-        uint8_t data[1460]{};
-    } pending_[16]{};
+    EgressPeer multicast_output_;
+    Egress egress_;
+    uint64_t output_retry_ = UINT64_MAX;
 
     PathMtuCache<Address, 1024> paths_;
 
@@ -40,7 +36,7 @@ template <class Output> class Owner {
 
     // Cached timer scans remain valid across established TCP traffic. Queued
     // frames still get a retry when traffic indicates possible TX progress.
-    bool timers_changed_ = true, pending_output_ = false;
+    bool timers_changed_ = true;
     bool control_owner_ = true;
     unsigned fragment_lane_{}, fragment_lanes_ = 1;
     uint32_t fragment_id_{};
@@ -68,6 +64,65 @@ template <class Output> class Owner {
             timers_changed_ |= sent_.deadline() < previous;
         }
         return true;
+    }
+
+    void wake_output(Address address) {
+        if (auto* neighbor = neighbors_.find(address);
+            neighbor && neighbor->head &&
+            (neighbor->usable() || neighbor->state == Neighbors::State::failed)) {
+            egress_.ready(*neighbor);
+            timers_changed_ = true;
+        }
+    }
+
+    void drain_output(uint64_t now) {
+        constexpr unsigned batch = 64;
+        egress_.expire(now, batch);
+        output_retry_ = UINT64_MAX;
+        for (unsigned i = 0; i < batch; ++i) {
+            auto* packet = egress_.front();
+            if (!packet)
+                return;
+            const auto* local = configuration_.find(packet->source);
+            const bool multicast = packet->destination.multicast();
+            const auto* neighbor = multicast ? nullptr : neighbors_.find(packet->next_hop);
+            if (now >= packet->expires || !local || !local->usable() || now >= local->valid ||
+                (!multicast && (!neighbor || !neighbor->usable()))) {
+                egress_.retire(*packet);
+                continue;
+            }
+            const auto hop = multicast ? packet->destination.ethernet_multicast() : neighbor->mac;
+            size_t sent = packet->length;
+            if (packet->chunk) {
+                uint8_t fragment[1460];
+                sent = packet->length - packet->offset;
+                if (sent > packet->chunk)
+                    sent = packet->chunk;
+                const bool more = packet->offset + sent < packet->length;
+                fragment[0] = packet->protocol;
+                fragment[1] = 0;
+                write16(fragment + 2, uint16_t(packet->offset) | unsigned(more));
+                write32(fragment + 4, packet->fragment_id);
+                memcpy(fragment + 8, packet->data() + packet->offset, sent);
+                if (!frame(packet->source, packet->destination, hop, 44, packet->hop_limit,
+                           {fragment, sent + 8}, now, !packet->offset, packet->next_hop)) {
+                    output_retry_ = now + 1000000;
+                    return;
+                }
+            } else if (!frame(packet->source, packet->destination, hop, packet->protocol,
+                              packet->hop_limit, {packet->data(), sent}, now, true,
+                              packet->next_hop)) {
+                output_retry_ = now + 1000000;
+                return;
+            }
+            packet->offset += sent;
+            auto& peer = *packet->peer;
+            if (packet->offset == packet->length)
+                egress_.retire(*packet);
+            egress_.rotate(peer);
+        }
+        if (egress_.front())
+            output_retry_ = 0;
     }
 
     bool discovery_output(Address source, Address destination, uint8_t type, Address target,
@@ -190,8 +245,10 @@ template <class Output> class Owner {
                     if (control_owner_ &&
                         !configuration_.advertise(packet.source, message, now, slaac_limit_))
                         return;
-                    if (message.has_mac)
+                    if (message.has_mac) {
                         neighbors_.learn(packet.source, message.mac, true, now);
+                        wake_output(packet.source);
+                    }
                     // Randomize ReachableTime in [0.5, 1.5] BaseReachableTime.
                     const uint64_t base =
                         message.reachable ? uint64_t(message.reachable) * 1000000 : 30 * second;
@@ -203,8 +260,10 @@ template <class Output> class Owner {
                         output_.changed();
                     }
                 } else if (type == 135) {
-                    if (message.has_mac)
+                    if (message.has_mac) {
                         neighbors_.learn(packet.source, message.mac, false, now);
+                        wake_output(packet.source);
+                    }
                     const auto* local = configuration_.find(message.target);
                     if (!control_owner_ || !local || !local->usable())
                         return;
@@ -216,19 +275,25 @@ template <class Output> class Owner {
                     discovery_output(message.target, destination, 136, message.target,
                                      !packet.source.unspecified(), hop, now);
                 } else if (type == 136) {
-                    neighbors_.advertise(message, now);
+                    if (neighbors_.advertise(message, now))
+                        wake_output(message.target);
                 }
                 return;
             }
-            if (type == 128 && !packet.payload.data[1] && !packet.destination.multicast() &&
-                packet.payload.size <= sizeof(control_)) {
-                memcpy(control_, packet.payload.data, packet.payload.size);
-                control_[0] = 129;
-                write16(control_ + 2, 0);
-                write16(control_ + 2, checksum(packet.destination, packet.source, 58,
-                                               {control_, packet.payload.size}));
-                (void)send(packet.destination, packet.source, 58, {control_, packet.payload.size},
-                           now);
+            if (type == 128 && !packet.payload.data[1] && !packet.destination.multicast()) {
+                configuration::Buffer<uint8_t> large;
+                auto* reply = control_;
+                if (packet.payload.size > sizeof(control_)) {
+                    if (!large.reserve(packet.payload.size))
+                        return;
+                    reply = large.entries;
+                }
+                memcpy(reply, packet.payload.data, packet.payload.size);
+                reply[0] = 129;
+                write16(reply + 2, 0);
+                const Bytes payload{reply, packet.payload.size};
+                write16(reply + 2, checksum(packet.destination, packet.source, 58, payload));
+                (void)send(packet.destination, packet.source, 58, payload, now);
             } else if (type < 128)
                 transport_error(packet, now);
             else
@@ -245,12 +310,16 @@ template <class Output> class Owner {
 
 public:
     Owner(Output& output, FragmentBudget& fragments, ByteBudget& quotes,
-          const size_t& slaac_limit = Configuration::default_slaac_address_limit)
-        : output_(output), slaac_limit_(slaac_limit), reassembly_(fragments), sent_(quotes) {}
+          const size_t& slaac_limit = Configuration::default_slaac_address_limit,
+          const EgressSettings& egress = default_egress_settings)
+        : output_(output), slaac_limit_(slaac_limit), egress_settings_(egress),
+          reassembly_(fragments), sent_(quotes) {}
 
     bool needs_timer_scan() const {
-        return timers_changed_ || pending_output_;
+        return timers_changed_ || egress_.front();
     }
+
+    bool output_ready() const { return egress_.front(); }
 
     Configuration& configuration() {
         return configuration_;
@@ -298,22 +367,19 @@ public:
 
     void reset() {
         timers_changed_ = true;
-        pending_output_ = false;
+        discard_output();
         configuration_ = {};
         neighbors_.clear();
         multicast_ = {};
         reassembly_.clear();
         assembled_.clear();
-        for (auto& pending : pending_)
-            pending.active = false;
         paths_.clear();
         sent_.clear();
     }
 
     void discard_output() {
-        pending_output_ = false;
-        for (auto& pending : pending_)
-            pending.active = false;
+        egress_.clear();
+        output_retry_ = UINT64_MAX;
     }
 
     unsigned path_mtu(Address destination, uint64_t now) const {
@@ -326,7 +392,7 @@ public:
     int send(Address source, Address destination, uint8_t protocol, Bytes payload, uint64_t now) {
         if (!destination.unicast() && !destination.multicast())
             return EINVAL;
-        if (payload.size > 8192 || (payload.size && !payload.data))
+        if (payload.size > UINT16_MAX || (payload.size && !payload.data))
             return EMSGSIZE;
         if (source.unspecified() && !configuration_.source(destination, source, now))
             return EADDRNOTAVAIL;
@@ -337,93 +403,42 @@ public:
         if (!configuration_.route(destination, next, now))
             return ENETUNREACH;
         const unsigned mtu = paths_.limit(destination, next, configuration_.mtu(), now);
-        if (payload.size > mtu - 40) {
-            if (protocol != 17 && protocol != 58)
-                return EMSGSIZE; // TCP adapts MSS; only source datagrams fragment.
-            if (now < fragment_wait_)
-                return EAGAIN;
-            const unsigned chunk = ((mtu - 48) / 8) * 8;
-            const unsigned needed = (payload.size + chunk - 1) / chunk;
-            unsigned free = 0;
-            for (const auto& pending : pending_)
-                free += !pending.active;
-            if (needed > free)
-                return EAGAIN;
-            if (!destination.multicast()) {
-                const auto* neighbor = neighbors_.resolve(next, now, &timers_changed_);
-                if (!neighbor)
-                    return ENOBUFS;
-                if (neighbor->state == Neighbors::State::failed)
-                    return EHOSTUNREACH;
-            }
-            // Reserve the entire train before any frame enters the NIC. Local
-            // backpressure cannot turn an indivisible UDP send into a partial send.
-            const auto id = fragment_id_++ * fragment_lanes_ + fragment_lane_;
+        const bool fragmented = payload.size > mtu - header_bytes;
+        if (fragmented && protocol != 17 && protocol != 58)
+            return EMSGSIZE; // TCP adapts MSS; only source datagrams fragment.
+        if (fragmented && now < fragment_wait_)
+            return EAGAIN;
+
+        const bool multicast = destination.multicast();
+        const auto hop_limit = multicast && destination.multicast_scope() <= 2
+            ? 1 : configuration_.hop_limit();
+        auto* neighbor = multicast ? nullptr : neighbors_.resolve(next, now, &timers_changed_);
+        if (!multicast && !neighbor)
+            return ENOBUFS;
+        if (neighbor && neighbor->state == Neighbors::State::failed)
+            return EHOSTUNREACH;
+        const bool resolved = multicast || neighbor->usable();
+        auto& peer = multicast ? multicast_output_ : *static_cast<EgressPeer*>(neighbor);
+        if (resolved && !fragmented && !peer.head)
+            return frame(source, destination, multicast ? destination.ethernet_multicast() : neighbor->mac,
+                         protocol, hop_limit, payload, now, true, next)
+                       ? 0
+                       : EAGAIN;
+
+        auto* pending = egress_.append(peer, source, destination, next, protocol, hop_limit,
+                                       payload, now + 5 * second, resolved, egress_settings_);
+        if (!pending)
+            return EAGAIN;
+        timers_changed_ = true;
+        if (fragmented) {
+            pending->chunk = ((mtu - header_bytes - 8) / 8) * 8;
+            pending->fragment_id = fragment_id_++ * fragment_lanes_ + fragment_lane_;
             if (fragment_id_ == UINT32_MAX / fragment_lanes_) {
                 fragment_id_ = 0;
                 fragment_wait_ = now + 60 * second;
             }
-            size_t offset = 0;
-            for (auto& pending : pending_) {
-                if (pending.active)
-                    continue;
-                const size_t length = payload.size - offset < chunk ? payload.size - offset : chunk;
-                const bool more = offset + length < payload.size;
-                pending_output_ = true;
-                pending = {true,
-                           source,
-                           destination,
-                           next,
-                           44,
-                           uint8_t(destination.multicast() && destination.multicast_scope() <= 2
-                                       ? 1
-                                       : configuration_.hop_limit()),
-                           uint16_t(length + 8),
-                           now + 5 * second,
-                           {}};
-                pending.data[0] = protocol;
-                write16(pending.data + 2, uint16_t(offset) | unsigned(more));
-                write32(pending.data + 4, id);
-                memcpy(pending.data + 8, payload.data + offset, length);
-                offset += length;
-                if (offset == payload.size)
-                    break;
-            }
-            return 0;
         }
-        if (destination.multicast())
-            return frame(source, destination, destination.ethernet_multicast(), protocol,
-                         destination.multicast_scope() <= 2 ? 1 : configuration_.hop_limit(),
-                         payload, now, true, next)
-                       ? 0
-                       : EAGAIN;
-        auto* neighbor = neighbors_.resolve(next, now, &timers_changed_);
-        if (!neighbor)
-            return ENOBUFS;
-        if (neighbor->usable())
-            return frame(source, destination, neighbor->mac, protocol, configuration_.hop_limit(),
-                         payload, now, true, next)
-                       ? 0
-                       : EAGAIN;
-        if (neighbor->state == Neighbors::State::failed)
-            return EHOSTUNREACH;
-        for (auto& pending : pending_)
-            if (!pending.active) {
-                pending_output_ = true;
-                pending = {true,
-                           source,
-                           destination,
-                           next,
-                           protocol,
-                           uint8_t(configuration_.hop_limit()),
-                           uint16_t(payload.size),
-                           now + 5 * second,
-                           {}};
-                if (payload.size)
-                    memcpy(pending.data, payload.data, payload.size);
-                return 0;
-            }
-        return EAGAIN;
+        return 0;
     }
 
     void receive(const internet::Ethernet& ethernet, uint64_t now) {
@@ -503,11 +518,7 @@ public:
                     discovery_output(source, destination, 135, address, false,
                                      unicast ? mac : destination.ethernet_multicast(), now);
             },
-            [&](Address address) {
-                for (auto& pending : pending_)
-                    if (pending.active && pending.next == address)
-                        pending.active = false;
-            });
+            [&](Address address) { wake_output(address); });
         if (control_owner_) {
             multicast_.synchronize(configuration_, now, [&] { return output_.random(); });
             Address report_source;
@@ -522,25 +533,7 @@ public:
             if (decode(quote, packet) == Decode::fragment)
                 error(packet, 3, 1, 0, now);
         });
-        pending_output_ = false;
-        for (auto& pending : pending_) {
-            if (!pending.active)
-                continue;
-            const auto* local = configuration_.find(pending.source);
-            if (now >= pending.until || !local || !local->usable()) {
-                pending.active = false;
-                continue;
-            }
-            const auto* neighbor = neighbors_.find(pending.next);
-            const bool multicast = pending.destination.multicast();
-            if ((multicast || (neighbor && neighbor->usable())) &&
-                frame(pending.source, pending.destination,
-                      multicast ? pending.destination.ethernet_multicast() : neighbor->mac,
-                      pending.protocol, pending.hop_limit, {pending.data, pending.length}, now,
-                      true, pending.next))
-                pending.active = false;
-            pending_output_ |= pending.active;
-        }
+        drain_output(now);
         // The controller recomputes all deadlines after this scan.
         timers_changed_ = false;
     }
@@ -557,9 +550,8 @@ public:
         include(reassembly_.deadline());
         if (control_owner_)
             include(multicast_.deadline());
-        for (const auto& pending : pending_)
-            if (pending.active)
-                include(pending.until);
+        include(egress_.deadline());
+        include(output_retry_);
         return result;
     }
 };

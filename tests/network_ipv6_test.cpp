@@ -377,8 +377,12 @@ struct LinkOutput {
     uint8_t bytes[1514]{};
     size_t length{};
     unsigned frames{}, changes{}, inputs{}, errors{}, error_code{}, error_mtu{};
+    unsigned credits = UINT32_MAX;
 
     bool frame(internet::Bytes value) {
+        if (!credits)
+            return false;
+        --credits;
         assert(value.size <= sizeof(bytes));
         memcpy(bytes, value.data, value.size);
         length = value.size;
@@ -434,6 +438,8 @@ void link_engine() {
     const auto length =
         encode_udp(source, target, 1000, 2000, {payload, 3}, datagram, sizeof(datagram));
     assert(!owner->send(source, target, 17, {datagram, length}, 2 * Configuration::second));
+    for (unsigned i = 1; i < 32; ++i)
+        assert(!owner->send(source, target, 17, {datagram, length}, 2 * Configuration::second));
     assert(owner->needs_timer_scan());
     auto frames = output.frames;
     owner->tick(2 * Configuration::second);
@@ -447,7 +453,7 @@ void link_engine() {
     const auto packet_size = encode(target, source, 58, 255, {na, na_size}, packet, sizeof(packet));
     owner->receive({own, peer, 0x86dd, {packet, packet_size}}, 2 * Configuration::second);
     owner->tick(2 * Configuration::second);
-    assert(output.frames == frames + 2 && !owner->needs_timer_scan());
+    assert(output.frames == frames + 33 && !owner->needs_timer_scan());
     assert(!owner->send(source, target, 17, {datagram, length}, 2 * Configuration::second));
     assert(!owner->needs_timer_scan()); // Reachable next hop kept its original deadline.
     Packet sent;
@@ -518,6 +524,68 @@ void link_engine() {
     assert(owner->path_mtu(distant, now) == 1280);
     assert(owner->path_mtu(distant, 603 * Configuration::second) == 1500);
 
+    // The maximum ordinary IPv6 payload requires more than 16 fragments.
+    // Simulate one NIC credit per turn and check that EAGAIN does not advance
+    // the cursor, repeat offsets, or replace the fragmentation identity.
+    network::configuration::Buffer<uint8_t> train;
+    assert(train.reserve(UINT16_MAX));
+    for (unsigned i = 0; i < UINT16_MAX; ++i)
+        train.entries[i] = uint8_t(i / 251);
+    assert(!owner->send(source, target, 17, {train.entries, UINT16_MAX}, now));
+    unsigned offset = 0, fragment_id = 0;
+    while (offset < UINT16_MAX) {
+        const auto before = output.frames;
+        output.credits = 1;
+        owner->tick(now);
+        assert(output.frames == before + 1);
+        Packet piece;
+        assert(decode({output.bytes + 14, output.length - 14}, piece) == Decode::fragment &&
+               piece.fragment_offset == offset &&
+               !memcmp(piece.payload.data, train.entries + offset, piece.payload.size));
+        if (!offset)
+            fragment_id = piece.identification;
+        offset += piece.payload.size;
+        assert(piece.identification == fragment_id && piece.more_fragments == (offset < UINT16_MAX));
+    }
+    assert(!owner->output_ready());
+    output.credits = UINT32_MAX;
+
+    // Feed a reassembled Echo Request larger than the old 8-KiB scratch,
+    // then verify the emitted reply's entire payload and pseudo-header checksum.
+    constexpr unsigned echo_bytes = 9000;
+    train.entries[0] = 128;
+    train.entries[1] = 0;
+    write16(train.entries + 2, 0);
+    write16(train.entries + 2, checksum(target, source, 58, {train.entries, echo_bytes}));
+    for (unsigned at = 0; at < echo_bytes; at += 1400) {
+        uint8_t fragment[8 + 1400]{58}, incoming[1500];
+        const auto size = echo_bytes - at < 1400 ? echo_bytes - at : 1400;
+        write16(fragment + 2, at | unsigned(at + size < echo_bytes));
+        write32(fragment + 4, 421);
+        memcpy(fragment + 8, train.entries + at, size);
+        const auto extent = encode(target, source, 44, 64, {fragment, size + 8},
+                                   incoming, sizeof(incoming));
+        assert(extent);
+        owner->receive({own, peer, 0x86dd, {incoming, extent}}, now);
+    }
+    network::configuration::Buffer<uint8_t> reply;
+    assert(reply.reserve(echo_bytes));
+    for (unsigned at = 0; at < echo_bytes;) {
+        const auto before = output.frames;
+        output.credits = 1;
+        owner->tick(now);
+        Packet piece;
+        assert(output.frames == before + 1 &&
+               decode({output.bytes + 14, output.length - 14}, piece) == Decode::fragment &&
+               piece.fragment_offset == at && piece.payload.size <= echo_bytes - at);
+        memcpy(reply.entries + at, piece.payload.data, piece.payload.size);
+        at += piece.payload.size;
+    }
+    assert(!owner->output_ready() && reply.entries[0] == 129 &&
+           !checksum(source, target, 58, {reply.entries, echo_bytes}) &&
+           !memcmp(reply.entries + 4, train.entries + 4, echo_bytes - 4));
+    output.credits = UINT32_MAX;
+
     // A normal full-MTU Echo Request must not inherit the smaller diagnostic
     // error-quote bound. Its complete payload and checksum survive the reply.
     uint8_t echo[1460]{128}, echo_packet[1500];
@@ -543,6 +611,31 @@ void link_engine() {
     assert(!owner->configuration().find(link_local(own))->usable());
     owner->~Engine();
     free(memory);
+}
+
+void egress_pressure() {
+    EgressPeer slow, ready;
+    Egress queue;
+    uint8_t payload[64]{};
+    const auto charge = sizeof(EgressDatagram) + sizeof(payload);
+    const EgressSettings settings{3 * charge, 2 * charge};
+    const auto append = [&](EgressPeer& peer, unsigned value, bool resolved) {
+        payload[0] = value;
+        return queue.append(peer, source, target, target, 17, 64, {payload, sizeof(payload)},
+                            100 + value, resolved, settings);
+    };
+    assert(append(slow, 0, false) && append(slow, 1, false) && !queue.front());
+    const auto* accepted = append(ready, 2, true);
+    assert(accepted && queue.front() == accepted);
+    assert(!append(ready, 3, true) && append(slow, 4, false));
+    assert(slow.bytes == 2 * charge && slow.head->data()[0] == 1);
+    // Expire across both lists, then admit new work with the returned credit.
+    queue.expire(102, 2);
+    assert(!ready.bytes && !queue.front() && slow.bytes == charge);
+    queue.ready(slow);
+    assert(queue.front()->data()[0] == 4);
+    queue.clear();
+    assert(!slow.bytes && !queue.front() && append(ready, 5, true));
 }
 
 void fragment_reassembly() {
@@ -793,6 +886,7 @@ extern "C" int tunix_network_ipv6_test() {
     link_configuration();
     configuration_growth();
     fragment_reassembly();
+    egress_pressure();
     fragment_prefix_growth();
     fragment_budget_growth();
     link_engine();
