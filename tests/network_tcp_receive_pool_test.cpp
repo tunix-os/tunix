@@ -10,6 +10,13 @@ using namespace network::tcp;
 using Buffer = ReceiveBuffer<1048576, PooledReceiveStorage<>>;
 static_assert(sizeof(Buffer) < 1024); // No per-slot maximum-window payload array.
 
+static_assert(default_receive_budget(0, 4096) == 768 * 1024);
+static_assert(default_receive_budget(8ull * 1024 * 1024 * 1024 / 4096, 4096) ==
+              768ull * 1024 * 1024);
+static_assert(default_receive_budget(64ull * 1024 * 1024 * 1024 / 4096, 4096) ==
+              6ull * 1024 * 1024 * 1024);
+static_assert(default_receive_budget(UINT64_MAX, 4096) == UINT64_MAX);
+
 static void* fail(size_t) { return nullptr; }
 
 static void bitmap_queries() {

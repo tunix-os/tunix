@@ -1,4 +1,7 @@
 #include <sys/resource.h>
+#include <sys/auxv.h>
+#include <tunix/auxv.h>
+#include <limits.h>
 #include <tunix/exec_limits.h>
 #include <sys/times.h>
 #include <time.h>
@@ -56,9 +59,21 @@ extern "C" size_t confstr(int name, char* buffer, size_t size) {
 
 extern "C" long sysconf(int name) {
     switch (name) {
-    case _SC_PHYS_PAGES:
+    case _SC_PHYS_PAGES: {
+        const int saved = errno;
+        const auto pages = getauxval(TU_AT_PHYSICAL_PAGES_V1);
+        errno = saved;
+        // An older kernel may omit the bootstrap snapshot.
+        if (!pages)
+            return __tunix_memory_pages(0);
+        if (pages > LONG_MAX) {
+            errno = EOVERFLOW;
+            return -1;
+        }
+        return long(pages);
+    }
     case _SC_AVPHYS_PAGES:
-        return __tunix_memory_pages(name == _SC_AVPHYS_PAGES);
+        return __tunix_memory_pages(1);
     case _SC_NPROCESSORS_CONF:
     case _SC_NPROCESSORS_ONLN:
         // CPU hotplug/offline configuration is not implemented. Both queries

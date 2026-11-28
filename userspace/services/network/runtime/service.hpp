@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <time.h>
+#include <unistd.h>
 
 namespace network {
 namespace dhcp4 = autoconf::dhcp4;
@@ -1839,10 +1840,7 @@ class Runtime {
                 receive_pool.collect();
                 // These cache operations cannot allocate or wait. Growth/fresh
                 // handshakes take only backing already prefaulted by refiller.
-                unsigned cache_target =
-                    unsigned(runtime.receive_budget_.limit() /
-                             (2 * runtime.worker_count_ * sizeof(tcp::ReceiveChunk)));
-                cache_target = cache_target < 5 ? 5 : cache_target > 16 ? 16 : cache_target;
+                const auto cache_target = runtime.receive_cache_target();
                 if (receive_pool.cached() < cache_target / 2)
                     receive_pool.request(cache_target - receive_pool.cached());
                 const auto target = __atomic_load_n(&runtime.receive_window_, __ATOMIC_ACQUIRE);
@@ -2265,7 +2263,8 @@ class Runtime {
     runtime::OwnerMatrix<Output, 32> output_, stream_output_;
     runtime::OwnerMatrix<FrameInput, 32> frames_;
     runtime::OwnerMatrix<Error, 32> errors_;
-    tcp::ReceiveBudget receive_budget_{64ull * 1024 * 1024};
+    uint64_t receive_budget_default_{};
+    tcp::ReceiveBudget receive_budget_{0};
     FragmentBudget ipv4_fragment_budget_, ipv6_fragment_budget_;
     // Ordinary provider memory, shared by both families and all link owners.
     uint64_t default_quote_bytes_{};
@@ -2286,9 +2285,18 @@ class Runtime {
             workers_[i]->notify();
     }
 
+    static constexpr unsigned receive_reserve = 5;
+
     uint64_t pool_minimum() const {
-        const auto baseline = uint64_t(worker_count_) * 5 * sizeof(tcp::ReceiveChunk);
-        return baseline > 1048576 ? baseline : 1048576;
+        return uint64_t(worker_count_) * receive_reserve * sizeof(tcp::ReceiveChunk);
+    }
+
+    unsigned receive_cache_target() const {
+        // Keep a small batch prefaulted on each owner. This is a refill
+        // target, independent of the number of active or admitted sockets.
+        const auto spare = receive_budget_.limit() /
+                           (2 * uint64_t(worker_count_) * sizeof(tcp::ReceiveChunk));
+        return spare < receive_reserve ? receive_reserve : spare > 16 ? 16 : unsigned(spare);
     }
 
     void notify_refiller() {
@@ -2912,8 +2920,7 @@ class Runtime {
                     (key == receive_key && (t.value < 32768 || t.value > receive_max_)) ||
                     (key == receive_max_key && (t.value < receive_window_ || t.value > tcp::wire_receive_ceiling)) ||
                     (key == receive_auto_key && t.value > 1) ||
-                    (key == receive_pool_key &&
-                     (t.value < pool_minimum() || t.value > 1073741824))) {
+                    (key == receive_pool_key && t.value < pool_minimum())) {
                     result.error = ERANGE;
                     return;
                 }
@@ -3032,8 +3039,7 @@ class Runtime {
                     t.value = receive_auto_;
                 } else if (key == receive_pool_key) {
                     t.minimum = pool_minimum();
-                    t.maximum = 1073741824;
-                    t.initial = 67108864;
+                    t.initial = receive_budget_default_;
                     t.value = receive_budget_.limit();
                 } else if (key == receive_charged_key)
                     t.value = receive_budget_.charged();
@@ -3411,16 +3417,24 @@ public:
                                                count_, configured_) ||
             management::with_leases(configured_, leases_.begin(), count_, configuration_))
             _exit(1);
+        const auto pages = sysconf(_SC_PHYS_PAGES);
+        const auto page_bytes = sysconf(_SC_PAGESIZE);
+        const auto proposed = tcp::default_receive_budget(pages > 0 ? uint64_t(pages) : 0,
+                                                          page_bytes > 0 ? uint64_t(page_bytes) : 0);
+        const auto minimum = pool_minimum();
+        receive_budget_default_ = proposed < minimum ? minimum : proposed;
+        receive_budget_.limit(receive_budget_default_);
+        const auto prefault = receive_cache_target();
         for (unsigned i = 0; i < worker_count_; ++i) {
             workers_[i] = allocate<Worker>(*this, i);
             if (!workers_[i] || workers_[i]->event.initialize(true))
                 _exit(1);
             // Bootstrap is single-threaded and may allocate. Handshake paths
             // later receive the same backing through the refill mailbox.
-            workers_[i]->receive_pool.request(16);
+            workers_[i]->receive_pool.request(prefault);
             workers_[i]->receive_pool.service();
             workers_[i]->receive_pool.collect();
-            if (workers_[i]->receive_pool.cached() != 16)
+            if (workers_[i]->receive_pool.cached() != prefault)
                 _exit(1);
         }
         if (pthread_create(&refiller_, nullptr, refill, this))

@@ -4,6 +4,7 @@
 #include <kernel/pager.hpp>
 #include <tunix/network_socket.hpp>
 #include <tunix/cpu_features.h>
+#include <tunix/auxv.h>
 #include <kernel/cpu_policy.hpp>
 #include <kernel/xstate.hpp>
 #include <kernel/compatibility.hpp>
@@ -1261,6 +1262,7 @@ long initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
         tunix::loader::auxiliary, 0,   // Filled by the native interpreter.
         TU_AT_CPU_FEATURES_V1, x86::xstate::userspace_features(),
         TU_AT_STATIC_IFUNC_V1, space.static_ifunc,
+        TU_AT_PHYSICAL_PAGES_V1, memory::pages.managed_pages(),
         tunix::clock::auxiliary, space.clock_page,
         tunix::tls::auxiliary, space.tls_layout,
         0, 0

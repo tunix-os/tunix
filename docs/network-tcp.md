@@ -357,7 +357,14 @@ Default changes affect future handshakes; existing scales/ceilings stay frozen.
 | `net.tcp.recv_window` | 65535 | Initial target; fixed target when autosizing is off; 32768 through current maximum |
 | `net.tcp.recv_window_max` | 33554432 | Future handshake ceiling, at least the initial target and at most 65535 × 16384 bytes |
 | `net.tcp.recv_autotune` | 1 | Enable automatic growth for future sockets without explicit receive settings |
-| `net.tcp.rx_pool_bytes` | 67108864 | Shared chunk budget; dynamic minimum covers owner reserves; maximum 1 GiB |
+| `net.tcp.rx_pool_bytes` | RAM-derived | Shared chunk and retained cross-owner batch budget. The minimum covers owner reserves. |
+
+The default budget follows [Linux's `tcp_mem` high-watermark formula](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp.c)
+using Tunix-managed physical pages. It is about 9.4% of RAM, with the Linux
+192-page floor and enough backing for each owner's bootstrap reserve. This is
+a byte allowance, with backing acquired on demand. The 16-chunk prefetch target
+bounds spare refill work per owner. Changing the allowance does not change the
+TCP window or allocate the configured number of bytes.
 
 Read-only counters expose charged/cached/borrowed allocation bytes
 (`rx_pool_charged`, `rx_pool_cached`, `rx_pool_borrowed`), queued payload bytes

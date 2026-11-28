@@ -168,12 +168,27 @@ static void network_management_live(int scope) {
     }
     prepare_tune(TU_SYSCTL_READ);
     strcpy(tune.tuning.name, "net.tcp.rx_pool_bytes");
-    check(!tunix_network_management(reader, &tune) && tune.tuning.value == 67108864,
-          "TCP service pool budget");
+    const auto pages = sysconf(_SC_PHYS_PAGES);
+    const auto page_bytes = sysconf(_SC_PAGESIZE);
+    check(pages > 0 && page_bytes > 0, "TCP service pool RAM basis");
+    const auto pressure_pages = uint64_t(pages) / 16;
+    const auto high_pages = (pressure_pages < 128 ? 128 : pressure_pages) / 4 * 6;
+    const auto high_bytes = high_pages * uint64_t(page_bytes);
+    check(!tunix_network_management(reader, &tune) && tune.tuning.value == tune.tuning.initial &&
+              tune.tuning.value == (high_bytes < tune.tuning.minimum ? tune.tuning.minimum : high_bytes),
+          "TCP service pool scales with RAM");
+    const auto original_budget = tune.tuning.value;
     prepare_tune(TU_SYSCTL_WRITE, 1);
     strcpy(tune.tuning.name, "net.tcp.rx_pool_bytes");
     check(tunix_network_management(writer, &tune) == -1 && errno == ERANGE,
           "TCP service pool budget minimum");
+    const uint64_t pool_values[]{2ull * 1024 * 1024 * 1024, original_budget};
+    for (const auto value : pool_values) {
+        prepare_tune(TU_SYSCTL_WRITE, value);
+        strcpy(tune.tuning.name, "net.tcp.rx_pool_bytes");
+        check(!tunix_network_management(writer, &tune) && tune.tuning.value == value,
+              "TCP service pool budget override and restoration");
+    }
     tunix_net_message snapshot{};
     snapshot.version = TUNIX_NET_VERSION;
     snapshot.size = sizeof(snapshot);

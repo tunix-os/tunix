@@ -20,6 +20,15 @@ struct ReceiveChunk {
     alignas(uint64_t) uint8_t data[bytes];
 };
 
+/** Linux tcp_mem high watermark, expressed as bytes on Tunix managed RAM. */
+constexpr uint64_t default_receive_budget(uint64_t pages, uint64_t page_bytes) {
+    auto pressure = pages / 16;
+    if (pressure < 128)
+        pressure = 128;
+    const auto high = pressure / 4 * 6;
+    return page_bytes && high > UINT64_MAX / page_bytes ? UINT64_MAX : high * page_bytes;
+}
+
 /** Shared process budget. Only refill workers charge/release actual allocations;
  * packet owners take prepaid chunks without modifying this shared cache line. */
 class ReceiveBudget {

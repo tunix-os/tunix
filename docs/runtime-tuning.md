@@ -91,7 +91,7 @@ authorized caller explicitly reapplies policy.
 | `net.ipv4.neigh.gc_thresh2`, `net.ipv4.neigh.gc_thresh3` | 512 / 1024 entries per owner | Soft collection and hard admission thresholds. Collection preserves neighbors with pending packets. |
 | `net.ipv4.neigh.unres_qlen_bytes` | 212992 bytes per next hop | Charges pending packet bytes and record overhead. A reduction applies to new admission. |
 | `net.ipv4.ipfrag_high_thresh`, `net.ipv6.ip6frag_high_thresh` | 4194304 bytes each | Independent family-wide reassembly budgets across links and owners. Existing fragment queues retain their charges through a reduction. |
-| `net.tcp.rx_pool_bytes` | 67108864; dynamic minimum through 1 GiB | Shared receive allocation budget; reduction retains existing/in-flight credit |
+| `net.tcp.rx_pool_bytes` | RAM-derived; minimum funds owner reserves | Shared receive allocation budget. Reduction retains existing and in-flight credit. |
 | `net.tcp.rx_pool_*`, `net.tcp.recv_growth*`, `net.tcp.recv_queued`, `net.tcp.zero_windows`, `net.tcp.rx_refill_*`, `net.tcp.rx_budget_denied` | Read-only | [Receive allocation, occupancy, flow-control and refill diagnostics](network-tcp.md#runtime-controls-and-observation); inspect outside timed intervals |
 | `net.tcp.delack_us` | 20000; 0–200000 us | Network owner checkpoint; zero selects immediate ACKs |
 | `net.tcp.window_updates` | 1; 0–1 | Network owner checkpoint; coalesce standalone window updates |
