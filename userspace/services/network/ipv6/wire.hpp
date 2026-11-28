@@ -22,7 +22,7 @@ struct Packet {
     uint8_t next{}, hop_limit{}, traffic_class{};
     bool more_fragments{}, fragmented{}, has_router_alert{};
     uint32_t next_pointer = 6;
-    uint16_t fragment_header{}, fragment_previous{}; ///< Removal points for reassembly.
+    uint32_t fragment_header{}, fragment_previous{}; ///< Removal points for reassembly.
 };
 
 /** ICMPv6 Parameter Problem metadata. notify_on_multicast implements option
@@ -33,8 +33,9 @@ struct Problem {
     bool notify_on_multicast{};
 };
 
-/** Bounds checked RFC 8200 extension traversal. The limit bounds work per
- * packet. ESP/AH, jumbograms and nonlocal routing headers have explicit outcomes. */
+/** Walk the extension chain within the declared payload. Option headers use
+ * Linux's default non-padding TLV count. ESP/AH, jumbograms and nonlocal routing
+ * headers have explicit outcomes. */
 inline Decode decode(Bytes bytes, Packet& output, Problem* problem = nullptr) {
     if (problem)
         *problem = {};
@@ -63,7 +64,6 @@ inline Decode decode(Bytes bytes, Packet& output, Problem* problem = nullptr) {
     packet.original = {p, end};
     packet.next = p[6];
     size_t at = header_bytes;
-    unsigned extensions = 0;
     for (;;) {
         const auto next = packet.next;
         if (next == 59) {
@@ -78,8 +78,6 @@ inline Decode decode(Bytes bytes, Packet& output, Problem* problem = nullptr) {
             output = packet;
             return Decode::okay;
         }
-        if (++extensions > 8 || at - header_bytes > 256)
-            return Decode::discard;
         if (next == 0 && at != header_bytes)
             return parameter(packet.next_pointer, 1);
         if (next == 44) {
@@ -113,29 +111,44 @@ inline Decode decode(Bytes bytes, Packet& output, Problem* problem = nullptr) {
         const auto length = (size_t(p[at + 1]) + 1) * 8;
         if (length > end - at)
             return Decode::malformed;
-        if (at + length - header_bytes > 256)
-            return Decode::discard;
         if (next == 43) {
             // Type 0 is deprecated. Any supported routing type with zero
             // Segments Left is processed as an ordinary terminal host packet.
             if (!p[at + 2] || p[at + 3])
                 return parameter(at + 2);
         } else {
+            constexpr unsigned max_options = 8, max_padding = 7;
+            unsigned options = 0, padding = 0;
             for (size_t option = at + 2; option < at + length;) {
                 const auto kind = p[option];
                 if (!kind) {
+                    if (++padding > max_padding)
+                        return Decode::discard;
                     ++option;
                     continue;
                 }
                 if (at + length - option < 2 || p[option + 1] > at + length - option - 2)
                     return Decode::malformed;
                 const auto size = p[option + 1];
+                if (kind == 1) {
+                    padding += size + 2;
+                    if (padding > max_padding)
+                        return Decode::discard;
+                    for (unsigned i = 0; i < size; ++i)
+                        if (p[option + 2 + i])
+                            return Decode::discard;
+                    option += size + 2;
+                    continue;
+                }
+                if (++options > max_options)
+                    return Decode::discard;
+                padding = 0;
                 if (kind == 5 && next == 0) {
                     if (size != 2 || packet.has_router_alert)
                         return Decode::malformed;
                     packet.has_router_alert = true;
                     packet.router_alert = read16(p + option + 2);
-                } else if (kind != 1) {
+                } else {
                     const auto action = kind >> 6;
                     if (action == 1 || (action == 3 && packet.destination.multicast()))
                         return Decode::discard;

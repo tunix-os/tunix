@@ -10,11 +10,14 @@ endpoint stack, with no forwarding, NAT66, IPsec or DHCPv6 prefix delegation.
 `network/ipv6/` contains network-order addresses, checked packet parsing,
 Neighbor Discovery, per-link configuration, multicast reporting, reassembly and
 the link controller. `autoconf/dhcp6_*` contains DHCPv6 framing, leases and the
-client state machine. These modules allocate no memory in packet callbacks.
+client state machine. Neighbor-cache misses and fragment assembly can allocate
+private backing.
 The existing shared checksum helper retains its optional AVX2 accumulation.
 
-The parser checks payload extents and traverses at most eight extension headers
-and 256 extension bytes. Unsupported AH/ESP/jumbograms have explicit outcomes.
+The parser follows checked header lengths inside the declared IPv6 payload.
+Each option header uses Linux's default of eight non-padding TLVs, with separate
+padding validation. Unsupported AH, ESP and jumbograms have explicit outcomes.
+[Linux IPv6 option policy](https://www.kernel.org/doc/html/v6.12/networking/ip-sysctl.html)
 UDP requires a checksum. ICMPv6 errors correlate checked quotes with actual emitted headers. PMTU
 reductions clamp to 1280 and expire after ten minutes; TCP adapts its MSS.
 UDP and ICMP can source-fragment within the admitted datagram bound. Echo
@@ -25,7 +28,10 @@ rate-limited Time Exceeded response after 60 seconds.
 
 Fragment queues include the source, destination and
 32-bit identification within one admitted link; overlaps poison that identity
-until expiry. Reassembly is bounded to eight 8-KiB datagrams per negotiated queue on each link.
+until expiry. Each negotiated queue retains up to eight fragment identities
+with up to 8 KiB of fragmentable payload per identity. The unfragmentable prefix
+is allocated from the first fragment's checked header length, and the completed
+view grows to the assembled packet length.
 Neighbor Discovery rejects Fragment headers, including atomic fragments.
 
 Each link has one control owner for DAD/RA/SLAAC/DHCP/MLD. Negotiated NIC queues
@@ -39,7 +45,13 @@ ordinary service thread is pinned to a CPU.
 The control owner performs DAD before an address is usable. Initial interface
 identifiers use EUI-64; privacy and stable opaque identifiers are future policy.
 Neighbor entries distinguish INCOMPLETE, REACHABLE, STALE, DELAY and PROBE.
-STALE entries can transmit while reachability is checked. RA default routers,
+STALE entries can transmit while reachability is checked. Each queue owner grows
+its address index and deadline heap on demand. It uses Linux NDISC's soft/hard
+collection defaults of 512/1,024 entries per owner. Pressure evicts old idle
+entries while preserving pending resolution and probes. Expiry work is batched
+independently of cache size. [Linux NDISC defaults](https://github.com/torvalds/linux/blob/v6.12/net/ipv6/ndisc.c#L99-L132)
+
+RA default routers,
 on-link prefixes and address lifetimes are independent. SLAAC uses /64 autonomous
 prefixes and the unauthenticated two-hour valid-lifetime reduction rule.
 Deprecation affects source selection; expiry withdraws the address.
@@ -104,7 +116,7 @@ iface en525400123456 inet6 auto
 ```
 
 IPv6 methods are `auto`, `static`, `dhcp` (IA_NA) and `dhcp-info`. Static uses
-`address PREFIX/LENGTH` (up to eight addresses) and optional `gateway ADDRESS`.
+`address PREFIX/LENGTH` and optional `gateway ADDRESS`.
 `ifquery` includes family in text/JSON output. Fresh QEMU NAT roots enable
 `inet6 auto`; physical deployment must use its own reviewed network policy.
 
@@ -135,7 +147,8 @@ published separately from permission or assignment authority.
 ## Validation
 
 `test-network-ipv6`, `test-network-dhcp6` and `test-network-ipv6-sockets` exercise
-packet bounds, checksums, DAD, neighbor transitions, RA/SLAAC lifetime rules,
+packet bounds, long extension chains, checksums, DAD, neighbor growth and transitions,
+RA/SLAAC lifetime rules,
 fragment overlaps, DHCPv6 correlation/timers and shared TCP/UDP socket code under
 ASan/UBSan. IPv6 and DHCPv6 primitives also run as native userspace tests.
 

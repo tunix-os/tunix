@@ -1,5 +1,6 @@
 #pragma once
 #include "wire.hpp"
+#include "../configuration/buffer.hpp"
 
 namespace network::ipv6 {
 /** One link/owner's bounded RFC 8200 fragment storage. The key is source,
@@ -14,20 +15,20 @@ template <unsigned Slots = 8, unsigned Capacity = 65535> class Reassembly {
         uint32_t identification{};
         uint64_t deadline{};
         uint32_t bytes{}, highest{}, end{};
-        unsigned fragments{};
-        uint16_t header_size{}, previous{}, first_size{};
+        uint32_t header_size{}, previous{};
+        uint16_t first_size{};
         uint8_t next{}, ecn{}, fragment[8]{};
-        uint8_t header[296]{}, data[Capacity]{}, present[(Capacity + 7) / 8]{};
+        configuration::Buffer<uint8_t> header;
+        uint8_t data[Capacity]{}, present[(Capacity + 7) / 8]{};
     } entries_[Slots]{};
 
     /** RFC 7112 requires the first fragment to contain the complete header
      * chain. Unknown upper protocols still need one byte, while TCP's data
      * offset and UDP/ICMP fixed headers must fit that first fragment. */
     static bool complete_headers(uint8_t next, Bytes bytes) {
-        unsigned count = 0;
         size_t at = 0;
         while (next == 60 || next == 43) {
-            if (++count > 8 || bytes.size - at < 8)
+            if (bytes.size - at < 8)
                 return false;
             const size_t length = (size_t(bytes.data[at + 1]) + 1) * 8;
             if (length > bytes.size - at)
@@ -58,8 +59,10 @@ public:
                 entry.active = false;
                 ++expired;
                 if (entry.first && !entry.poisoned)
-                    notify(Bytes{entry.header, entry.header_size}, Bytes{entry.fragment, 8},
+                    notify(Bytes{entry.header.entries, entry.header_size},
+                           Bytes{entry.fragment, sizeof(entry.fragment)},
                            Bytes{entry.data, entry.first_size});
+                entry.header.clear();
             }
     }
 
@@ -68,8 +71,10 @@ public:
     }
 
     void clear() {
-        for (auto& entry : entries_)
+        for (auto& entry : entries_) {
             entry.active = false;
+            entry.header.clear();
+        }
     }
 
     uint64_t deadline() const {
@@ -80,7 +85,9 @@ public:
         return next;
     }
 
-    Result insert(const Packet& packet, uint64_t now, uint8_t* output, size_t capacity,
+    /** Grow the reassembled view only on completion. It belongs to the caller
+     * and is independent of the fragment cache once published. */
+    Result insert(const Packet& packet, uint64_t now, configuration::Buffer<uint8_t>& output,
                   size_t& size) {
         Entry* entry = nullptr;
         Entry* available = nullptr;
@@ -93,16 +100,19 @@ public:
                 entry = &candidate;
         }
         auto refuse = [&] {
-            if (entry)
+            if (entry) {
                 entry->poisoned = true;
+                entry->header.clear();
+            }
             ++refused;
             return Result::rejected;
         };
         const size_t end = packet.fragment_offset + packet.payload.size;
         if (!packet.fragmented || (!packet.fragment_offset && !packet.more_fragments) ||
-            packet.fragment_header < 40 || packet.fragment_header > 296 ||
+            packet.fragment_header < header_bytes ||
             packet.fragment_previous >= packet.fragment_header || !packet.payload.size ||
-            end > Capacity || end + packet.fragment_header - 40 > 65535 ||
+            !packet.original.data || packet.original.size < size_t(packet.fragment_header) + 8 ||
+            end > Capacity || end + packet.fragment_header - header_bytes > UINT16_MAX ||
             (packet.more_fragments && packet.payload.size % 8))
             return refuse();
         if (!entry) {
@@ -129,7 +139,6 @@ public:
         if (packet.next != current.next || packet.fragment_header != current.header_size ||
             packet.fragment_previous != current.previous || (!ecn != !current.ecn) ||
             (ecn && current.ecn && ecn != 3 && current.ecn != 3 && ecn != current.ecn) ||
-            ++current.fragments > 256 ||
             (current.last &&
              (end > current.end || (packet.more_fragments && end >= current.end))) ||
             (!packet.more_fragments &&
@@ -151,7 +160,9 @@ public:
         if (end > current.highest)
             current.highest = end;
         if (!packet.fragment_offset) {
-            memcpy(current.header, packet.original.data, current.header_size);
+            if (!current.header.reserve(current.header_size))
+                return refuse();
+            memcpy(current.header.entries, packet.original.data, current.header_size);
             memcpy(current.fragment, packet.original.data + current.header_size, 8);
             current.first_size = packet.payload.size;
             current.first = true;
@@ -163,15 +174,17 @@ public:
         if (!current.first || !current.last || current.bytes != current.end)
             return Result::pending;
         const size_t length = current.header_size + current.end;
-        if (!output || length > capacity)
+        if (!output.reserve(length))
             return refuse();
-        memcpy(output, current.header, current.header_size);
-        memcpy(output + current.header_size, current.data, current.end);
-        output[current.previous] = current.next;
-        write16(output + 4, length - 40);
-        output[1] = uint8_t((output[1] & ~0x30) | (current.ecn << 4));
+        auto* assembled = output.entries;
+        memcpy(assembled, current.header.entries, current.header_size);
+        memcpy(assembled + current.header_size, current.data, current.end);
+        assembled[current.previous] = current.next;
+        write16(assembled + 4, length - header_bytes);
+        assembled[1] = uint8_t((assembled[1] & ~0x30) | (current.ecn << 4));
         size = length;
         current.active = false;
+        current.header.clear();
         return Result::complete;
     }
 };

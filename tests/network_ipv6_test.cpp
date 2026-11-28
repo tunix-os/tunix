@@ -91,6 +91,32 @@ void extensions() {
     assert(decode({packet, length - 1}, value) == Decode::malformed);
 }
 
+void extension_lengths() {
+    // One valid 264-byte options header containing two large non-padding TLVs.
+    uint8_t payload[272]{17, 32, 0x22, 255}, packet[312];
+    payload[259] = 0x22;
+    payload[260] = 3;
+    auto length = encode(source, target, 60, 64, {payload, sizeof(payload)}, packet, sizeof(packet));
+    Packet decoded;
+    assert(decode({packet, length}, decoded) == Decode::okay && decoded.payload.size == 8);
+    packet[300] = 4;
+    assert(decode({packet, length}, decoded) == Decode::malformed);
+
+    // A single header can contain eight non-padding options. Padding does
+    // not count toward that total and has its own alignment validation.
+    uint8_t options[24]{17, 2};
+    for (unsigned i = 2; i < 18; i += 2)
+        options[i] = 0x22;
+    length = encode(source, target, 60, 64, {options, sizeof(options)}, packet, sizeof(packet));
+    assert(decode({packet, length}, decoded) == Decode::okay);
+    packet[58] = 0x22;
+    assert(decode({packet, length}, decoded) == Decode::discard);
+    packet[58] = 1;
+    packet[59] = 4;
+    packet[60] = 1;
+    assert(decode({packet, length}, decoded) == Decode::discard);
+}
+
 void discovery_messages() {
     uint8_t message[128], packet[256];
     const internet::Mac mac{{0x52, 0x54, 0, 0, 0, 1}};
@@ -118,7 +144,7 @@ void discovery_messages() {
 }
 
 void neighbor_states() {
-    Neighbors<2> neighbors;
+    Neighbors neighbors;
     unsigned multicast = 0, unicast = 0, failed = 0;
     auto probe = [&](Address address, bool directed, internet::Mac) {
         assert(address == source);
@@ -139,15 +165,69 @@ void neighbor_states() {
     advertisement.mac = {{0x52, 0x54, 0, 0, 0, 1}};
     advertisement.solicited = true;
     assert(neighbors.advertise(advertisement, 1) && entry->usable());
-    neighbors.tick(31 * Neighbors<2>::second, probe, failure);
-    assert(entry->state == Neighbors<2>::State::stale);
-    assert(neighbors.resolve(source, 31 * Neighbors<2>::second) == entry &&
-           entry->state == Neighbors<2>::State::delay);
+    neighbors.tick(31 * Neighbors::second, probe, failure);
+    assert(entry->state == Neighbors::State::stale);
+    assert(neighbors.resolve(source, 31 * Neighbors::second) == entry &&
+           entry->state == Neighbors::State::delay);
     for (unsigned time = 36; time <= 39; ++time)
-        neighbors.tick(time * Neighbors<2>::second, probe, failure);
+        neighbors.tick(time * Neighbors::second, probe, failure);
     assert(unicast == 3 && failed == 1 && !entry->usable());
     neighbors.clear();
     assert(!neighbors.find(source) && neighbors.deadline() == UINT64_MAX);
+}
+
+void neighbor_growth() {
+    Neighbors neighbors;
+    const internet::Mac mac{{0x52, 0x54, 0, 0, 0, 1}};
+    constexpr uint64_t second = Neighbors::second;
+    auto peer = [](unsigned ordinal) {
+        auto address = source;
+        address.bytes[14] = ordinal >> 8;
+        address.bytes[15] = ordinal;
+        return address;
+    };
+
+    const auto* first = neighbors.resolve(peer(0), 0);
+    assert(first);
+    for (unsigned i = 1; i < 1024; ++i)
+        assert(neighbors.resolve(peer(i), 0));
+    assert(neighbors.find(peer(0)) == first);
+    assert(!neighbors.resolve(peer(1024), 0)); // All entries have unresolved work.
+    unsigned initial_probes = 0;
+    while (!neighbors.deadline()) {
+        const auto before = initial_probes;
+        neighbors.tick(0, [&](auto...) { ++initial_probes; }, [](auto...) { assert(false); });
+        assert(initial_probes > before && initial_probes - before < 1024);
+    }
+    assert(initial_probes == 1024);
+
+    for (unsigned i = 1; i < 1024; ++i)
+        neighbors.learn(peer(i), mac, false, 0);
+    assert(!neighbors.resolve(peer(1024), 4 * second)); // Learned entries are still recent.
+    assert(neighbors.resolve(peer(1024), 5 * second));
+    assert(neighbors.find(peer(0)) == first);
+    unsigned reclaimed = 0;
+    for (unsigned i = 1; i < 1024; ++i)
+        reclaimed += neighbors.find(peer(i)) == nullptr;
+    assert(reclaimed == 512);
+
+    unsigned probes = 0, failures = 0;
+    for (unsigned i = 5; i <= 10; ++i) {
+        neighbors.tick(i * second,
+                       [&](Address, bool directed, internet::Mac) {
+                           assert(!directed);
+                           ++probes;
+                       },
+                       [&](Address) { ++failures; });
+    }
+    assert(probes == 5 && failures == 2);
+    assert(neighbors.deadline() == 60 * second && !neighbors.find(peer(0)));
+    neighbors.clear();
+
+    neighbors.learn(peer(0), mac, false, 11 * second);
+    assert(neighbors.deadline() == 71 * second);
+    neighbors.tick(71 * second, [](auto...) { assert(false); }, [](auto...) { assert(false); });
+    assert(!neighbors.find(peer(0)) && neighbors.deadline() == UINT64_MAX);
 }
 
 void link_configuration() {
@@ -415,7 +495,8 @@ void link_engine() {
 void fragment_reassembly() {
     using Fragments = Reassembly<2, 128>;
     Fragments reassembly;
-    uint8_t fragment[24]{17}, packet[128], output[168];
+    uint8_t fragment[24]{17}, packet[128];
+    network::configuration::Buffer<uint8_t> output;
     // A two-fragment UDP packet, with its complete eight-byte header in the first.
     fragment[3] = 1;
     write32(fragment + 4, 42);
@@ -427,27 +508,27 @@ void fragment_reassembly() {
     Packet decoded;
     assert(decode({packet, size}, decoded) == Decode::fragment);
     size_t complete = 0;
-    assert(reassembly.insert(decoded, 0, output, sizeof(output), complete) ==
+    assert(reassembly.insert(decoded, 0, output, complete) ==
            Fragments::Result::pending);
     // Any overlap poisons the identity, including exact duplicate fragments.
-    assert(reassembly.insert(decoded, 1, output, sizeof(output), complete) ==
+    assert(reassembly.insert(decoded, 1, output, complete) ==
            Fragments::Result::rejected);
     reassembly.tick(60000000000ull);
-    assert(reassembly.insert(decoded, 60000000001ull, output, sizeof(output), complete) ==
+    assert(reassembly.insert(decoded, 60000000001ull, output, complete) ==
            Fragments::Result::pending);
     write16(fragment + 2, 16);
     size = encode(source, target, 44, 64, {fragment, 16}, packet, sizeof(packet));
     assert(decode({packet, size}, decoded) == Decode::fragment);
-    assert(reassembly.insert(decoded, 60000000002ull, output, sizeof(output), complete) ==
+    assert(reassembly.insert(decoded, 60000000002ull, output, complete) ==
            Fragments::Result::complete);
-    assert(complete == 64 && output[6] == 17 && read16(output + 4) == 24);
+    assert(complete == 64 && output[6] == 17 && read16(output.entries + 4) == 24);
     // Only a retained first fragment can produce a timeout quote. Replaying an
     // overlapping fragment poisons the key and suppresses that notification.
     write16(fragment + 2, 1);
     write32(fragment + 4, 43);
     size = encode(source, target, 44, 64, {fragment, sizeof(fragment)}, packet, sizeof(packet));
     assert(decode({packet, size}, decoded) == Decode::fragment);
-    assert(reassembly.insert(decoded, 120000000000ull, output, sizeof(output), complete) ==
+    assert(reassembly.insert(decoded, 120000000000ull, output, complete) ==
            Fragments::Result::pending);
     unsigned notifications = 0;
     auto expired = [&](Bytes header, Bytes saved_fragment, Bytes payload) {
@@ -460,12 +541,44 @@ void fragment_reassembly() {
     write32(fragment + 4, 44);
     size = encode(source, target, 44, 64, {fragment, sizeof(fragment)}, packet, sizeof(packet));
     assert(decode({packet, size}, decoded) == Decode::fragment);
-    assert(reassembly.insert(decoded, 180000000001ull, output, sizeof(output), complete) ==
+    assert(reassembly.insert(decoded, 180000000001ull, output, complete) ==
            Fragments::Result::pending);
-    assert(reassembly.insert(decoded, 180000000002ull, output, sizeof(output), complete) ==
+    assert(reassembly.insert(decoded, 180000000002ull, output, complete) ==
            Fragments::Result::rejected);
     reassembly.tick(240000000001ull, expired);
     assert(notifications == 1);
+}
+
+void fragment_prefix_growth() {
+    using Fragments = Reassembly<2, 128>;
+    constexpr size_t prefix = 65504; // The Fragment header starts above UINT16_MAX.
+    static uint8_t payload[prefix + 16]{}, packet[header_bytes + sizeof(payload)]{};
+    for (size_t at = 0; at < prefix; at += 8)
+        payload[at] = at + 8 == prefix ? 44 : 60;
+    auto* fragment = payload + prefix;
+    fragment[0] = 17;
+    fragment[3] = 1;
+    write32(fragment + 4, 45);
+    write16(fragment + 8, 1000);
+    write16(fragment + 10, 2000);
+    write16(fragment + 12, 16);
+
+    Fragments reassembly;
+    network::configuration::Buffer<uint8_t> output;
+    size_t complete = 0;
+    auto packet_size = encode(source, target, 60, 64, {payload, sizeof(payload)}, packet,
+                              sizeof(packet));
+    Packet decoded;
+    assert(decode({packet, packet_size}, decoded) == Decode::fragment);
+    assert(decoded.fragment_header == header_bytes + prefix);
+    assert(reassembly.insert(decoded, 0, output, complete) == Fragments::Result::pending);
+    write16(fragment + 2, 8);
+    packet_size = encode(source, target, 60, 64, {payload, sizeof(payload)}, packet, sizeof(packet));
+    assert(decode({packet, packet_size}, decoded) == Decode::fragment);
+    assert(reassembly.insert(decoded, 1, output, complete) == Fragments::Result::complete);
+    assert(complete == packet_size);
+    assert(decode({output.entries, complete}, decoded) == Decode::okay &&
+           decoded.next == 17 && decoded.payload.size == 16);
 }
 
 void router_dns() {
@@ -555,11 +668,14 @@ extern "C" int tunix_network_ipv6_test() {
     addresses();
     udp();
     extensions();
+    extension_lengths();
     discovery_messages();
     neighbor_states();
+    neighbor_growth();
     link_configuration();
     configuration_growth();
     fragment_reassembly();
+    fragment_prefix_growth();
     link_engine();
     router_dns();
     mld_queries();

@@ -8,17 +8,18 @@
 namespace network::ipv6 {
 /** Link-local IPv6 engine. One logical owner serializes calls, independently of
  * CPU placement. Callbacks consume borrowed private bytes before returning and
- * must not reenter this object. No packet-path allocation or kernel RPC occurs.
+ * must not reenter this object. Neighbor admission and reassembly can grow private backing.
  * Submission success means bounded local acceptance, not physical transmission. */
 template <class Output> class Owner {
     static constexpr uint64_t second = 1000000000;
     Output& output_;
     internet::Mac mac_;
     Configuration configuration_;
-    Neighbors<> neighbors_;
+    Neighbors neighbors_;
     Multicast multicast_;
     Reassembly<8, 8192> reassembly_;
-    uint8_t assembled_[8496]{}, frame_[1514]{}, control_[8192]{};
+    configuration::Buffer<uint8_t> assembled_;
+    uint8_t frame_[1514]{}, control_[8192]{};
 
     struct Pending {
         bool active{};
@@ -301,6 +302,7 @@ public:
     bool initialize(internet::Mac mac, uint64_t now) {
         reset();
         mac_ = mac;
+        neighbors_.seed(output_.random());
         fragment_id_ = output_.random() % (UINT32_MAX / fragment_lanes_);
         fragment_wait_ = 0;
         return configuration_.initialize(mac, now, output_.random());
@@ -313,6 +315,7 @@ public:
         neighbors_.clear();
         multicast_ = {};
         reassembly_.clear();
+        assembled_.clear();
         for (auto& pending : pending_)
             pending.active = false;
         for (auto& path : paths_)
@@ -365,7 +368,7 @@ public:
                 const auto* neighbor = neighbors_.resolve(next, now, &timers_changed_);
                 if (!neighbor)
                     return ENOBUFS;
-                if (neighbor->state == Neighbors<>::State::failed)
+                if (neighbor->state == Neighbors::State::failed)
                     return EHOSTUNREACH;
             }
             // Reserve the entire train before any frame enters the NIC. Local
@@ -417,7 +420,7 @@ public:
                          payload, now, true)
                        ? 0
                        : EAGAIN;
-        if (neighbor->state == Neighbors<>::State::failed)
+        if (neighbor->state == Neighbors::State::failed)
             return EHOSTUNREACH;
         for (auto& pending : pending_)
             if (!pending.active) {
@@ -465,10 +468,10 @@ public:
         if (decoded == Decode::fragment) {
             timers_changed_ = true;
             size_t length;
-            if (reassembly_.insert(packet, now, assembled_, sizeof(assembled_), length) !=
+            if (reassembly_.insert(packet, now, assembled_, length) !=
                 Reassembly<8, 8192>::Result::complete)
                 return;
-            if (decode({assembled_, length}, packet) != Decode::okay)
+            if (decode({assembled_.entries, length}, packet) != Decode::okay)
                 return;
             packet.fragmented = true; // Preserve RFC 6980 rejection after reassembly.
             // Error fragments hash independently of the original socket owner.
@@ -529,13 +532,14 @@ public:
         }
         reassembly_.tick(now, [&](Bytes header, Bytes fragment, Bytes payload) {
             const auto length = header.size + fragment.size + payload.size;
-            if (length > sizeof(assembled_))
+            if (!assembled_.reserve(length))
                 return;
-            memcpy(assembled_, header.data, header.size);
-            memcpy(assembled_ + header.size, fragment.data, fragment.size);
-            memcpy(assembled_ + header.size + fragment.size, payload.data, payload.size);
+            auto* assembled = assembled_.entries;
+            memcpy(assembled, header.data, header.size);
+            memcpy(assembled + header.size, fragment.data, fragment.size);
+            memcpy(assembled + header.size + fragment.size, payload.data, payload.size);
             Packet packet;
-            if (decode({assembled_, length}, packet) == Decode::fragment)
+            if (decode({assembled_.entries, length}, packet) == Decode::fragment)
                 error(packet, 3, 1, 0, now);
         });
         pending_output_ = false;
