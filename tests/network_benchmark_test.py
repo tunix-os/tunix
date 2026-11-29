@@ -39,6 +39,15 @@ class Evidence(unittest.TestCase):
     def test_complete(self):
         self.assertEqual(len(parse(fixture(), 2, 'mwaitx')['samples']), 65)
 
+    def test_growing_owner_lanes(self):
+        source = fixture().replace('peak=8 capacity=32', 'peak=45 inline_records=32')
+        self.assertEqual(len(parse(source, 2, 'mwaitx')['samples']), 65)
+        for altered in (source.replace('peak=45', 'peak=101', 1),
+                        source.replace('inline_records=32', 'inline_records=31', 1),
+                        source.replace('inline_records=32', 'inline_records=32 capacity=32', 1)):
+            with self.assertRaises(ValueError):
+                parse(altered, 2, 'mwaitx')
+
     def test_partial_serial(self):
         self.assertEqual(records('sample x=1\nsample x', 'sample '), [{'x': '1'}])
 

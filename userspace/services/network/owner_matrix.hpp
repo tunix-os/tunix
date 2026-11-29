@@ -44,6 +44,7 @@ template <class T, size_t Capacity> class OwnerMatrix {
 
 public:
     static constexpr unsigned maximum_owners = 1u << 16;
+    static constexpr size_t inline_records = Queue::inline_records;
 
     OwnerMatrix() = default;
     OwnerMatrix(const OwnerMatrix&) = delete;

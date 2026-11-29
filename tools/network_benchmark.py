@@ -89,7 +89,14 @@ def parse(text, owners, required, family=4):
     if sorted(r['kind'] for r in queues) != ['errors', 'frames', 'output', 'stream_output', 'tcp', 'udp']:
         raise ValueError('missing or unexpected owner queue occupancy')
     for row in queues:
-        if int(row['capacity']) != 32 or not 0 <= int(row['peak']) <= 32:
+        peak, publications, pressure = (int(row[key]) for key in ('peak', 'publications', 'pressure'))
+        if 'inline_records' in row:
+            inline = int(row['inline_records'])
+            capacity_ok = inline > 0 and not inline & (inline - 1) and 'capacity' not in row
+        else:
+            # Historical fixed-depth owner lane reports.
+            capacity_ok = int(row.get('capacity', 0)) == 32 and peak <= 32
+        if not capacity_ok or not 0 <= peak <= publications or pressure < 0:
             raise ValueError('invalid owner occupancy')
     timers = records(text, 'network-bench-timers ')
     if sorted(int(r['owner']) for r in timers) != list(range(max(2, owners))):
@@ -217,6 +224,7 @@ def run(args):
                 deadline = time.monotonic() + args.timeout
                 previous = ''
                 affinity_ready = False
+                recovery_reported = False
                 while time.monotonic() < deadline:
                     if process.poll() is not None:
                         raise RuntimeError('QEMU exited')
@@ -224,6 +232,12 @@ def run(args):
                     if 'FAILED' in text or '[panic]' in text:
                         time.sleep(.25)  # Retain concurrent owner diagnostics before termination.
                         raise RuntimeError('guest failure; see serial.log')
+                    if not recovery_reported:
+                        recovery = re.search(r'^network-bench: waiting for IPv4 recovery [^\n]*\n', text,
+                                             re.MULTILINE)
+                        if recovery:
+                            print(recovery[0].strip(), flush=True)
+                            recovery_reported = True
                     if 'network-bench-config ' in text and not affinity_ready:
                         qmp.command('stop')
                         paused = SGR.sub(b'', serial.read_bytes()).decode(errors='replace')

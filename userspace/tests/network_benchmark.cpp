@@ -253,6 +253,7 @@ extern "C" void network_benchmarks() {
     // from samples rather than weakening IPv4 ID reuse for a benchmark build.
     const int administration = tunix_network_management_open(TUNIX_NET_INSPECT);
     check(administration >= 0, "recovery inspection");
+    bool waiting_for_recovery = false;
     for (;;) {
         tunix_net_message snapshot{};
         snapshot.version = TUNIX_NET_VERSION;
@@ -260,6 +261,11 @@ extern "C" void network_benchmarks() {
         snapshot.operation = TU_NET_SNAPSHOT;
         check(!tunix_network_management(administration, &snapshot), "recovery snapshot");
         if (!snapshot.quiet_remaining_ns) break;
+        if (!waiting_for_recovery) {
+            printf("network-bench: waiting for IPv4 recovery (%llu ms remaining)\n",
+                   static_cast<unsigned long long>((snapshot.quiet_remaining_ns + 999999) / 1000000));
+            waiting_for_recovery = true;
+        }
         const timespec delay{time_t(snapshot.quiet_remaining_ns / 1000000000),
                              long(snapshot.quiet_remaining_ns % 1000000000)};
         while (nanosleep(&delay, nullptr) && errno == EINTR) {}

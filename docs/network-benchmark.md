@@ -76,6 +76,9 @@ Retained evidence includes:
 The evidence parser rejects missing/duplicate workloads, accounting records,
 unqualified waits, unexercised NIC queues, drops and placement failures.
 Functional test success alone is not accepted as performance evidence.
+Owner queue reports identify the inline ring size separately from observed
+peak occupancy. Peaks can exceed the inline size when a lane uses funded
+overflow. The parser still accepts historical fixed-depth reports.
 
 ## Reproduction
 
@@ -84,6 +87,9 @@ peer, then runs the benchmark. `NETWORK_BENCH_VCPU_CPUS`,
 `NETWORK_BENCH_HELPER_CPUS`, `NETWORK_BENCH_BACKEND`, `NETWORK_BENCH_VENDOR` and
 `NETWORK_BENCH_OUTPUT` select placement, backend and output. The default backend
 comes from `QEMU_WAIT` and selects the same instruction in the guest image.
+The guest reports the IPv4 recovery interval after network admission and before
+the first sample. The benchmark retains the production 120-second interval and
+excludes it from measurement.
 
 Equivalent low-level entry points are:
 

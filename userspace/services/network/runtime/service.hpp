@@ -3623,9 +3623,9 @@ public:
                 }
             dprintf(
                 2,
-                "network-bench-queues kind=%s publications=%llu pressure=%llu peak=%llu capacity=32\n",
+                "network-bench-queues kind=%s publications=%llu pressure=%llu peak=%llu inline_records=%zu\n",
                 name, (unsigned long long)published, (unsigned long long)pressure,
-                (unsigned long long)peak);
+                (unsigned long long)peak, matrix.inline_records);
         };
         report("udp", input_);
         report("tcp", tcp_input_);
