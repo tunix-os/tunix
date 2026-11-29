@@ -39,10 +39,9 @@ the same partition UUID.
   when building an image for longer retention. The signed survey init
   checks the same marker through the unmounted partition before fsck.
   It writes only after the normal xHCI and ext2 paths admit the results
-  device. The approved virtual handoff qualifies storage in QEMU. Physical
-  Ryzen xHCI handoff still requires board qualification, so capture the
-  last screen checkpoint if the native entry cannot save. Linux can
-  collect the baseline independently on those systems.
+  device. The survey has passed in QEMU and on the Ryzen 9950X system
+  documented below. Capture the last screen checkpoint if the native entry
+  cannot save. Linux can collect the baseline independently.
 
 Both successful collectors produce a fresh directory with a manifest,
 `SHA256SUMS`, and a final `COMPLETE` marker, then cleanly power off.
@@ -332,8 +331,7 @@ The volume identity selects the survey disk across all enrolled controllers. Sur
 partition and marker before writing. Survey USB partition discovery bounds its
 reads by the protective MBR's image length and validates the primary and backup
 GPT there, including both entry arrays. This accommodates raw copies to larger
-flash drives without relocating a GPT or using the extra space. The native USB write and continued display
-output across this transition still require a physical boot.
+flash drives without relocating a GPT or using the extra space.
 
 Photo 12 reached checkpoint 19 with the AMD-Vi unit idle and ACPI callbacks
 paused. The handoff refused RID `00a3` with scope error zero. Linux identifies
@@ -396,7 +394,38 @@ contains six interfaces and 64 alternate settings. Replaying the Linux-captured
 bytes reproduced rejection by the former 32-entry parser. The survey also
 needs HID publication on controllers beyond the former global handle array.
 The parser and report registry now allocate for discovered interfaces.
-Successful USB report persistence on this board still needs physical validation.
+
+Photo 16 reached signed survey PID 1 with AMD-Vi DMA translation and interrupt
+remapping active. It reported `Cannot allocate memory` during results-volume
+admission, before the fsck announcement. Appending one 512-byte sector to the
+virtual survey medium reproduced the error with the same image. The physical
+cache had rejected media ending inside a 4-KiB page and the root selector
+reported that rejection as ENOMEM. The host Linux journal confirmed that the
+stick reports 250,626,566 logical sectors of 512 bytes, with six sectors in the
+final cache page. Cache I/O now uses the exact sector count. On refusal, the
+survey also replays USB media geometry and root-stage diagnostics.
+QEMU saved a report with a sparse USB disk matching the physical sector count.
+The separate BIOS/AMD-Vi and UEFI/VT-d AHCI tests wrote and restored the final
+sectors through the cache and compared the complete images afterward.
+
+### Successful native survey
+
+The sector-tail image completed on the 9950X. Linux read report
+`tunix-3c485216be90222b` from the stick, with a final `COMPLETE` marker and
+all seven SHA-256 checks passing. The manifest marked all five inventory and
+log probes complete. Tunix brought all 32 logical CPUs online in x2APIC mode,
+enumerated 47 PCI functions, and activated one default-deny AMD-Vi unit
+with interrupt remapping. All four xHCI controllers completed a command and
+delivered a remapped interrupt. Tunix enumerated seven USB devices and
+published eight HID interfaces. The survey exercised HID enumeration and
+publication. Interactive USB input remains to be tested in a normal shell
+boot. The PS/2 probe reported input unavailable.
+
+Tunix admitted the Samsung stick at its exact 250,626,566-sector capacity
+and mounted partition 2 as the writable ext2 root. The verified report
+confirms persistent native writes through the protected xHCI path. The
+survey build reported base revision `8afa7667420a` and included the
+then-uncommitted sector-tail fix.
 
 ### Discovery capacity qualification
 
@@ -405,8 +434,7 @@ The November 28 rerun brought all 72 virtual CPUs online with the CPU-local
 scheduler. The fixture used nine xHCI controllers, with the results disk and
 eight hub-attached keyboards on one controller. Tunix saved the report, Linux
 verified it on ext2, and the refusal cases left the results filesystem intact.
-These are virtual results. A successful native write on the 9950X is still
-unverified. The same 72-CPU boot and write-refusal matrix passed again after
+These are virtual results. The same 72-CPU boot and write-refusal matrix passed again after
 the AMD-Vi and xHCI ring changes. QEMU advertises one xHCI event segment.
 Host fixtures exercise two segments, including dequeue hints and cycle wrap.
 See [the capacity audit](capacity-audit.md) for remaining limits.

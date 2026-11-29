@@ -205,10 +205,10 @@ def main():
         work = Path(tmp).resolve()
         image = work / 'usb.img'
         subprocess.run(['cp', '--reflink=auto', '--sparse=always', args.image, image], check=True)
-        # A flash drive usually extends past the cloned image's backup GPT.
-        # Leave both GPTs byte-identical to the shipped artifact.
+        # A flash drive can extend past the cloned backup GPT and end on a
+        # sector boundary inside a cache page. Preserve both original GPTs.
         with image.open('r+b') as medium:
-            medium.truncate(image.stat().st_size + 64 * 1024 * 1024)
+            medium.truncate(image.stat().st_size + 64 * 1024 * 1024 + 512)
         run_guest(args, work, image, 'linux', handoff=True)
         run_guest(args, work, image, 'tunix', handoff=True)
         before = digest(image)

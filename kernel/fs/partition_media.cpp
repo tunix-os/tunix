@@ -192,8 +192,7 @@ long acquire_volume(const block::Device& device, unsigned number, bool writable,
     if (output)
         return -TU_EINVAL;
     const auto& g = device.geometry;
-    if (!g.writable || !g.flush || !g.sector_bytes || g.sectors > UINT64_MAX / g.sector_bytes ||
-        g.sectors * g.sector_bytes % 4096)
+    if (!g.writable || !g.flush || !g.sector_bytes || g.sectors > UINT64_MAX / g.sector_bytes)
         return writable && !g.writable ? -TU_EROFS : -TU_ENOTSUP;
     auto* slot = locate(device);
     if (!slot)

@@ -36,7 +36,7 @@ bool write_all(int fd, const void* input, size_t bytes) {
 
 // Storage can be the device whose ownership we are investigating. Recover
 // the relevant early lines from RAM on the final screen in that case.
-void show_handoff() {
+void show_boot_storage() {
     const int fd = tunix_log_open(TU_LOG_BOOT_TRACE);
     if (fd < 0)
         return;
@@ -47,7 +47,9 @@ void show_handoff() {
     }
     char line[512];
     while (fgets(line, sizeof(line), trace))
-        if (strstr(line, "[handoff]") || (strstr(line, "handoff:") && !strstr(line, "bus master "))) {
+        if (strstr(line, "[handoff]") || strstr(line, " usb-storage:") ||
+            strstr(line, " root:") || (strstr(line, " xhci:") && strstr(line, "[error]")) ||
+            (strstr(line, "handoff:") && !strstr(line, "bus master "))) {
             line[strcspn(line, "\r\n")] = 0;
             dprintf(2, "%s\r\n", line);
         }
@@ -162,7 +164,7 @@ extern "C" int main(int argc, char**, char**) {
     dprintf(1, "Tunix survey is locating the results partition.\r\n");
     if (activate_fstab_root()) {
         dprintf(2, "Tunix survey root admission: %s.\r\n", strerror(errno));
-        show_handoff();
+        show_boot_storage();
         stop("Could not admit the results partition. Capture the screen and run the Linux entry.");
     }
 

@@ -12,11 +12,12 @@ SECOND, SECOND_COUNT = FIRST + COUNT, 32  # Adjacent volumes share a physical ca
 TYPE = uuid.UUID('0fc63daf-8483-4772-8e79-3d69d8477de4').bytes_le
 
 
-def image(gpt=True, sector=512):
-    sectors = SIZE // sector
+def image(gpt=True, sector=512, tail_sectors=0):
+    size = SIZE + tail_sectors * sector
+    sectors = size // sector
     # 4-KiB media needs smaller fixture positions while retaining two extents.
     first, second = (FIRST, SECOND) if sector == 512 else (65, 128)
-    data = bytearray(SIZE)
+    data = bytearray(size)
     data[510:512] = b'\x55\xaa'
     if gpt:
         data[450] = 0xee

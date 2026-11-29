@@ -134,6 +134,31 @@ void self_test() {
         require(writer.open_disk(device) == -TU_EBUSY); // No readonly-to-writer upgrade gap.
         whole.reset();
         require(!writer.open_disk(device));
+        if (disk) {
+            // On the MBR fixture, the last two sectors are unused and straddle
+            // the final partial cache page. Exercise buffered fill, writeback,
+            // and reopened reads without leaving any changes to the image.
+            const auto end = device.geometry.sectors * device.geometry.sector_bytes;
+            const auto tail = end - 1024;
+            require(end % cache::page_size == 512);
+            require(!writer.read(tail, state->bytes, 1024));
+            for (unsigned i = 0; i < 1024; ++i) {
+                require(!state->bytes[i]);
+                state->bytes[i] = 0x5a;
+            }
+            require(writer.write(end, state->bytes, 1) == -TU_EINVAL);
+            require(!writer.write(tail, state->bytes, 1024) && !writer.close());
+            require(!whole.open_disk(device) && !whole.read(tail, state->bytes, 1024));
+            for (unsigned i = 0; i < 1024; ++i) {
+                require(state->bytes[i] == 0x5a);
+                state->bytes[i] = 0;
+            }
+            require(whole.read(end, state->bytes, 1) == -TU_EINVAL);
+            whole.reset();
+            require(!writer.open_disk(device));
+            require(!writer.write(tail, state->bytes, 1024) && !writer.flush());
+            console::printf("partition-test: partial final cache page read and write passed\n");
+        }
         require(competitor.open_disk(device) == -TU_EBUSY && whole.open_disk(device) == -TU_EBUSY);
         require(cache::acquire(*backing, 0, page) == -TU_EBUSY);
         require(cache::flush(*backing) == -TU_EBUSY);

@@ -425,7 +425,7 @@ def run(args):
                 f.truncate(16 * 1024 * 1024)
                 f.write(bytes((i * 17 + n * 31) & 255 for i in range(65536)))
             if args.profile == 'partitions':
-                path.write_bytes(partition_fixture.image(gpt=(n == 0)))
+                path.write_bytes(partition_fixture.image(gpt=(n == 0), tail_sectors=1))
             if args.profile in ('fat32', 'fat32-write'):
                 path.write_bytes(fat32_fixture.disk(work / f'fat{n}'))
             if args.profile in ('ext2', 'exec', 'ext2-write'):
@@ -590,6 +590,7 @@ def run(args):
                     media_ready = (args.profile != 'partitions' or
                                    'partition-test: stable media admission, stale cache invalidation and last-slice exclusion passed' in text and
                                    'partition-test: exclusive writable epochs, unaligned writes, flush and reopen passed' in text and
+                                   'partition-test: partial final cache page read and write passed' in text and
                                    'partition-test: selective sync, completed dependencies and fallback closure passed' in text and
                                    'partition-test: 161 disjoint dependencies kept sync inode-scoped' in text and
                                    'partition-test: shared media, disjoint volumes, overlap refusal and retained readonly slices passed' in text and
@@ -960,7 +961,7 @@ def run(args):
                         assert disk_digest(path) == original_hashes[n], 'filesystem read changed disk'
                         continue
                     if args.profile == 'partitions':
-                        assert path.read_bytes() == partition_fixture.image(gpt=(n == 0)), 'partition read changed disk'
+                        assert path.read_bytes() == partition_fixture.image(gpt=(n == 0), tail_sectors=1), 'partition test changed disk'
                         continue
                     with path.open('rb') as f:
                         expected = bytes((i * 17 + n * 31) & 255 for i in range(65536))

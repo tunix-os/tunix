@@ -185,8 +185,10 @@ uses absolute byte offsets. Unaligned starts/ends never create a second cache
 identity or expose bytes outside the slice. Slices survive parent-view closure;
 an empty read at EOF succeeds, while crossing EOF fails before copying. Reads
 hold one page lease at a time. An I/O failure may leave a copied prefix, so a
-parser must publish only on complete success. The current whole-device cache
-adapter requires capacity divisible by 4 KiB; partition extents need not be.
+parser must publish only on complete success. Whole-device size follows the
+reported logical sectors. On a partial last cache page, reads zero the padding
+and writeback submits only the sectors present on the device.
+[Linux block-device capacity](https://github.com/torvalds/linux/blob/v6.12/block/bdev.c#L419-L425)
 Opening/closing the same view concurrently is unsupported; immutable views may
 serve concurrent reads while their owner retains them.
 
@@ -220,6 +222,8 @@ GPT disk and an MBR disk through actual DMA/IRQ and the shared cache, checking
 unaligned slices, parent closure, aliases and EOF rejection. The host compares
 every byte afterward. Two KVM CPUs, a live NIC service and keyboard progress
 are required. Live sectors are 512 bytes; 4-KiB sectors retain host coverage only.
+The fixtures end one sector into a cache page. The MBR fixture writes, flushes,
+reopens and restores the last two sectors, crossing the final page boundary.
 The admission fixture also writes/restores a scratch sector outside partitions,
 proves stale-cache invalidation, dirty/pinned refusal, completed-request retention,
 ordinary/reserved mutation rejection and protection through last-slice closure.

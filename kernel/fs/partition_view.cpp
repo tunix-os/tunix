@@ -37,8 +37,7 @@ long ReadOnlyView::open_disk(const block::Device& device) {
     if (backing_)
         return -TU_EBUSY;
     const auto& g = device.geometry;
-    if (!g.sector_bytes || g.sectors > UINT64_MAX / g.sector_bytes ||
-        g.sectors * g.sector_bytes % cache::page_size)
+    if (!g.sector_bytes || g.sectors > UINT64_MAX / g.sector_bytes)
         return -TU_ENOTSUP;
     auto* backing = cache::block_object(device);
     if (!backing)
@@ -180,8 +179,7 @@ long WritableView::open_disk(const block::Device& device) {
     const auto& g = device.geometry;
     if (!g.writable)
         return -TU_EROFS;
-    if (!g.flush || !g.sector_bytes || g.sectors > UINT64_MAX / g.sector_bytes ||
-        g.sectors * g.sector_bytes % cache::page_size)
+    if (!g.flush || !g.sector_bytes || g.sectors > UINT64_MAX / g.sector_bytes)
         return -TU_ENOTSUP;
     auto* backing = cache::block_object(device);
     if (!backing)

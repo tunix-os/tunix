@@ -25,6 +25,16 @@ struct Backing {
     unsigned transfer_pages = 0; ///< Scratch capacity for one device command.
 };
 
+// The cache owns whole pages, while the block device ends on a sector boundary.
+// Keep the last partial page usable without issuing requests beyond the media.
+size_t page_bytes(const Backing& backing, uint64_t page) {
+    const auto& geometry = backing.device->geometry;
+    const auto sectors = page_size / geometry.sector_bytes;
+    const auto full_pages = geometry.sectors / sectors;
+    return page < full_pages ? page_size :
+           page == full_pages ? (geometry.sectors % sectors) * geometry.sector_bytes : 0;
+}
+
 long bytes_io(Backing& backing, uint64_t offset, void* data, size_t bytes, bool write) {
     const auto& device = *backing.device;
     const auto sector = device.geometry.sector_bytes;
@@ -46,12 +56,14 @@ long bytes_io(Backing& backing, uint64_t offset, void* data, size_t bytes, bool 
     return error == block::Error::none && released ? 0 : -TU_EIO;
 }
 
-long masked_write(Backing& backing, uint64_t page, const void* data) {
+template<class Write> long writable_runs(Backing& backing, uint64_t page, const void* data,
+                                         size_t bytes, Write write) {
     const auto owned = backing.object.owned_sectors
                            ? backing.object.owned_sectors(backing.object.mask_context, page)
                            : 0;
     const unsigned stride = backing.device->geometry.sector_bytes / 512;
-    for (unsigned slice = 0; slice < 8;) {
+    const auto slices = unsigned(bytes / 512);
+    for (unsigned slice = 0; slice < slices;) {
         if (owned & (1u << slice)) {
             if ((owned & (((1u << stride) - 1) << slice)) != (((1u << stride) - 1) << slice))
                 return -TU_EIO;
@@ -59,37 +71,32 @@ long masked_write(Backing& backing, uint64_t page, const void* data) {
             continue;
         }
         const auto first = slice;
-        while (slice < 8 && !(owned & (1u << slice)))
+        while (slice < slices && !(owned & (1u << slice)))
             ++slice;
         if ((slice - first) % stride)
             return -TU_EIO;
-        if (auto error =
-                bytes_io(backing, page * page_size + first * 512,
-                         const_cast<uint8_t*>(static_cast<const uint8_t*>(data) + first * 512),
-                         (slice - first) * 512, true))
+        if (auto error = write(page * page_size + first * 512,
+                               static_cast<const uint8_t*>(data) + first * 512,
+                               (slice - first) * 512))
             return error;
     }
     return 0;
 }
 
 long io(Backing& backing, uint64_t page, void* data, block::Operation operation) {
-    if (operation == block::Operation::write)
-        return masked_write(backing, page, data);
-    const auto& device = *backing.device;
-    const auto sectors = uint32_t(page_size / device.geometry.sector_bytes);
-    if (page >= device.geometry.sectors / sectors)
+    const auto bytes = page_bytes(backing, page);
+    if (!bytes)
         return -TU_EIO;
-    block::Io request;
-    auto error = block::submit(
-        device, {operation, page * sectors, sectors, page_size, block::Service::writeback},
-        operation == block::Operation::write ? data : nullptr, request,
-        backing.owner.epoch() ? &backing.owner : nullptr);
-    if (error != block::Error::none)
-        return (error == block::Error::busy || error == block::Error::no_memory) ? -TU_EAGAIN
-                                                                                 : -TU_EIO;
-    error = block::wait(request, operation == block::Operation::read ? data : nullptr, page_size);
-    const bool released = block::release(request);
-    return error == block::Error::none && released ? 0 : -TU_EIO;
+    if (operation == block::Operation::write)
+        return writable_runs(backing, page, data, bytes,
+                             [&](uint64_t at, const uint8_t* source, size_t count) {
+                                 return bytes_io(backing, at, const_cast<uint8_t*>(source), count,
+                                                 true);
+                             });
+    const auto error = bytes_io(backing, page * page_size, data, bytes, false);
+    if (!error && bytes < page_size)
+        __builtin_memset(static_cast<uint8_t*>(data) + bytes, 0, page_size - bytes);
+    return error;
 }
 
 long range_io(Backing& backing, uint64_t page, void* const* output, const void* const* input,
@@ -108,37 +115,25 @@ long range_io(Backing& backing, uint64_t page, void* const* output, const void* 
     } unlock{mutex};
 
     const auto& device = *backing.device;
-    const auto sectors = uint32_t(page_size / device.geometry.sector_bytes);
     if (!count || count > (write ? write_io_pages : io_pages) ||
-        page >= device.geometry.sectors / sectors ||
-        count > device.geometry.sectors / sectors - page)
+        page > UINT64_MAX - (count - 1))
+        return -TU_EIO;
+    const auto tail_bytes = page_bytes(backing, page + count - 1);
+    if (!tail_bytes)
         return -TU_EIO;
     block::Error error;
     if (write) {
         unsigned spans = 0;
-        const unsigned stride = device.geometry.sector_bytes / 512;
         for (unsigned i = 0; i < count; ++i) {
-            const auto owned =
-                backing.object.owned_sectors
-                    ? backing.object.owned_sectors(backing.object.mask_context, page + i)
-                    : 0;
-            for (unsigned sector = 0; sector < 8;) {
-                if (owned & (1u << sector)) {
-                    if ((owned & (((1u << stride) - 1) << sector)) !=
-                        (((1u << stride) - 1) << sector))
-                        return -TU_EIO;
-                    sector += stride;
-                    continue;
-                }
-                const auto first = sector;
-                while (sector < 8 && !(owned & (1u << sector)))
-                    ++sector;
-                if ((sector - first) % stride || spans == block::read_span_limit)
-                    return -TU_EIO;
-                backing.write_spans[spans++] = {(page + i) * page_size + first * 512,
-                                                static_cast<const uint8_t*>(input[i]) + first * 512,
-                                                (sector - first) * 512};
-            }
+            if (auto failed = writable_runs(backing, page + i, input[i],
+                                            i + 1 == count ? tail_bytes : page_size,
+                                            [&](uint64_t at, const uint8_t* data, size_t bytes) -> long {
+                                                if (spans == block::read_span_limit)
+                                                    return -TU_EIO;
+                                                backing.write_spans[spans++] = {at, data, bytes};
+                                                return 0;
+                                            }))
+                return failed;
         }
         if (!spans)
             return 0;
@@ -148,11 +143,15 @@ long range_io(Backing& backing, uint64_t page, void* const* output, const void* 
             backing.owner.epoch() ? &backing.owner : nullptr, x86::copy_ram);
     } else {
         for (unsigned i = 0; i < count; ++i)
-            backing.read_spans[i] = {(page + i) * page_size, output[i], page_size};
+            backing.read_spans[i] = {(page + i) * page_size, output[i],
+                                     i + 1 == count ? tail_bytes : page_size};
         error = block::read_scattered(
             device, backing.read_spans, count, backing.read_buffer.base,
             backing.transfer_pages * page_size, unsigned(tuning::get(tuning::read_inflight)),
             backing.owner.epoch() ? &backing.owner : nullptr, x86::copy_ram);
+        if (error == block::Error::none && tail_bytes < page_size)
+            __builtin_memset(static_cast<uint8_t*>(output[count - 1]) + tail_bytes, 0,
+                             page_size - tail_bytes);
     }
     if (error == block::Error::uncertain)
         poison(backing.object, -TU_EIO);
@@ -378,7 +377,7 @@ Object* block_object(const block::Device& device) {
         return *slot;
     }
     const auto sectors = uint32_t(page_size / device.geometry.sector_bytes);
-    if (!sectors || device.geometry.sectors % sectors || device.geometry.max_sectors < sectors)
+    if (!sectors || device.geometry.max_sectors < sectors)
         return nullptr;
     auto* storage = memory::allocate(sizeof(Backing), alignof(Backing));
     if (!storage)

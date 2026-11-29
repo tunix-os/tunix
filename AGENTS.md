@@ -276,7 +276,11 @@ Read docs/hardware-survey-usb.md. The independent image boots a Linux initramfs
 and signed Tunix survey init. Both check the image's PARTUUID and per-volume marker
 before writing reports, and qualify the refusal with unchanged image bytes.
 The Linux build uses a matching local kernel/module tree. Use a built-in serial
-console for test-hardware-survey-usb. The AMD survey preflights IVRS units, special interrupt sources and PCI requesters before retiring firmware controllers. Preserve read-only refusal and result-volume identity checks. The 9950X native USB write remains unverified.
+console for test-hardware-survey-usb. The AMD survey preflights IVRS units,
+special interrupt sources and PCI requesters before retiring firmware controllers.
+Preserve read-only refusal and result-volume identity checks. A native 9950X
+survey report persisted to USB ext2 and passed all checksums when read from Linux.
+See docs/hardware-survey-usb.md for this result and its input coverage.
 
 ## USB input and storage
 

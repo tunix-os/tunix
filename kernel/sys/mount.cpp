@@ -9,6 +9,7 @@
 #include <kernel/heap.hpp>
 #include <kernel/owned_array.hpp>
 #include <kernel/thread.hpp>
+#include <kernel/debug.hpp>
 #include <tunix/mount.h>
 #include <new>
 
@@ -350,8 +351,12 @@ long boot_control(Process& process, const tunix_mount_request& request) {
 #endif
         if (*source) {
             Volume located;
-            if (auto error = resolve_volume(source, located))
+            if (auto error = resolve_volume(source, located)) {
+                if constexpr (TUNIX_HARDWARE_SURVEY)
+                    KLOG(error, "root", "boot selector lookup failed operation=%u errno=%u",
+                         uint64_t(request.operation), uint64_t(-error));
                 return error;
+            }
 #if TUNIX_NVME_PERSIST_TEST
             // The physical profile owns only its board-reviewed write window.
             if (candidate != located.device || number != located.partition)
@@ -378,6 +383,9 @@ long boot_control(Process& process, const tunix_mount_request& request) {
                                            data->fstab.size, data->bytes)
                          : -TU_ENOMEM;
         if (error) {
+            if constexpr (TUNIX_HARDWARE_SURVEY)
+                KLOG(error, "root", "fstab probe failed disk=%u partition=%u errno=%u",
+                     uint64_t(candidate->index), uint64_t(number), uint64_t(-error));
             destroy(data);
             return error;
         }
@@ -391,8 +399,14 @@ long boot_control(Process& process, const tunix_mount_request& request) {
             return -TU_EXDEV;
     } else if (!root || request.operation != TU_MOUNT_BOOT_ACTIVATE)
         return -TU_EINVAL;
-    if (request.operation == TU_MOUNT_BOOT_CHECK_FD)
-        return open_boot_check_partition(volume);
+    if (request.operation == TU_MOUNT_BOOT_CHECK_FD) {
+        const auto result = open_boot_check_partition(volume);
+        if constexpr (TUNIX_HARDWARE_SURVEY)
+            if (result < 0)
+                KLOG(error, "root", "checker descriptor failed disk=%u partition=%u errno=%u",
+                     uint64_t(volume.device->index), uint64_t(volume.partition), uint64_t(-result));
+        return result;
+    }
     // The signed init does this before launching services. Replace its
     // context under the image gate; any retained old paths stay embedded.
     if (!vfs::lock(process.image_lock))
@@ -417,6 +431,9 @@ long boot_control(Process& process, const tunix_mount_request& request) {
     if (!context)
         return -TU_ENOMEM;
     if (auto error = vfs::activate_boot_root(*candidate, number, request.options)) {
+        if constexpr (TUNIX_HARDWARE_SURVEY)
+            KLOG(error, "root", "activation failed disk=%u partition=%u errno=%u",
+                 uint64_t(candidate->index), uint64_t(number), uint64_t(-error));
         release_fs_context(context);
         return error;
     }
