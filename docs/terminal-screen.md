@@ -145,3 +145,6 @@ SIGTTOU. Nonterminal descriptors return ENOTTY, invalid destinations EFAULT,
 and service-loss errors follow the existing broker lifecycle. Physical-console
 TIOCSWINSZ remains unsupported. [PTY window metadata](pty.md) supports resize
 and SIGWINCH independently of this fixed display.
+
+See the [native display driver plan](display-driver-plan.md) for firmware
+handoff, GPU ownership and the QEMU pixel baseline.

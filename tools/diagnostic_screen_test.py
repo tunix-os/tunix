@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import time
 import zlib
+import gpu_baseline
 import uefi
 
 
@@ -71,6 +72,7 @@ def main():
     parser.add_argument('--timeout', type=float, default=120)
     parser.add_argument('--expect', default='diagnostic: preflight workload complete; remaining online')
     parser.add_argument('--forbid', action='append', default=[])
+    parser.add_argument('--virtio-display', action='store_true')
     parser.add_argument('--inject-nmi', action='store_true',
                         help='after completion, require a stable fatal-exception screen')
     uefi.arguments(parser)
@@ -92,6 +94,7 @@ def main():
                        '-cpu', args.cpu, '-smp', '2', '-m', '5G',
                        '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0',
                        '-boot', 'c', '-display', 'none', '-monitor', 'none',
+                       *(gpu_baseline.DEVICE if args.virtio_display else []),
                        '-serial', 'none', '-nic', 'none', '-snapshot', '-no-reboot',
                        '-no-shutdown', '-qmp', f'unix:{path},server=on,wait=off',
                        *uefi.flags(args, work), '-overcommit',
@@ -121,6 +124,8 @@ def main():
                             if 'QMP' not in json.loads(stream.readline()):
                                 raise RuntimeError('missing QMP greeting')
                             call('qmp_capabilities')
+                            if args.virtio_display:
+                                result['displays'] = gpu_baseline.display_inventory(call('query-pci'))
                             previous, stable_since = None, None
                             expected, injected = args.expect, False
                             while time.monotonic() < deadline:
@@ -134,7 +139,7 @@ def main():
                                     name = f'frame-{len(result["frames"]):04d}'
                                     (output / (name + '.png')).write_bytes(png(width, height, pixels))
                                     (output / (name + '.txt')).write_text(screen + '\n')
-                                    result['frames'].append(dict(name=name, seconds=elapsed, sha256=digest))
+                                    result['frames'].append(dict(name=name, seconds=elapsed, width=width, height=height, sha256=digest))
                                     previous, stable_since = digest, None
                                 if any(marker in screen for marker in args.forbid):
                                     raise RuntimeError('forbidden text reached the screen')

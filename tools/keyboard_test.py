@@ -10,6 +10,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import gpu_baseline
 import uefi
 from qemu_platform import GUEST_MEMORY_MIB, iommu_flags
 
@@ -19,6 +20,7 @@ LOCAL_QEMU = Path(__file__).resolve().parent.parent / "build/tools/qemu-build/qe
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--virtio-display', action='store_true')
     parser.add_argument('--utf8-display', action='store_true', help='verify Unicode console glyphs')
     parser.add_argument('--less', action='store_true', help='exercise native pager lifecycle')
     parser.add_argument('--top', action='store_true', help='exercise interactive top lifecycle')
@@ -40,6 +42,8 @@ def main():
     parser.add_argument('--iommu', choices=('none', 'amd', 'intel'), default='none')
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.virtio_display and not (args.uefi and args.output and args.machine == 'q35'):
+        parser.error('--virtio-display requires --uefi, --output and --machine q35')
     if args.usb and (args.iommu == 'none' or 'i8042=off' not in args.machine.split(',')):
         parser.error('--usb requires IOMMU and i8042=off')
     if args.iommu != 'none' and (args.machine.split(',')[0] != 'q35' or
@@ -62,6 +66,7 @@ def main():
                 '-boot', 'c', '-display', 'none', '-monitor', 'none',
                 '-qmp', f'unix:{qmp},server=on,wait=off', '-serial', f'file:{serial}',
                 '-nic', 'none', '-snapshot', '-no-reboot', '-no-shutdown',
+                *(gpu_baseline.DEVICE if args.virtio_display else []),
                 *uefi.flags(args, work), *iommu_flags(args.iommu),
                 *(['-device','qemu-xhci,id=usb,msi=on,msix=off','-device','usb-kbd,bus=usb.0'] if args.usb else []),
                 '-overcommit', 'cpu-pm=on' if args.cpu_pm else 'cpu-pm=off'
@@ -149,6 +154,23 @@ def main():
                         return display_contains(expected, bottom_right, retry_until)
                     raise RuntimeError(f'expected text missing from RGB display: {screen!r}')
 
+                if args.virtio_display:
+                    if (width, height) != (1920, 1080):
+                        raise RuntimeError(f'unexpected interactive GOP mode {width}x{height}')
+                    geometry = re.search(r'boot: firmware=UEFI framebuffer=(0x[0-9a-fA-F]+) '
+                                         r'bytes=(\d+) size=(\d+)x(\d+) pitch=(\d+) bpp=(\d+)',
+                                         transcript())
+                    if not geometry:
+                        raise RuntimeError('guest did not report its UEFI framebuffer')
+                    address, size, w, h, pitch, bpp = (int(n, 0) for n in geometry.groups())
+                    if (w, h, bpp) != (width, height, 32) or pitch < w * 4 or size < pitch * h:
+                        raise RuntimeError(f'inconsistent guest framebuffer: {geometry.group()}')
+                    report = dict(address=hex(address), width=w, height=h, pitch=pitch, bpp=bpp,
+                                  bytes=size, columns=w // 8, rows=h // 16)
+                    (args.output / 'gop.json').write_text(json.dumps(report, indent=2) + '\n')
+                    from diagnostic_screen_test import png
+                    (args.output / 'shell.png').write_bytes(png(width, height, pixels))
+
             def wait_new(marker, previous):
                 while time.monotonic() < deadline:
                     if transcript().count(marker) > previous:
@@ -179,6 +201,10 @@ def main():
                 if 'QMP' not in greeting:
                     raise RuntimeError('invalid QMP greeting')
                 command('qmp_capabilities')
+                if args.virtio_display:
+                    args.output.mkdir(parents=True, exist_ok=True)
+                    inventory = gpu_baseline.display_inventory(command('query-pci'))
+                    (args.output / 'pci-displays.json').write_text(json.dumps(inventory, indent=2) + '\n')
                 if args.bash or args.busybox:
                     wait('tunix$ ')
                     if args.require_busybox_tests:

@@ -127,3 +127,16 @@ hardware-survey-usb:
 test-hardware-survey-usb: hardware-survey-usb check-qemu
 	$(PYTHON) tools/survey_usb_test.py --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --image "$(SURVEY_IMAGE)" --output "$(SURVEY_BUILD_DIR)/qemu-results"
+
+# A real GOP handoff on the same PCI GPU for both the physical VT and fatal path.
+.PHONY: test-gpu-firmware-baseline
+test-gpu-firmware-baseline: busybox-default-images diagnostic-uefi
+	$(PYTHON) tools/keyboard_test.py --qemu "$(QEMU)" --machine q35 --virtio-display \
+	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --disk "$(BUILD_DIR)/busybox-default/images/tunix-uefi.img" --busybox --utf8-display \
+	  --output "$(BUILD_DIR)/gpu-baseline/interactive" --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" \
+	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) --cpus 2 --memory "$(QEMU_MEMORY)" --timeout 180
+	$(PYTHON) tools/diagnostic_screen_test.py --qemu "$(QEMU)" --virtio-display --inject-nmi \
+	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --disk "$(DIAGNOSTIC_BUILD_DIR)/images/tunix-uefi.img" --output "$(BUILD_DIR)/gpu-baseline/diagnostic" \
+	  --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm)
