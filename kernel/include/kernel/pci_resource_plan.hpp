@@ -74,7 +74,8 @@ bool reserve_platform_resource(size_t function, device::SpaceKind, device::Range
 bool measure_stopped_bar(size_t function, Config, unsigned bar, size_t prefix_bytes,
                          size_t& bytes);
 
-/// Reserve all assigned apertures of a contained endpoint with no runtime driver.
+/// Account for the assigned apertures of a contained endpoint with no runtime
+/// driver. A BAR already covered by a firmware reservation stays firmware-owned.
 bool claim_stopped_bars(size_t function, Config);
 
 }

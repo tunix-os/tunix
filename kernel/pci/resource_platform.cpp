@@ -175,7 +175,12 @@ bool measure_stopped_resources(size_t index, Config config, unsigned bar,
                             return true;
                         }};
     BarProbe probe;
-    bool okay = probe_quiescent(writer, f.address, probe) == ProbeError::none;
+    const auto probe_error = probe_quiescent(writer, f.address, probe);
+    if (probe_error != ProbeError::none) {
+        KLOG(error, "pci", "BAR probe failed segment=%u RID=%x error=%u uncertain=%u",
+             uint64_t(f.address.segment), rid, uint64_t(probe_error), uint64_t(probe.uncertain));
+    }
+    bool okay = probe_error == ProbeError::none;
     size_t measured = 0;
     for (unsigned i = 0; okay && i < 6; ++i)
         okay = f.bars[i] == probe.saved[i];
@@ -190,10 +195,26 @@ bool measure_stopped_resources(size_t index, Config config, unsigned bar,
             measured = range.end - base;
             range.begin += prefix_bytes;
         }
-        device::ResourceToken token;
-        if (range.end > range.begin)
-            okay = reserve_platform_resource(index, observed.io ? device::SpaceKind::io : device::SpaceKind::memory,
-                                            range, owner, token);
+        if (range.end > range.begin) {
+            const auto kind = observed.io ? device::SpaceKind::io : device::SpaceKind::memory;
+            // A contained endpoint with no driver can leave a whole aperture
+            // in the existing ACPI reservation. Do not create a device claim
+            // for it or require a PCI routing window that firmware never provided.
+            if (!prefix_bytes && device::owns_resource({kind, 0}, range, 0)) {
+                KLOG(info, "pci", "firmware retains segment=%u RID=%x BAR=%u range=%x..%x",
+                     uint64_t(f.address.segment), rid, uint64_t(observed.index),
+                     range.begin, range.end);
+                continue;
+            }
+            device::ResourceToken token;
+            ResourceRefusal reason;
+            okay = reserve_platform_resource(index, kind, range, owner, token, &reason);
+            if (!okay) {
+                KLOG(error, "pci", "BAR resource refused segment=%u RID=%x BAR=%u range=%x..%x reason=%u",
+                     uint64_t(f.address.segment), rid, uint64_t(observed.index),
+                     range.begin, range.end, uint64_t(reason));
+            }
+        }
     }
     okay = okay && (!prefix_bytes || measured) && restore_decoding(writer, probe);
     if (!memory::unmap_device(mapping))

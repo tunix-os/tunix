@@ -519,7 +519,14 @@ bool retire_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
             if ((d.kind == Kind::bridge) != bool(pass))
                 continue;
             if (!stop_function(i, f, d)) {
-                KLOG(error, "dmar-handoff", "containment failed RID=%x", uint64_t(requester(f)));
+                uint32_t command = UINT32_MAX, power = UINT32_MAX;
+                read(f, 4, 2, command);
+                if (f.capabilities[pci::pm])
+                    read(f, f.capabilities[pci::pm] + 4, 2, power);
+                KLOG(error, "dmar-handoff",
+                     "containment failed RID=%x vendor=%x device=%x command=%x PMCSR=%x BAR0=%x",
+                     uint64_t(requester(f)), uint64_t(f.vendor), uint64_t(f.device_id),
+                     uint64_t(command), uint64_t(power), uint64_t(f.bars[0]));
                 return false;
             }
         }

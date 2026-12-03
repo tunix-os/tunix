@@ -1123,3 +1123,26 @@ After a clean ACPI reboot, Linux read the same SHA-256 from ext2 and completed
 all five offline e2fsck passes. The previous Tunix installation was restored,
 a second offline check passed, and GRUB's one-time selection was empty.
 Dirty-volume repair remains covered by disposable VM tests.
+
+## Standalone USB root with VT-d (2026-12-03)
+
+The production live USB initially halted in the VT-d handoff while containing
+`00:1f.5` (`8086:54a4`, Intel SPI flash). Linux reported that its firmware
+BAR at `0xfe010000..0xfe010fff` had no compatible PCI window. The firmware
+reserved that address range, and Linux relocated the BAR before binding its
+[SPI driver](https://github.com/torvalds/linux/blob/master/drivers/spi/spi-intel-pci.c).
+
+Tunix now leaves a measured BAR in the firmware ledger when the reservation
+covers the entire aperture and the contained endpoint has no runtime driver.
+Tunix still verifies that bus mastering is disabled before probing. The
+firmware aperture supplies neither an endpoint resource token nor DMA
+authority. Runtime controllers still require routable, exclusively owned
+BARs before enrollment.
+
+With only the USB EFI loader replaced, the same GParted-grown stick booted
+via the F7 firmware menu. Both VT-d units enabled default-deny DMA and
+interrupt remapping. Both xHCI controllers completed remapped IRQ tests.
+Linkr keyboard input logged into zsh, `lsblk` showed only the Samsung USB
+disk with ext2 `disk0p2` mounted on `/`, `df -h /` reported 119 GiB,
+and GCC 15.2.0 ran. The full rebuilt image also passed the resize, login,
+persistence and clean power-off fixture with both virtual IOMMU vendors.
