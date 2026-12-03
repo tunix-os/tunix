@@ -82,7 +82,7 @@ bool setup(Client& client, uint64_t revision) {
         return false;
     }
     tunix_user_reply reply{};
-    const bool transported = exchange(client, request, reply);
+    const bool transported = !client.connect(scope()) && exchange(client, request, reply);
     explicit_bzero(&request, sizeof(request));
     if (!transported)
         return false;
@@ -191,6 +191,9 @@ extern "C" int main(int argc, char** argv) {
         request.operation = TU_USER_STATUS;
         if (!exchange(client, request, reply) || reply.error || (reply.flags & TU_USER_DEGRADED))
             return 1;
+        // Status is a separate transaction. A console prompt may sit idle
+        // indefinitely, while user-srv deliberately expires idle connections.
+        client.close();
         if (!autologin && (reply.flags & TU_USER_NEEDS_SETUP)) {
             const bool created = setup(client, reply.revision);
             if (interrupted && interrupted != SIGINT)
@@ -219,7 +222,12 @@ extern "C" int main(int argc, char** argv) {
         char attempted_name[33];
         strcpy(attempted_name, request.name);
         int authentication_groups = -1;
-        const bool transported = exchange(client, request, reply, &authentication_groups);
+        // Authenticate once on a fresh, verified connection. Keep it through
+        // session admission, which uses the conversation's authentication state.
+        const bool connected = !client.connect(scope());
+        if (!connected)
+            perror("login service");
+        const bool transported = connected && exchange(client, request, reply, &authentication_groups);
         if (authentication_groups >= 0)
             close(authentication_groups);
         explicit_bzero(&request, sizeof(request));
