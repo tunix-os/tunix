@@ -475,7 +475,12 @@ class Runtime {
         Worker(Runtime& r, unsigned i)
             : runtime(r), index(i),
               pool(
-                  packet_budget, [](void* p) { static_cast<Worker*>(p)->notify(); }, this),
+                  packet_budget, [](void* p) {
+                      auto& owner = *static_cast<Worker*>(p);
+                      if (profile::active)
+                          ++profile::active->values[profile::packet_retire_hints];
+                      owner.notify();
+                  }, this),
               routes(r.configuration_.routes), loopback(r.configuration_.loopback),
               server(i, r.bindings_, *this, r.tokens_),
               receive_pool(
@@ -510,9 +515,19 @@ class Runtime {
         }
 
         void notify() {
+            profile::CpuSample sample(profile::worker_notify_samples, profile::active != nullptr);
             bool saturated;
-            if (event.publish(saturated))
+            bool kernel_call = false;
+            if (event.publish(saturated, profile::active ? &kernel_call : nullptr))
                 fatal();
+            if (kernel_call) ++profile::active->values[profile::kernel_wake_calls];
+        }
+
+        void publish_hint(unsigned owner) {
+            if (owner != index && profile::active)
+                ++profile::active->values[receiving_batch ? profile::ingress_peer_notices
+                                                          : profile::other_peer_notices];
+            runtime.workers_[owner]->notify();
         }
 
         // A lane already contains the work. One notification per destination
@@ -522,13 +537,13 @@ class Runtime {
             if (batching_hints)
                 pending_hints.set(owner);
             else
-                runtime.workers_[owner]->notify();
+                publish_hint(owner);
         }
 
         void flush_hints() {
             pending_hints.each([&](unsigned owner) {
                 pending_hints.clear(owner);
-                runtime.workers_[owner]->notify();
+                publish_hint(owner);
             });
         }
 
@@ -536,6 +551,8 @@ class Runtime {
             auto& lanes = packet.protocol == 6 ? runtime.stream_output_ : runtime.output_;
             if (!lanes[index][owner].push(packet))
                 return false;
+            if (packet.protocol == 6 && owner != index && profile::active)
+                ++profile::active->values[profile::tcp_peer_outputs];
             hint(owner);
             return true;
         }
@@ -694,6 +711,15 @@ class Runtime {
                                           bytes, packet, sizeof(packet));
             if (!size)
                 return false;
+            // A local link owner can send directly once older stream output has
+            // drained. Preserve queued loopback and deferred path-error delivery.
+            const bool loop = local(destination);
+            const auto owner = loop ? index : index % runtime.groups_[route];
+            if (!loop && owner == index && !pending[index].stream.packet &&
+                runtime.stream_output_[index][index].empty() && links[route].ipv6 &&
+                !links[route].ipv6->send(source.address, destination.address, 6, {packet, size},
+                                         nic::Client::now()))
+                return true;
             auto pin = pool.create(packet, size);
             if (!pin)
                 return false;
@@ -704,7 +730,6 @@ class Runtime {
             out.source6 = source;
             out.destination6 = destination;
             out.ipv6 = true;
-            const auto owner = local(destination) ? index : index % runtime.groups_[route];
             return queue_output(out, owner);
         }
 
@@ -1014,6 +1039,10 @@ class Runtime {
                     receive_pool.request(demand - receive_pool.cached());
             }
             if (!lane->available()) return false;
+            profile::Stamp start{};
+            const bool timed = owner != index && profile::active;
+            profile::CpuSample sample(profile::peer_publish_samples, timed);
+            if (timed) start = profile::stamp();
             batch.packet = pool.create(data, size);
             if (!batch.packet) return false;
             // Overflow backing can lose its funding race to another owner.
@@ -1022,7 +1051,12 @@ class Runtime {
                 batch.packet.reset();
                 return false;
             }
+            if (owner != index && profile::active) {
+                ++profile::active->values[profile::tcp_peer_batches];
+                profile::active->values[profile::tcp_peer_segments] += batch.count;
+            }
             hint(owner);
+            if (timed) profile::elapsed(profile_local, profile::tcp_peer_publish_ticks, start, profile::stamp());
             return true;
         }
 
@@ -1494,6 +1528,32 @@ class Runtime {
             }
         }
 
+        /// Publish interval sums so readers can calibrate over many samples.
+        void record_wait_cost(const tunix::service::WaitObservation& o, bool kernel_call) {
+            auto& v = profile_local.values;
+            v[profile::wait_kernel_samples] += o.kernel.samples;
+            v[profile::wait_setup_ns] += o.kernel.setup_ns;
+            v[profile::wait_retirement_ns] += o.kernel.retirement_ns;
+            v[profile::wait_kernel_clock_ns] += o.kernel.clock_ns;
+            v[profile::wait_changed_scan] += o.changed_at_scan;
+            v[profile::wait_briefs] += o.brief;
+            v[profile::wait_changed_after_brief] += o.changed_after_brief;
+            if (o.calibration && o.entry >= o.calibration && o.scanned >= o.entry && o.monitored >= o.scanned &&
+                o.finished >= o.monitored && (!kernel_call ||
+                (o.armed >= o.monitored && o.returned >= o.armed && o.finished >= o.returned))) {
+                ++v[profile::wait_phase_samples];
+                v[profile::wait_phase_clock_ns] += o.entry - o.calibration;
+                v[profile::wait_scan_ns] += o.scanned - o.entry;
+                v[profile::wait_brief_ns] += o.monitored - o.scanned;
+                v[profile::wait_rescan_arm_ns] += (kernel_call ? o.armed : o.finished) - o.monitored;
+                if (kernel_call) {
+                    ++v[profile::wait_syscall_samples];
+                    v[profile::wait_syscall_ns] += o.returned - o.armed;
+                    v[profile::wait_disarm_ns] += o.finished - o.returned;
+                }
+            }
+        }
+
         /// One owner-confined callback; no queue pop loses a retained packet.
         bool cross_step(unsigned kind, unsigned from, PendingOutput* pending, uint64_t batch_now) {
             switch (kind) {
@@ -1534,6 +1594,10 @@ class Runtime {
                 }
                 // The producer verified the checksum on its private snapshot.
                 // The pin preserves those exact bytes across owner migration.
+                profile::Stamp begin{};
+                const bool timed = profile::active && from != index;
+                profile::CpuSample sample(profile::peer_consume_samples, timed);
+                if (timed) begin = profile::stamp();
                 tcp::Segment segment;
                 const unsigned start = stream.next ? stream.ends[stream.next - 1] : 0;
                 const unsigned length = stream.ends[stream.next++] - start;
@@ -1548,6 +1612,7 @@ class Runtime {
                 if (origin != index && origin < runtime.layout_.count())
                     runtime.workers_[origin]->notify();
                 if (stream.next == stream.count) stream.packet.reset();
+                if (timed) profile::elapsed(profile_local, profile::tcp_peer_consume_ticks, begin, profile::stamp());
 
                 return true;
             }
@@ -1615,6 +1680,8 @@ class Runtime {
                 auto& out = kind == 5 ? pending[from].stream : pending[from].datagram;
                 bool work = false;
                 if (!out.packet && lanes[from][index].pop(out)) {
+                    if (kind == 5 && from != index && profile::active)
+                        ++profile::active->values[profile::tcp_peer_credit_hints];
                     hint(from);
                     work = true;
                 }
@@ -1971,11 +2038,20 @@ class Runtime {
                 const auto cross_ns =
                     uint64_t(runtime.work_settings_.load(runtime::WorkSettings::cross_us)) * 1000;
                 batching_hints = true;
+                const bool consume_batch = runtime.work_settings_.load(runtime::WorkSettings::tcp_consume_batch);
                 const auto cross = cross_schedule.run(
                     runtime.worker_count_ * 6,
                     runtime.work_settings_.load(runtime::WorkSettings::cross_items),
                     runtime.work_settings_.load(runtime::WorkSettings::timer_items),
-                    [&](unsigned lane) { return cross_step(lane % 6, lane / 6, pending.begin(), batch_now); },
+                    [&](unsigned lane, unsigned budget) {
+                        const unsigned kind = lane % 6, from = lane / 6;
+                        unsigned used = 0;
+                        do {
+                            if (!cross_step(kind, from, pending.begin(), batch_now)) break;
+                            ++used;
+                        } while (consume_batch && used < budget && kind == 1 && incoming_tcp[from].packet);
+                        return used;
+                    },
                     [&] {
                         flush_hints();
                         const auto now = batch_now = nic::Client::now();
@@ -2004,9 +2080,9 @@ class Runtime {
                     if (!transport->pump(*internet, ingress_now, &work))
                         fatal();
                     flush_tcp();
-                    receiving_batch = false;
                     batching_hints = false;
                     flush_hints();
+                    receiving_batch = false;
                     internet::Owner::Error error;
                     while (internet->take_error(error)) {
                         if (error.protocol == 6) {
@@ -2199,11 +2275,23 @@ class Runtime {
                     measurement.phase(profile::wait_ticks);
                     if (profile::active)
                         ++profile_local.values[profile::waits];
-                    if (event.wait_many(wait_peers.begin(), notifications, descriptors,
-                                        runtime.count_, deadline, ready, true) <
-                            0 &&
-                        errno != EINTR)
-                        fatal();
+                    bool kernel_call = false, parked = false;
+                    tunix::service::WaitObservation observation{};
+                    observation.sample = profile::active && waits % 256 == 127;
+                    {
+                        profile::CpuSample sample(profile::worker_wait_samples, profile::active != nullptr);
+                        if (event.wait_many(wait_peers.begin(), notifications, descriptors,
+                                            runtime.count_, deadline, ready, true, profile::active ? &kernel_call : nullptr,
+                                            profile::active ? &parked : nullptr,
+                                            profile::active ? &observation : nullptr) <
+                                0 &&
+                            errno != EINTR)
+                            fatal();
+                    }
+                    if (profile::active)
+                        record_wait_cost(observation, kernel_call);
+                    if (parked) ++profile_local.values[profile::kernel_parked_waits];
+                    if (kernel_call) ++profile_local.values[profile::kernel_wait_calls];
                     for (unsigned i = 0; i < runtime.count_; ++i)
                         if (links[i].internet && links[i].client.notification().active() &&
                             (descriptors[i].revents & POLLIN))
@@ -2258,6 +2346,7 @@ class Runtime {
     Tokens tokens_;
     const socket::OwnerLayout layout_;
     const unsigned count_;
+    bool common_ingress_{};
     unsigned worker_count_;
     StartupArray<unsigned> groups_;
     struct QueueFeatures { StartupArray<bool> tso; };
@@ -3401,6 +3490,25 @@ class Runtime {
             unsigned owner = message->request.endpoint
                                  ? r.layout_.owner(message->request.endpoint)
                                  : unsigned(message->request.cookie & (r.layout_.count() - 1));
+            // The route is unknown until connect. Only prefer a NIC worker when
+            // all external routes have the same RX owner. Compare two owners
+            // at creation; every subsequent call retains the encoded identity.
+            const auto& request = message->request;
+            if (!request.endpoint && request.operation == socket::Operation::create &&
+                (request.argument[0] == 1 || request.argument[0] == 5) &&
+                r.common_ingress_ && r.layout_.count() > 1 &&
+                r.work_settings_.load(runtime::WorkSettings::tcp_queue_placement)) {
+                const unsigned peer = 1 + request.cookie % (r.layout_.count() - 1);
+                auto load = [&](unsigned i) {
+                    return r.commands_[i].occupancy() + r.workers_[i]->streams.placement_load() +
+                           r.workers_[i]->streams6.placement_load();
+                };
+                const auto local = load(0);
+                if (!local)
+                    owner = 0;
+                else if (!owner && local > load(peer) + 1)
+                    owner = peer; // Spill a skewed queue while preserving ordinary hashing.
+            }
             if (!message->request.endpoint &&
                 message->request.operation == socket::Operation::create &&
                 socket::resolver_endpoint(message->request.argument[0]) &&
@@ -3462,6 +3570,7 @@ public:
             if (!query.close_clean())
                 _exit(1);
         }
+        common_ingress_ = count_ && link_groups == count_;
         // Each link group can have both an IPv4 and an IPv6 history. Allow
         // a socket-sized working set per family, shared across all owners.
         // This sets a byte budget only. No backing is reserved at startup.

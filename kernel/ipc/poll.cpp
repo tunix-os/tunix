@@ -73,10 +73,20 @@ struct EventSubscription {
     ~EventSubscription() { user::release_futex_key(key); }
 };
 
+// Only extended diagnostic requests read the calling thread's scheduled clock.
+struct WaitCost {
+    uint64_t calibration{}, start{}, subscribed{}, retiring{}, retired{};
+    static uint64_t now() {
+        uint64_t wall, cpu;
+        void** context;
+        return thread::profile_sample(wall, cpu, context) ? cpu : 0;
+    }
+};
+
 long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadline,
                       bool selection = false, EventSubscription* subscriptions = nullptr,
                       unsigned event_count = 0, uint64_t* event_ready = nullptr,
-                      uintptr_t mask = 0) {
+                      uintptr_t mask = 0, bool* parked = nullptr, WaitCost* cost = nullptr) {
     if (count > vfs::max_descriptors)
         return -TU_EINVAL;
     long result = 0;
@@ -125,13 +135,13 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
         }
         return result;
     }
-    auto* entries =
-        count ? static_cast<Entry*>(memory::allocate(sizeof(Entry) * count, alignof(Entry)))
-              : nullptr;
-    if (count && !entries)
+    // Network owners commonly watch one NIC control descriptor. Keep that
+    // subscription local; a larger set still allocates exactly what it needs.
+    Entry local;
+    OwnedArray<Entry> overflow;
+    if (count > 1 && !overflow.allocate(count))
         return -TU_ENOMEM;
-    for (unsigned i = 0; i < count; ++i)
-        new (entries + i) Entry{};
+    auto* entries = count > 1 ? overflow.data : &local;
     PollWait event;
     for (unsigned i = 0; i < event_count; ++i) {
         auto& subscription = subscriptions[i];
@@ -162,6 +172,7 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
                 entry.source->subscribe(entry.link);
         }
     }
+    if (cost) cost->subscribed = WaitCost::now();
     if (!result) {
         user::InterruptWait registration(event.queue);
         for (;;) {
@@ -224,7 +235,7 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
                     }
                     return false;
                 },
-                &condition, deadline, true);
+                &condition, deadline, true, parked);
             if (waited == thread::WaitResult::interrupted) {
                 result = -TU_EINTR;
                 break;
@@ -237,6 +248,7 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
             }
         }
     }
+    if (cost) cost->retiring = WaitCost::now();
     for (unsigned i = 0; i < event_count; ++i) {
         auto& subscription = subscriptions[i].waiter;
         user::futex_unsubscribe(subscription);
@@ -254,7 +266,8 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
             entries[i].source->unsubscribe(entries[i].link);
         vfs::put(entries[i].file);
     }
-    memory::deallocate(entries);
+    overflow.reset();
+    if (cost) cost->retired = WaitCost::now();
     return result;
 }
 
@@ -320,13 +333,20 @@ long event_wait(uintptr_t address) {
     if (!user::copy_from(space, &request, address, sizeof(request)))
         return -TU_EFAULT;
     const bool vector = request.version == 3;
+    const bool measure = request.version >= 2 && request.bytes == sizeof(request) + sizeof(tunix_event_cost);
     const auto readiness = uint64_t(request.reserved) << 32 | request.event_ready;
     if ((!vector && request.version != 1 && request.version != 2) ||
-        request.bytes != sizeof(request) || request.flags ||
+        (!measure && request.bytes != sizeof(request)) ||
+        (request.flags && (request.version == 1 || request.flags != TUNIX_EVENT_REPORT_PARK)) ||
         (vector ? !readiness : readiness != 0) ||
         request.count > user::descriptor_limit(*process.files))
         return -TU_EINVAL;
 
+    WaitCost cost{};
+    if (measure) {
+        cost.calibration = WaitCost::now();
+        cost.start = WaitCost::now();
+    }
     unsigned words = 1;
     tunix_event_spec local_specs[TUNIX_EVENT_MAX_WORDS];
     OwnedArray<tunix_event_spec> expanded_specs;
@@ -354,6 +374,7 @@ long event_wait(uintptr_t address) {
             return -TU_ENOMEM;
         subscriptions = expanded.data;
     }
+    bool already_changed = false;
     for (unsigned i = 0; i < words; ++i) {
         if (specs[i].address & 7)
             return -TU_EINVAL;
@@ -364,6 +385,7 @@ long event_wait(uintptr_t address) {
         if (!subscription.key.object)
             return -TU_EINVAL; // Private memory is not a retained shared predicate.
         subscription.waiter.expected = specs[i].expected;
+        already_changed |= observed != specs[i].expected;
     }
     PollBuffer storage(request.count);
     auto* descriptors = storage.data;
@@ -373,8 +395,35 @@ long event_wait(uintptr_t address) {
                                           request.count * sizeof(tunix_pollfd)))
         return -TU_EFAULT;
     uint64_t changed[(TUNIX_EVENT_VECTOR_MAX_WORDS + 63) / 64]{};
-    const auto result = wait_descriptors(descriptors, request.count, request.deadline_ns, false,
-                                         subscriptions, words, changed);
+    bool parked = false;
+    // A generation can advance between userspace arming and VM admission.
+    // Recheck retained words before skipping subscriptions. A restored word
+    // takes the ordinary subscribe/recheck path, so it can still safely park.
+    bool immediate = request.deadline_ns == 0;
+    if (already_changed || immediate) {
+        for (unsigned i = 0; i < words; ++i) {
+            uint64_t value;
+            if (!user::load_futex_word(subscriptions[i].key, value))
+                return -TU_EFAULT;
+            if (value != specs[i].expected) {
+                changed[i / 64] |= uint64_t(1) << (i % 64);
+                immediate = true;
+            }
+        }
+    }
+    long result;
+    if (immediate) {
+        if (measure) cost.subscribed = WaitCost::now();
+        result = wait_descriptors(descriptors, request.count, 0);
+        if (measure) {
+            cost.retiring = WaitCost::now();
+            cost.retired = WaitCost::now();
+        }
+    } else {
+        result = wait_descriptors(descriptors, request.count, request.deadline_ns, false,
+                                  subscriptions, words, changed, 0, request.flags ? &parked : nullptr,
+                                  measure ? &cost : nullptr);
+    }
     if (result < 0)
         return result;
     for (unsigned i = 0; i < request.count; ++i) {
@@ -382,6 +431,22 @@ long event_wait(uintptr_t address) {
         if (request.descriptors > UINTPTR_MAX - offset ||
             !user::copy_to(space, request.descriptors + offset, &descriptors[i].revents,
                            sizeof(descriptors[i].revents)))
+            return -TU_EFAULT;
+    }
+    if (measure) {
+        tunix_event_cost out{};
+        if (cost.calibration && cost.start >= cost.calibration && cost.subscribed >= cost.start &&
+            cost.retiring >= cost.subscribed && cost.retired >= cost.retiring)
+            out = {1, cost.subscribed - cost.start, cost.retired - cost.retiring,
+                   cost.start - cost.calibration};
+        if (address > UINTPTR_MAX - sizeof(request) ||
+            !user::copy_to(space, address + sizeof(request), &out, sizeof(out)))
+            return -TU_EFAULT;
+    }
+    if (parked) {
+        request.flags |= TUNIX_EVENT_PARKED;
+        if (!user::copy_to(space, address + offsetof(tunix_event_wait, flags),
+                           &request.flags, sizeof(request.flags)))
             return -TU_EFAULT;
     }
     if (vector)

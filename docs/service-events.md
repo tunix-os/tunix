@@ -15,7 +15,7 @@ futex key pins the shared object and frame by object-plus-offset, independent of
 the virtual address subsequently being unmapped/reused. No caller-chosen PID or
 physical address is accepted. Descriptor admission still requires POLL rights.
 
-The wait subscribes to the existing futex FIFO and poll sources before inspecting
+A blocking wait subscribes to the existing futex FIFO and poll sources before rechecking
 their predicates. Wake uses the existing TU_FUTEX_WAKE operation on any alias of
 the same shared word; combined waits count against its requested wake count like
 ordinary futex waiters. A shared store alone does not wake a kernel-parked waiter.
@@ -56,6 +56,11 @@ The return value still counts ready FDs. The final park condition rechecks every
 retained predicate; all subscriptions are removed before any backing or stack
 storage is reclaimed. Ordinary poll/select construct no event subscriptions.
 
+V2 and V3 callers can set `TUNIX_EVENT_REPORT_PARK` for one wait. On success
+the flags also contain `TUNIX_EVENT_PARKED` if the calling thread switched off
+its stack on the poll queue at least once. Reinitialize flags before reusing
+the request. Descriptor readiness, predicate masks and deadlines are unchanged.
+
 `tunix_wait_events_vector` extends this to 128 predicates in the version-3
 envelope. Its `ready_words` pointer names `ceil(event_count / 64)` writable
 64-bit bitmap words. Predicate indices are stable from input through copyout.
@@ -71,6 +76,21 @@ predicates and descriptors with no periodic wakeup.
 
 Independent words avoid a cross-provider writable aggregate; see
 [NIC directional notifications](nic-notifications.md) for the first user.
+
+A V2 or V3 caller can append a `tunix_event_cost` output to its request and
+include it in `bytes` to sample the calling thread's scheduled CPU time.
+Setup includes key lookup and descriptor subscription. Retirement measures
+unsubscribe, descriptor release and poll-entry disposal. Final VM page
+unpins occur outside that interval. The empty clock pair estimates timing
+overhead. Ordinary requests keep their original size and take no samples.
+
+If a generation changed during key lookup, the kernel rechecks every retained
+word. When a change is still visible it samples descriptor readiness immediately.
+Each descriptor still requires POLL rights and reports closure or an invalid
+slot normally. A restored generation goes through ordinary subscription and the
+final park-boundary check. An immediate deadline uses the same snapshot path.
+A single control descriptor fits in the waiting thread's local storage. Larger
+sets allocate entries according to the requested count.
 
 ## Hardware-assisted userspace helper
 

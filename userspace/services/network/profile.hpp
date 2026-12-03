@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <time.h>
 
 namespace network::profile {
 /** Optional owner-local instrumentation. TSC intervals include descheduling;
@@ -36,6 +37,16 @@ enum Metric : unsigned {
     rx_bank_grows, rx_bank_trims, rx_bank_refusals,
     tcp_nic_same_owner, tcp_nic_cross_owner, tcp_deferred, tcp_retried,
     tcp_tx_trains, tcp_tx_segments,
+    tcp_peer_batches, tcp_peer_segments, tcp_peer_outputs, tcp_peer_credit_hints,
+    packet_retire_hints, ingress_peer_notices, other_peer_notices,
+    kernel_parked_waits, kernel_wait_calls, kernel_wake_calls, tcp_peer_publish_ticks, tcp_peer_consume_ticks,
+    peer_publish_samples, peer_publish_cpu_ns, peer_publish_clock_ns,
+    peer_consume_samples, peer_consume_cpu_ns, peer_consume_clock_ns,
+    worker_wait_samples, worker_wait_cpu_ns, worker_wait_clock_ns,
+    worker_notify_samples, worker_notify_cpu_ns, worker_notify_clock_ns,
+    wait_changed_scan, wait_briefs, wait_changed_after_brief, wait_phase_samples, wait_scan_ns,
+    wait_brief_ns, wait_rescan_arm_ns, wait_syscall_ns, wait_disarm_ns, wait_syscall_samples, wait_phase_clock_ns,
+    wait_kernel_samples, wait_setup_ns, wait_retirement_ns, wait_kernel_clock_ns,
     count
 };
 
@@ -73,7 +84,30 @@ inline constexpr const char* names[count] = {"net.profile_turns",
                                              "net.profile_tcp_nic_same_owner",
                                              "net.profile_tcp_nic_cross_owner",
                                              "net.profile_tcp_deferred", "net.profile_tcp_retried",
-                                             "net.profile_tcp_tx_trains", "net.profile_tcp_tx_segments"};
+                                             "net.profile_tcp_tx_trains", "net.profile_tcp_tx_segments",
+                                             "net.profile_tcp_peer_batches", "net.profile_tcp_peer_segments",
+                                             "net.profile_tcp_peer_outputs", "net.profile_tcp_peer_credit_hints",
+                                             "net.profile_packet_retire_hints", "net.profile_ingress_peer_notices",
+                                             "net.profile_other_peer_notices",
+                                             "net.profile_kernel_parked_waits",
+                                             "net.profile_kernel_wait_calls", "net.profile_kernel_wake_calls",
+                                             "net.profile_tcp_peer_publish_ticks", "net.profile_tcp_peer_consume_ticks",
+        "net.profile_peer_publish_samples", "net.profile_peer_publish_cpu_ns", "net.profile_peer_publish_clock_ns",
+        "net.profile_peer_consume_samples", "net.profile_peer_consume_cpu_ns", "net.profile_peer_consume_clock_ns",
+        "net.profile_worker_wait_samples", "net.profile_worker_wait_cpu_ns", "net.profile_worker_wait_clock_ns",
+        "net.profile_worker_notify_samples", "net.profile_worker_notify_cpu_ns", "net.profile_worker_notify_clock_ns",
+        "net.profile_wait_changed_scan",
+        "net.profile_wait_briefs",
+        "net.profile_wait_changed_after_brief",
+        "net.profile_wait_phase_samples",
+        "net.profile_wait_scan_ns",
+        "net.profile_wait_brief_ns",
+        "net.profile_wait_rescan_arm_ns",
+        "net.profile_wait_syscall_ns",
+        "net.profile_wait_disarm_ns",
+        "net.profile_wait_syscall_samples", "net.profile_wait_phase_clock_ns",
+        "net.profile_wait_kernel_samples", "net.profile_wait_setup_ns",
+        "net.profile_wait_retirement_ns", "net.profile_wait_kernel_clock_ns"};
 
 /** Storage indexed by Metric. Workers mutate local copies; dispatcher-visible
  * copies publish each scalar atomically at the end of a completed turn. */
@@ -83,6 +117,35 @@ struct Counters {
 
 /// Borrowed by nested clock/transport calls only during this thread's owner turn.
 inline thread_local Counters* active;
+
+/** Sample one in 256 calls per worker and measured path. The thread clock
+ * excludes time descheduled. Publish adjacent empty clock-pair costs so callers
+ * can correct the aggregate without clipping noise in individual samples. */
+class CpuSample {
+    Metric samples_;
+    uint64_t before_{}, start_{};
+    static uint64_t now() {
+        timespec ts{};
+        return clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) ? 0 :
+            uint64_t(ts.tv_sec) * 1000000000 + ts.tv_nsec;
+    }
+public:
+    CpuSample(Metric samples, bool enabled) : samples_(samples) {
+        if (!enabled) return;
+        static thread_local unsigned sequence[4];
+        if (++sequence[(samples - peer_publish_samples) / 3] % 256) return;
+        before_ = now();
+        start_ = now();
+    }
+    ~CpuSample() {
+        if (!start_) return;
+        const auto end = now();
+        if (!before_ || before_ > start_ || start_ > end) return;
+        ++active->values[samples_];
+        active->values[samples_ + 1] += end - start_;
+        active->values[samples_ + 2] += start_ - before_;
+    }
+};
 
 struct Stamp {
     uint64_t tick;

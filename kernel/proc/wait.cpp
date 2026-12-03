@@ -65,7 +65,7 @@ void WaitQueue::recheck(Thread& thread) {
 // Checking the predicate and publishing the waiter share one queue lock.
 // This closes the lost-wakeup window between checking and going to sleep.
 WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline,
-                           bool interruptible) {
+                           bool interruptible, bool* parked) {
     if (!predicate || !preempt::can_block())
         return WaitResult::invalid;
 
@@ -125,6 +125,7 @@ WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline
         // IRQs remain masked until after parking. A remote wake records intent
         // while on_cpu; the idle continuation alone publishes our saved stack.
         park_current();
+        if (parked) *parked = true;
         x86::irq_restore(flags);
 
         // IRQ delivery and cancel are serialized on this CPU while the wait

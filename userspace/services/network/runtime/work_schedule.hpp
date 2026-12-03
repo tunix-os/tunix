@@ -3,9 +3,9 @@
 
 namespace network::runtime {
 /** Owner-local round robin over a fixed set of source/class pairs.
- * A successful step consumes one shared turn credit, rather than multiplying
+ * Each item consumed by a step costs one shared turn credit, rather than multiplying
  * credits by source count. The cursor survives turn boundaries so even a
- * one-item budget visits every hot lane. False means no runnable work there.
+ * one-item budget visits every hot lane. Zero means no runnable work there.
  * No allocation, locks or scheduler affinity are involved.
  */
 class WorkSchedule {
@@ -21,7 +21,8 @@ public:
      * The time ceiling is a checkpoint target, not callback preemption. Clock
      * reads belong to the checkpoint callback, not every item; its true result
      * ends this turn independently of the remaining item credit.
-     * Callbacks run to completion and must not reenter this scheduler.
+     * Step(lane, budget) returns 0..budget consumed items. The budget ends at
+     * the next timer checkpoint or turn boundary. Callbacks must not reenter.
      */
     template <class Step, class Checkpoint>
     Result run(unsigned lanes, unsigned maximum, unsigned interval, Step step,
@@ -34,13 +35,17 @@ public:
             if (cursor_ >= lanes)
                 cursor_ = 0;
             const auto lane = cursor_++;
-            if (!step(lane)) {
+            const unsigned left = maximum - result.items;
+            const unsigned budget = left < interval - since ? left : interval - since;
+            const unsigned used = step(lane, budget);
+            if (!used) {
                 ++empty;
                 continue;
             }
             empty = 0;
-            ++result.items;
-            const bool check = ++since == interval;
+            result.items += used;
+            since += used;
+            const bool check = since == interval;
             if (check)
                 since = 0;
             const bool stop = check && checkpoint();
@@ -58,7 +63,7 @@ public:
  * allowance; cross-owner credit is a separate total, independent of lane count.
  */
 struct WorkSettings {
-    enum Key { cross_items, cross_us, timer_items, direct_batch, hint_batch, count };
+    enum Key { cross_items, cross_us, timer_items, direct_batch, hint_batch, tcp_queue_placement, tcp_consume_batch, count };
 
     struct Description {
         const char* name;
@@ -71,8 +76,10 @@ struct WorkSettings {
         {"net.work.cross_us", "us", 1000, 1, 100000},
         {"net.work.timer_items", "items", 32, 1, 256},
         {"net.work.direct_batch", "requests", 16, 1, 512},
-        {"net.work.hint_batch", "messages", 32, 1, 256}};
-    unsigned values[count]{96, 1000, 32, 16, 32};
+        {"net.work.hint_batch", "messages", 32, 1, 256},
+        {"net.tcp.queue_placement", "boolean", 0, 0, 1},
+        {"net.tcp.consume_batch", "boolean", 0, 0, 1}};
+    unsigned values[count]{96, 1000, 32, 16, 32, 0, 0};
 
     unsigned load(unsigned key) const {
         return __atomic_load_n(&values[key], __ATOMIC_ACQUIRE);

@@ -129,7 +129,7 @@ template <bool Pooled = false, bool Manual = false> void scenario(bool distribut
     auto listen = request(Op::listen, id);
     listen.request.argument[0] = 2;
     server->request(listen, 0);
-    assert(!listen.reply.error);
+    assert(!listen.reply.error && server->placement_load() == 0);
     Tuple tuple{0x7f000001, 0x7f000002, 12345, 2000};
     Binding found;
     assert(directory.lookup(tuple, found) && found.endpoint == id && found.owner == 1);
@@ -360,8 +360,12 @@ void cold_connect() {
     memcpy(connect.data, &address, sizeof(address)); server->request(connect, 2);
     assert(connect.reply.error == EINPROGRESS && transport.packets.size() == 1);
     assert(transport.packets.front().window == 256);
+    assert(server->placement_load() == 1);
+    auto release = request(Op::release, id);
+    server->request(release, 3);
+    assert(!release.reply.error && server->placement_load() == 0);
     server->clear();
-    assert(!pool.borrowed());
+    assert(!pool.borrowed() && server->placement_load() == 0);
 }
 
 static void shared_receive_window() {

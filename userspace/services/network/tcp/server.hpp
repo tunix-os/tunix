@@ -54,6 +54,8 @@ class Server {
     Transport& transport_;
     socket::Tokens& tokens_;
     unsigned owner_;
+    // Single owner writes. Dispatcher samples this only when placing a new endpoint.
+    uint64_t placement_load_{};
     uint64_t now_{}, ack_delay_ns_{};
     bool coalesce_windows_{};
     unsigned receive_window_ = 32768; // Standalone default; Runtime installs deployment policy.
@@ -107,10 +109,17 @@ class Server {
         return sockets_.find(id);
     }
 
+    void change_load(int delta) {
+        auto load = __atomic_load_n(&placement_load_, __ATOMIC_RELAXED);
+        __atomic_store_n(&placement_load_, delta > 0 ? load + 1 : load - 1, __ATOMIC_RELAXED);
+    }
+
     Socket* allocate() {
         auto* socket = sockets_.create(tokens_.endpoint(owner_));
-        if (socket)
+        if (socket) {
             socket->binding.owner = owner_;
+            change_load(1);
+        }
         return socket;
     }
 
@@ -163,6 +172,8 @@ class Server {
                 s.tcp().abort(ECONNRESET, true);
             s.tcp().~Conn();
         }
+        if (!s.binding.listener && !s.orphan)
+            change_load(-1);
         sockets_.remove(s);
     }
 
@@ -278,6 +289,8 @@ class Server {
     }
 
 public:
+    uint64_t placement_load() const { return __atomic_load_n(&placement_load_, __ATOMIC_RELAXED); }
+
     /** Owner-local functional evidence, read by this owner or after its join. */
     struct Counts {
         uint64_t expanded, remote_listener, stale_hints;
@@ -389,6 +402,7 @@ public:
         }
         else if (r.operation == Op::release) {
             if (s->connection && s->tcp().state() != State::closed) {
+                change_load(-1);
                 s->orphan = true;
                 s->published = false;
                 s->tcp().orphan();
@@ -474,6 +488,7 @@ public:
                         error = directory_.update(value, publication);
                         if (!error) {
                             s->listener = static_cast<typename Listener::Ref&&>(publication);
+                            if (!s->binding.listener) change_load(-1);
                             s->binding = value;
                             s->backlog = r.argument[0] ? unsigned(r.argument[0]) : 1;
                             s->listener->configure(s->backlog, s->keepalive, s->nodelay,

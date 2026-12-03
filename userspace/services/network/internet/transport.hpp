@@ -92,7 +92,6 @@ class Transport {
             const auto backlog = published - consumed_[lane];
             // Bound work per owner turn even for a large negotiated ring.
             const auto stop = owner && backlog > 32 ? consumed_[lane] + 32 : published;
-            const auto first = consumed_[lane];
             while (consumed_[lane] != stop) {
                 // Bounded private snapshots let us return the completed CQ
                 // credits and post fresh buffers before running protocol code.
@@ -157,8 +156,7 @@ class Transport {
                 }
             }
             if (owner && lane)
-                rx_.observe(now, backlog, lanes_[lane].funded,
-                            received_ - before_rx == stop - first);
+                rx_.observe(now, unsigned(received_ - before_rx), lanes_[lane].funded);
         }
         return true;
     }
@@ -386,13 +384,15 @@ public:
         const uint64_t before = submitted_[0] + submitted_[1] + consumed_[0] + consumed_[1];
         if (stopping_) return false;
         owner.tick(now); // Age caches before newly received packets refresh them.
-        rx_.tick(now);
         tx_.tick(now);
         if (train_waiting_) {
             tx_.observe(now, lanes_[0].live, lanes_[0].funded, true);
             train_waiting_ = false;
         }
-        if (!collect(&owner, now) || !adjust(1, rx_.slots(), now) || !adjust(0, tx_.slots(), now))
+        if (!collect(&owner, now))
+            return false;
+        rx_.tick(now); // Observe this turn before deciding whether a bank is surplus.
+        if (!adjust(1, rx_.slots(), now) || !adjust(0, tx_.slots(), now))
             return false;
         if (idle_tx())
             owner.transmit_quiescent(now);

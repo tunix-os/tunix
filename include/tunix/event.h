@@ -29,6 +29,17 @@ struct tunix_event_wait {
  * publisher access to another publisher's state. Each spec is pinned separately.
  * event_ready is a bitmask; descriptor readiness is still the return value.
  */
+// V2/V3 optional observation. On successful return flags retains REPORT_PARK
+// and also contains PARKED if this wait switched off its stack on the poll queue.
+#define TUNIX_EVENT_REPORT_PARK 1u
+#define TUNIX_EVENT_PARKED 2u
+/** Optional V2/V3 trailing result when bytes includes this record. Sampled
+ * thread CPU nanoseconds. Setup covers key acquisition and subscriptions,
+ * retirement covers unsubscribe and descriptor release (page unpins follow).
+ * A zero sample count means thread accounting was unavailable. */
+struct tunix_event_cost {
+    uint64_t samples, setup_ns, retirement_ns, clock_ns;
+};
 #define TUNIX_EVENT_MAX_WORDS 8u
 struct tunix_event_spec {
     uint64_t address, expected;

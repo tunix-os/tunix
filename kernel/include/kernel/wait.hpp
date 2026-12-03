@@ -19,7 +19,7 @@ class WaitQueue {
 public:
     using Predicate = bool (*)(void*);
     WaitResult wait(Predicate predicate, void* context, uint64_t deadline = UINT64_MAX,
-                    bool interruptible = false);
+                    bool interruptible = false, bool* parked = nullptr);
     /// Wait for an absolute UTC deadline, including changes to the UTC anchor.
     WaitResult wait_realtime(Predicate, void*, uint64_t deadline, bool interruptible = false);
     /// Wake this thread only if its current wait belongs to this queue.

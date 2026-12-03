@@ -33,7 +33,8 @@ int main() {
     for (unsigned k = 0; k < WorkSettings::count; ++k) {
         const auto& d = WorkSettings::descriptions[k];
         assert(settings.load(k) == d.initial);
-        assert(!settings.set(k, 0) && !settings.set(k, uint64_t(d.maximum) + 1));
+        if (d.minimum) assert(!settings.set(k, d.minimum - 1));
+        assert(!settings.set(k, uint64_t(d.maximum) + 1));
         assert(settings.load(k) == d.initial);
         assert(settings.set(k, d.minimum) && settings.load(k) == d.minimum);
         assert(settings.set(k, d.maximum) && settings.load(k) == d.maximum);
@@ -48,7 +49,7 @@ int main() {
         for (unsigned turn = 0; turn < owners * 5 * 3; ++turn) {
             const auto result = scheduler.run(
                 owners * 5, 1, 1,
-                [&](unsigned lane) {
+                [&](unsigned lane, unsigned) {
                     ++visits[lane];
                     return true;
                 },
@@ -67,7 +68,7 @@ int main() {
     unsigned callbacks = 0, timers = 0;
     auto result = scheduler.run(
         80, 4096, 7,
-        [&](unsigned lane) {
+        [&](unsigned lane, unsigned) {
             ++callbacks;
             return lane == 79;
         },
@@ -81,7 +82,7 @@ int main() {
     unsigned queued = 3;
     result = scheduler.run(
         80, 1, 32,
-        [&](unsigned) {
+        [&](unsigned, unsigned) {
             if (!queued)
                 return false;
             --queued;
@@ -91,7 +92,7 @@ int main() {
     assert(result.limited && queued == 2);
     result = scheduler.run(
         80, 10, 32,
-        [&](unsigned) {
+        [&](unsigned, unsigned) {
             if (!queued)
                 return false;
             --queued;
@@ -100,12 +101,16 @@ int main() {
         [] { return false; });
     assert(!result.limited && result.items == 2 && !queued);
     result = scheduler.run(
-        80, 1, 1, [](unsigned) { return false; },
+        80, 1, 1, [](unsigned, unsigned) { return false; },
         [] {
             assert(false);
             return false;
         });
     assert(!result.items && !result.limited);
+    timers = 0;
+    result = scheduler.run(3, 10, 4, [](unsigned, unsigned budget) { return budget; },
+                           [&] { ++timers; return false; });
+    assert(result.limited && result.items == 10 && timers == 2);
     puts(
         "network work schedule: bounded total credit, hot-lane fairness and timer checkpoints passed");
 }

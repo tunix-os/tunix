@@ -99,6 +99,8 @@ authorized caller explicitly reapplies policy.
 | `net.nic.tx_credits` | 0; 0–32768 buffers | Automatic starts at four or the negotiated depth, whichever is smaller, and grows when pending output exhausts funded credits. Positive values select a fixed posting target, clamped to the negotiated TX depth; accepted TX remains owned until completion |
 | `net.worker_batch` | 16; 1–64 commands | Copied socket commands per owner turn; published at owner checkpoint |
 | `net.work.cross_items` | 96; 1–4096 items | Total cross-owner callbacks per turn, shared across all sources/classes |
+| `net.tcp.consume_batch` | 0; boolean | Drain adjacent TCP segments from the same published batch. Each segment consumes a turn credit. The next timer checkpoint also bounds the batch. |
+| `net.tcp.queue_placement` | 0; 0–1 | Prefer the common external RX owner for new TCP sockets when its stream and command load permits. Zero selects cookie placement. |
 | `net.work.cross_us` | 1000; 1–100000 us | Cross-owner time target, checked at timer checkpoints; no callback preemption |
 | `net.work.timer_items` | 32; 1–256 callbacks | Maximum successful cross-owner callbacks between additional timer/time checks |
 | `net.work.direct_batch` | 16; 1–512 requests | Direct request allowance per owner turn; expiry still visits all bindings |
@@ -249,8 +251,13 @@ NIC profiling also counts `net.profile_rx_batches` (nonempty CQ snapshots),
 `net.profile_rx_credit_batches` (snapshots returning at least the current RX
 posting ceiling), and `net.profile_tx_pressure` (turns with output left after
 posting TX). These indicate software batching pressure, not hardware ring loss.
-Automatic RX starts with eight posted buffers. A CQ snapshot returning the
-posting target grows the target geometrically; a quiet interval halves it.
+Automatic RX starts with eight posted buffers, clamped to queue depth. The
+owner counts received frames across drain turns in a three-millisecond window.
+This estimates the buffers needed to cover a short scheduling or refill gap
+even when individual CQ batches are small. Half a target's worth of arrivals
+doubles a funded target; a quarter refreshes its one-second retention timer.
+Below that level the target halves once per quiet second down to its floor.
+Cancellations contribute no traffic. Each lane uses its existing pump timestamp.
 Payload banks are charged on demand. Resource pressure leaves funded credits
 usable and schedules a retry. Shrinking cancels surplus posts and releases whole
 idle tail banks after the peer has observed completion consumption. With profiling enabled, `net.profile_rx_bank_grows`,
@@ -284,6 +291,53 @@ as a dropped segment. Retry work is bounded per destination per turn.
 `net.profile_tcp_credit_bytes` accumulate emitted ACKs, ACKs carrying SACK and
 scaled advertised credit. Divide credit by ACK count over the same interval for
 a packet-weighted mean advertised window.
+
+For cross-owner TCP, compare `net.profile_tcp_peer_segments` with
+`net.profile_tcp_peer_batches` to measure ingress aggregation. The output
+direction counts published TCP records and their queue-credit hints in
+`net.profile_tcp_peer_outputs` and `net.profile_tcp_peer_credit_hints`.
+`net.profile_packet_retire_hints` counts packet-pool reclamation callbacks
+across protocols. `net.profile_ingress_peer_notices` and
+`net.profile_other_peer_notices` count peer event publications through the
+worker hint path during NIC ingress and other phases respectively. Multiple
+hints can share a publication, and a publication can find the consumer awake.
+
+Placement requires all discovered external interfaces to have a single queue.
+Then worker zero owns any external route, even before the application supplies
+a destination. At TCP socket creation, an idle common owner takes the new socket.
+Otherwise cookie selection wins, except when it would add to the NIC worker
+and that worker is already ahead of a peer by two or more units of load.
+The estimate sums pending copied commands and allocated
+IPv4/IPv6 stream endpoints, excluding listeners and orphans. The estimate is
+advisory. Accepted flows keep their tuple-based assignment; existing endpoint
+IDs, direct mappings and CPU affinity survive a tuning change.
+
+`net.profile_kernel_wait_calls` counts worker event-wait syscall entries;
+`kernel_parked_waits` counts successful waits that actually switched away;
+`kernel_wake_calls` counts armed worker-event futex wake syscalls from profiled
+workers. Peer publish and consume ticks cover successful ingress publication
+and TCP processing respectively. TSC spans can include descheduling. The
+`peer_publish`, `peer_consume`, `worker_wait` and `worker_notify` profile
+families also sample the thread CPU clock every 256 calls. Each exposes
+`_samples`, `_cpu_ns` and `_clock_ns` under `net.profile_`. Subtract the
+empty clock-pair total before dividing by the sample count. Wait CPU excludes
+time asleep but includes user polling. Notify samples include unarmed events.
+Nested notify samples can overlap publish or consume time.
+
+The wait-loop counters distinguish predicates already different on the first
+scan (`wait_changed_scan`), brief-wait attempts (`wait_briefs`) and fast
+rescans which observed a change after such an attempt
+(`wait_changed_after_brief`). Any observed predicate can change during this
+interval, including one other than the monitored word. Every 256th profiled
+wait also records thread-CPU intervals for scanning, the brief wait, rescan
+and arming, the combined wait syscall, and disarming. These are raw successive
+clock intervals with clock-read overhead. The adjacent empty pair in
+`wait_phase_clock_ns / wait_phase_samples` estimates the per-interval overhead. Divide syscall/disarm totals by
+`wait_syscall_samples`; use `wait_phase_samples` for the other intervals.
+The syscall includes enrollment, readiness checks and teardown; time asleep
+is excluded. Sampled kernel waits additionally expose `wait_setup_ns`,
+`wait_retirement_ns`, `wait_kernel_clock_ns` and `wait_kernel_samples`.
+Subtract one empty clock pair per measured interval. Sysctl names share the `net.profile_` prefix.
 
 With owner profiling enabled, `net.profile_tcp_direct_reads` and
 `net.profile_tcp_broker_reads` count application TCP read offers by transport.

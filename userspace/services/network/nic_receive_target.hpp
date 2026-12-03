@@ -20,14 +20,6 @@ public:
         automatic_ = !requested;
     }
 
-    void observe(uint64_t now, uint64_t backlog, unsigned funded, bool pressure) {
-        if (!automatic_ || !pressure || backlog < slots_)
-            return;
-        decay_at_ = now + quiet_ns;
-        if (slots_ <= funded && slots_ < capacity_)
-            slots_ *= 2; // Both the initial target and negotiated capacity are powers of two.
-    }
-
     void tick(uint64_t now) {
         if (automatic_ && slots_ > floor_ && now >= decay_at_) {
             slots_ /= 2;
@@ -43,12 +35,66 @@ public:
         return automatic_ && slots_ > floor_ ? decay_at_ : UINT64_MAX;
     }
 
+protected:
+    void retain(uint64_t now) { decay_at_ = now + quiet_ns; }
+
+    void grow(unsigned funded) {
+        if (slots_ <= funded && slots_ < capacity_)
+            slots_ *= 2; // Automatic targets and the negotiated capacity are powers of two.
+    }
+
+    bool automatic() const { return automatic_; }
+
 private:
     unsigned capacity_, floor_, slots_;
     bool automatic_ = true;
     uint64_t decay_at_{};
 };
 
-using ReceiveTarget = CreditTarget<8>;
-using TransmitTarget = CreditTarget<4>;
+/** Budget enough posted buffers for a short burst between owner turns. Count
+ * validated frames across turns so prompt CQ draining does not conceal a rise
+ * in wire rate. Each queue tracks its own demand without another clock read. */
+class ReceiveTarget : public CreditTarget<8> {
+public:
+    using CreditTarget::CreditTarget;
+    static constexpr uint64_t burst_ns = 3000000;
+
+    void configure(unsigned requested) {
+        if (requested || !automatic())
+            frames_ = 0;
+        CreditTarget::configure(requested);
+    }
+
+    void observe(uint64_t now, unsigned frames, unsigned funded) {
+        if (!automatic() || !frames)
+            return;
+        if (!frames_ || now - start_ >= burst_ns) {
+            start_ = now;
+            frames_ = 0;
+        }
+        // Once demand fills this target, counting can resume after it grows.
+        if (frames_ < slots())
+            frames_ += frames;
+        if (frames_ >= (slots() + 3) / 4)
+            retain(now);
+        if (frames_ >= (slots() + 1) / 2)
+            grow(funded);
+    }
+
+private:
+    unsigned frames_{};
+    uint64_t start_{};
+};
+
+class TransmitTarget : public CreditTarget<4> {
+public:
+    using CreditTarget::CreditTarget;
+
+    void observe(uint64_t now, uint64_t backlog, unsigned funded, bool pressure) {
+        if (automatic() && pressure && backlog >= slots()) {
+            retain(now);
+            grow(funded);
+        }
+    }
+};
 }

@@ -102,6 +102,27 @@ void independent_events(tunix::service::EventState* aggregate) {
     tunix_event_wait_many request{2, sizeof(request), uintptr_t(specs), 2, 0, 0, 0, 0, 0, 0};
     specs[0].expected = SharedEvent{*aggregate}.observe();
     check(!tunix_wait_events_many(&request) && request.event_ready == 2, "multi full-width mask");
+    request.flags = TUNIX_EVENT_REPORT_PARK;
+    request.event_ready = 0;
+    check(!tunix_wait_events_many(&request) && request.flags == TUNIX_EVENT_REPORT_PARK,
+          "already-ready event does not park");
+    struct {
+        tunix_event_wait_many header;
+        tunix_event_cost cost;
+    } measured{request, {}};
+    measured.header.bytes = sizeof(measured);
+    measured.header.event_ready = 0;
+    check(!tunix_wait_events_many(&measured.header) && measured.header.event_ready == 2 &&
+              measured.header.flags == TUNIX_EVENT_REPORT_PARK && measured.cost.samples == 1,
+          "sample registration CPU without changing readiness");
+    specs[1].expected = uint64_t(1) << 32;
+    request.event_ready = 0;
+    request.deadline_ns = monotonic_ns() + 20000000;
+    check(!tunix_wait_events_many(&request) && (request.flags & TUNIX_EVENT_PARKED),
+          "unpublished event parks until timeout");
+    specs[1].expected = 0;
+    request.flags = 0;
+    request.deadline_ns = 0;
     for (unsigned i = 2; i < TUNIX_EVENT_MAX_WORDS; ++i) {
         new (&own[i]) DirectionalState{};
         specs[i] = {uintptr_t(&alias[i].sequence), 0};

@@ -144,35 +144,51 @@ void adaptive_receive_target() {
     assert(shallow_rx.slots() == min_entries && shallow_tx.slots() == min_entries);
     shallow_rx.configure(1);
     shallow_rx.configure(0);
-    shallow_rx.observe(0, min_entries, min_entries, true);
+    shallow_rx.observe(0, min_entries, min_entries);
     assert(shallow_rx.slots() == min_entries && shallow_rx.deadline() == UINT64_MAX);
 
     ReceiveTarget rx(256);
-    rx.observe(1, 7, 8, true);
-    rx.observe(1, 8, 8, false); // Cancelled surplus posts create no demand.
+    rx.observe(0, 3, 8);
+    rx.observe(1, 0, 8); // Cancelled completions provide no frames.
     assert(rx.slots() == 8);
-    for (unsigned funded = 8; funded < 256; funded *= 2) {
-        rx.observe(2, funded, funded - 1, true);
-        assert(rx.slots() == funded); // An unfunded target cannot compound.
-        rx.observe(3, funded, funded, true);
+    rx.observe(ReceiveTarget::burst_ns, 1, 8); // Previous burst expired.
+    assert(rx.slots() == 8);
+    uint64_t now = ReceiveTarget::burst_ns + 1;
+    rx.observe(now++, 3, 8); // Four arrivals, across two turns, before exhaustion.
+    assert(rx.slots() == 16);
+    for (unsigned funded = 16; funded < 256; funded *= 2) {
+        rx.observe(now++, funded / 2, funded - 1);
+        assert(rx.slots() == funded);
+        rx.observe(now++, 1, funded);
         assert(rx.slots() == funded * 2);
     }
-    rx.observe(4, 256, 256, true);
-    assert(rx.slots() == 256);
+    // A sustained quarter-window burst keeps its headroom across a decay deadline.
+    now = rx.deadline();
+    rx.observe(now, 64, 256);
+    rx.tick(now);
+    assert(rx.slots() == 256 && rx.deadline() == now + ReceiveTarget::quiet_ns);
     rx.tick(rx.deadline() - 1);
     assert(rx.slots() == 256);
     for (unsigned expected = 128; expected >= 8; expected /= 2) {
-        rx.tick(rx.deadline());
+        const auto expiry = rx.deadline();
+        rx.observe(expiry, 1, rx.slots()); // Trickle traffic still permits reclamation.
+        rx.tick(expiry);
         assert(rx.slots() == expected);
     }
     assert(rx.deadline() == UINT64_MAX);
     rx.configure(4096);
     assert(rx.slots() == 256);
     rx.configure(17);
-    rx.observe(5, 17, 18, true);
+    rx.observe(5, 17, 18);
     assert(rx.slots() == 17 && rx.deadline() == UINT64_MAX);
     rx.configure(0);
+    rx.observe(now, 1, 8); // Fixed-mode samples must not seed AUTO.
     assert(rx.slots() == 8);
+    TransmitTarget tx(256);
+    tx.observe(now, 3, 4, true);
+    assert(tx.slots() == 4);
+    tx.observe(now, 4, 4, true);
+    assert(tx.slots() == 8);
 }
 
 void negotiated_depth() {

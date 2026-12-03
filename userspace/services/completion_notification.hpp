@@ -58,11 +58,11 @@ public:
     int reader() const { return pipe_.reader(); }
     int writer() const { return pipe_.writer(); }
 
-    int publish(bool& saturated) {
+    int publish(bool& saturated, bool* kernel_call = nullptr) {
         if (!state_)
             return pipe_.publish(saturated);
         saturated = false;
-        return SharedEvent{*state_}.publish();
+        return SharedEvent{*state_}.publish(kernel_call);
     }
 
 
@@ -77,13 +77,14 @@ public:
 
     int wait_many(DirectionalEvent** peers, unsigned peers_count, pollfd* fds,
                   unsigned count, uint64_t deadline, bool& event_ready,
-                  bool fast_rescan = false) {
+                  bool fast_rescan = false, bool* kernel_call = nullptr, bool* parked = nullptr,
+                  WaitObservation* obs = nullptr) {
         if (!state_) {
             errno = EINVAL; // Multi-source peers require the explicitly shared backend.
             return -1;
         }
         return SharedEvent{*state_}.wait_many(observed_, peers, peers_count, fds,
-                                            count, deadline, event_ready, fast_rescan);
+                                            count, deadline, event_ready, fast_rescan, kernel_call, parked, obs);
     }
 
     int wait(pollfd* fds, unsigned count, uint64_t deadline, bool& event_ready) {

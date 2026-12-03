@@ -240,6 +240,15 @@ publication-order accept FIFO. Only the listener owner offers or commits the
 head. Cancellation leaves it queued, and commit immediately releases the slot
 even if the flow owner has yet to collect the cookie.
 
+The physical RTL8168H has one receive queue. The current multiqueue
+transport reports the queue on which a frame arrived, but negotiates no RSS
+key, indirection table or stable steering generation. A SYN's arrival queue
+therefore cannot independently select the SYN-cache owner: a retransmission
+or final ACK can arrive elsewhere. Keep deterministic tuple steering until a
+driver can publish a verified mapping, or publish a tuple-to-owner reservation
+for the lifetime of the handshake. Reconfiguration must preserve that owner
+through expansion. Outbound endpoint ownership is fixed at socket creation.
+
 Successful accept commits the child's broker cookie before returning it. Its flow
 owner adopts that cookie before checking listener closure, so closing a listener
 immediately after accept cannot destroy the accepted child. Uncommitted tickets
