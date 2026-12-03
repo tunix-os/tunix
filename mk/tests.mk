@@ -3081,3 +3081,11 @@ $(BUILD_DIR)/tests/usb_bot_lun_test: tests/usb_bot_lun_test.cpp kernel/drivers/u
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined,address \
 	  $(filter -DTUNIX_TASK_%,$(CPPFLAGS)) -ffunction-sections -Wl,--gc-sections -Iinclude -Ikernel/include $(filter %.cpp,$^) -o "$@"
+
+.PHONY: test-display-contract
+test: test-display-contract
+test-display-contract: $(BUILD_DIR)/tests/display_contract_test
+	$<
+$(BUILD_DIR)/tests/display_contract_test: tests/display_contract_test.cpp userspace/services/display/contract.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. "$<" -o "$@"

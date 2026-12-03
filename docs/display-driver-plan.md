@@ -68,3 +68,6 @@ These measurements qualify firmware scanout before takeover.
 shell PNG, serial transcript and launch record. Each diagnostic run writes a
 separate directory under `build/gpu-baseline/diagnostic/` with its command, image
 hash, timed screenshots, decoded text and verdict.
+
+G1 specifies the [native display contract](display-contract.md).
+Run `make test-display-contract` for the owner-side admission tests.
