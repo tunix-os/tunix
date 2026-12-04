@@ -385,7 +385,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
 long capability_profile_control(x86::InterruptFrame&, unsigned, uintptr_t);
 long service_control(uint64_t operation, uint64_t role, uintptr_t output, uint64_t scope);
 /// Boot only, before publishing device workers or service processes.
-bool prepare_service_devices(uint64_t epoch, size_t records, size_t nics);
+bool prepare_service_devices(uint64_t epoch, size_t records, size_t nics, size_t gpus);
 bool service_device_charge(Process&, uint64_t policy, service_instance::DeviceIdentity,
                            const device::DeviceLimits&,
                            service_instance::Charge&);

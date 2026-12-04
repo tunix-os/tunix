@@ -19,7 +19,7 @@ $(VERSION_HEADER): force-tunix-version
 
 VERSION_OBJECTS := $(addprefix $(BUILD_DIR)/,kernel/sys/syscall.o kernel/mm/memory.o \
   $(addprefix userspace/services/,terminal/main.o input/main.o network/main.o \
-    stream/main.o compat/main.o user/main.o storage/main.o nic/main.o edu/main.o))
+    stream/main.o compat/main.o user/main.o storage/main.o display/virtio/main.o nic/main.o edu/main.o))
 $(VERSION_OBJECTS): $(VERSION_HEADER)
 $(filter $(BUILD_DIR)/kernel/%,$(VERSION_OBJECTS)): private CPPFLAGS += -I$(BUILD_DIR)/generated
 $(filter $(BUILD_DIR)/userspace/%,$(VERSION_OBJECTS)): private USER_FLAGS += -I$(BUILD_DIR)/generated

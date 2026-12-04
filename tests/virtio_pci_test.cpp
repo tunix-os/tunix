@@ -32,7 +32,35 @@ void fixture(uint8_t (&c)[256]) {
     put(c + 0xa8, 0x801, 4);
 }
 
+// Q35 virtio-vga config-space capability chain captured before firmware setup.
+// BAR 2 also contains VGA registers. Only its final notify page is delegable.
+static void qemu_gpu_layout() {
+    uint8_t config[256]{};
+    put(config, 0x10501af4, 4);
+    config[6] = 16;
+    config[0x34] = 0x98;
+    const uint8_t capabilities[] = {
+        9,0,16,1,2,0,0,0,0,16,0,0,0,8,0,0,
+        9,64,16,3,2,0,0,0,0,24,0,0,0,8,0,0,
+        9,80,16,4,2,0,0,0,0,32,0,0,0,16,0,0,
+        9,96,20,2,2,0,0,0,0,48,0,0,0,16,0,0,4,0,0,0,
+        9,112,20,5,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        17,132,2,0,4,0,0,0,4,8,0,0
+    };
+    memcpy(config + 0x40, capabilities, sizeof(capabilities));
+    Bar bars[6]{};
+    bars[2] = {16384, true};
+    bars[4] = {4096, true};
+    Layout gpu{};
+    assert(parse(config, bars, gpu, Function::gpu));
+    assert(gpu.notify.bar == 2 && gpu.notify.offset == 0x3000 && gpu.vectors == 3);
+    assert(reviewed_gpu_layout(gpu) && !reviewed_net_layout(gpu));
+    gpu.common.offset = 0; // VGA registers at the start of BAR2 must remain private.
+    assert(!reviewed_gpu_layout(gpu));
+}
+
 int main() {
+    qemu_gpu_layout();
     uint8_t c[256];
     Bar bars[6]{};
     bars[4] = {16384, true};
@@ -41,6 +69,12 @@ int main() {
     fixture(c);
     assert(parse(c, bars, layout) && layout.notify.offset == 0x3000);
     assert(reviewed_net_layout(layout));
+    put(c + 2, 0x1050, 2);
+    assert(!parse(c, bars, layout));
+    assert(parse(c, bars, layout, Function::gpu));
+    put(c + 0x40 + 3 * 24 + 12, 12, 4);
+    assert(!parse(c, bars, layout, Function::gpu));
+    fixture(c);
     auto changed = layout;
     changed.notify_multiplier = 0;
     assert(!reviewed_net_layout(changed));
@@ -50,7 +84,7 @@ int main() {
     uint32_t offset;
     assert(notify_offset(layout, 1023, offset) && offset == 4092);
     assert(!notify_offset(layout, 1024, offset));
-    for (unsigned problem = 0; problem < 14; ++problem) {
+    for (unsigned problem = 0; problem < 15; ++problem) {
         fixture(c);
         switch (problem) {
         case 0:
@@ -93,6 +127,8 @@ int main() {
             put(c + 0xa8, 1, 4); // Table/PBA overlap.
         if (problem == 13)
             c[0xa0] = 0; // No validated MSI-X capability.
+        if (problem == 14)
+            put(c + 0x40 + 3 * 24 + 8, 0, 4); // Device config aliases common registers.
         Layout unchanged = layout;
         assert(!parse(c, bars, unchanged));
         assert(unchanged.notify.offset == layout.notify.offset);

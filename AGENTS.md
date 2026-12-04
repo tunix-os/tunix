@@ -282,6 +282,14 @@ Preserve read-only refusal and result-volume identity checks. A native 9950X
 survey report persisted to USB ext2 and passed all checksums when read from Linux.
 See docs/hardware-survey-usb.md for this result and its input coverage.
 
+## Display drivers
+
+Read docs/display-contract.md and docs/display-driver-plan.md before changing
+scanout ownership. Run test-virtio-gpu-production and test-virtio-gpu-guest
+sequentially with each virtual IOMMU vendor. The production-driver test checks
+the advertised mode on screen. The self-test adds resize and restart coverage.
+Keep firmware output visible through discovery and resource preparation.
+
 ## USB input and storage
 
 Read docs/usb.md for the BOT contract. Storage uses the kernel block ledger,

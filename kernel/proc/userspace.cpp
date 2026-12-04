@@ -1,3 +1,4 @@
+#include <kernel/display_surface.hpp>
 #include <kernel/cap_profile.hpp>
 #include <kernel/random.hpp>
 #include <kernel/record_locks.hpp>
@@ -98,7 +99,8 @@ static_assert(uint32_t(service_image::Role::none) == TU_ROLE_NONE &&
               uint32_t(service_image::Role::stream) == TU_ROLE_STREAM &&
               uint32_t(service_image::Role::network) == TU_ROLE_NETWORK &&
               uint32_t(service_image::Role::users) == TU_ROLE_USER &&
-              uint32_t(service_image::Role::storage) == TU_ROLE_STORAGE);
+              uint32_t(service_image::Role::storage) == TU_ROLE_STORAGE &&
+              uint32_t(service_image::Role::gpu_driver) == TU_ROLE_GPU);
 
 // Permanent retirement shards own creator references after off-stack publication.
 // Consumer identity follows the explicit queue pointer, not its current CPU.
@@ -2355,8 +2357,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     return 0;
 }
 
-bool prepare_service_devices(uint64_t epoch, size_t records, size_t nics) {
-    return service_ledger.prepare_devices(epoch, records, nics);
+bool prepare_service_devices(uint64_t epoch, size_t records, size_t nics, size_t gpus) {
+    return service_ledger.prepare_devices(epoch, records, nics, gpus);
 }
 
 bool service_device_charge(Process& p, uint64_t policy, service_instance::DeviceIdentity device,
@@ -2534,6 +2536,13 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         ImageGuard image(process);
         return image ? ipc::network_delegate(output) : -TU_EAGAIN;
     }
+    if (operation == TU_SERVICE_DISPLAY_ATTACH) {
+        if (scope || target)
+            return -TU_EINVAL;
+        auto& process = *current_task()->process;
+        ImageGuard image(process);
+        return image ? device::display_surface::attach(process, output) : -TU_EAGAIN;
+    }
     if (operation == TU_SERVICE_NIC_QUEUE) {
         if (scope || target > UINT32_MAX)
             return -TU_EINVAL;
@@ -2645,6 +2654,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     const auto* entry = service_policy::launch(role);
     if (!entry || (hardware && !entry->device_policy) || (network_start && role != Role::network) || (storage_start && role != Role::storage) ||
         (provider && !network_start && !storage_start && role != Role::compatibility && role != Role::stream && role != Role::users) ||
+        (role == Role::gpu_driver && !hardware) ||
         (role == Role::users && !provider) || (role == Role::storage && !storage_start)) {
         return -TU_EPERM;
     }

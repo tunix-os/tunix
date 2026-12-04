@@ -17,31 +17,44 @@ unsigned index(Role role) {
 }
 }
 
-bool Ledger::prepare_devices(uint64_t epoch, size_t records, size_t nics) {
-    if (catalog_epoch_ || !epoch || nics > records || nics > UINT32_MAX / instances_per_device)
+const Ledger::DeviceCeiling* Ledger::device_ceiling(Role role) const {
+    if (role == Role::nic_driver)
+        return &nic_;
+    if (role == Role::gpu_driver)
+        return &gpu_;
+    return nullptr;
+}
+
+bool Ledger::prepare_devices(uint64_t epoch, size_t records, size_t nics, size_t gpus) {
+    if (catalog_epoch_ || !epoch || nics > records || gpus > records - nics)
         return false;
-    const auto* profile = service_policy::lookup(Role::nic_driver);
-    if (!profile)
-        return false;
-    const auto instances = uint32_t(nics * instances_per_device);
-    for (auto field : fields)
-        if (instances && profile->per_instance.*field > UINT64_MAX / instances)
+    const auto scale = [](Role role, size_t count, DeviceCeiling& ceiling) {
+        const auto* profile = service_policy::lookup(role);
+        if (!profile || count > UINT32_MAX / instances_per_device)
             return false;
-    if (!devices_.allocate(records))
+        ceiling.instances = uint32_t(count * instances_per_device);
+        for (auto field : fields) {
+            if (__builtin_mul_overflow(profile->per_instance.*field, uint64_t(ceiling.instances),
+                                       &(ceiling.total.*field)))
+                return false;
+        }
+        return true;
+    };
+    DeviceCeiling nic, gpu;
+    if (!scale(Role::nic_driver, nics, nic) || !scale(Role::gpu_driver, gpus, gpu) ||
+        !devices_.allocate(records))
         return false;
-    nic_instances_ = instances;
-    // The per-instance profile fixes the cost of a reviewed NIC. The aggregate
-    // reserve scales with enrolled devices, including their replacement slots.
-    for (auto field : fields)
-        nic_total_.*field = profile->per_instance.*field * nic_instances_;
+    nic_ = nic;
+    gpu_ = gpu;
     catalog_epoch_ = epoch;
     return true;
 }
 
 bool Ledger::reserve(Lease& lease, Role role, uint64_t incarnation, uint64_t image) {
     const auto* profile = service_policy::lookup(role);
+    const auto* ceiling = device_ceiling(role);
     if (lease.owner_ || !profile || index(role) >= service_image::role_count || !incarnation ||
-        !image || (role == Role::nic_driver ? retained_[index(role)] >= nic_instances_
+        !image || (ceiling ? retained_[index(role)] >= ceiling->instances
                                            : !service_policy::instance_fits(retained_[index(role)], *profile))) {
         return false;
     }
@@ -101,10 +114,11 @@ bool Ledger::reclaim(Lease& lease) {
 bool Ledger::charge(Lease& lease, uint64_t incarnation, uint64_t image, const Budget& amount,
                     Charge& charge) {
     const auto current = role(lease, incarnation, image);
+    const auto* ceiling = device_ceiling(current);
     if (current == Role::none || charge.owner_ || empty(amount) ||
         !service_policy::fits(lease.used_, amount, lease.profile_->per_instance) ||
         !service_policy::fits(used_[index(current)], amount,
-                              current == Role::nic_driver ? nic_total_ : lease.profile_->total)) {
+                              ceiling ? ceiling->total : lease.profile_->total)) {
         return false;
     }
     for (auto field : fields) {

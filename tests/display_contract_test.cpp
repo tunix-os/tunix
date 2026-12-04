@@ -1,4 +1,4 @@
-#include "userspace/services/display/contract.hpp"
+#include "userspace/services/display/presentation.hpp"
 #include <cassert>
 
 using namespace tunix::display;
@@ -8,6 +8,40 @@ int main() {
     Mode mode{1, 1920, 1080};
     assert(fits(mode, 7680, 8294400) && !fits(mode, 7680, 8294399));
     assert(!fits(mode, UINT64_MAX - 3, UINT64_MAX));
+
+    PresentationSlot command{1, 8, 2, 0};
+    PresentationSnapshot snapshot{};
+    Damage wire[]{{1,2,3,4}, {8,9,1,1}}, scratch[2];
+    assert(snapshot_presentation(command, wire, 2, scratch, 2, mode, 1, snapshot) == ok);
+    wire[1].x = UINT32_MAX;
+    assert(scratch[1].x == 8 && snapshot.count == 2 && snapshot.content == 8);
+    assert(snapshot_presentation(command, wire, 2, scratch, 2, mode, 1, snapshot) == invalid);
+    command.count = UINT32_MAX;
+    assert(snapshot_presentation(command, wire, 2, scratch, 2, mode, 1, snapshot) == invalid);
+    command = {2, 9, 0, PresentationSlot::full};
+    assert(snapshot_presentation(command, nullptr, 0, nullptr, 0, mode, 1, snapshot) == stale);
+    assert(snapshot_presentation(command, nullptr, 0, nullptr, 0, mode, 2, snapshot) == ok);
+    assert(snapshot.full && !snapshot.count);
+
+    {
+        Output out;
+        Lease renderer(out, render), owner(out, present);
+        Surface surface(owner, renderer, {1, 2, 2});
+        uint32_t source[]{1, 2, 77, 3, 4, 77}, dest[]{0, 0, 99, 0, 0, 99};
+        LinearPixels pixels{reinterpret_cast<uint8_t*>(source), reinterpret_cast<uint8_t*>(dest),
+                            12, 12, sizeof(source), sizeof(dest)};
+        uint64_t token{};
+        assert(stage_pixels(surface, owner, pixels, snapshot, nullptr, token) == ok);
+        assert(dest[1] == 2 && dest[4] == 4 && dest[2] == 99 && dest[5] == 99);
+        assert(surface.retired(token) && surface.collect(owner, token));
+        PresentationSnapshot patch{10, 1, false};
+        Damage edge{1, 1, 1, 1};
+        source[0] = source[4] = 8;
+        assert(stage_pixels(surface, renderer, pixels, patch, &edge, token) == denied);
+        assert(dest[4] == 4);
+        assert(stage_pixels(surface, owner, pixels, patch, &edge, token) == ok);
+        assert(dest[4] == 8 && dest[0] == 1);
+    }
 
     unsigned charges = 0;
     Output output;

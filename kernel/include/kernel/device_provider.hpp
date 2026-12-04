@@ -11,6 +11,11 @@ struct QueueGeometry {
     unsigned pairs = 1;
     unsigned rx_depth = 0, tx_depth = 0;
     size_t pair_bytes = 0;
+    struct {
+        unsigned depth{}, doorbell{}, scanouts{};
+        bool edid{};
+        size_t arena_bytes{};
+    } display{};
 };
 
 struct Provider {
@@ -35,6 +40,10 @@ struct Provider {
 
     unsigned private_dma_pages = 0; ///< Tail pages withheld from userspace CPU mappings.
     bool (*discover_queues)(volatile uint32_t*, QueueGeometry&) = nullptr; ///< Boot, default-deny.
+
+    // A full device reset may already have removed every queue binding.
+    // Such providers must stay reset until the next grant is activated.
+    bool drain_clears_configuration = false;
 
     /** Decode only the policy-selected BAR shape. Acquisition still has to prove
      * the complete resource claim and config ownership before mapping it. */

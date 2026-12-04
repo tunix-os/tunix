@@ -3,6 +3,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <string.h>
 #include <stdint.h>
 #include <new>
 
@@ -33,6 +34,8 @@ struct PollArray {
             realloc(data == initial ? nullptr : data, next * sizeof(pollfd)));
         if (!storage)
             return false;
+        if (data == initial)
+            memcpy(storage, initial, sizeof(initial));
         data = storage;
         capacity = next;
         return true;

@@ -119,6 +119,9 @@ bool revoke_device(Space&, uintptr_t address, void* owner);
  * establish a process identity or authorize a client connection.
  */
 uintptr_t reserve_service_mapping(Space&, uint64_t physical, size_t bytes, void* owner);
+/// One contiguous user range over independently allocated RAM. The trusted
+/// owner pins the immutable frame vector and pages through completed withdrawal.
+uintptr_t reserve_service_pages(Space&, const uint64_t* frames, size_t count, void* owner);
 /// System-wide retained service reservation charge, in pages.
 size_t service_mapping_pages();
 bool activate_service_mapping(Space&, uintptr_t address, void* owner, unsigned permissions);

@@ -1,12 +1,15 @@
 #include <kernel/service_policy.hpp>
 #include <kernel/edu_policy.hpp>
 #include <kernel/nic_policy.hpp>
+#include <kernel/virtio_gpu_policy.hpp>
 #include <kernel/rtl8169_policy.hpp>
 
 namespace kernel::service_policy {
 namespace {
-constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::terminal, Role::input, Role::compatibility, Role::stream, Role::network, Role::users, Role::storage};
+constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::terminal, Role::input, Role::compatibility, Role::stream, Role::network, Role::users, Role::storage, Role::gpu_driver};
 constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.limits}};
+constexpr DeviceRule gpu_devices[]{{&device::gpu::virtio_policy, device::gpu::virtio_policy.limits}};
+constexpr Budget gpu_budget{1, device::gpu::arena_ceiling, 1, 1, 0};
 constexpr Budget edu_budget{1, 8192, 1, 1, 0};
 constexpr DeviceRule nic_devices[]{
     {&device::nic::policy, device::nic::policy.limits},
@@ -20,6 +23,8 @@ constexpr uint64_t nic_dma_max = [] {
 }();
 constexpr Budget nic_budget{1, nic_dma_max, 1, 1, 0};
 constexpr Launch launches[]{
+    {Role::gpu_driver, 9, 9, 0077, "/usr/libexec/drivers/virtio-gpu-drv", "--service-bootstrap",
+     "--service-device", "display", device::gpu::virtio_policy.id},
     {Role::storage, 8, 8, 0077, "/sbin/storage-srv", "--service-bootstrap", "--service-provider",
      "storage", 0},
     {Role::users, 0, 0, 0077, "/sbin/user-srv", "--service-bootstrap", "--service-provider",
@@ -45,6 +50,8 @@ constexpr Launch launches[]{
 #endif
 };
 constexpr Profile profiles[]{
+    {Role::gpu_driver, service_image::policy_abi, 1, gpu_budget, gpu_budget,
+     nullptr, 0, gpu_devices, 1, nullptr, 0},
     // No ambient UID0, MMIO/DMA, device, launch or mount authority. Disk grants
     // arrive explicitly from init; account authorization uses one delegated peer.
     {Role::storage, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},

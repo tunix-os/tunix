@@ -1,3 +1,4 @@
+#include <kernel/display_surface.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/service_bindings.hpp>
 #include <kernel/terminal_direct.hpp>
@@ -59,6 +60,7 @@ long control(unsigned operation, uintptr_t address) {
 }
 
 void retire_process(user::Process& process) {
+    device::display_surface::retire_process(process);
     ipc::nic_queues_retire(process);
     for (auto* pool : pools)
         pool->retire_process(process);

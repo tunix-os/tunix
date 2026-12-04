@@ -210,7 +210,7 @@ void initialize(void*) {
     size_t eligible = 0;
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
-        if (f.class_revision >> 8 != 0x020000)
+        if ((f.class_revision >> 8) != 0x020000 && (f.class_revision >> 8) != 0x030000)
             continue;
         const auto* provider = device::reviewed_provider(f);
         if (!provider)

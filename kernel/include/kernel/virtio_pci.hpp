@@ -36,8 +36,11 @@ inline bool overlap(Region a, Region b) {
            uint64_t(b.offset) < uint64_t(a.offset) + a.bytes;
 }
 
-inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& output) {
-    if (little(config, 2) != 0x1af4 || little(config + 2, 2) != 0x1041 || !(config[6] & 16) ||
+enum class Function : uint16_t { network = 0x1041, gpu = 0x1050 };
+
+inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& output,
+                  Function function = Function::network) {
+    if (little(config, 2) != 0x1af4 || little(config + 2, 2) != uint16_t(function) || !(config[6] & 16) ||
         (config[14] & 127))
         return false;
     Layout result{};
@@ -106,8 +109,8 @@ inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& ou
                 } else if (type == 3)
                     result.isr = region;
                 else {
-                    if (region.bytes < 12)
-                        return false; // MAC/status/max_queue_pairs.
+                    if (region.bytes < (function == Function::gpu ? 16u : 12u))
+                        return false; // GPU config or network MAC/status/queue pairs.
                     result.device = region;
                 }
                 found |= 1u << type;
@@ -117,19 +120,27 @@ inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& ou
     }
     if (found != 30 || !result.msix_capability)
         return false;
-    // Only notify pages may reach the driver. A byte-disjoint capability inside
-    // the same page is still an authority overlap, not an acceptable mapping.
-    Region exposed = result.notify;
-    const uint64_t end = uint64_t(exposed.offset) + exposed.bytes;
-    if (end > UINT32_MAX - 4095)
+    // A descriptor table, ISR or MSI-X table aliasing a different control
+    // region changes the meaning of even a kernel-only register access.
+    const Region regions[]{result.common, result.notify, result.isr, result.device,
+                           result.msix_table, result.msix_pending};
+    for (size_t i = 0; i < sizeof(regions) / sizeof(regions[0]); ++i)
+        for (size_t j = 0; j < i; ++j)
+            if (overlap(regions[i], regions[j]))
+                return false;
+
+    // A driver doorbell mapping exposes entire pages. Check in 64 bits so
+    // that a region ending exactly at the 4 GiB boundary remains usable.
+    const auto notify = result.notify;
+    const uint64_t start = notify.offset & ~uint64_t(4095);
+    const uint64_t end = (uint64_t(notify.offset) + notify.bytes + 4095) & ~uint64_t(4095);
+    if (end > bars[notify.bar].bytes)
         return false;
-    exposed.offset &= ~4095u;
-    exposed.bytes = uint32_t((end + 4095) & ~uint64_t(4095)) - exposed.offset;
-    if (uint64_t(exposed.offset) + exposed.bytes > bars[exposed.bar].bytes ||
-        overlap(exposed, result.common) || overlap(exposed, result.isr) ||
-        overlap(exposed, result.device) || overlap(exposed, result.msix_table) ||
-        overlap(exposed, result.msix_pending))
-        return false;
+    for (const auto region : regions) {
+        if (region.bar == notify.bar && region.offset != notify.offset &&
+            uint64_t(region.offset) < end && start < uint64_t(region.offset) + region.bytes)
+            return false;
+    }
     output = result;
     return true;
 }
@@ -145,6 +156,18 @@ inline bool reviewed_net_layout(const Layout& layout) {
         !layout.msix_table.offset && layout.msix_table.bytes <= 4096 &&
         layout.msix_pending.bar == 1 &&
         uint64_t(layout.msix_pending.offset) + layout.msix_pending.bytes <= 4096;
+}
+
+/** QEMU virtio-vga, default software 2D profile. Its VGA registers occupy
+ * the start of BAR2. Only the aligned notify page may reach the driver. */
+inline bool reviewed_gpu_layout(const Layout& l) {
+    return l.common.bar == 2 && l.common.offset == 0x1000 && l.common.bytes <= 0x800 &&
+           l.isr.bar == 2 && l.isr.offset == 0x1800 && l.isr.bytes <= 0x800 &&
+           l.device.bar == 2 && l.device.offset == 0x2000 && l.device.bytes <= 4096 &&
+           l.notify.bar == 2 && l.notify.offset == 0x3000 && l.notify.bytes == 4096 &&
+           l.notify_multiplier == 4 && l.msix_table.bar == 4 && !l.msix_table.offset &&
+           l.msix_table.bytes <= 4096 && l.msix_pending.bar == 4 &&
+           uint64_t(l.msix_pending.offset) + l.msix_pending.bytes <= 4096;
 }
 
 inline bool notify_offset(const Layout& layout, uint16_t queue_offset, uint32_t& output) {

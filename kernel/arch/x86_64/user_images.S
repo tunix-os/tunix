@@ -198,6 +198,17 @@ tunix_service_storage_record_start:
 .incbin TUNIX_SERVICE_STORAGE_RECORD
 tunix_service_storage_record_end:
 
+.balign 16
+.global tunix_gpu_start, tunix_gpu_end
+tunix_gpu_start:
+.incbin TUNIX_GPU_ELF
+tunix_gpu_end:
+.balign 16
+.global tunix_service_gpu_record_start, tunix_service_gpu_record_end
+tunix_service_gpu_record_start:
+.incbin TUNIX_SERVICE_GPU_RECORD
+tunix_service_gpu_record_end:
+
 #if TUNIX_ROOT_DISK
 .section .rodata.user_images,"a"
 .balign 16

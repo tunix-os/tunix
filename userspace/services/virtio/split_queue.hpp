@@ -2,9 +2,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
-#include <tunix/virtio_net_layout.hpp>
+#include <tunix/virtio_ring_layout.hpp>
 
-namespace raw_nic::virtio {
+namespace tunix::virtio {
 
 /** Modern split virtqueue metadata. The granted DMA window is supplied by the
  * protected provider; this helper never maps memory, programs MSI-X, resets the
@@ -33,7 +33,7 @@ public:
         volatile uint16_t* used = nullptr;
 
         Ring() = default;
-        Ring(void* memory, tunix::virtio_net::RingLayout layout) {
+        Ring(void* memory, RingLayout layout) {
             auto* bytes = static_cast<uint8_t*>(memory);
             descriptors = reinterpret_cast<volatile Descriptor*>(bytes);
             available = reinterpret_cast<volatile uint16_t*>(bytes + layout.available);
@@ -61,11 +61,26 @@ private:
         uint64_t cookie{};
         unsigned bytes{};
         bool writable{};
+        // Head stores tail index + 1. A tail cannot complete independently.
+        uint16_t chain{};
     } *leases_{};
 
     bool poison() {
         corrupt_ = true;
         return false;
+    }
+
+    void publish(unsigned slot) {
+        ++live_;
+        ring_.available[2 + (published_ & (depth_ - 1))] = uint16_t(slot);
+        // DMA uses coherent RAM on x86; publish descriptors before the index.
+        // No cache flushing or host-physical address inference is appropriate.
+        __atomic_thread_fence(__ATOMIC_RELEASE);
+        ring_.available[1] = ++published_;
+    }
+
+    bool contains(uint64_t address, unsigned bytes) const {
+        return bytes && address >= begin_ && address < end_ && bytes <= end_ - address;
     }
 
 public:
@@ -79,7 +94,7 @@ public:
      */
     bool initialize(void* memory, size_t extent, unsigned depth, uint64_t begin,
                     uint64_t bytes, uint16_t origin = 0) {
-        const auto layout = tunix::virtio_net::RingLayout::for_depth(depth);
+        const auto layout = RingLayout::for_depth(depth);
         if (leases_ || !memory || !layout.bytes || extent < layout.bytes ||
             (uintptr_t(memory) & 15) || !bytes || begin > UINT64_MAX - bytes)
             return false;
@@ -105,7 +120,7 @@ public:
      * control replies; TX completions must report zero device-written bytes. */
     bool submit(unsigned slot, uint64_t address, unsigned bytes, bool writable, uint64_t cookie) {
         if (!leases_ || corrupt_ || slot >= depth_ || leases_[slot].cookie || !cookie || !bytes ||
-            address < begin_ || address >= end_ || bytes > end_ - address)
+            !contains(address, bytes))
             return false;
         auto& d = ring_.descriptors[slot];
         d.address = address;
@@ -113,12 +128,32 @@ public:
         d.flags = writable ? 2 : 0;
         d.next = 0;
         leases_[slot] = {cookie, bytes, writable};
-        ++live_;
-        ring_.available[2 + (published_ & (depth_ - 1))] = uint16_t(slot);
-        // DMA uses coherent RAM on x86; publish descriptors before the index.
-        // No cache flushing or host-physical address inference is appropriate.
-        __atomic_thread_fence(__ATOMIC_RELEASE);
-        ring_.available[1] = ++published_;
+        publish(slot);
+        return true;
+    }
+
+    /** Device reads the request and writes a separate reply. Both descriptors
+     * remain leased until a used entry names the head. No hot-path allocation. */
+    bool submit_command(unsigned head, unsigned tail, uint64_t request, unsigned request_bytes,
+                        uint64_t reply, unsigned reply_bytes, uint64_t cookie) {
+        if (!leases_ || corrupt_ || !cookie || head >= depth_ || tail >= depth_ || head == tail ||
+            leases_[head].cookie || leases_[tail].cookie || !contains(request, request_bytes) ||
+            !contains(reply, reply_bytes) ||
+            (request < reply + reply_bytes && reply < request + request_bytes))
+            return false;
+        auto& first = ring_.descriptors[head];
+        auto& last = ring_.descriptors[tail];
+        first.address = request;
+        first.length = request_bytes;
+        first.flags = 1;
+        first.next = uint16_t(tail);
+        last.address = reply;
+        last.length = reply_bytes;
+        last.flags = 2;
+        last.next = 0;
+        leases_[head] = {cookie, reply_bytes, true, uint16_t(tail + 1)};
+        leases_[tail] = {cookie, 0, false, UINT16_MAX};
+        publish(head);
         return true;
     }
 
@@ -139,11 +174,14 @@ public:
             return Result::empty;
         const auto& record = ring_.completed()[collected_ & (depth_ - 1)];
         const uint32_t id = record.id, length = record.length;
-        if (id >= depth_ || !leases_[id].cookie || length > (leases_[id].writable ? leases_[id].bytes : 0)) {
+        if (id >= depth_ || !leases_[id].cookie || leases_[id].chain == UINT16_MAX ||
+            length > (leases_[id].writable ? leases_[id].bytes : 0)) {
             poison();
             return Result::corrupt;
         }
         output = {leases_[id].cookie, id, length, leases_[id].bytes};
+        if (leases_[id].chain)
+            leases_[leases_[id].chain - 1] = {};
         leases_[id] = {};
         --live_;
         ++collected_;

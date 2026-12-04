@@ -12,6 +12,11 @@ extern "C" void user_service_tests();
 #include <tunix/service.h>
 #include <tunix/network_service.h>
 #include <tunix/network_context.h>
+#if TUNIX_SELF_TESTS || TUNIX_GPU_SESSION_TEST
+#include "gpu_qualification.hpp"
+#endif
+#include <tunix/ipc.h>
+#include <sys/socket.h>
 #include <tunix/input_service.h>
 #include <tunix/power.h>
 #include <tunix/process_info.h>
@@ -1500,13 +1505,16 @@ static void ext2_tests() {
 extern "C" int network_udp_exec_test(const char*, const char*);
 #endif
 namespace {
-class NicSupervision {
+class DriverSupervision {
+    unsigned role_;
+    const char* name_;
     service::Supervisor* drivers_ = nullptr;
     int32_t* scopes_ = nullptr;
     unsigned count_ = 0;
 
 public:
-    ~NicSupervision() {
+    DriverSupervision(unsigned role, const char* name) : role_(role), name_(name) {}
+    ~DriverSupervision() {
         for (unsigned i = 0; i < count_; ++i)
             drivers_[i].~Supervisor();
         free(scopes_);
@@ -1514,31 +1522,35 @@ public:
     }
 
     void start() {
-        const auto available = tunix_service_device_count(TU_ROLE_NIC);
+        const auto available = tunix_service_device_count(role_);
         if (available <= 0) {
             if (available < 0)
-                printf("init: NIC inventory unavailable errno=%d\n", errno);
+                dprintf(1, "init: %s inventory unavailable errno=%d\n", name_, errno);
             return;
         }
         drivers_ = static_cast<service::Supervisor*>(calloc(available, sizeof(*drivers_)));
         scopes_ = static_cast<int32_t*>(calloc(available, sizeof(*scopes_)));
         if (!drivers_ || !scopes_) {
-            print("init: NIC supervisor allocation failed\n");
+            dprintf(1, "init: %s supervisor allocation failed\n", name_);
             return;
         }
         for (; count_ < unsigned(available); ++count_) {
-            auto* driver = new (&drivers_[count_]) service::Supervisor(TU_ROLE_NIC);
+            auto* driver = new (&drivers_[count_]) service::Supervisor(role_);
             if (driver->start(5000)) {
                 const int error = errno;
                 driver->~Supervisor();
-                printf("init: NIC startup stopped after %u of %d drivers errno=%d\n",
-                       count_, available, error);
+                dprintf(1, "init: %s startup stopped after %u of %d drivers errno=%d\n",
+                       name_, count_, available, error);
                 break;
             }
+#if TUNIX_SELF_TESTS || TUNIX_GPU_SESSION_TEST
+            if (role_ == TU_ROLE_GPU)
+                qualify_gpu_driver(*driver);
+#endif
             scopes_[count_] = driver->scope();
         }
         if (count_)
-            printf("init: signed NIC service ready; drivers=%u\n", count_);
+            dprintf(1, "init: signed %s service ready; drivers=%u\n", name_, count_);
     }
 
     int primary_scope() const {
@@ -1578,6 +1590,8 @@ extern "C" int main(int argc, char** argv, char**) {
 #else
     constexpr bool disk_root_active = false;
 #endif
+    DriverSupervision graphics(TU_ROLE_GPU, "GPU");
+    graphics.start();
 #ifdef TUNIX_RANDOM_UNSEEDED_TEST
     {
         char bytes[32]{};
@@ -1978,7 +1992,7 @@ extern "C" int main(int argc, char** argv, char**) {
 #if TUNIX_N100_NIC_TEST
     nic_native_tests();
 #endif
-    NicSupervision nics;
+    DriverSupervision nics(TU_ROLE_NIC, "NIC");
 #if !TUNIX_IOMMU_USER_LAB
     if (filesystems_ready)
         nics.start();
@@ -2225,6 +2239,8 @@ extern "C" int main(int argc, char** argv, char**) {
                 network.scope = network.stop = -1;
                 print("init: network service exited; existing contexts stay retired, no automatic restart\n");
             }
+            if (graphics.collected(child, status))
+                print("init: GPU service exited\n");
             if (nics.collected(child, status)) {
                 print("init: NIC service exited; no automatic restart\n");
             }

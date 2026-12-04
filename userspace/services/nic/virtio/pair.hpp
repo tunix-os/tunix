@@ -1,5 +1,6 @@
 #pragma once
-#include "split_queue.hpp"
+#include "../../virtio/split_queue.hpp"
+#include <tunix/virtio_net_layout.hpp>
 #include <string.h>
 
 namespace raw_nic::virtio {
@@ -13,7 +14,7 @@ namespace wire = tunix::virtio_net;
  */
 class Pair {
 public:
-    using Queue = SplitQueue;
+    using Queue = tunix::virtio::SplitQueue;
     static constexpr unsigned header_bytes = 12, max_frame = 1514;
 
     struct Result {

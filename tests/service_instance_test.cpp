@@ -7,7 +7,13 @@ using namespace kernel::service_instance;
 namespace {
 void device_partitions() {
     Ledger ledger, foreign;
-    assert(ledger.prepare_devices(1, 64, 3));
+    assert(!ledger.prepare_devices(1, 2, 2, 1));
+    assert(ledger.prepare_devices(1, 64, 3, 1));
+    Lease gpu[3];
+    assert(ledger.reserve(gpu[0], Role::gpu_driver, 100, 1));
+    assert(ledger.reserve(gpu[1], Role::gpu_driver, 101, 1));
+    assert(!ledger.reserve(gpu[2], Role::gpu_driver, 102, 1));
+    assert(ledger.reclaim(gpu[1]) && ledger.reclaim(gpu[0]));
     Lease old_a, new_a, old_b, new_b;
     Charge a1, a2, b1, b2;
     constexpr DeviceIdentity a{1, 10}, b{1, 11};

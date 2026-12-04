@@ -71,3 +71,58 @@ hash, timed screenshots, decoded text and verdict.
 
 G1 specifies the [native display contract](display-contract.md).
 Run `make test-display-contract` for the owner-side admission tests.
+
+## Virtio GPU qualification
+
+`virtio_gpu=1` requests the reviewed virtio-vga handoff on Q35. Init launches
+one signed driver per admitted device. The kernel owns PCI configuration, MSI-X,
+reset and IOMMU mappings. The driver maps the notify page and its DMA arena.
+The control queue has bidirectional DMA and the GPU can only read the pixel
+pages. Reset acknowledgment removes queue bindings before the grant is retired.
+
+Run `make -j32 test-virtio-gpu-guest IOMMU_TEST_VENDOR=amd` and repeat with
+`IOMMU_TEST_VENDOR=intel`. The self-test driver uploads an odd-width surface,
+updates an edge pixel, switches to a differently sized surface and retires
+the displaced resource. It then abandons a published request. PID 1 kills and
+restarts the owner through its original scope. QMP checks every RGB pixel of
+the replacement driver's scanout. The separate `test-virtio-gpu-pixels` test
+inspects intermediate frames with nonidentity VT-d mappings.
+
+Production discovery keeps firmware output visible. Only qualification images include a pattern producer. The guest fixture enrolls PID 1 as a separate renderer. It writes a full
+pattern followed by 32 one-pixel edits to shared RAM. QMP verifies the final
+frame created by the second driver incarnation. The renderer writes directly
+to an admitted range of DMA pixel pages. Queue descriptors and reply memory
+stay private. Each endpoint writes its own notification page and maps the
+other's read-only. The renderer measures submission through fenced completion.
+These fixture timings include scheduling and emulation.
+
+The driver offers a page-aligned range through its operating grant and an
+accepted supervisor connection. The kernel excludes queue pages and overlapping
+offers and zeroes the range before publication. Attachment checks the recipient
+process and executable image. Fork inherits inert pages. Explicit driver
+withdrawal and device retirement replace live aliases before backing reuse.
+A cooperative renderer can relinquish its mapping after draining local pointers
+to release its VA and reservation charge immediately. A relinquished identity
+cannot reattach. The fixture exercises each of these paths. The production driver accepts an enabled connector and its advertised dimensions.
+An idle discovery connection consumes a descriptor and a poll record. An
+admitted output owns one scheduler-managed worker. The first full presentation
+selects the scanout; discovery and resource preparation preserve the firmware
+image. G3 will supply the terminal renderer.
+
+Run `test-virtio-gpu-production` for a pixel comparison using the production
+driver and a qualification init. Run `test-virtio-gpu-guest` for additional
+resize, sparse damage, interrupted submission and restart coverage. Select
+`IOMMU_TEST_VENDOR=amd` and `intel` in separate runs.
+
+The GPU publishes a private `display` discovery endpoint. Init uses its
+supervision scope and a nonblocking connect to read the startup inventory.
+The driver checks the kernel's supervisor attestation and exact provider
+incarnation on each accepted connection. The guest test checks the inventory
+and also tries the lookup from a fork child.
+
+A refresh validates all damage before submitting any transfer. It groups
+transfers by available descriptor pairs, decides whether to kick once per
+batch, and drains all transfer fences before flushing. It combines flushes when the
+bounding rectangle costs no additional pixels, and batches separate flushes for
+sparse damage.
+A ready batch drains without reading the clock or parking.

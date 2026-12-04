@@ -1,10 +1,11 @@
-#include "userspace/services/nic/virtio/split_queue.hpp"
+#include "userspace/services/virtio/split_queue.hpp"
 #include <assert.h>
 #include <stdio.h>
+#include <initializer_list>
 
-using Queue = raw_nic::virtio::SplitQueue;
+using Queue = tunix::virtio::SplitQueue;
 constexpr unsigned depth = 8;
-constexpr auto layout = tunix::virtio_net::RingLayout::for_depth(depth);
+constexpr auto layout = tunix::virtio::RingLayout::for_depth(depth);
 
 void complete(const Queue::Ring& ring, unsigned position, unsigned id, unsigned length) {
     ring.completed()[position].id = id;
@@ -49,6 +50,28 @@ void boundaries() {
     assert(!q.live() && q.arm_interrupts() && q.collect(c) == Queue::Result::empty);
 }
 
+void commands() {
+    for (bool invalid_tail : {false, true}) {
+        alignas(16) uint8_t backing[layout.bytes]{};
+        Queue::Ring ring(backing, layout);
+        Queue q;
+        assert(q.initialize(backing, sizeof(backing), depth, 0x1000, 4096));
+        assert(!q.submit_command(2, 3, 0x1000, 64, 0x1020, 24, 1));
+        assert(q.submit_command(2, 3, 0x1000, 64, 0x1040, 24, 1));
+        assert(ring.available[2] == 2 && ring.descriptors[2].next == 3);
+        assert(!q.submit(3, 0x1100, 32, false, 2));
+        complete(ring, 0, invalid_tail ? 3 : 2, 24);
+        ring.used[1] = 1;
+        Queue::Completion c{};
+        if (invalid_tail) {
+            assert(q.collect(c) == Queue::Result::corrupt && q.live() == 1);
+        } else {
+            assert(q.collect(c) == Queue::Result::completed && c.cookie == 1);
+            assert(q.submit_command(3, 2, 0x1000, 64, 0x1040, 24, 2));
+        }
+    }
+}
+
 void corruption() {
     for (unsigned problem = 0; problem < 5; ++problem) {
         alignas(16) uint8_t backing[layout.bytes]{};
@@ -74,6 +97,7 @@ void corruption() {
 
 int main() {
     boundaries();
+    commands();
     corruption();
     puts(
         "virtio split queue: wrap, out-of-order completion, bounds and corrupt-lease retention passed");

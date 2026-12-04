@@ -1,5 +1,6 @@
 #include <kernel/service_policy.hpp>
 #include <kernel/edu_policy.hpp>
+#include <kernel/virtio_gpu_policy.hpp>
 #include <kernel/rtl8169_policy.hpp>
 #include <cassert>
 #include <cstdio>
@@ -19,6 +20,15 @@ int main() {
     assert(rtl && rtl->policy == &device::nic::rtl8169_policy);
     assert(lookup(Role::nic_driver)->per_instance.dma_bytes >= rtl->limits.dma_bytes);
     assert(!lookup(Role::none) && !lookup(Role(0xffffffff)));
+    const auto& gpu = *lookup(Role::gpu_driver);
+    const auto& gpu_policy = device::gpu::virtio_policy;
+    assert(valid_launch(gpu, *launch(Role::gpu_driver)));
+    assert(may_launch(*lookup(Role::init), gpu.role));
+    assert(eligible_device(gpu, gpu_policy.id, gpu_policy.limits));
+    assert(!eligible_device(*lookup(Role::nic_driver), gpu_policy.id, gpu_policy.limits));
+    assert(!eligible_device(gpu, device::edu::policy.id, device::edu::policy.limits));
+    assert(!eligible_device(gpu, rtl->policy->id, rtl->limits));
+    assert(!may_launch(gpu, gpu.role) && !gpu.endpoint_count);
     const auto& storage = *lookup(Role::storage);
     const auto& storage_launch = *launch(Role::storage);
     assert(storage.instances == 1 && !storage.device_count && !storage.launch_count &&

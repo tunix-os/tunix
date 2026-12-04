@@ -240,7 +240,8 @@ long get_scope(int descriptor, uint64_t rights, vfs::File*& file,
             user::active_service_role(caller) == service_image::Role::init &&
             (static_cast<Scope*>(current->context)->role == service_image::Role::network ||
              static_cast<Scope*>(current->context)->role == service_image::Role::users ||
-             static_cast<Scope*>(current->context)->role == service_image::Role::storage))
+             static_cast<Scope*>(current->context)->role == service_image::Role::storage ||
+             static_cast<Scope*>(current->context)->role == service_image::Role::gpu_driver))
             *delegated = {TU_ROLE_INIT, TUNIX_SERVICE_PEER_SUPERVISOR,
                           caller.incarnation, directory.image, 0};
         vfs::put(file);

@@ -2262,7 +2262,7 @@ $(BUILD_DIR)/tests/network_owner_ids_test: tests/network_owner_ids_test.cpp user
 test: test-virtio-split-queue
 test-virtio-split-queue: $(BUILD_DIR)/tests/virtio_split_queue_test
 	$<
-$(BUILD_DIR)/tests/virtio_split_queue_test: tests/virtio_split_queue_test.cpp userspace/services/nic/virtio/split_queue.hpp include/tunix/virtio_net_layout.hpp
+$(BUILD_DIR)/tests/virtio_split_queue_test: tests/virtio_split_queue_test.cpp userspace/services/virtio/split_queue.hpp include/tunix/virtio_ring_layout.hpp include/tunix/virtio_net_layout.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2286,7 +2286,7 @@ $(BUILD_DIR)/tests/nic_queue_layout_test: tests/nic_queue_layout_test.cpp kernel
 test: test-virtio-pair
 test-virtio-pair: $(BUILD_DIR)/tests/virtio_pair_test
 	$<
-$(BUILD_DIR)/tests/virtio_pair_test: tests/virtio_pair_test.cpp userspace/services/nic/virtio/pair.hpp userspace/services/nic/virtio/split_queue.hpp include/tunix/virtio_net_layout.hpp
+$(BUILD_DIR)/tests/virtio_pair_test: tests/virtio_pair_test.cpp userspace/services/nic/virtio/pair.hpp userspace/services/virtio/split_queue.hpp include/tunix/virtio_ring_layout.hpp include/tunix/virtio_net_layout.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -3086,6 +3086,45 @@ $(BUILD_DIR)/tests/usb_bot_lun_test: tests/usb_bot_lun_test.cpp kernel/drivers/u
 test: test-display-contract
 test-display-contract: $(BUILD_DIR)/tests/display_contract_test
 	$<
-$(BUILD_DIR)/tests/display_contract_test: tests/display_contract_test.cpp userspace/services/display/contract.hpp
+$(BUILD_DIR)/tests/display_contract_test: tests/display_contract_test.cpp userspace/services/display/presentation.hpp userspace/services/display/contract.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. "$<" -o "$@"
+
+.PHONY: test-virtio-gpu-control
+test: test-virtio-gpu-control
+test-virtio-gpu-control: $(BUILD_DIR)/tests/virtio_gpu_control_test
+	$<
+$(BUILD_DIR)/tests/virtio_gpu_control_test: tests/virtio_gpu_control_test.cpp userspace/services/display/virtio/surface_arena.hpp userspace/services/display/virtio/presentation.hpp userspace/services/display/presentation.hpp userspace/services/display/virtio/resource.hpp userspace/services/display/virtio/control.hpp userspace/services/display/contract.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. "$<" -o "$@"
+
+.PHONY: test-virtio-gpu-pixels
+test-virtio-gpu-pixels: $(BUILD_DIR)/tests/virtio_gpu_pixel_commands
+	python3 tools/virtio_gpu_pixels.py --qemu "$(QEMU)" "$<"
+
+$(BUILD_DIR)/tests/virtio_gpu_pixel_commands: tests/virtio_gpu_pixel_commands.cpp userspace/services/display/virtio/resource.hpp kernel/include/kernel/virtio_gpu.hpp kernel/include/kernel/virtio_pci.hpp userspace/services/display/virtio/queue.hpp userspace/services/virtio/split_queue.hpp include/tunix/virtio_ring_layout.hpp userspace/services/display/virtio/control.hpp userspace/services/display/contract.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. -Ikernel/include -Iinclude "$<" -o "$@"
+
+.PHONY: test-virtio-gpu-queue
+test: test-virtio-gpu-queue
+test-virtio-gpu-queue: $(BUILD_DIR)/tests/virtio_gpu_queue_test
+	$<
+$(BUILD_DIR)/tests/virtio_gpu_queue_test: tests/virtio_gpu_queue_test.cpp userspace/services/display/virtio/queue.hpp userspace/services/display/virtio/control.hpp userspace/services/display/contract.hpp userspace/services/virtio/split_queue.hpp include/tunix/virtio_ring_layout.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -I. -Iinclude "$<" -o "$@"
+
+.PHONY: test-virtio-gpu-guest
+ifeq ($(SELF_TESTS),1)
+test-virtio-gpu-guest: kernel
+endif
+test-virtio-gpu-guest: check-qemu
+	$(if $(filter 1,$(SELF_TESTS)),,$(error test-virtio-gpu-guest needs SELF_TESTS=1 for guest qualification))
+	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/kernel/tunix.elf" --output "$(BUILD_DIR)/images/virtio-gpu.img" --virtio-gpu
+	$(PYTHON) tools/virtio_gpu_guest.py --qemu "$(QEMU)" --image "$(BUILD_DIR)/images/virtio-gpu.img" --code "$(OVMF_CODE)" --vars "$(OVMF_VARS)" --vendor "$(IOMMU_TEST_VENDOR)"
+
+.PHONY: test-virtio-gpu-production
+test-virtio-gpu-production: check-qemu
+	$(MAKE) kernel BUILD_DIR="$(BUILD_DIR)/gpu-production" SELF_TESTS=0 SCHED_DEBUG=0 GPU_SESSION_TEST=1
+	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/gpu-production/kernel/tunix.elf" --output "$(BUILD_DIR)/gpu-production/images/virtio-gpu.img" --virtio-gpu
+	$(PYTHON) tools/virtio_gpu_guest.py --production --qemu "$(QEMU)" --image "$(BUILD_DIR)/gpu-production/images/virtio-gpu.img" --code "$(OVMF_CODE)" --vars "$(OVMF_VARS)" --vendor "$(IOMMU_TEST_VENDOR)"

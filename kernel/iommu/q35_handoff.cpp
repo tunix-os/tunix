@@ -58,7 +58,7 @@ bool stop_bus_master(const acpi::IoFirmware& io, const pci::Function& f) {
 
 bool q35_target(const pci::Function& f) {
     return (f.vendor == 0x1234 && f.device_id == 0x11e8) ||
-           (TUNIX_NIC_LAB && device::reviewed_provider(f));
+           (TUNIX_NIC_LAB && (f.class_revision >> 8) == 0x020000 && device::reviewed_provider(f));
 }
 
 bool q35_supported(const pci::Inventory& inventory, bool laboratory) {
@@ -69,7 +69,7 @@ bool q35_supported(const pci::Inventory& inventory, bool laboratory) {
                                    f.device_id == 0x2930 || f.device_id == 0x2922);
         if (!chipset && (f.header & 0x7f) != 1 && !(f.vendor == 0x1234 && f.device_id == 0x1111) &&
             !(f.vendor == 0x1022 && f.device_id == 0x1419) &&
-            !nvme_controller(f) && !usb_controller(f) && !((laboratory && q35_target(f)) || device::nic::reviewed(f))) {
+            !pci::gpu_handoff_requested(f) && !nvme_controller(f) && !usb_controller(f) && !((laboratory && q35_target(f)) || device::nic::reviewed(f))) {
             return false;
         }
     }
@@ -140,6 +140,9 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
         if (!memory::unmap_device(mapping) || !stopped) {
             return false;
         }
+    } else if (pci::gpu_handoff_requested(f)) {
+        if (!pci::fixture_acquisition(pci::platform_catalog().epoch, i + 1))
+            return false;
     } else if (nvme_controller(f)) {
         uint64_t base, prefix;
         const auto rid = (uint64_t(f.address.bus) << 8) | (f.address.device << 3) | f.address.function;

@@ -44,6 +44,9 @@ enum {
     TUNIX_DEVICE_NIC_INFO,
     TUNIX_DEVICE_START_IO, /* After queue setup in ACTIVE; reviewed provider enables RX/TX. */
     TUNIX_DEVICE_REARM_PENDING, /* Sole IRQ consumer scanned its queues after POLLIN. */
+    /** Active virtio GPU grant. argument: controlq depth; sequence: doorbell
+     * offset in the exposed page; bytes: advertised scanouts; flags bit 0: EDID. */
+    TUNIX_DEVICE_GPU_INFO,
 };
 
 enum {

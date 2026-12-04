@@ -31,8 +31,12 @@ Driver death cancels client waits with an indeterminate submission outcome.
 The terminal keeps canonical cells and repaints after fresh enrollment.
 
 The G1 executable checks cover serialized owner-side geometry, admission and
-completion rules. G2 must exercise real endpoint authorization, device fencing,
-quota rollback and restart with protected DMA before granting a native output.
+completion rules. The G2 guest qualifies authenticated supervisor enrollment and protected DMA
+on Q35. Each surface offer binds a reviewed pixel range to an accepted peer's
+process and executable image. Overlapping offers fail before publication and
+the grant's private queue pages cannot be lent. The allocator keeps the active
+front's range occupied until the device retires it. See the
+[guest qualification](display-driver-plan.md#virtio-gpu-qualification).
 
 ## Enrollment and owner ordering
 

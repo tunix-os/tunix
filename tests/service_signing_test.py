@@ -28,18 +28,18 @@ def main():
         image.write_bytes(b'\x7fELF' + bytes(range(256)) * 19)
         edu.write_bytes(b'\x7fELF' + b'other image' * 12)
         output = work / 'signed'
-        sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu, user_service=edu, storage_service=edu)
+        sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu, user_service=edu, storage_service=edu, gpu=edu)
         private = output / 'keys/private.pem'
         assert private.stat().st_mode & 0o777 == 0o600
         assert private.parent.stat().st_mode & 0o777 == 0o700
         files = [private, output / 'keys/build-id', output / 'trust.bin',
-                 output / 'init.record', output / 'edu.record', output / 'nic.record', output / 'terminal.record', output / 'input.record', output / 'compat.record', output / 'network.record', output / 'user.record', output / 'storage.record']
+                 output / 'init.record', output / 'edu.record', output / 'nic.record', output / 'terminal.record', output / 'input.record', output / 'compat.record', output / 'network.record', output / 'user.record', output / 'storage.record', output / 'gpu.record']
         before = [(p.read_bytes(), p.stat().st_mtime_ns) for p in files]
-        sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu, user_service=edu, storage_service=edu)
+        sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu, user_service=edu, storage_service=edu, gpu=edu)
         assert before == [(p.read_bytes(), p.stat().st_mtime_ns) for p in files]
         subprocess.run([str(args.verifier), str(edu), str(output / 'network.record'),
                         str(output / 'trust.bin'), 'network'], check=True)
-        for role in ('user', 'storage'):
+        for role in ('user', 'storage', 'gpu'):
             subprocess.run([str(args.verifier), str(edu), str(output / (role + '.record')),
                             str(output / 'trust.bin'), role], check=True)
         # Independent OpenSSL verification of the precisely framed payload.
@@ -70,7 +70,7 @@ def main():
         assert all(job.wait() == 0 for job in jobs)
         assert before == [(p.read_bytes(), p.stat().st_mtime_ns) for p in files]
         image.write_bytes(image.read_bytes() + b'updated ELF bytes')
-        sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu, user_service=edu, storage_service=edu)
+        sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu, user_service=edu, storage_service=edu, gpu=edu)
         assert private.read_bytes() == before[0][0]
         assert (output / 'trust.bin').read_bytes() == before[2][0]
         assert (output / 'init.record').read_bytes() != before[3][0]
@@ -88,28 +88,28 @@ def main():
         original_id = build_id.read_bytes()
         build_id.write_bytes(original_id[:-1])
         try:
-            sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu, user_service=edu, storage_service=edu)
+            sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu, user_service=edu, storage_service=edu, gpu=edu)
             raise AssertionError('malformed build identity accepted')
         except ValueError:
             pass
         build_id.write_bytes(original_id)
         private.parent.chmod(0o755)
         try:
-            sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu, user_service=edu, storage_service=edu)
+            sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu, user_service=edu, storage_service=edu, gpu=edu)
             raise AssertionError('insecure private-key directory accepted')
         except ValueError:
             pass
         private.parent.chmod(0o700)
         private.chmod(0o644)
         try:
-            sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu, user_service=edu, storage_service=edu)
+            sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu, user_service=edu, storage_service=edu, gpu=edu)
             raise AssertionError('insecure private-key permissions accepted')
         except ValueError:
             pass
         private.chmod(0o600)
         private.unlink()
         try:
-            sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu, user_service=edu, storage_service=edu)
+            sign_services.sign(output, image, edu, edu, edu, edu, edu, network=edu, user_service=edu, storage_service=edu, gpu=edu)
             raise AssertionError('incomplete key directory silently replaced')
         except FileNotFoundError:
             pass

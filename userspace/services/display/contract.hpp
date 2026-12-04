@@ -175,6 +175,7 @@ public:
     Surface(const Surface&) = delete;
 
     uint64_t content_generation() const { return content_; }
+    Mode mode() const { return mode_; }
     bool in_use() const { return pending_ != 0; }
 
     /// One cooperating renderer owns the write side. Once returned, content

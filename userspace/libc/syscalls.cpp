@@ -1,3 +1,4 @@
+#include <tunix/display_surface.h>
 #include <tunix/scheduling.h>
 #include <net/if.h>
 #include <signal.h>
@@ -2003,4 +2004,8 @@ extern "C" int tunix_login_control(unsigned operation, tunix_login_identity* ide
 
 extern "C" int tunix_login_inspect(tunix_login_query* query) {
     return call(TU_LOGIN_CONTROL, TU_LOGIN_INSPECT, pointer(query));
+}
+
+extern "C" int tunix_display_mapping(tunix_display_surface* request) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_DISPLAY_ATTACH, 0, pointer(request)));
 }

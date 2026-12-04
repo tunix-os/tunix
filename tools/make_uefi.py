@@ -25,6 +25,7 @@ def main():
     parser.add_argument('--grub-dir', default='/usr/lib/grub/x86_64-efi')
     parser.add_argument('--grub-mkstandalone', default='grub-mkstandalone')
     parser.add_argument('--gfxpayload', default='1920x1080x32,1280x720x32,800x600x32,auto')
+    parser.add_argument('--virtio-gpu', action='store_true', help='request native Q35 virtio display handoff')
     args = parser.parse_args()
     if not all(re.fullmatch(r'auto|[1-9][0-9]*x[1-9][0-9]*(?:x(?:24|32))?', mode)
                for mode in args.gfxpayload.split(',')):
@@ -34,6 +35,8 @@ def main():
     if args.log_buf_len and not re.fullmatch(r'[0-9]+[KkMmGg]?', args.log_buf_len):
         parser.error('invalid log buffer size')
     boot_args = f' root={args.root_source}' if args.root_source else ''
+    if args.virtio_gpu:
+        boot_args += ' virtio_gpu=1'
     if args.log_buf_len:
         boot_args += f' log_buf_len={args.log_buf_len}'
     if args.diagnostic_log_buf_len:

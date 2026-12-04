@@ -2384,6 +2384,13 @@ uintptr_t reserve_service_mapping(Space& space, uint64_t physical, size_t bytes,
                             RegionKind::service);
 }
 
+uintptr_t reserve_service_pages(Space& space, const uint64_t* frames, size_t count, void* owner) {
+    if (!frames || count > SIZE_MAX / memory::page_size)
+        return 0;
+    return reserve_borrowed(space, 0, count * memory::page_size, memory::Cache::write_back,
+                            owner, RegionKind::service, true, frames);
+}
+
 size_t service_mapping_pages() {
     return __atomic_load_n(&charged_service_pages, __ATOMIC_RELAXED);
 }
@@ -2403,8 +2410,15 @@ bool retire_service_mapping(Space& space, uintptr_t address, void* owner, uint64
     const auto bytes = region->end - address;
     const auto old_physical = region->backing->device_physical;
     if (inert_physical > address_mask || bytes - memory::page_size > address_mask - inert_physical ||
-        (inert_physical < old_physical + bytes && old_physical < inert_physical + bytes))
+        (!region->backing->device_frames && inert_physical < old_physical + bytes &&
+         old_physical < inert_physical + bytes))
         return false;
+
+    if (const auto* frames = region->backing->device_frames) {
+        for (size_t i = 0; i < bytes / memory::page_size; ++i)
+            if (frames[i] >= inert_physical && frames[i] - inert_physical < bytes)
+                return false;
+    }
 
     // The owner prepares the entire inert ring before this call, including a
     // permanent closed status. During replacement a racing reader can observe
@@ -2418,6 +2432,7 @@ bool retire_service_mapping(Space& space, uintptr_t address, void* owner, uint64
             debug::panic("user-vm", "lost live terminal mapping");
         __atomic_store_n(entry, (inert_physical + cursor - address) | flags, __ATOMIC_RELEASE);
     }
+    region->backing->device_frames = nullptr;
     region->backing->device_physical = inert_physical;
     region->backing->service_retired = true;
     --space.live_service_mappings;
@@ -2482,6 +2497,7 @@ bool close_service_mapping(Space& space, uintptr_t address, void* owner) {
     region->backing->service_closed = nullptr;
     memory::deallocate(closed);
     region->backing->device_owner = nullptr;
+    region->backing->device_frames = nullptr;
     region->backing->device_physical = 0;
     region->backing->service_retired = true;
     --space.live_service_mappings;
@@ -5043,6 +5059,19 @@ bool service_mapping_self_test() {
     const bool prepared_close = close_service_mapping(*space, prepared, &owner);
     frame_budget = metadata_budget = SIZE_MAX;
     ok = ok && prepared_close && !space->live_service_mappings;
+
+    // Scatter backing follows the supplied order even when frames run
+    // backwards in RAM. Closing must sever both live physical aliases.
+    const uint64_t frames[]{physical > inert ? physical : inert, physical > inert ? inert : physical};
+    const auto scatter = reserve_service_pages(*space, frames, 2, &owner);
+    ok = ok && scatter && prepare_service_mapping_close(*space, scatter, &owner) &&
+         activate_service_mapping(*space, scatter, &owner, read | write) &&
+         (root_mapping(space->root, scatter) & address_mask) == frames[0] &&
+         (root_mapping(space->root, scatter + 4096) & address_mask) == frames[1] &&
+         !retire_service_mapping(*space, scatter, &owner, frames[1]) &&
+         close_service_mapping(*space, scatter, &owner) &&
+         !(root_mapping(space->root, scatter) & borrowed) &&
+         !(root_mapping(space->root, scatter + 4096) & borrowed);
 
     release_space(*space);
     release_frame(physical);

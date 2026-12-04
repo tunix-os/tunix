@@ -1,5 +1,6 @@
 #include <kernel/device_provider.hpp>
 #include <kernel/edu_policy.hpp>
+#include <kernel/virtio_gpu_policy.hpp>
 #include <kernel/nic_policy.hpp>
 #include <kernel/rtl8169_policy.hpp>
 #include <kernel/thread.hpp>
@@ -10,6 +11,7 @@ namespace kernel::device {
 const Provider& e1000e_provider();
 const Provider& rtl8169_provider();
 const Provider& virtio_net_provider();
+const Provider& virtio_gpu_provider();
 
 namespace {
 bool edu_quiescent(volatile uint32_t* words) {
@@ -76,6 +78,8 @@ const Provider edu_provider{&edu::policy, 1u << 20,     1,           edu_quiesce
 }
 
 const Provider* reviewed_provider(const pci::Function& function) {
+    if (TUNIX_IOMMU_BOOT && matches(gpu::virtio_policy, function))
+        return &virtio_gpu_provider();
     if (TUNIX_RTL8169_DRIVER && matches(nic::rtl8169_policy, function))
         return &rtl8169_provider();
     if ((TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) && matches(nic::policy, function)) {
