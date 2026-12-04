@@ -35,12 +35,12 @@ persistence behavior differ. Guest RAM is smaller than the file, but host RAM
 can cache the entire disk: these results are not native SSD throughput or
 power-loss durability qualification.
 
-For baseline Tunix creation, process user CPU was 0.572 s and kernel CPU
-13.945 s. After the changes, kernel CPU was 11.784 s. Baseline overwrite used
-0.577 s user and 21.765 s kernel CPU; patched overwrite used 0.573 s and
-17.977 s. Pattern generation is therefore not the principal bottleneck.
-Wall time minus process CPU includes device waits, scheduler waits and work on
-other kernel threads; it cannot be labelled purely media latency.
+| Tunix phase | V14 user CPU | V14 kernel CPU | Patched kernel CPU |
+| --- | ---: | ---: | ---: |
+| Create | 0.572 s | 13.945 s | 11.784 s |
+| Overwrite | 0.577 s | 21.765 s | 17.977 s |
+
+Patched overwrite used 0.573 s of user CPU. Pattern generation accounted for little of the gap. The difference between wall time and process CPU includes device waits, scheduler waits and work on other kernel threads.
 
 Verified reads also include substantial application CPU. Do not subtract their
 wall time from unverified reads as an exact verification cost: I/O overlap
@@ -48,43 +48,17 @@ changes. FreeBSD's verified and unverified passes both took about three seconds.
 
 ## Causes confirmed in source and traces
 
-- **Cold overwrite preparation read one page at a time.**
-  `file_pages::Source::prepare_write` acquired every old canonical page, even
-  when the caller replaces its entire contents. The bounded range-warming
-  change merges those reads while preserving old bytes, layout admission and
-  the demand fallback. Across the complete benchmark workload, ATA read
-  commands fell from 1,585,933 to 602,709. These counts include the small cases,
-  two large creations and one large overwrite; they are not per-phase counts.
-- **Canonical inode writeback still has only a single-page callback.**
-  `Source::initialize` supplies `cache.write` but no `cache.write_pages`.
-  Its `write_page` submits individual page extents. The physical block cache
-  already supplies the merged callback, so newly allocated data can use larger
-  batches while canonical overwrite writes remain 4 KiB. This explains why
-  overwrite is substantially worse than fresh creation; subtracting their
-  times does not isolate allocation or fence cost.
-- **Payload copies used scalar byte loops.** AHCI's owned staging/DMA RAM
-  copies and physical-cache gather/scatter now use the existing GPR-only,
-  capability-selected RAM-copy helper. This does not change MMIO/user-copy
-  handling or remove staging ownership. Other mutation/cache copies remain
-  candidates for profiling.
-- **Transport was serialized.** That Tunix AHCI build had one active non-NCQ
-  command per port, a 64-KiB request ceiling, fixed DMA backing and a BSP worker. Software
-  queue capacity and `vm.read_inflight` do not create hardware concurrency.
-  Linux reported depth 32, a 4096-KiB request ceiling and 8192-KiB readahead;
-  traces contained requests up to 4096 KiB. The control run confirmed depth 1,
-  both limits at 64 KiB and no NCQ commands. Its slowdown is real, but still
-  leaves a large gap. This control changes three settings together and cannot
-  isolate the benefit of NCQ alone.
-- **Persistence and metadata publication are much more frequent in Tunix.**
-  Fresh ext2 writes use bounded 16-block edits with separate data and
-  reachability publication rounds. Cache flushes also fence bounded batches,
-  and dirty retirement can flush an owning source. Whole-workload traces saw
-  329,305 ATA flushes before the patch and 329,274 afterward; write counts
-  were likewise effectively unchanged (1,711,893 versus 1,711,861). Linux
-  emitted 16 flushes. FreeBSD emitted one in the captured run. The latter is
-  a comparison limitation: identical calls to fsync do not establish identical
-  device-cache persistence policy. Offline e2fsck and byte checks do not settle
-  that question. No durability rule was relaxed for the Tunix optimization.
+| Bottleneck in the V14 build | Evidence and effect |
+| --- | --- |
+| Read before full overwrite | `file_pages::Source::prepare_write` fetched the old canonical page even for a full replacement. Warming ranges merged these reads while preserving demand fallback. ATA reads fell from 1,585,933 to 602,709 across the entire workload, including small cases, two large creations and one large overwrite. |
+| Single-page canonical writeback | `Source::initialize` supplied `cache.write` alone. Each `write_page` submitted one 4-KiB extent. Newly allocated data could use the physical cache's merged `write_pages` callback. This asymmetry contributed to the overwrite penalty. |
+| Scalar payload copies | The patch used the GPR-only, capability-selected RAM-copy helper for AHCI staging and physical-cache gather/scatter. MMIO, user copies and staging ownership retained their existing rules. |
+| Serialized transport | Tunix had one non-NCQ command per port, 64-KiB requests, fixed DMA backing and a BSP worker. Raising software queue depth alone could not overlap hardware commands. |
+| Frequent data and metadata publication | Fresh ext2 writes used 16-block edits with separate data and reachability rounds. Bounded cache fences and dirty-source retirement also issued flushes. The patch barely changed total writes (1,711,893 to 1,711,861) or flushes (329,305 to 329,274). |
+
+**Linux control.** Normal Linux used queue depth 32, a 4,096-KiB request ceiling and 8,192-KiB readahead. Traces reached 4,096 KiB. The depth-one control disabled NCQ and set both size limits to 64 KiB. It still outran Tunix, but changing all three settings together cannot isolate NCQ's contribution.
+
+**Persistence comparison.** Linux issued 16 flushes and FreeBSD one in the captured workload. Identical `fsync` calls, correct final bytes and a clean offline `e2fsck` do not establish identical device-cache persistence policies. The two Tunix runs used the same policy.
 
 NCQ data commands bypass QEMU's `ide_bus_exec_cmd` event. Peer traces therefore
 also enable `execute_ncq_command_read`, `execute_ncq_command_write` and
@@ -133,4 +107,4 @@ byte/fsck checks, indexed
 1-KiB ext2 AHCI, FAT32 AHCI and indexed 4-KiB ext2 NVMe write/readback fixtures.
 The AHCI fault matrix also passed timeout, I/O/fence failure, IOMMU containment
 and group-refusal checks. A boot self-test checks merged preparation and
-refused-range demand fallback. The Doxygen documentation build also passed.
+refused-range demand fallback.

@@ -1,11 +1,17 @@
 # Runtime tuning
 
-`sysctl` reads and changes bounded native controls without rebuilding Tunix.
-`sysctl -d -a` lists the kernel catalog with units, bounds, boot defaults and
-current generation. `sysctl -n NAME` prints only the value; `sysctl NAME=VALUE`
-changes it and prints readback. Values are unsigned decimal. Live settings are volatile: reboot restores defaults unless the optional network
-tuning file is applied; provider restart restores service defaults until an
-authorized caller explicitly reapplies policy.
+Use native `sysctl` controls to change a running system.
+
+| Command | Result |
+| --- | --- |
+| `sysctl -d -a` | List kernel controls with units, limits, boot defaults and current generation. |
+| `sysctl -n NAME` | Print the value alone. |
+| `sysctl NAME=VALUE` | Set an unsigned decimal value and print the readback. |
+
+Reboot restores defaults unless the optional network tuning file is applied.
+A restarted provider uses its service defaults until an authorized caller reapplies policy.
+
+## Clock, broker and service limits
 
 | Control | Default; range | Application boundary |
 | --- | --- | --- |
@@ -19,6 +25,11 @@ authorized caller explicitly reapplies policy.
 | `kernel.pty.nr` | Read-only pairs | Retained PTY pairs, including unlinked and quarantined pairs |
 | `user.max_mnt_namespaces` | RAM-derived; 0–2147483647 namespaces | New mount namespaces per creator effective UID. Existing namespaces retain their charges until final release |
 | `fs.mount-max` | 100000; 1–2147483647 mounts | New mounts per namespace, including each recipient of a propagation event |
+
+## File cache and writeback
+
+| Control | Default; range | Application boundary |
+| --- | --- | --- |
 | `vm.file_cache_pages` | 0 (automatic); optional cap of at least 32 pages | Per-filesystem residency admission; shrinking evicts on the next fill, with writeback and mapping revocation |
 | `vm.page_batch_pages` | 32; 1–64 pages | Replacement-index reservation chunks and contiguous retirement/reclaim ranges; sampled per operation. Setting 1 retains grouped publication, ownership and read-fill admission |
 | `vm.cache_max_pages` | 0 (automatic); optional cap of at least 128 pages | Soft global admission ceiling, sampled by the cache worker; retained pins/dirty reservations can delay shrink |
@@ -26,7 +37,7 @@ authorized caller explicitly reapplies policy.
 | `vm.inode_cache_entries` | 0 (VM pressure) | Optional per-mount inode threshold on miss/create |
 | `vm.dentry_cache_entries` | 0 (VM pressure) | Optional per-mount name threshold on miss/create |
 | `vm.parallel_reads` | 1; 0–1 | Next ext2 read admission; resident file-data copies bypass the mount gate, cold fills can overlap |
-| `vm.storage_profile` | 0; 0–8 banks | Zero disables diagnostic storage scopes; nonzero selects a global collection bank. Stopped-guest fixtures read per-CPU CPU/wall, latency and queue counters; see [storage profiling](storage-benchmark.md#v157-nvme-layer-attribution). |
+| `vm.storage_profile` | 0; 0–8 banks | Zero disables diagnostic storage scopes; nonzero selects a global collection bank. Stopped-guest fixtures read per-CPU CPU/wall, latency and queue counters; see [storage profiling](storage-measurements.md#v157-nvme-layer-attribution). |
 | `vm.domain_profile` | 0; 0–1 | Enables timing of contended exclusive Domain::lock acquisition |
 | `vm.domain_wait_ns`, `vm.domain_read_peak` | Read-only | Cumulative timed waits; maximum simultaneous shared owners of one domain |
 | `vm.cache_refaults`, `vm.cache_evictions`, `vm.cache_shard_hits` | Read-only | Lossy refault observations, replacement retirements and resident shard hits |
@@ -46,12 +57,22 @@ authorized caller explicitly reapplies policy.
 | `vm.dirty_pause_us` | 100; 0–10000 us | Maximum proportional ext2 producer delay above background threshold; zero disables early producer help/delay, not hard admission |
 | `vm.dirty_percent` | 50; 25–75 percent | Per-device admission aggregates physical pages, managed inode pages and separately owned publication credits; the global progress reserve remains enforced |
 | `vm.dirty_age_ms` | 100; 0–60000 ms | Minimum age for new background selections; zero allows immediate eligibility. Explicit sync, pressure and per-device dirty limits bypass the delay |
+
+## Scheduler
+
+| Control | Default; range | Application boundary |
+| --- | --- | --- |
 | `kern.sched.protect_ns` | Build default 50000; 0–1000000000 ns | Next EEVDF dispatch; does not switch scheduler family or alter a running request |
 | `kern.sched.request_ns` | 5000000; 250000–20000000 ns | CPU-local EEVDF initial and future request length. A change takes effect at renewal. This and the next four controls are read-only under FIFO and shared-LLC EEVDF. |
 | `kern.sched.short_bursts` | 0; boolean | Experiment: cap the next request at 1 ms when the previous completed CPU burst and the current burst are both under 1 ms. |
 | `kern.sched.idle_wake` | 0; 0–2 | 0 keeps ordinary wake placement. 1 allows off-stack untimed wakes to move from a busy home CPU to an allowed idle physical core in the same LLC. 2 also considers an idle home CPU whose SMT sibling has runnable work, with a 5 ms per-thread cooldown for those sibling-triggered moves. |
 | `kern.sched.smt` | 1; 0–2 | CPU-local EEVDF with LLC assistance. 0 uses ordinary peer ordering, 1 breaks idle push ties in favor of an empty physical core, and 2 also enables experimental idle-core reschedule requests. |
 | `kern.sched.smt_process` | 1; boolean | With topology-aware CPU-local EEVDF, LLC assistance and nonzero `kern.sched.smt`, prefer a running same-process sibling on an otherwise tied destination. Applies on future placement decisions. |
+
+## Executable mappings and reclaim
+
+| Control | Default; range | Application boundary |
+| --- | --- | --- |
 | `vm.image_maps`, `vm.image_shared_faults`, `vm.image_private_faults`, `vm.image_cow_faults` | Read-only, initially 0 | Successful library reservations and cache-backed/private image fills/COW copies; [interpretation and limits](runtime-loader.md#demand-paged-images). These count events, not unique physical RAM |
 | `vm.image_reclaim` | 1; 0–1 | Enables opportunistic removal of clean image PTEs; sampled per revocation. In-flight work may finish after a change |
 | `vm.image_reclaim_age` | 1; 0–1 | Accessed-bit second chances for aged image reclaim. Forced sweeps and final strong-pressure attempts bypass aging |
@@ -59,6 +80,11 @@ authorized caller explicitly reapplies policy.
 | `vm.image_second_chances`, `vm.image_reclaim_scans` | Read-only PTEs | Hot image aliases observed/aged and cached image aliases inspected during reclaim probes |
 | `vm.image_fault_retries` | Read-only faults | Prepared image fills rejected by a changed/closed cache publication epoch |
 | `vm.reclaim_pages` | 0 pages | WRITE requests one synchronous bounded cache sweep without aging; zero does nothing. READ returns the last admitted budget, not reclaimed RAM. Skipped/pinned/failed pages can prevent progress; backend work runs outside the settings lock |
+
+## Compressed pages
+
+| Control | Default; range | Application boundary |
+| --- | --- | --- |
 | `vm.compress.enabled` | 1; 0–1 | New automatic/direct compression admission; stored pages survive disabling and remain readable. Explicit root sweeps remain available |
 | `vm.compress.pool_bytes` | 25% managed RAM; 0–64 TiB | Future pool physical allocation cap, including metadata; grows on demand. Shrink/zero preserves existing entries |
 | `vm.compress.workers` | 1 below 8 CPUs, 4 otherwise; 1–4 | Adaptive concurrency ceiling; scheduler-managed workers, no CPU pinning |
@@ -71,6 +97,11 @@ authorized caller explicitly reapplies policy.
 | `vm.compress.capacity_rejects`, `vm.compress.savings_rejects`, `vm.compress.alloc_failures`, `vm.compress.scans` | Read-only | Pool admission/codec/allocation rejections and examined descriptor budget |
 | `vm.compress.direct_attempts`, `vm.compress.direct_progress`, `vm.compress.waits`, `vm.compress.restore_failures`, `vm.compress.reserve_pages` | Read-only | Direct sweeps/proven free-frame progress, phase wait attempts, failed decodes/allocations and remaining emergency frames |
 | `vm.compress.pageout_ns`, `vm.compress.restore_ns`, `vm.compress.restore_max_ns`, `vm.compress.worker_ns`, `vm.compress.worker_cpu_ns` | Read-only ns | Cumulative successful pageout time, restore time/max, controller compression wall time and sampled CPU time. Wall intervals include preemption |
+
+## Filesystem allocation and scratch buffers
+
+| Control | Default; range | Application boundary |
+| --- | --- | --- |
 | `vm.ext2_peak_publishers` | Read-only, initially 0 | Boot-long maximum of simultaneous ext2 publication leases |
 | `fs.ext2.reclaim_blocks` | 4096; 1–4096 blocks | Sampled once at VFS truncate/final orphan reclamation; target retired blocks per edit, with scratch limits and up to three empty ancestors retired during unwind |
 | `fs.ext2.reservation_blocks` | 64; 0–256 filesystem blocks | Sampled per bounded write/mapped admission; zero bypasses data-window hints, positive values renew advisory placement windows. Allocation remains immediate; default ext2 disk persistence is buffered, with explicit synchronization |
@@ -78,6 +109,11 @@ authorized caller explicitly reapplies policy.
 | `vm.scratch_pages` | 2048; 0–16384 pages | Retained operation-buffer backing, including active pooled borrows; zero selects uncached allocation. Idle backing is reclaimable, active buffers are never revoked |
 | `vm.scratch_hits`, `vm.scratch_misses` | Read-only | Boot-long reused/new-backing borrow counts; misses include allocation failures |
 | `vm.scratch_backing` | Read-only pages | Charged pooled backing, including allocations in progress; excludes uncached overflow borrowers |
+
+## Socket buffers and IP limits
+
+| Control | Default; range | Application boundary |
+| --- | --- | --- |
 | `net.core.rmem_default`, `net.core.wmem_default` | 212,992 bytes each | Kernel defaults for new UDP sockets. The send default also applies to new Unix sockets and copied transports. |
 | `net.core.rmem_max`, `net.core.wmem_max` | 212,992 bytes each | Clamp the UDP socket option hint before doubling it. The send maximum also applies to Unix sockets. |
 | `net.tcp.recv_window` | 65535; 32768 through current ceiling | Future handshake target; fixed when autosizing is off |
@@ -95,6 +131,11 @@ authorized caller explicitly reapplies policy.
 | `net.tcp.rx_pool_*`, `net.tcp.recv_growth*`, `net.tcp.recv_queued`, `net.tcp.zero_windows`, `net.tcp.rx_refill_*`, `net.tcp.rx_budget_denied` | Read-only | [Receive allocation, occupancy, flow-control and refill diagnostics](network-tcp.md#runtime-controls-and-observation); inspect outside timed intervals |
 | `net.tcp.delack_us` | 20000; 0–200000 us | Network owner checkpoint; zero selects immediate ACKs |
 | `net.tcp.window_updates` | 1; 0–1 | Network owner checkpoint; coalesce standalone window updates |
+
+## NIC credits and network work budgets
+
+| Control | Default; range | Application boundary |
+| --- | --- | --- |
 | `net.nic.rx_credits` | 0; 0–32768 buffers | Zero adapts to burst pressure per queue. Positive values request a fixed posting target, clamped to the negotiated queue depth |
 | `net.nic.tx_credits` | 0; 0–32768 buffers | Automatic starts at four or the negotiated depth, whichever is smaller, and grows when pending output exhausts funded credits. Positive values select a fixed posting target, clamped to the negotiated TX depth; accepted TX remains owned until completion |
 | `net.worker_batch` | 16; 1–64 commands | Copied socket commands per owner turn; published at owner checkpoint |
@@ -181,7 +222,9 @@ The file is limited to 8 KiB/32 unique `net.*` assignments. It supports no shell
 hooks, environment expansion or includes. The tool validates the whole syntax
 and all names/writability/current ranges before the first write. One retained
 CONFIGURE capability addresses one exact provider incarnation. It then applies
-settings in file order with generation checks. This is not an atomic multi-key
+settings in file order with generation checks.
+
+This is not an atomic multi-key
 transaction: a concurrent change, dependent range change, provider failure or
 failed reply may leave settings applied. Errors report how many writes were
 acknowledged and require inspection; the tool does not automatically retry or
@@ -251,16 +294,23 @@ NIC profiling also counts `net.profile_rx_batches` (nonempty CQ snapshots),
 `net.profile_rx_credit_batches` (snapshots returning at least the current RX
 posting ceiling), and `net.profile_tx_pressure` (turns with output left after
 posting TX). These indicate software batching pressure, not hardware ring loss.
+
+### Adaptive RX credits
+
 Automatic RX starts with eight posted buffers, clamped to queue depth. The
 owner counts received frames across drain turns in a three-millisecond window.
 This estimates the buffers needed to cover a short scheduling or refill gap
 even when individual CQ batches are small. Half a target's worth of arrivals
 doubles a funded target; a quarter refreshes its one-second retention timer.
 Below that level the target halves once per quiet second down to its floor.
-Cancellations contribute no traffic. Each lane uses its existing pump timestamp.
+Cancellations contribute no traffic.
+
+Each lane uses its existing pump timestamp.
 Payload banks are charged on demand. Resource pressure leaves funded credits
 usable and schedules a retry. Shrinking cancels surplus posts and releases whole
-idle tail banks after the peer has observed completion consumption. With profiling enabled, `net.profile_rx_bank_grows`,
+idle tail banks after the peer has observed completion consumption.
+
+With profiling enabled, `net.profile_rx_bank_grows`,
 `net.profile_rx_bank_trims` and `net.profile_rx_bank_refusals` count successful
 growth, released banks and resource refusals beyond startup. The sysctl
 reads back the requested policy; each queue applies it within its geometry.
@@ -269,6 +319,8 @@ Queue depth is negotiated at enrollment. The driver recommends one page of
 records (64 entries) per direction, or 256 RX entries on the N100 Realtek.
 `NIC_QUEUE_ENTRIES=N` selects an explicit power of two from 2 through 32,768
 at build time; zero uses each driver's recommendation.
+
+### TCP ingress and ACK counters
 
 TCP ingress profiling counts accepted-owner data segments (`net.profile_tcp_data`),
 segments starting beyond the cumulative ACK (`net.profile_tcp_gaps`) and failed
@@ -305,12 +357,15 @@ hints can share a publication, and a publication can find the consumer awake.
 Placement requires all discovered external interfaces to have a single queue.
 Then worker zero owns any external route, even before the application supplies
 a destination. At TCP socket creation, an idle common owner takes the new socket.
+
 Otherwise cookie selection wins, except when it would add to the NIC worker
 and that worker is already ahead of a peer by two or more units of load.
 The estimate sums pending copied commands and allocated
 IPv4/IPv6 stream endpoints, excluding listeners and orphans. The estimate is
 advisory. Accepted flows keep their tuple-based assignment; existing endpoint
 IDs, direct mappings and CPU affinity survive a tuning change.
+
+### Kernel wait counters
 
 `net.profile_kernel_wait_calls` counts worker event-wait syscall entries;
 `kernel_parked_waits` counts successful waits that actually switched away;

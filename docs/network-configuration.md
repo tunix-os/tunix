@@ -50,17 +50,21 @@ monotonic expiry and DNS list. `ip dhcp renew INTERFACE` starts a renewal or a
 fresh discovery. `ip dhcp release INTERFACE` sends a best-effort unicast RELEASE
 and withdraws the lease. Discovery stays disabled after release until a renew
 command or administrative down/up. Mutating commands require configure rights.
+
 An interfaces-file DHCP stanza takes no address or gateway directives.
 DNS storage follows the reassembled DHCP option bytes. The legacy native status
 returns its first page. `TU_NET_DHCP4_SHOW_DNS` reads additional pages using the
 same interface, attachment and exact configuration generation. `ip dhcp show`
 collects all pages before printing, so it cannot mix old and new leases.
 
+### Lease processing on the link owner
+
 NIC queue group zero runs each link's client. Bootstrap broadcasts, renewals
 and releases use its protected NIC TX slots and retain ordinary completion
 accounting. Ingress checks the exact attachment, destination MAC, IPv4 and
 UDP framing, and client transaction identity. Renewal uses the link path
 observed in the last accepted ACK. Rebinding broadcasts when renewal fails.
+
 Initial ACKs undergo three ARP probes and a quiet interval before publication.
 The owner announces the new address and declines and relinquishes it if it
 detects a conflict. Discovery retries are bounded by backoff, and each lease
@@ -72,6 +76,7 @@ link, then installs the lease and its DNS contribution at the configuration
 barrier. Static records and other links' leases retain their own lifetimes.
 `TU_NET_SNAPSHOT` displays effective records with `TUNIX_NET_LEARNED` on learned
 addresses and routes. Use `TU_NET_CONFIG_SNAPSHOT` as input to static edits.
+
 Expiry, release, NAK and conflict can withdraw the lease even while sockets
 hold its address. The barrier retires real NIC TX completions, withdraws bound
 UDP/TCP lookups, and wakes blocked calls with EADDRNOTAVAIL. Already offered
@@ -81,6 +86,8 @@ sockets continue to use available addresses.
 The current client learns the subnet mask, routers or classless routes, MTU,
 DNS servers and lease timers. Configure search domains through static DNS policy.
 
+### DHCP qualification
+
 `make test-network-dhcp4` exercises framing, identity, backpressure, conflict
 and deadline handling. `test-network-dhcp4-live` and its UEFI variant run
 acquisition, renewal, release, reacquisition and hostname downloads through QEMU
@@ -88,6 +95,7 @@ NAT. `test-network-dhcp4-expiry` uses a separate Ethernet peer with a short leas
 and withheld ACKs. It checks learned DNS, renewal and rebinding frames,
 publication and withdrawal of 24 classless routes and failure of an in-flight
 TCP connect.
+
 The BIOS/AMD and UEFI/Intel NAT runs on Ryzen KVM verified the DHCP exchanges
 in packet captures and an 8 MiB hostname download on ext2. The UEFI run used
 full kernel and userspace LTO. The short-lease fixture verified EADDRNOTAVAIL
@@ -162,22 +170,23 @@ rights. READ is required for queries; mutation also requires WRITE and the origi
 configure grant. These are capability checks, not repeated UID checks. Dead-provider
 handles fail and cannot reconnect to a replacement service.
 
-SNAPSHOT returns links, addresses and routes in pages identified by one
-nonrecycled configuration generation. Resume with the returned cursor and
-generation until the cursor is zero. Counters are sampled on each page.
-CONFIG_DUMP pages the static IPv4 records at the same generation. The tools
-pass that exact generation to `tunix_network_replace_vector`. A vector replaces
-the full static IPv4 policy or one IPv6 link's manual set and DHCP mode. Stale
-generations and attachment stamps return EAGAIN. The IPv4 validator checks
-immutable link properties, reserved fields and route relationships before
-owner coordination. The existing inline REPLACE and CONFIG_SNAPSHOT calls
-remain available for one-page clients.
+| Management operation | Scope and consistency |
+| --- | --- |
+| `SNAPSHOT` | Pages through links, addresses and routes at one nonrecycled configuration generation. Resume with the returned cursor and generation until the cursor is zero. Counters are sampled per page. |
+| `CONFIG_DUMP` | Pages through static IPv4 records at the same generation. |
+| `tunix_network_replace_vector` | Replaces the entire static IPv4 policy or one IPv6 link's manual address set and DHCP mode. Supply the observed generation. A stale generation or attachment stamp returns `EAGAIN`. |
+| Inline `CONFIG_SNAPSHOT` and `REPLACE` | Available to one-page clients. |
+
+Before coordinating owners, the IPv4 validator checks immutable link
+properties, reserved fields and route relationships.
 
 The vector backing is a nonresizable Tunix shared object with a write seal.
 The kernel checks management and mapping rights, then maps the required
 prefix read-only into the exact provider's address space. It prefaults the
 pages before delivering the request. The provider borrows the mapping only
-until it replies. The kernel drops a completed request's mapping. If the
+until it replies.
+
+The kernel drops a completed request's mapping. If the
 provider times out, the broker retires that incarnation and the mapping may
 remain until its address space exits. No application pointer crosses into the
 provider. Vector size uses the existing shared-memory resource budgets
@@ -186,6 +195,8 @@ provider. Vector size uses the existing shared-memory resource budgets
 Live interface, address and route storage and DHCP lease composition grow
 independently. Route readers share immutable snapshots. Configuration
 preparation funds stable per-source fragment ID history before publication.
+
+### Publishing configuration across owners
 
 Controlled network launch accepts the original inline request or a version 2
 descriptor vector. The kernel copies the vector, validates each supervisor
@@ -236,7 +247,9 @@ Cold boot and provider restart wait 120 seconds before emitting non-atomic physi
 IPv4 datagrams. The interval starts only after all exclusive NIC queue groups have
 been admitted: a reusable old group has retired its TX, or driver loss has triggered
 protected device retirement before a replacement grant. Failure to prove that state
-refuses startup. No keeper service or private state file substitutes for this proof.
+refuses startup.
+
+No keeper service or private state file substitutes for this proof.
 ARP, atomic DF IPv4 and local loopback bypass this ID-specific delay. Pending output
 arms an explicit recovery deadline, so expiration does not require unrelated traffic.
 Queries expose `quiet_remaining_ns`. Normal partition wrap independently requires

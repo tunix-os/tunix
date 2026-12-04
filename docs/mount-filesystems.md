@@ -19,14 +19,18 @@ df -kP /home
 df -i
 ```
 
-Create target directories beforehand. Sources are registered `diskNpM` or `tunix:diskNpM` names
-(the same zero-based disk/one-based partition naming as `lsblk`), filesystem
-`UUID=`, filesystem `LABEL=`, or `PARTUUID=`. GPT GUID text uses canonical endian
-formatting. `tunix:<uuid>` is the native spelling of `UUID=<uuid>` and identifies
-the filesystem. Reformatting can change it. MBR PARTUUID uses the disk signature
-and two hexadecimal partition digits. FAT UUID uses its eight-digit serial with a hyphen. Labels match exactly;
-ambiguous selectors fail. These selectors authorize no raw `/dev` disk IO.
-Source resolution is an explicit administrative probe, unlike passive `lsblk`.
+Create target directories before mounting. Source resolution performs an
+administrative probe. Passive `lsblk` observation and raw disk I/O authority
+are separate operations.
+
+| Source spelling | Identity used |
+| --- | --- |
+| `diskNpM`, `tunix:diskNpM` | Registered disk and partition, using the same zero-based disk and one-based partition numbers as `lsblk`. |
+| `UUID=`, `tunix:<uuid>` | Filesystem identity. Reformatting can change it. FAT uses the eight-digit volume serial with a hyphen. |
+| `LABEL=` | Exact filesystem label. |
+| `PARTUUID=` | Partition-table identity. GPT uses canonical GUID text; MBR uses the disk signature and two hexadecimal partition digits. |
+
+Ambiguous selectors fail.
 
 Supported options are `ro/rw`, `nosuid/suid`, `noexec/exec`, `nodev/dev`,
 `auto/noauto`, `nofail/fail` and `defaults`. Unknown options fail. Stored ext2
@@ -47,10 +51,15 @@ LABEL=SHARED   /mnt/share fat32 ro,noauto,nofail          0    0
 Octal escapes such as `\040`, `\011` and `\134` encode field contents. A comment
 begins with `#` after whitespace. Files are bounded to 64 KiB/128 entries. The
 shared parser validates every entry, option and numeric field before any edit.
-Duplicate targets fail. The fifth field is reserved for dump. The sixth field
-controls boot checking. Zero skips it, one is conventional for root, and two
-is conventional for other automatic mounts. Root is checked first when enabled.
-Other positive pass numbers run in ascending order, serially within each pass.
+Duplicate targets fail. The fifth field is reserved for dump. The sixth field selects the boot-time filesystem check pass.
+
+| Pass | Boot behavior |
+| --- | --- |
+| 0 | Skip the check. |
+| 1 | Conventional for root. When enabled, root is checked first. |
+| 2 | Conventional for other automatic mounts. |
+| Other positive values | Schedule nonroot checks by ascending pass number. Checks within a pass run serially. |
+
 `noauto` skips the volume. A failed `nofail` check skips its mount but permits
 boot to continue. Manual `mount` and `mount -a` do not run repairs.
 
@@ -63,25 +72,18 @@ requires its authorized partition and device to match. Generated roots contain
 their own filesystem UUID and a pass-1 root row. The native installer writes
 the destination UUID after formatting.
 
-Signed init starts on the embedded filesystem. The kernel reads at most 64 KiB
-from the candidate's regular `/etc/fstab` through a temporary read-only ext2
-view, retaining layout and metadata validation even on an unclean volume.
-Init parses the whole file and checks that the root row identifies the admitted
-candidate. Its embedded, statically linked `e2fsck -p` performs safe repairs
-through an exclusive partition-relative descriptor. Then the kernel publishes
-the root with its configured options, devfs at `/dev`, and embedded tools at
-`/recovery`. Legacy tables without a root row keep pass zero and the profile's
-ext2 root. Init uses the outcome of activation to select disk services.
+1. **Read the candidate table.** Signed init runs from the embedded root. Through a temporary read-only ext2 view, the kernel reads up to 64 KiB from the candidate's regular `/etc/fstab`. It validates layout and metadata even on an unclean volume.
+2. **Match and check root.** Init parses the entire file and verifies the root row selects the admitted candidate. If a check is requested, embedded static `e2fsck -p` runs on an exclusive partition-relative descriptor before activation. A legacy table without a root row uses pass zero and the profile's ext2 root.
+3. **Publish root.** On success the kernel mounts root with its configured options, devfs at `/dev` and the embedded tools at `/recovery`. Init uses the activation result to select disk services.
+4. **Check secondary mounts.** Init runs embedded `e2fsck -p` or `fsck.fat -a` as specified by the pass and options. Mount authority alone cannot open the checker descriptor. Signed init opens it CLOEXEC, enables inheritance for the checker child, and excludes overlapping mounts and raw writers until the descriptor retires.
 
-Secondary ext2 and FAT32 checks use the embedded `e2fsck -p` and `fsck.fat -a`
-before mounting. Mount authority alone cannot open a check descriptor. Signed
-init opens it CLOEXEC, the checker child enables inheritance for this descriptor,
-and its lifetime excludes overlapping mounts and raw writers. A clean or
-corrected result allows mounting. An ext2 reboot request invokes the normal
-reboot path. An unreadable root table, ambiguous source, operational failure
-or problem requiring manual repair goes to the embedded console. Required
-secondary failures also suppress optional services. Existing successful mounts
-remain available; the host's offline repair tools still work.
+| Check or admission outcome | Boot action |
+| --- | --- |
+| Clean or safely corrected | Continue to mount. |
+| Ext2 checker requests reboot | Invoke the normal reboot path. |
+| Root table unreadable, selector ambiguous, operational failure or manual repair required | Keep the embedded console available for recovery. |
+| Required secondary check fails | Suppress optional services. Previously successful mounts stay available. |
+| Optional (`nofail`) check fails | Skip that mount and continue. |
 
 ## Native authority and publication
 
@@ -167,7 +169,9 @@ domains on opposite sides of a shared physical page, with host byte comparison.
 `test-mount-fs[-uefi]` uses a disposable ext2/FAT32 same-disk fixture. It exercises
 startup UUID/LABEL resolution, noauto/nofail, repeated mount -a, backing reuse,
 capability attenuation, confinement, busy refusal, readonly policy, df and
-persistent reopen. Host e2fsck/fsck.fat and direct payload reads verify results.
+persistent reopen.
+
+Host e2fsck/fsck.fat and direct payload reads verify results.
 `test-boot-fsck[-uefi]` additionally starts with unclean ext2 and FAT32 volumes and exercises the embedded checkers. `test-root-recovery[-uefi]` checks dirty-root repair and persistence. It also verifies that pass-zero and mismatched-root refusals preserve both disks.
 All fixtures operate on regular temporary files and never format host disks.
 

@@ -72,6 +72,7 @@ public syscall, structure or semantic change. Advance the runtime ABI epoch
 for an incompatible libc, CRT or loader contract change. Change the CPU
 profile when requirements change. Bump package policy when a global packaging
 or toolchain change requires rebuilding otherwise compatible binaries.
+
 Package-specific rebuilds should increment that recipe's packaging revision.
 An unchanged epoch is a compatibility decision that requires review of
 the affected kernel and runtime interfaces. The host cache and native installer
@@ -110,7 +111,9 @@ manifest hashes, source archive or Git pins, patch hashes, feature choices and
 SDK runtime identity. It keeps build-only provenance as well as the runtime
 selection. `lock create --binary-only` uses the cache and refuses missing
 compatible artifacts. `lock stage` and `TPKG_LOCK` replay the exact runtime
-archives from the cache with the matching SDK runtime. They need no source
+archives from the cache with the matching SDK runtime.
+
+They need no source
 recipes or builds. Transfer the cache objects and matching SDK alongside a
 lockfile when moving between hosts. In Make, `TPKG_LOCK` takes precedence over
 `PORTS` for both staging and image creation. Set `TPKG_REPLAY_SDK` to use a
@@ -132,7 +135,7 @@ full recovery inventory before publishing the image.
 | Package | Contents and update path |
 | --- | --- |
 | `tunix-core` | The kernel and boot image, init, libc and its loader, signed core services and the embedded recovery payload form one build-matched release. The disk inventory protects its copies and generated base files. Update through coordinated boot-image tooling. |
-| `tunix-drivers-base` | Disk copies of the bundled userspace drivers. They remain protected by the image release while the kernel launches its embedded authenticated copies. |
+| `tunix-drivers-base` | Independently updatable bundled drivers and their detached endorsement records. |
 | `tunix-tools` | Installable native commands such as `ip`, `ifup`, `dmesg`, `ps`, `lsblk`, `mount`, `reboot` and the account administration clients. They require the system API release and can be updated with tpkg. |
 | `tunix-base` | The metapackage that selects core, bundled drivers and tools, plus `e2fsprogs` and `dosfstools` in the standard demo. |
 
@@ -144,8 +147,9 @@ release.
 `make demo ROOT_SYSTEM_PACKAGES="$PWD/build/system-packages"` also exports
 the tools, bundled driver and metapackage archives. Install a compatible
 `tunix-tools` archive through the signed repository or with
-`tpkg add --replace /path/to/tunix-tools-VERSION.tpkg`. Image-managed driver
-archives are for coordinated releases. The boot image delivers core.
+`tpkg add --replace /path/to/tunix-tools-VERSION.tpkg`. Compatible driver archives use the same replacement command. On older
+images where the bundled package is held, run `tpkg unhold tunix-drivers-base`
+after updating core. The boot image delivers core.
 
 On an installed image whose protected `tunix-base` still owns files, run
 `tpkg migrate-base SEED` using the registration seed from a matching
@@ -224,16 +228,22 @@ configuration ownership and permits a later purge to remove the retained files.
 The writer holds a process-owned lock. It synchronizes staged inodes and commits
 the publication plan to SQLite before touching installed paths. Each file
 publication uses a same-filesystem link and rename of a new inode. The saved
-intent and staging links make replay idempotent. Package database updates
+intent and staging links make replay idempotent.
+
+Package database updates
 commit after the filesystem edits are synchronized. Publication and replay
 retain up to eight distinct parent directory descriptors at a time. Siblings
 share a directory fence, including replay of an already published name.
 Creating a directory also retains its parent. A full batch is synchronized
-before reuse and the last batch finishes before intent retirement. Query commands can read
+before reuse and the last batch finishes before intent retirement.
+
+Query commands can read
 the last committed package inventory while a writer works. After an abrupt
 machine stop, run the normal offline ext2 check before mounting the disk, then
 run `tpkg repair`. Mutating commands also replay a pending intent before
-beginning new work. Each replacement is atomic at its pathname. A group of
+beginning new work.
+
+Each replacement is atomic at its pathname. A group of
 package changes may be partly visible until replay finishes.
 
 ## Signed binary repositories
@@ -326,7 +336,9 @@ Initially require an exact match to the system's driver API release and to
 the revisions of each kernel or service protocol the driver uses. Keep the
 driver API release independent of the Git commit in the system build string.
 For example, a Realtek fix can publish `tunix-drivers-base 0.0.1-2` targeting
-driver API `0.0.1` and the same NIC transport revision. A package targeting
+driver API `0.0.1` and the same NIC transport revision.
+
+A package targeting
 API `0.0.2` requires a base that advertises `0.0.2`. Publish this contract
 from the system build for both the SDK and the image inventory. Tpkg checks
 the installed system's contract before committing. The launch path separately
@@ -339,9 +351,8 @@ against an approved driver signing policy and the declared ABI requirements.
 The kernel still authorizes devices, MMIO, DMA and IRQs under its device and
 IOMMU policy. Package signatures authenticate the distribution artifact.
 
-Fresh images and legacy ownership migration already register the bundled
-drivers. Once disk admission is available, prefer the compatible, admitted
-disk copy at the next driver launch. An installed update takes effect
+Fresh images register the bundled drivers as an independently updatable package.
+The controlled PCI driver launch prefers an endorsed disk copy when its record is present. An installed update takes effect
 on reboot or after the driver supervisor has quiesced the old owner and retired
 its grants. Preserve the embedded recovery driver for early boot and recovery.
 
@@ -399,6 +410,7 @@ and recovery after killing a writer. The VM is also stopped with both committed
 and uncommitted frames in the WAL. Host SQLite verifies the crashed image. After
 the standard offline ext2 check, Tunix boots from that disk, checks the recovered
 rows and checkpoints the WAL.
+
 The tests also install host-generated archives, refuse ownership and dependency
 conflicts, solve upgrades from signed repositories, verify transport and
 payload integrity, handle holds and conffiles, and run autoremove. They kill the
@@ -450,20 +462,32 @@ a detached record covering the exact ELF, identity, class and PCI match list:
 make CC=gcc
 strip example-drv
 driverctl keygen local-signer
-driverctl sign local-signer/private.pem example-drv example-drv nic 10ec:8168 example.record
-driverctl verify local-signer/public.pem example-drv example-drv nic 10ec:8168 example.record
+driverctl sign local-signer/private.pem example-drv example-drv nic 10ec:8168 example-drv.record
+driverctl verify local-signer/public.pem example-drv example-drv nic 10ec:8168 example-drv.record
 ```
 
-`driverctl enroll local-signer/public.pem nic` requires root and stores only
-the public key in `/etc/tunix/driver-keys/nic/`, indexed by SHA-256 of its DER
-encoding. Enrollment is persistent configuration for future disk admission.
-Today the supervisor continues to launch embedded drivers.
+Install the executable and its detached endorsement together as
+`/usr/libexec/drivers/NAME-drv` and `NAME-drv.record`.
+
+| Administrator operation | Result |
+| --- | --- |
+| `driverctl enroll local-signer/public.pem nic` | Enroll the public key for the NIC class. Root-owned `/etc/tunix/driver-keys/nic/` indexes it by the SHA-256 digest of its DER encoding. |
+| `driverctl select 8086:10d3 NAME-drv` | Select the disk executable for matching PCI vendor/device IDs at the next controlled launch. |
+| `driverctl selected 8086:10d3` | Report the configured choice. |
+| `driverctl select 8086:10d3 embedded` | Request the boot copy. |
+| `driverctl select 8086:10d3 default` | Clear the override. A missing default record permits embedded fallback. |
+
+Selection changes require root. A broken record or an unavailable explicitly
+selected driver fails admission. Revoking a key affects subsequent launches;
+retire the current owner to stop an already running driver.
 
 The ELF contains a retained Tunix note naming its target, system API release,
 driver class, and versioned interfaces. The kernel checks the same descriptor
 on embedded driver authentication. Maintain the reviewed fingerprints and
 semantic revisions in `data/driver-sdk/interfaces.json`. The generator hashes
-the interface declarations and protocol definitions conservatively. A change
+the interface declarations and protocol definitions conservatively.
+
+A change
 to a private implementation outside those definitions needs no new contract.
 Changes in ownership, ordering or lifetime require a revision even when every
 field retains its previous layout. Set `DRIVER_PROFILE` to `e1000e`, `virtio-net`, or `rtl8169` when building against the corresponding provider. Each bundled NIC ELF declares the common transport and its provider-specific contract.

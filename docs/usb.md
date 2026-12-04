@@ -12,6 +12,7 @@ the USB hardware transport. The virtual fixture and the native DMAR/IVRS
 handoffs identify controllers by PCI class and revalidate their resource paths. The Q35
 provider masks and disables MSI-X when present. The driver uses one MSI vector
 after verifying that the competing interrupt mode is disabled.
+
 Virtual USB fixtures exclude concurrent managed NIC grants. The explicit N100
 network profile supports its reviewed Realtek NIC alongside kernel USB/NVMe
 owners under the retained board handoff; see [native NIC support](rtl8169.md).
@@ -39,30 +40,43 @@ Each occupied slot
 receives storage for its selected interfaces. USB 2 hubs support up to 31 ports and five xHCI
 route tiers. Endpoints at the final tier remain usable. A hub there stays unbound because its children cannot be addressed. Software retains port numbers above 15 even where a route nibble saturates; configuration
 descriptors use the full USB 16-bit total length and retain all validated
-alternate settings in heap storage sized from the descriptor stream. Count distinct interface IDs during that walk so an incorrect bNumInterfaces cannot hide a sibling. Configuration and interface descriptors may extend their standard headers; advance by the validated wire length. Large
+alternate settings in heap storage sized from the descriptor stream.
+
+Count distinct interface IDs during that walk so an incorrect bNumInterfaces cannot hide a sibling. Configuration and interface descriptors may extend their standard headers; advance by the validated wire length. Large
 configurations share the controller's aligned bulk staging window. The input
-service ABI carries HID report descriptors up to 16 KiB. Directly attached SuperSpeed
+service ABI carries HID report descriptors up to 16 KiB.
+
+Directly attached SuperSpeed
 Bulk-Only devices use USB 3 root ports. Hub and HID support use USB 2.
 Linux v6.12 counts alternate settings per interface and allocates their storage
-from the parsed counts, retaining up to 128 settings per interface. Tunix checks uniqueness of each interface/alternate
+from the parsed counts, retaining up to 128 settings per interface.
+
+Tunix checks uniqueness of each interface/alternate
 pair using a bitmap per discovered interface. Class drivers use alternate zero when present and the first listed setting otherwise, following Linux USB core. Endpoint addresses must be unique across these initial settings. All 256 alternate
 numbers fit, subject to the configuration’s 16-bit total length.
 [Linux configuration parser](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/core/config.c).
 
+### HID registration and report ownership
+
 Each HID publication receives an index from the live registry. After validating
 a handle, the kernel directs output to the controller recorded at publication.
-Controller and slot numbering consume no public handle space. Each pending
+Controller and slot numbering consume no public handle space.
+
+Each pending
 LED request owns a ticket until collection. Requests queue in FIFO order per
 controller, and the worker rechecks the interface generation before transfer.
 The per-interface budgets use Linux usbhid’s FIFO sizes of 64 for interrupt OUT
 and 256 for control requests. Disconnect lets the service collect the outcome
 even after it has discarded its keyboard state.
 [Linux HID definitions](https://github.com/torvalds/linux/blob/v6.12/include/linux/hid.h).
+
 The input service allocates state for each attached interface. The keyboard
 parser follows Linux's 16 KiB report-size bound and uses full-width field
 offsets. It allocates keyboard fields on demand and treats non-keyboard data as
 opaque. Raw input events keep small payloads inline and allocate larger reports
-at their exact size. The signed service retries a short buffer with the
+at their exact size.
+
+The signed service retries a short buffer with the
 required size before the kernel advances the queue. Allocation pressure emits
 an ordered loss event so keys cannot remain stuck. The older inline ABI retains
 its original size. Buffered output allocates the command together with its data
@@ -72,20 +86,29 @@ xHCI sizes its DMA buffers from the largest input and output reports declared by
 the HID descriptor. The endpoint descriptor still governs wire packet size and
 service interval. Per-slot IOVA reserves aligned ranges for reports up to 16 KiB,
 while physical pages are mapped for actual transfer buffers. Control SET_REPORT
-can use the controller's serialized large staging area. Disable Slot and IOMMU
+can use the controller's serialized large staging area.
+
+### Disconnect and DMA retirement
+
+Disable Slot and IOMMU
 invalidation precede DMA backing retirement. This follows the sizing policy of
 [Linux usbhid](https://github.com/torvalds/linux/blob/v6.12/drivers/hid/usbhid/hid-core.c).
-Interface identifiers carry monotonic generations. Disconnect closes publication
+Interface identifiers carry monotonic generations.
+
+Disconnect closes publication
 before Disable Slot, and only successful command completion permits slot/buffer
 reuse. Unknown completions, malformed devices and uncertain hardware completion
 currently contain the whole controller, retaining DMA backing and IOMMU mappings.
 BOT can clear a stalled bulk endpoint when the command's status remains
-recoverable. Unknown transfer ownership triggers containment. A confirmed root-port
+recoverable. Unknown transfer ownership triggers containment.
+
+A confirmed root-port
 disconnect closes that port's devices before event draining; owned IN/control/OUT
 completions also recheck connection state to cover removal during a drain.
 They retain pending rings until successful Disable Slot and do not rearm or
 publish reports. Old closed incarnations retire deepest-first even if a rapid
 reconnect makes the port appear connected again. Unrelated ports remain live.
+
 A child disconnect behind a still-connected hub is not covered by this new
 root-port completion rule. Rejected runtime events log
 controller/slot/endpoint, event type/completion code, residual, DMA pointer, raw
@@ -93,12 +116,16 @@ control bits, root-port status and retirement state before containment. Endpoint
 for known closing endpoints can describe a doorbell racing disable; they never
 complete a transfer or authorize reuse.
 
+### Input service authority and delivery
+
 The input role (ID 5, UID/GID 4) has one controlled instance and no controller
 register, DMA or IRQ grants. Its process-bound API supplies immutable descriptor
 snapshots, a shared FIFO for input events and independently tracked output tickets.
 Each live interface contributes 64 events of backlog, the Linux hidraw ring
 size. The FIFO acquires backing in blocks as traffic arrives and releases
-drained blocks outside the registry lock, retaining one spare for reuse. Overflow explicitly requires key-state reset and inventory rescan.
+drained blocks outside the registry lock, retaining one spare for reuse.
+
+Overflow explicitly requires key-state reset and inventory rescan.
 Output requests use the interface's interrupt OUT endpoint when present or HID
 SET_REPORT otherwise. Arbitrary setup packets, endpoint selection and physical
 addresses are not user inputs. Running output requests retain their ledger slots
@@ -131,7 +158,9 @@ handshake retain the bounded 1 ms fallback.
 interfaces on managed xHCI controllers. The driver queries GET_MAX_LUN on each matching interface, scans its logical units, reads
 capacity and enables writes when it can check write protection and complete
 SYNCHRONIZE CACHE. It registers power-of-two logical sectors from 512 through 4096 bytes with the
-common disk layer. Partition parsing, scoped raw storage, mount and writeback
+common disk layer.
+
+Partition parsing, scoped raw storage, mount and writeback
 all use their normal block interfaces. Each interface owns its bulk rings and command tags. The worker rotates among
 slots, interfaces and logical units with pending requests. UAS and SuperSpeed hubs
 are outside the current transport profile.
@@ -141,35 +170,45 @@ It parks on xHCI completion IRQs, checks status signatures/tags/residue and
 processes unrelated HID completions while waiting. One controller-local DMA
 buffer accepts up to 240 512-byte sectors per BOT command, following Linux
 usb-storage. The worker splits the data phase at xHCI’s 64-KiB buffer boundaries
-and stops on a short IN transfer before reading command status. Request staging stays in CPU-owned memory. The shared
+and stops on a short IN transfer before reading command status.
+
+Request staging stays in CPU-owned memory. The shared
 block ledger grows on ordinary request pressure while both prepaid writeback
 slots keep their identities. Moving the ledger preserves FIFO order and active
 tickets. Disconnect releases overflow storage after the last ticket retires. Disk selection
 rotates between occupied slots and port topology polls run on their own cadence.
 
-Disconnect closes queue admission and cancels unpublished work. The worker waits
-for Disable Slot before reusing the rings or DMA buffer. A published command
-with unknown outcome reports uncertainty, and the driver never replays it.
-An unidentified completion contains the controller and retains its DMA backing.
-A replacement gets a fresh disk identity. Old inventory entries report offline,
-and existing mount ownership and data stay tied to their original disk. New
-volume lookups skip offline entries. The block inventory grows on demand and
-retains the ordinals of unplugged disks for the rest of the boot.
+### Storage disconnect and reattachment
+
+| State at disconnect | Driver action |
+| --- | --- |
+| Request has not reached the controller | Close admission and cancel unpublished work. |
+| Command was published | Report uncertainty if its outcome is unknown. Never replay the command. Wait for Disable Slot before reusing rings or DMA backing. |
+| Completion identity is unknown | Contain the controller and retain its DMA backing. |
+| A disk returns | Register a fresh identity. Old entries report offline, and mounts and data stay tied to the original disk. New volume lookups skip offline entries. The inventory grows on demand and retains old ordinals for this boot. |
+
+### Boot and storage qualification
 
 `make run-uefi ROOT_DISK=1 ROOT_TRANSPORT=usb` attaches a USB root under the
 reviewed Q35 xHCI profile. `UEFI_ROOT_SOURCE=PARTUUID=<uuid>` passes an explicit
-GPT root selection through GRUB. For removable boot validation, run
+GPT root selection through GRUB.
+
+For removable boot validation, run
 `make -j32 test-usb-storage-uefi IOMMU_TEST_VENDOR=amd` with `intel` to
 exercise VT-d emulation, or with `USB_TEST_HIGH_SPEED=1` to force USB 2.
 Both fixtures verify a 64 MiB ext2 file across clean reboot with Linux e2fsck
 and SHA-256. The high-speed fixture loads GRUB from LUN 0 and mounts a writable
 GPT root on LUN 1. Set `USB_TEST_ROOT_SECTOR` to exercise 512-, 1024-, 2048-
-or 4096-byte logical sectors on that root. The SuperSpeed fixture boots a
+or 4096-byte logical sectors on that root.
+
+The SuperSpeed fixture boots a
 single GPT stick and exercises unplug during a throttled read with a live USB
 keyboard, then mounts the reattached disk under a fresh identity.
 `USB_TEST_PEER_SECTOR` selects the read-only peer’s sector size (default 4096).
 The fixture records cold-read and buffered-copy timing and QEMU backing I/O
-counts in `result.json`. Set `USB_TEST_VCPU_PINS` and `USB_TEST_HELPER_CPUS` to
+counts in `result.json`.
+
+Set `USB_TEST_VCPU_PINS` and `USB_TEST_HELPER_CPUS` to
 record verified placement. Physical AMD xHCI requires a reviewed platform handoff.
 
 ## Keyboard behavior
@@ -203,18 +242,15 @@ there is no separate kernel ASCII keymap for PS/2-only builds.
 
 ## Validation and native bring-up
 
-- `make test` includes descriptor, ring, context, report-generation, output-lifetime,
-  HID, layout and PS/2 state sanitizer tests.
-- `make test-usb-runtime` / `test-usb-runtime-uefi` check signed-consumer delivery,
-  stale handles, peer retirement/re-enrollment and three USB unplug/replug cycles.
-  Use `USB_TEST_HUB=1` for a four-port hub and `USB_TEST_PS2=1` to also remove the
-  USB keyboard and execute a command through PS/2 using the same input service.
-- `make test-usb-keyboard` / `test-usb-keyboard-uefi` exercise canonical editing,
-  raw reads, signals, EOF, display and direct-read lifetime with PS/2 absent.
-- `make test-usb-shell` / `test-usb-shell-uefi` exercise BusyBox commands, editing,
-  Ctrl-Z, foreground resume, Ctrl-C and clean shell exit with PS/2 absent.
-- Select `IOMMU_TEST_VENDOR=intel` or `amd`; run VM tests sequentially. Evidence
-  is retained under BUILD_DIR/usb-runtime/results or BUILD_DIR/usb-input-results.
+| Target | Coverage |
+| --- | --- |
+| `make test` | Descriptor, ring, context, report-generation, output-lifetime, HID, layout and PS/2 state sanitizer tests. |
+| `test-usb-runtime`, `test-usb-runtime-uefi` | Signed-consumer delivery, stale handles, retirement, re-enrollment and three unplug/replug cycles. `USB_TEST_HUB=1` adds a four-port hub. `USB_TEST_PS2=1` checks that PS/2 can execute a command through the same service after USB keyboard removal. |
+| `test-usb-keyboard`, `test-usb-keyboard-uefi` | Canonical editing, raw reads, signals, EOF, display and direct-read lifetime with PS/2 absent. |
+| `test-usb-shell`, `test-usb-shell-uefi` | BusyBox editing and commands, Ctrl-Z, foreground resume, Ctrl-C and clean shell exit with PS/2 absent. |
+
+Run the VM targets sequentially with `IOMMU_TEST_VENDOR=intel` and `amd`.
+Find evidence under `BUILD_DIR/usb-runtime/results` or `BUILD_DIR/usb-input-results`.
 
 `make usb-hardware-uefi` builds an isolated production USB/BusyBox payload at
 `build/usb-hardware/images/tunix-usb-shell.efi`. It explicitly opts into the exact

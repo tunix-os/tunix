@@ -1,22 +1,8 @@
 # ext2
 
-Current writable mounts, ACL updates, privileged execution, durability and disk-root
-contracts are in [Writable filesystems](writable-filesystems.md). The reader and
-read-only fixture contracts below apply to those explicit profiles.
+The ext2 backend exposes regular files, directories, hard links and symlinks through the kernel VFS. It imports UID, GID, mode, link count, allocated sectors and second-resolution timestamps. This page covers on-disk admission and lookup. The read-only fixture mounts a disposable partition at `/mnt`.
 
-Tunix now reads ext2 through kernel-owned partition views, the shared block cache,
-and the AHCI/NVMe block backends. The backend exposes regular files, directories, hard links and symlinks
-through the existing VFS. It imports uid/gid, mode, link count, allocated sectors
-and second-resolution timestamps, and enforces access ACLs. Normal boot still
-uses the embedded root; the explicit storage fixture mounts a disposable ext2
-partition at `/mnt`.
-
-[Disk executable snapshots](disk-exec.md) support static/dynamic programs and
-native dependencies. Writable files, ACL mutation/inheritance and privileged
-execution are implemented.
-General userspace mount/unmount and broad physical-platform coverage remain
-future work. The [N100 qualification](n100-hardware.md) covers its existing ext2
-layout and bounded file writes across clean reboots, without reformatting.
+For creation, ACL inheritance, set-ID execution and disk-root policy, see [writable filesystems](writable-filesystems.md). For selecting or unmounting a partition, see [mount administration](mount-filesystems.md). [Disk execution](disk-exec.md) explains how an executable retains its backing. The [N100 report](n100-hardware.md) records writes that survived clean reboots on its existing volume.
 
 ## Format admission
 
@@ -26,13 +12,12 @@ failure and must not share it with a live volume. Publication occurs only after
 geometry, metadata extents and the root inode validate. Concurrent reads use
 independent local scratch. The VFS owner places the workspace on the heap.
 
-The initial profile accepts Linux-created revision 0/1 ext2 with 1-, 2- or 4-KiB
-blocks and 128- or 256-byte inodes. Admitted optional feature bits are
-`ext_attr`, `filetype`, `sparse_super`, `large_file`, `resize_inode` and `dir_index`.
-Unknown compatible bits are also refused deliberately. Journals/recovery,
-extents, metadata checksums, fragmentation, inline file data and other ext4
-features remain unsupported. A clean superblock and empty orphan chain are
-required. This is stricter than general Linux read-only mounting.
+| On-disk property | Mount admission |
+| --- | --- |
+| Revision and geometry | Linux ext2 revision 0 or 1, 128- or 256-byte inodes, and 1-, 2- or 4-KiB blocks. The filesystem block must be at least the device's logical sector size. |
+| Optional features | Accept `ext_attr`, `filetype`, `sparse_super`, `large_file`, `resize_inode` and `dir_index`. Reject unknown bits even in the compatible set. |
+| Unsupported layouts | Journals and journal recovery, extents, metadata checksums, fragmentation, inline file data and other ext4 features. |
+| Clean state | Require a clean superblock and an empty orphan chain, including for read-only admission. |
 
 Use explicit formatting options rather than distribution defaults:
 
@@ -50,7 +35,9 @@ exclude primary/backup superblock and descriptor extents, avoid overlap, and be
 marked allocated. File maps cannot reference those structural metadata extents
 or unallocated blocks. Direct, single-, double- and triple-indirect reads check
 each visited pointer and reject cycles along that path. Holes return zeroes only
-for regular files; directory/symlink holes fail. Inode flags and sizes must fit
+for regular files; directory/symlink holes fail.
+
+Inode flags and sizes must fit
 the supported representation. The directory size follows the 32-bit on-disk
 length and the addressable block tree. Record sizes,
 boundaries, names, inode references and type agreement are checked. Linear lookup scans
@@ -87,7 +74,9 @@ Before using an imported index, validate node limits/order, unique block coverag
 leaf records and hash placement. This prevents an index from hiding duplicate
 names in an unreferenced or incorrectly routed leaf. Successful proof is cached
 in 64 bounded atomic slots by inode/size. Concurrent immutable readers may replace
-entries; misses revalidate. Structural mutation holds exclusive mount lifecycle
+entries; misses revalidate.
+
+Structural mutation holds exclusive mount lifecycle
 admission and withdraws the affected directory's proof before publishing its inode,
 including same-size edits and inode retirement. Unrelated file writes and other
 directories' edits retain the proof. This uses existing lifecycle exclusion as the
@@ -104,18 +93,16 @@ cross-inode reuse. No proof-cache lock spans backend I/O. The VFS still takes it
 cache-domain gate during directory walks; parallel host readers qualify the
 reader/cache implementation, not parallel VFS throughput.
 
-Lookup searches the relevant leaf and all same-hash continuation leaves. Readdir
-retains physical byte cookies and skips index metadata, including internal nodes
-encoded as unused directory records. Mutations update indexes rather than
-silently clearing the indexed-inode flag. A full one-block linear directory is
-converted when it needs to grow; existing larger linear directories remain
-linear. Converting arbitrary imported directories requires a separate bounded
-rebuild and publication design: their contents can exceed the 64-page staging
-budget, and an in-place partial rewrite could lose reachable entries. V8 keeps
-those directories readable/writable instead of attempting an unsafe conversion.
-Inserts compact/split leaves, split internal nodes and promote full roots.
-Delete preserves valid empty leaves and hash boundaries; index shrinking is not
-implemented. Cross-directory rename updates `..` and uses the same staging path.
+### Directory operations
+
+| Operation | HTree behavior |
+| --- | --- |
+| Lookup | Search the selected leaf and every same-hash continuation leaf. |
+| Readdir | Preserve physical byte cookies. Skip index metadata, including internal nodes encoded as unused directory records. |
+| Grow a linear directory | Convert a full one-block directory when it needs another block. Keep larger imported linear directories readable and writable in their original layout. A safe conversion may exceed the 64-page edit budget and would need a separate rebuild and publication path. |
+| Insert | Compact or split leaves, split internal nodes and promote a full root as needed. Preserve the indexed-inode flag. |
+| Delete | Preserve valid empty leaves and hash boundaries. Index shrinking is unsupported. |
+| Cross-directory rename | Update `..` through the same staged mutation as the index changes. |
 
 All changes fit the existing 64-page prepared-edit budget. Preparation failure
 publishes nothing; publication failure poisons the mount and retains backing.
@@ -143,12 +130,17 @@ I/O, allocation or a long-held descriptor lock after inode publication. Access
 uses real IDs unless AT_EACCESS is selected; open/search use effective IDs and
 supplementary groups. Already opened descriptors keep their admitted rights.
 
-`security::PosixAcl` implements the Linux-compatible POSIX.1e draft access model:
-owner first, then a matching named user, then matching groups, then other. The
-mask bounds named-user/group permissions. A matched but insufficient class does
-not fall through to other, and one matching group entry must grant the entire
-request; permissions from separate group entries are not combined. The existing
-root override remains, including the regular-file execute-bit requirement.
+`security::PosixAcl` evaluates the POSIX.1e draft access classes in this order.
+
+| First matching class | Decision |
+| --- | --- |
+| File owner | Use the owner entry. |
+| Named user | Apply the ACL mask to that user's entry. |
+| File group or named groups | Apply the mask. One matching group entry must grant the whole request. Permissions from multiple entries do not add together. |
+| Other | Use the other entry only when no earlier class matched. |
+
+An insufficient match denies the request. The root override retains the
+execute-bit requirement for regular files.
 
 The ext2 version-1 encoding is decoded from external xattr blocks and from the
 inode-body representation produced by e2fsprogs. Entry counts and value extents

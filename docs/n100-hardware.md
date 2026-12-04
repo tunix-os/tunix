@@ -386,7 +386,9 @@ The copied firmware confirms two DRHDs and the graphics RMRR spanning
 0x7c000000 through 0x807fffff inclusive. The production scope resolver reports
 `reserved-memory` for every function because its current policy rejects RMRR
 obligations globally. This is distinct from the earlier physical-platform gate,
-which also remains closed. PCI command snapshots include enabled bus masters;
+which also remains closed.
+
+PCI command snapshots include enabled bus masters;
 firmware handoff cannot be modeled as an already-quiescent collection of devices.
 No IOMMU register access, device reset, configuration write or identity mapping
 was added by this survey. Next physical activation work must address reserved
@@ -412,7 +414,9 @@ that same payload again passed common-TSC admission at 806400000 Hz and complete
 32/32 CPL3 WAITPKG calls (`build/linkr/recording-6rtk5xtg/frame-000070.jpg`).
 The repeat recorder requests two frames/second instead of five. The replay reached
 page 15/16 with snapshot start=0, dropped=0 and limited=0; capture remained usable
-past the previous failure point. This does not identify the cause of the earlier
+past the previous failure point.
+
+This does not identify the cause of the earlier
 Linkr failure or establish long-term clock/wait qualification.
 The 150-second recording finished with 285 successful captures and six failed
 requests. A subsequent live screenshot showed replay cycle 3, page 1/16, still
@@ -475,6 +479,7 @@ half-open RMRR extents, including reservations inherited through conventional
 requester aliases. It publishes no valid result on missing scope paths, unknown
 scope kinds, invalid extents or output overflow. It is an observation API only:
 `resolve` and the default `TakeoverPlan::prepare` retain the global RMRR refusal.
+
 The explicit physical-policy entry point requires a trusted live review of every
 function and reservation; it is not selected by these observations. Physical activation
 still needs reserved-memory ownership, group closure, graphics preservation and
@@ -920,7 +925,7 @@ Init remains authenticated embedded code; applications use the writable disk roo
 
 The full host suite, GPR audit and a two-boot UEFI/KVM disk-root fixture passed;
 the latter also checked persisted bytes, executable contents, e2fsck and unchanged
-bytes outside the selected partition. Doxygen built without warnings.
+bytes outside the selected partition.
 
 A native write to `/tmp/n100-root-proof` survived clean Tunix reboot. Linux
 verified its exact bytes through debugfs and offline e2fsck passed all five
@@ -1146,3 +1151,49 @@ Linkr keyboard input logged into zsh, `lsblk` showed only the Samsung USB
 disk with ext2 `disk0p2` mounted on `/`, `df -h /` reported 119 GiB,
 and GCC 15.2.0 ran. The full rebuilt image also passed the resize, login,
 persistence and clean power-off fixture with both virtual IOMMU vendors.
+
+## NVMe-root performance after the capacity changes (2026-12-03)
+
+The installed production build reported `0.0.1-200ce0788ebe` and included the
+PCI BAR fix subsequently committed as `b7ae59d`. The N100 ran each workload
+sequentially with scheduler-managed workers, four physical cores, four NVMe
+queues and a 1-Gbit/s full-duplex Realtek link.
+
+| Native 4-GiB ext2 operation | November 7 | December 3 |
+| --- | ---: | ---: |
+| Create and fsync | 15.071 s | 9.623–9.634 s |
+| Overwrite and fsync | 13.895 s | 7.954–7.955 s |
+| Read and verify every byte | 9.219–9.408 s | 6.390–6.438 s |
+| Read without verification, after two passes | 5.083–5.277 s | 1.330–1.354 s |
+
+Both December repetitions used the earlier `fsbench profile` workload on new
+files. The final reads can hit the page cache. Their process system CPU time
+fell from 3.13–3.16 s to 1.29–1.31 s. The historical comparison spans intervening
+VM, filesystem and scheduler changes. [Original native run](#canonical-cache-io-follow-up-qualification-2026-11-07)
+
+Three 64-MiB HTTP transfers from the Wi-Fi-connected Ryzen peer to discard took
+1.34–1.63 s (median 1.50 s, historical median 2.64 s). Peer Wi-Fi throughput
+can vary. The wired IPv6 HTTPS comparison and loss counters are in the
+[Realtek qualification](rtl8169-receive.md#native-post-fix-timing).
+
+The existing Tunix benchmark binaries produced these N100 application baselines,
+one sample per worker count. OpenSSL used 16-KiB inputs and elapsed time. C-Ray
+used the 3840×2160 scene, 7-Zip used dictionary level 22, and Stockfish used its
+six-second speedtest with a 128-MiB hash table.
+
+| Workload | One worker | Four workers |
+| --- | ---: | ---: |
+| CoreMark, validated iterations/s | 24,311 | 96,595 |
+| C-Ray render time | 2.300 s | 0.682 s |
+| 7-Zip compress / decompress, KiB/s | 4,418 / 39,515 | 17,877 / 155,775 |
+| Stockfish, nodes/s | 507,953 | 1,802,698 |
+| OpenSSL AES-128-GCM, decimal GB/s | 4.61 | 18.12 |
+| OpenSSL ChaCha20-Poly1305, decimal GB/s | 0.85 | 3.40 |
+| OpenSSL SHA-256, decimal GB/s | 1.84 | 7.35 |
+
+In three ten-second interbench trials with four CPU burners, Video met
+99.8–100% of deadlines with a median per-run mean latency of 0.030 ms. One
+trial reached 16.685 ms. X-style work met 45.0–48.2% with a median mean of
+20.465 ms and an observed maximum of 80 ms. These are physical N100 baselines.
+The earlier [Linux/Tunix interbench comparison](app-benchmarks.md) used two
+Ryzen guest CPUs. Raw native logs are in `build/n100-perf-20261203/results/`.

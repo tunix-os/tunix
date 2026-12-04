@@ -21,6 +21,7 @@ batches when it needs a numbered partition's extent. Existing hardware
 queries remain passive and do not acquire media ownership. Probe data is bounded
 metadata, not arbitrary partition contents. Raw data descriptors use direct
 kernel VFS/cache/block operations, with no service RPC for each read or write.
+
 They support relative read/write, positional IO, seek, stat and native geometry.
 Writable descriptors retain existing nonoverlapping backing admission; mounted
 or retained overlapping filesystem backing refuses a writer. Explicit sync uses
@@ -44,13 +45,11 @@ while filesystems remain usable. Only captured canonical metadata windows are
 accessible; partition contents are outside the edit descriptor. Staging does not
 promise persistence: fsync returns ENOTSUP until a successful explicit COMMIT.
 
-Commit validates the proposal before obtaining exclusive media admission, then
-rechecks the captured bytes/revision. It checks bounds/overlaps, redundant GPT
-copies and CRCs, preserved slots, extent ceilings and disk-metadata rights. No
-grant permits boot-code writes. EBUSY before publication has no disk effects and
-permits explicit retry. Once publication can have effects, the session is consumed;
-failures may be partial and are never automatically replayed. Successful commit
-flushes the admitted metadata. This is not a crash-atomic partition update.
+| Commit phase | Guarantee to the editor |
+| --- | --- |
+| Validate the proposal | Check bounds and overlap, redundant GPT copies and CRCs, preserved slots, extent ceilings and metadata rights. No grant permits boot-code writes. |
+| Acquire exclusive admission | Recheck the captured bytes and layout revision. `EBUSY` before publication has no disk effects, so the caller can retry explicitly. |
+| Publish and flush | Consume the session as soon as publication could have effects. Success flushes the admitted metadata. Failure may be partial. Never replay automatically or assume crash atomicity. |
 
 The v1 editable profile is four primary MBR slots or canonical GPT 1.0 with
 128 entries at LBA2 and the trailing reserved array. Sector sizes are 512/4096.
@@ -112,13 +111,17 @@ count through `workers` (default 2), along with `root_rights` and `admin_rights`
 (both default 47: all operations except
 further grant derivation). Duplicate/unknown keys and invalid masks fail startup.
 The loader sizes storage from the checked file length.
-The kernel's enrolled grants remain an independent ceiling. Changes take effect
+The kernel's enrolled grants remain an independent ceiling.
+
+Changes take effect
 after restart; they do not revoke descriptors already issued. Workers are
 scheduler-managed and subject to ordinary thread and memory admission. They
 perform control requests only. Issued data descriptors use
 the kernel directly, without per-IO broker calls. On account-provider replacement,
 init restarts the broker with a fresh delegated dependency; old discovery
 connections cannot silently authorize through an unrelated incarnation.
+
+### Selecting a disk or partition
 
 Partition-content tools also accept `tunix:<filesystem-uuid>`. The broker
 authenticates the caller before searching enrolled whole-disk grants. Each

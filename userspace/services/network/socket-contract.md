@@ -1,10 +1,11 @@
 # Socket broker v1 contract
 
-The shared records in `include/tunix/network_socket.hpp` use little-endian
-fixed-width fields except Address's network-order byte arrays. N4 implements the
-copied UDP path, kernel descriptions and POSIX-facing libc functions; see
-`docs/network-udp.md`. N5 adds copied TCP streams and transactional accept; see
-`docs/network-tcp.md` for qualification status. Direct shared bindings remain N6.
+The kernel broker and `network-srv` exchange the records in
+`include/tunix/network_socket.hpp`. Fields are fixed-width and little-endian
+except for network-order address and port bytes. See the
+[UDP](../../../docs/network-udp.md), [TCP](../../../docs/network-tcp.md) and
+[direct socket I/O](../../../docs/network-direct.md) contracts for the paths
+that implement these operations.
 
 ## Identity, framing and admission
 
@@ -16,13 +17,10 @@ without granting authority. The broker derives endpoint and incarnation from a
 pinned open-file description and verifies rights before publication. Endpoint=0 is
 allowed only for CREATE. Fresh endpoint IDs are never reused in an incarnation.
 
-Copied N4 messages use a fixed Message envelope, with an explicit payload length
-inside its 8192-byte data area. The UDP payload limit is 8164 bytes. Credits bound
-concurrent requests and retained descriptions; unused data bytes are not input. Shared adapters carry the
-same logical payload via admitted buffer leases; offsets/lengths never come from
-an unchecked virtual address. Unknown bits/options fail explicitly. Exact numeric
-POSIX option/message constants are translated by the broker into the v1 fields;
-foreign kernel structs are never copied as wire data.
+Copied messages specify the used length of the 8192-byte inline area. Larger
+UDP datagrams use separately admitted backing. Unused inline bytes are ignored.
+Shared adapters name checked buffer leases by offset and length. The broker
+translates POSIX constants into wire fields and rejects unknown bits and options.
 
 Reserve queue, private state, payload and reply credit before acceptance. A request
 can be rejected without effects before this point. Every accepted operation has
@@ -32,7 +30,9 @@ not the lifetime of already accepted bytes or the right to reclaim its backing.
 
 ## Operation fields and commit points
 
-Unlisted arguments are zero. Address payloads always use the 8-byte canonical form.
+Unlisted arguments are zero. IPv4 uses the 8-byte `Address` and 16-byte
+`Datagram` receive prefix in the table below. The IPv6 extension uses the
+24-byte `Address6` and 32-byte `Datagram6` layouts.
 
 | Operation | Arguments/payload | Commit and result |
 | --- | --- | --- |
@@ -56,6 +56,7 @@ UDP Datagram metadata carries the original datagram size and a truncation bit;
 other bits are zero. Payload byte limits include this prefix.
 Offer tokens never repeat across owners in a service incarnation. Broker publication and ACK are not an atomic
 cross-process operation: retain an idempotent ACK ledger until confirmed retirement.
+
 A child FD already published remains authoritative even if its ACK response is lost;
 never republish another FD. Read data successfully copied to the caller is returned
 once even if ACK delivery fails; failed copyout preserves data only after confirmed
@@ -65,15 +66,15 @@ reassigned while an old client could still access its mappings.
 
 ## Options, readiness and errors
 
-Initial option IDs: 1=socket error (GET only, signed 32-bit errno), 2=receive buffer
-bytes, 3=send buffer bytes (unsigned 64-bit effective limit), 4=keepalive,
-5=TCP_NODELAY, 6=reuse-address (unsigned 32-bit booleans). IDs 7/8 remain reserved;
-receive/send timeouts are kernel-local policy and are not sent to the service. All values are
-little-endian; validate exact size and range. Unsupported protocol/option pairs
-fail ENOPROTOOPT. SO_ERROR's read-and-clear requires an offered value with ACK;
-a failed copyout cannot silently clear it. Timeouts use an absolute per-call
-readiness deadline. Keepalive/TCP_NODELAY are unavailable on UDP. Buffer setters cannot discard accepted
-bytes to satisfy a lower limit; reject infeasible reductions.
+| Initial option ID | Wire value | Service behavior |
+| --- | --- | --- |
+| 1 — socket error | Signed 32-bit errno | GET offers the pending error. Only ACK clears it, so a failed copyout preserves the error. |
+| 2, 3 — receive and send buffer sizes | Unsigned 64-bit effective limit | Reject a reduction that would discard accepted bytes. |
+| 4, 5 — keepalive and TCP_NODELAY | Unsigned 32-bit boolean | TCP only. Unsupported protocol/option pairs return `ENOPROTOOPT`. |
+| 6 — reuse address | Unsigned 32-bit boolean | Validate the exact size and range before applying the option. |
+| 7, 8 — reserved | No service value | The kernel enforces receive and send timeouts using an absolute per-call readiness deadline. |
+
+All option values are little-endian. Validate their exact wire size and range.
 
 Readiness is level state published through the kernel FD backend. Connecting TCP
 becomes writable/error when its attempt finishes; EOF remains readable. Poll is
@@ -88,30 +89,25 @@ claim EINTR means a transmitted operation did not occur.
 These are internal logical records, not Linux ABI compatibility. TCP urgent data,
 raw sockets, multicast APIs and arbitrary ancillary data are not in v1. sendmsg/
 recvmsg initially support ordinary iovecs and address metadata only; descriptor
-transfer remains an AF_UNIX operation. The eventual direct shared binding needs a
-separate negotiated buffer-layout specification before N6, preserving these commit
-points. N4 qualifies UDP operations against the actual broker and owners; N5 must
-qualify the TCP rows. N4 CANCEL requires a nonzero exact offer token and does not
+transfer remains an AF_UNIX operation. The direct binding preserves the commit
+points above. Its buffer layout and lifetime are described under **Direct data
+attachment** below.
+
+The UDP cancellation path requires a nonzero exact offer token and cannot
 cancel accepted transmissions. Errors may complete with internal effects such as
 auto-binding or clearing pending error state; they are not generic no-effect
 fallback permission. SEND EAGAIN guarantees no datagram was accepted.
 
 ## TCP retained-state profile
 
-A TCP accepted child receives a fresh service endpoint ID before its kernel FD
-cookie exists. ACCEPT carries that reserved kernel cookie; commit binds it and
-makes the child callable. Service endpoint IDs share a nonwrapping allocator
-across UDP/TCP and encode the startup-fixed logical owner layout (1/2/4/8/16
-owners). The kernel cookie remains an independent authority stamp; a matching endpoint with a wrong cookie is rejected.
-
-TCP receive reuses the 16-byte Datagram envelope for peer Address and byte count,
-with flags=0 and original_length equal to the copied stream prefix. It does not
-claim datagram boundaries. MSG_TRUNC and ancillary/OOB operations are rejected.
-A stream send may accept a prefix; a zero result is valid only for an empty send.
-TCP's prepaid send/receive buffers are 32 KiB and initially read-only options;
-UDP retains its reviewed adjustable limits. SO_KEEPALIVE and TCP_NODELAY are
-inherited by accepted children. New TCP connections use Nagle aggregation unless
-TCP_NODELAY is set; retransmission and close-tail flushing bypass Nagle.
+| TCP operation | Wire contract |
+| --- | --- |
+| Accept | Reserve a fresh service endpoint before the child has a kernel FD cookie. ACCEPT carries the reserved kernel cookie. Commit binds it and makes the child callable. |
+| Identify | UDP and TCP share a nonwrapping endpoint allocator. The endpoint identifies its logical owner. The kernel cookie independently authenticates the binding. Reject a mismatched cookie even for a known endpoint. |
+| Receive | Reuse the 16-byte Datagram envelope for peer Address and byte count, with `flags=0` and `original_length` equal to the copied stream prefix. Reads have stream semantics. Reject `MSG_TRUNC`, ancillary and OOB requests. |
+| Fund receive credit | Allocate chunks from the owner-local pool. Explicitly setting the socket receive size sets the target and disables automatic growth. |
+| Send | A send can accept a prefix. Zero is a successful result only for an empty send. |
+| Inherit options | Accepted children inherit `SO_KEEPALIVE` and `TCP_NODELAY`. Default sends use Nagle aggregation. `TCP_NODELAY`, retransmission and close-tail flushing bypass it. |
 
 ## Direct data attachment
 

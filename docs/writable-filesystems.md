@@ -1,10 +1,6 @@
 # Writable filesystems and disk root
 
-The kernel owns AHCI, block requests, the coherent cache, VFS, ext2 and FAT32.
-Userspace services remain possible behind the VFS backend boundary; these drivers
-are kernel components. Only the reviewed isolated Q35 AHCI provider is qualified.
-The boot image layout remains unchanged. Ordinary boot uses embedded files;
-`ROOT_DISK=1` explicitly selects a separate ext2 root data image.
+Tunix mounts ext2 and FAT32 in the kernel. The default embedded root needs no disk. `make run ROOT_DISK=1` selects a persistent ext2 image, while `make demo` creates a fresh one. See [block drivers](storage.md) for transport ownership and [mount administration](mount-filesystems.md) for selecting a filesystem in the running system.
 
 ## Ownership and concurrency
 
@@ -20,7 +16,9 @@ Namespace changes take the VFS topology writer. Each disk mount also has a
 sleepable lifecycle lock plus a file-ownership domain. Ext2 regular-file operations
 use per-inode admission and ordered allocation-group leases. Independent sessions
 own their staging and can publish concurrently under shared domain/cache leases;
-retirement and durability take exclusive admission. Inode metadata has a short
+retirement and durability take exclusive admission.
+
+Inode metadata has a short
 separate lock for permission/stat snapshots. No descriptor-table or file-position mutex spans backend I/O or waits.
 Regular files use the [canonical file cache and mapping contracts](vm-cache.md);
 metadata and unowned disk slices retain physical cache identities.
@@ -117,6 +115,7 @@ reclamation split larger work into bounded edits. Ext2 writes stage up to sixtee
 filesystem blocks per edit; FAT32 writes accept up to 64 KiB and use geometry-bounded
 growth batches. Ext2 uses per-group allocation cursors and byte/bit-scan skipping;
 FAT keeps checked chain cursors, invalidated by chain mutation.
+
 Full ext2 block replacements skip old-data reads; adjacent fully staged sub-page
 blocks can publish together. Ext2 reserves canonical inode pages before publication,
 reclaiming cold residency when needed; regular data does not fall back to a second
@@ -138,6 +137,8 @@ bytes may remain dirty; the mount-wide mutation generation records pending work.
 A freed block cannot be reused within the same unpublished edit. Privilege bits
 are removed from live inode state before replacement data is exposed. Ordinary
 create/growth/truncate/unlink/rename/ACL changes do not force an edit-level fence.
+
+### Write ordering and explicit sync
 
 FAT32 retains data-before-metadata persistence for new allocations and synchronous
 structural changes. Its pure overwrites can remain dirty. `FS_SYNC=1` retains the
@@ -164,13 +165,14 @@ writes are never silently replayed or reported clean. Publication errors poison
 the mount and retain backing. Preparation failures publish nothing; large
 operations may have completed valid batches before a later error.
 
+### Closing a writable filesystem
+
 Trusted `Filesystem::close()` performs ordinary busy-unmount admission under
 namespace exclusion. Any open/cwd/image/orphan/child-mount pin returns `EBUSY`
 before detachment or clean marking. Success flushes, records clean shutdown,
 detaches and reclaims. `reset()` retains its separate lazy-detach ownership contract;
 surviving references continue to pin the medium. The kernel power path also
-freezes and closes writable mounts before ACPI reboot/shutdown; see [power control](power.md). A general userspace mount syscall
-is not implemented.
+freezes and closes writable mounts before ACPI reboot or shutdown. See [power control](power.md) and the [userspace unmount contract](mount-filesystems.md).
 
 Neither filesystem has a journal. Runtime rename atomicity is **not power-loss
 atomicity**. Mounts mark media dirty durably before mutation; an abrupt VM stop
@@ -179,10 +181,7 @@ read-only admission in this initial strict profile. Run offline repair explicitl
 Touched metadata is checked, but admission does not substitute for a full fsck or
 global cross-link scan of hostile media.
 
-Realtime comes from a stable validated boot-only CMOS RTC sample plus the monotonic
-clock. RTC is assumed UTC; the century-less pivot is 1970–2069. Missing/invalid RTC
-refuses writable admission. ext2 uses unsigned 32-bit seconds (nanoseconds are
-truncated); no clock-setting/NTP or runtime CMOS access is implemented.
+The boot clock interprets the CMOS RTC as UTC using a 1970–2069 pivot for century-less dates. Writable admission requires valid realtime. Ext2 persists unsigned 32-bit seconds and truncates nanoseconds. For subsequent clock adjustment, see the [clock API](fast-clock.md) and the [SNTP job](daemons.md).
 
 ## Separate root image and recovery
 
@@ -210,7 +209,9 @@ Interactive launch holds the same exclusive sidecar lock as create/check/repair,
 adds the reviewed isolated AHCI controller and verifies root-port ACS before boot.
 QEMU's own image lock also remains enabled. This is not physical storage authority.
 The first partition of the first reviewed data disk becomes the root; devfs mounts
-at `/dev`, and the immutable original namespace mounts at `/recovery`. Initial init
+at `/dev`, and the immutable original namespace mounts at `/recovery`.
+
+Initial init
 always uses the build-authenticated embedded backing. Ordinary disk shell/program
 exec has no service role; controlled NIC launch retains the existing trust policy.
 On disk profiles, embedded init reads the target fstab and runs the requested offline check

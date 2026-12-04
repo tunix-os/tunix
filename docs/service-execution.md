@@ -150,6 +150,7 @@ Its submit/wait/release interface exposes a pending-request token whose lifetime
 outlasts an individual wait call. Initially each client process has one event-loop
 owner for its connection; concurrent application callers must serialize through
 that owner rather than independently consuming the same control endpoint.
+
 A local wait timeout or EINTR ends that wait only. It does not release its slot,
 prove nonexecution, cancel the operation, or authorize automatic replay. The
 caller may resume waiting, request cancellation, or abandon the connection.
@@ -507,7 +508,9 @@ exact attenuation and OFFER transfer, receiver validation and mapping rollback.
 `run_service` and `ServiceClient::connect_shared` compose it with the existing
 ledger and copied control records. `run_copied_service` and `CopiedClient` remain
 source-compatible aliases. Shared mode supports eight slots of up to 65536 bytes;
-stride is page-rounded and never taken from peer-provided offsets. Private input
+stride is page-rounded and never taken from peer-provided offsets.
+
+Private input
 snapshots are allocated during setup and populated before acceptance. The default
 request budget is 32 requests, 8 MiB of logical reserved bytes and 64 responses;
 setup is independently bounded to four connection slots. Maximum per-connection
@@ -527,7 +530,9 @@ clients pipeline 64 transforms of 64 KiB through all eight slots. Separate cases
 verify an actual output write fault and denied writable mmap/mprotect, input
 mutation after the service snapshot, missing/extra/CTRUNC handles, excessive rights,
 wrong size, aliased input/output, invalid/truncated offers, partial creation under
-quota exhaustion, and OFFER timeout without READY. An independent client is killed
+quota exhaustion, and OFFER timeout without READY.
+
+An independent client is killed
 with two workers executing and one queued request: the queued request never runs,
 executing workers retain both objects, and exact object quota returns at quiescence.
 Old mappings remain charged after service exit and cannot alter fresh connection
@@ -572,7 +577,9 @@ The guest regression now runs an eight-request pipelined busy client alongside a
 sparse client with one outstanding counter request and an unrelated compute
 thread. Each client owns its own connection and event loop. The compute thread
 makes no service calls, sleeps or voluntary yields; it publishes progress once
-per bounded arithmetic batch. The busy client stays active until at least sixteen
+per bounded arithmetic batch.
+
+The busy client stays active until at least sixteen
 sparse requests finish and both other participants advance during the observation
 interval. An absolute five-second deadline bounds that interval. All participants
 join before shutdown, and accepted/completed counts, counter effects, the maximum
@@ -616,7 +623,9 @@ warming libc's permanent retirement helper, task limits admit zero or one of the
 two service workers. Both EAGAIN paths must join any worker that started and
 restore the original process task count and charged task bytes. A separate case
 leaves just one descriptor slot, forcing notification-pipe creation to fail with
-EMFILE. Shared-event cases exhaust all descriptor slots or the shared-object quota
+EMFILE.
+
+Shared-event cases exhaust all descriptor slots or the shared-object quota
 and verify failure before workers start, exact quota recovery and listener-name
 retirement. Both paths retain tests for completion publication after scanning
 and just before wait enrollment. The helper
@@ -649,21 +658,31 @@ adds no device authority or scheduler ABI.
 
 ## Setup wire format, version 1
 
-HELLO=7, OFFER=8 and READY=9 are 48-byte little-endian records. The first 24 bytes
-use the request header's version/kind/length/instance/connection offsets. At offsets
-24 and 28, 32-bit fields specify slot count (1..8) and payload limit (1..1024
-for copied mode, 1..65536 for shared mode). Offset 32 contains operation mask 3
-(transform and counter); offset 36 contains transport mode 1 (copied) or 2
-(shared). The eight bytes at offset 40 remain reserved zero. Shared stride is
-derived privately as the payload limit rounded up to 4096 bytes; each of the
-two objects must have exactly `slots * stride` bytes.
+`HELLO` (7), `OFFER` (8) and `READY` (9) each use a 48-byte little-endian record.
+
+| Byte offset | Width | Field |
+| --- | --- | --- |
+| 0 | 24 bytes | Request header layout: version, kind, length, instance and connection |
+| 24 | 4 bytes | Slot count, 1–8 |
+| 28 | 4 bytes | Payload limit, 1–1,024 bytes in copied mode or 1–65,536 bytes in shared mode |
+| 32 | 4 bytes | Operation mask, 3 (transform and counter) |
+| 36 | 4 bytes | Transport mode, 1 (copied) or 2 (shared) |
+| 40 | 8 bytes | Reserved, must be zero |
+
+In shared mode, both peers derive the slot stride by rounding the payload limit
+up to a 4,096-byte boundary. Each of the two shared objects must be exactly
+`slots * stride` bytes.
+
 HELLO names the expected instance with connection zero. OFFER supplies a fresh
 nonzero connection identity and may reduce the offered slot count to server policy.
 READY must echo the offered identities and geometry exactly. Unknown modes, flags,
-operations, extra bytes and truncated records are rejected. Only shared OFFER
+operations, extra bytes and truncated records are rejected.
+
+Only shared OFFER
 carries ancillary handles: exactly input then output, with attenuated rights,
 seals, sizes, distinct object identities and mappings checked before READY.
 Every other message rejects handles, including copied OFFER.
+
 Setup timeouts are absolute monotonic deadlines, independent of request deadlines.
 The default deadline is two seconds; the regression uses 500 ms for expiry coverage.
 `pool.cpp` implements transfer validation/rollback and shared mapping ownership.
@@ -699,7 +718,9 @@ Shared input/output begin at the start of their respective slot; this version
 does not accept arbitrary byte offsets. Each length is bounded by 65536 and by
 the private negotiated slot size. Inline SUBMIT requires the input length to
 equal the trailing payload length and output capacity at most 1024. Inline
-TERMINAL requires output length to equal trailing payload length. Cancelled and
+TERMINAL requires output length to equal trailing payload length.
+
+Cancelled and
 expired results have zero output. CANCEL, RELEASE, ACCEPTED and REJECTED have no
 payload, code or flags; REJECTED means admission failed without effect. Unknown
 kinds/flags, nonzero reserved fields, identity mismatch and length mismatch fail

@@ -9,7 +9,9 @@ are historical evidence, not N100 capacity or a million-task performance claim.
 At boot, Tunix uses one eighth of managed RAM for the task-storage budget and
 divides it by the default charged kernel thread footprint to size thread
 admission. The arithmetic ceiling is the fair scheduler's supported population.
-The process-owner allowance defaults to the same count. Linux likewise derives
+The process-owner allowance defaults to the same count.
+
+Linux likewise derives
 its global thread ceiling by budgeting one eighth of boot RAM for kernel thread
 stacks. Nonzero `TASK_THREAD_LIMIT`, `TASK_PROCESS_LIMIT` and `TASK_MEMORY_MIB`
 override individual budgets for explicit experiments. Multi-CPU H2 domains
@@ -27,32 +29,16 @@ has previous/next links for constant-time detach. A successful reap/destroy free
 metadata immediately. Existing references, off-stack retirement, timer cleanup,
 CET shadow unsealing and clear-child-TID ordering remain required.
 
-A move-only admission ticket reserves an internal non-recycling identity, an
-object count and required bytes before allocation. Tickets progress through
-reserved/live/retiring states and release their charge only after storage is
-freed. Internal ID exhaustion returns failure rather than wrapping or panicking.
-Public PID/TID reservations use the separate recyclable index below. Identity
-exhaustion returns EAGAIN rather than panicking. Backing allocation
-failure propagates ENOMEM through clone/fork, distinct from EAGAIN admission
-failure. Unpublished cancellation refuses additional retained references.
+A move-only admission ticket reserves a nonrecycling internal identity, object count and byte charge before allocation. The public PID/TID index has its own recyclable slots. Counts include work in construction and retirement.
 
-These are admission budgets, not array sizes or a promise that every combination
-fits available backing and the other configured limits. Counts include construction and
-retirement backlog. User-origin objects cannot consume the kernel's reserved
-share of 32 threads, eight owners and up to 4 MiB; kernel objects still obey total
-budgets. The bootstrap owner is permanent and uncharged. Byte charges include
-requested object size and ordinary/shadow/xstate backing pages. They exclude
-heap rounding/caches, page tables, user Process/Task metadata and user mappings;
-this is not RSS or complete credential resource accounting. Admission uses one
-short lock on creation/retirement/reclamation, never allocation or dispatch under
-that lock. Process and creation-UID accounting is described below.
+| Stage | Ownership or failure |
+| --- | --- |
+| Reserve | Check budgets under a short admission lock. Identity exhaustion or an admission refusal returns `EAGAIN`. User tasks cannot use the kernel reserve of 32 threads, eight owners and up to 4 MiB. Kernel tasks still obey total budgets. |
+| Prepare | Allocate outside spinlocks. Failure returns `ENOMEM` and rolls back unpublished reservations. A cancelling unpublished object cannot accept more references. |
+| Publish | Make initialized objects and owning references visible together. Lookup, execution, scheduling and waits hold separate references. |
+| Retire | Logical exit precedes off-stack retirement, release of execution resources and final destruction. A metadata pin can outlive execution resources. Release the admission charge only after freeing storage. |
 
-Creation reserves identities/counts/bytes, prepares storage outside spinlocks,
-then publishes initialized objects and owning references. Rollback releases every
-unpublished reservation. Lookup pins, execution, scheduling, waits and cleanup
-have distinct ownership. Logical exit, off-stack retirement, execution-resource
-reclamation and final destruction are separate events. A metadata pin never
-licenses access to already retired execution state.
+The storage budget covers requested object bytes and ordinary/shadow stack and xstate backing. It excludes heap rounding and caches, page tables, user Process/Task metadata and user mappings. The permanent bootstrap owner is uncharged. For per-process and creation-UID accounts, see [process limits](process-limits.md).
 
 ## Indexed identities and relationships
 
@@ -168,7 +154,7 @@ separate counters. Usage snapshots include reserved/live/retiring counts, peaks,
 denials, managed VA/backing/extent pages and cleanup backlog. Cached frames and
 permanent CET direct-map split tables explain retained physical backing. Snapshots
 are not atomic across subsystems and charged bytes are not RSS. See
-[userspace resource contracts](userspace.md#task-resource-limits-and-usage).
+[userspace resource contracts](process-limits.md#task-resource-limits-and-usage).
 
 ## Scaling mechanisms and measurement method
 
@@ -177,7 +163,9 @@ hashes, image hashes, host topology/memory/swap counters, CPU placement and gues
 samples. It pins vCPUs and helper threads, then repeats pinning at a guest checkpoint
 before measurement. `--compare-placement` alternates same-LLC physical-core,
 split-LLC physical-core and same-LLC SMT placements across repeats. No concurrent
-VM benchmarks are used. The capacity workload creates all requested pthreads,
+VM benchmarks are used.
+
+The capacity workload creates all requested pthreads,
 checks TLS/identities, parks them, samples indexed directed signal lookup, releases
 a runnable burst with four yields per worker, and verifies joined/detached charge
 and runtime-mapping recovery. Additional workloads use up to 4096 simultaneous
@@ -240,6 +228,7 @@ H1/runtime arithmetic, and process-count and IPC object limits independent
 of pthread capacity. CPU-local storage and native affinity masks follow
 discovery. The measured task maximum for this study is 65,536
 application pthreads, not 65,536 separate address spaces or millions of tasks.
+
 Fork repair, process-wide termination and broadcast delivery still have work
 proportional to their affected state. Futex buckets may still scan unrelated keys.
 Potential next improvements are packed extent metadata, charged/bounded stack

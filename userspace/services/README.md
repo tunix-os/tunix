@@ -3,17 +3,18 @@
 The userspace runtime follows the
 [service execution contract](../../docs/service-execution.md).
 
-`reference/protocol.{hpp,cpp}` and `reference/state.{hpp,cpp}` implement private,
-versioned post-READY records and a bounded request ledger. They are reusable
-freestanding code, tested directly by `make test-service-state` (also in `make test`).
-That target runs ASan/UBSan host tests and compiles the same helpers with native
-userspace flags. `reference/runtime.{hpp,cpp}` now supplies the copied-control
-dispatcher, fixed worker pool and authenticated setup. Init's SELF_TESTS sequence
-exercises it through `tests/service_execution.cpp`; `SERVICE_DEMO=1` selects its
-reference demo at boot. Normal startup separately launches the signed terminal
-and eligible NIC services. `reference/client.{hpp,cpp}` supplies bounded pending
-request tokens over copied or shared payloads. `reference/pool.{hpp,cpp}` owns
-attenuated shared objects, mappings, and OFFER transfer/validation.
+| Component under `reference/` | Responsibility |
+| --- | --- |
+| `protocol.{hpp,cpp}`, `state.{hpp,cpp}` | Versioned post-READY records and the bounded request ledger. |
+| `runtime.{hpp,cpp}` | Authenticated setup, copied-control dispatcher and fixed worker pool. |
+| `client.{hpp,cpp}` | Pending request tokens for copied and shared payloads. |
+| `pool.{hpp,cpp}` | Attenuated shared objects, mappings and OFFER transfer/validation. |
+
+`make test-service-state` runs the freestanding helpers under ASan/UBSan and
+compiles them with native userspace flags. It is also part of `make test`.
+Init exercises the runtime in `tests/service_execution.cpp` under `SELF_TESTS`.
+`SERVICE_DEMO=1` selects the reference demo at boot. Normal startup launches
+the signed terminal and eligible NIC services separately.
 
 `Config::transform_dependency` optionally forwards transforms through an exclusively
 borrowed, connected client. The dispatcher owns eight bounded continuations while
@@ -30,22 +31,19 @@ maintaining a separately allocating queue. Workers may execute only after an
 Connection/request identities must be validated by the decoder before passing
 CANCEL/RELEASE keys to the ledger. A protocol error requires connection teardown.
 
-`prepare` reserves one request, two response records, and bounded byte capacity
-for input, output, ledger metadata and both response headers. Validate/copy input
-outside the mutex while keeping those reservations and backing references alive;
-then `accept`, or clean up and `reject_preparation`. Acceptance makes the entry
-claimable without waiting for ACK delivery. After successful transport sends,
-`acknowledge` and `deliver` record ACK/final delivery in that order. A blocked
-send changes neither state nor credit. `finish` requires the worker's last buffer
-access to have completed. Matching RELEASE permits cleanup and retirement; it
-does not authorize freeing storage still used by a local caller.
+### Ledger transitions
 
-`disconnect` stops admissions/claims but releases nothing. After local cleanup,
-`discard` retires nonexecuting entries. Executing entries must finish first.
-Preparation rollback preserves the slot generation; retiring accepted work
-advances it. Exhausting a generation closes the connection rather than wrapping.
-No destructor silently frees live reservations: the owner must retire all entries
-before destroying a ledger, and the budget must outlive its ledgers.
+| Operation | Preconditions and effects |
+| --- | --- |
+| `prepare` | Reserve one request, two responses and bytes for input, output, metadata and both response headers. Hold these credits and backing references while validating and copying input outside the mutex. |
+| `accept` / `reject_preparation` | Accept makes the slot claimable before ACK delivery. On rejection, clean up and roll back preparation, preserving the slot generation. |
+| `acknowledge` / `deliver` | Record a successful ACK send before final delivery. A blocked send changes neither state nor credit. |
+| `finish` / RELEASE | Finish after the worker's last buffer access. A matching RELEASE permits retirement once local users have quiesced. |
+| `disconnect` / `discard` | Disconnect stops admissions and claims while retaining entries. After local cleanup, discard nonexecuting entries. Executing entries must finish first. |
+
+Retiring accepted work advances its generation. Exhaustion closes the
+connection. The budget must outlive its ledgers, and all entries must retire
+before ledger destruction.
 
 The budget is logical reserved capacity, not a measurement of malloc overhead,
 kernel charges, or remote references. The runtime must provide the actual bounded
@@ -69,12 +67,16 @@ HELLO/OFFER/READY setup. This helper establishes a session; it does not implemen
 request tokens. `connect_shared` adds mapped pools before READY; `ServiceClient`
 owns either subsequent lifecycle (`CopiedClient` remains a source-compatible alias).
 
+### Runtime capacity and scheduling
+
 The runtime allocates one fixed server object containing four connection slots,
 eight input/output pairs of at most 1024 bytes per connection, the ledgers and
 one pending rejection per connection. Shared connections additionally reserve
 two objects and one private input snapshot allocation during setup; see below.
 It creates two workers by default (one is
-also supported). There are no per-request allocations. Request-budget charges
+also supported).
+
+There are no per-request allocations. Request-budget charges
 are additional logical admission limits; the fixed server allocation, pthread
 stacks and kernel descriptor/transport storage exist independently of those
 charges. Final statistics assert empty logical reservations, not exact physical
@@ -88,13 +90,17 @@ on a condition variable; accepted ledger entries are the work queue. A terminal
 entry retains its immutable output until RELEASE. ACKs precede their corresponding
 terminal records, and blocked sends leave both state and storage reserved.
 Admission rejection occupies one fixed outbox entry and stops further reads on
-that connection until sent. Excess connections and malformed peers are closed.
+that connection until sent.
+
+Excess connections and malformed peers are closed.
 Seqpacket POLLOUT only promises space for a small record. If the first send after
 POLLOUT still returns EAGAIN, this sole-sender runtime closes that connection to
 avoid spinning on an undersized writable window. A hostile early-RELEASE test
 fills the byte queue and verifies this policy and draining terminal records before EOF.
 An indefinitely non-reading peer may retain its bounded quota; there is no
 established-connection eviction timer or CPU-share guarantee.
+
+### Worker completion notifications
 
 Workers publish terminal state under the mutex, unlock, then publish the private
 `CompletionNotification`. Its default shared event owns one page/object charged
@@ -130,13 +136,17 @@ terminate the whole service process with status 125. Ordinary setup/allocation
 failures unwind resources and return an errno value. No kernel or scheduler
 interface changed.
 
+### Execution profiles
+
 Run `make -j2 test-service-execution` for the two-vCPU KVM profile, or set
 `SERVICE_TEST_CPUS=1 USER_TEST_CPU=host,migratable=off,waitpkg=off`. Tests include
 setup timeout/wrong generation/unexpected SCM_RIGHTS, connection capacity+1,
 four independent clients with 512 pipelined requests, exact credit restoration,
 gated cancellation versus claim, expiry, full rejection and byte queues,
 in-flight shutdown, and completion enrollment races. Test gates exist
-only with SELF_TESTS. The full userspace target also requires the service marker.
+only with SELF_TESTS.
+
+The full userspace target also requires the service marker.
 The suite also overlaps an eight-request busy client, a one-request sparse
 client and unrelated runnable computation in both copied/shared modes. All must
 progress within a bounded observation interval; shutdown checks exact operation
@@ -158,7 +168,9 @@ make -j2 test-service-execution SERVICE_TEST_WAIT=mwaitx USER_TEST_CPU_PM=1
 the kernel capability bit, and libc's successful CPL3 probe. The test selects the
 mode before forking any participants, records worker/dispatcher thread-local
 counters over service execution, and fails if workers made no hardware attempts
-or if any PAUSE fallback occurred. Startup probes are excluded from these counts.
+or if any PAUSE fallback occurred.
+
+Startup probes are excluded from these counts.
 The runner requires the named profile's success marker in addition to the complete
 service suite, so unavailability is failure. Explicit modes exercise all libc
 wait classes; AUTO's WAITPKG mutex/RW PAUSE policy remains unchanged. Mode selection
@@ -224,7 +236,9 @@ Shared setup creates two fresh anonymous fixed-size objects per connection.
 Slot stride is `round_up(payload_bytes, 4096)` and object size is `slots * stride`,
 with one to eight slots. Input and output objects are distinct. The service maps
 input read-only and output writable before attenuating its transferable handles.
-It adds SEAL_SEAL (not SEAL_WRITE) to prevent further sealing. OFFER carries
+It adds SEAL_SEAL (not SEAL_WRITE) to prevent further sealing.
+
+OFFER carries
 exactly two descriptors in input/output order: input has MAP_READ, MAP_WRITE,
 STAT and TRANSFER; output has MAP_READ, STAT and TRANSFER. There is no delegated
 SEAL, ordinary WRITE/resize, or execute authority. TRANSFER permits onward
@@ -263,7 +277,9 @@ Guest coverage repeats client timeout/EINTR/cancel/expiry and kill/restart tests
 in shared mode. Four independent clients pipeline 64-KiB transforms through all
 eight slots. Tests check real output write faults, post-accept input mutation,
 partial object-creation rollback, incomplete READY expiry, malformed handle count/
-rights/size/identity and truncated offers. Client death is gated while two workers
+rights/size/identity and truncated offers.
+
+Client death is gated while two workers
 execute and a third request is queued: queued work is retired, workers retain
 both objects until quiescence, and exact object quota returns afterward. Retained
 old mappings remain charged after service exit and cannot affect fresh connection
@@ -301,7 +317,9 @@ and reaps the demo before starting its usual interactive child. The executable
 always exists in the embedded namespace, so it can also be launched manually
 from the shell (under /recovery on a disk root). It closes inherited
 nonstandard FDs with `close_range` before creating its
-scope. Server setup closes unneeded pipe/scope/stdin handles, attenuates diagnostic
+scope.
+
+Server setup closes unneeded pipe/scope/stdin handles, attenuates diagnostic
 FDs to existing WRITE/STAT rights, drops device rights and enters capability mode.
 Clients close inherited supervisor stop/report handles, so they cannot prevent
 shutdown EOF. Supervisor failure cleanup closes shutdown, kills/reaps remaining

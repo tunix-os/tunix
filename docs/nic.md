@@ -30,13 +30,18 @@ increasing request sequences. Numeric UID 7 alone never grants network authority
 The e1000e profile reserves a 258-page DMA arena. Virtio reserves 72 KiB per
 compiled queue pair plus a kernel-only control page. The remapper covers the
 provider's validated IOVA range and allocates translation tables as mappings
-are installed. Each instance owns one DMA
+are installed.
+
+Each instance owns one DMA
 object and one remapped IRQ route. Boot enrollment allocates stable device state
 from the eligible PCI inventory. Each active remapper has a separate fault worker.
+
 The signed driver quota scales with enrolled NICs, with two retained instances
 per device for restart. Device partitions are indexed by role and catalog epoch/record. Their
 charges survive grant release until final process reclamation. Quarantine keeps
-the resource charge and device binding unavailable. The normal interactive
+the resource charge and device binding unavailable.
+
+The normal interactive
 launcher supplies one NIC. The multi-NIC fixture exercises two full driver
 lifecycles. Its `--check-three-bindings` mode verifies three concurrent signed
 driver launches on one remapper and a UDP round trip through its third link. The legacy experimental EDU manager does not enumerate or grant
@@ -54,6 +59,7 @@ The kernel retains control/reset, NVM/flash, PHY/MDIO, MAC filters, PCI configur
 MSI/MSI-X routing and other BARs. Queue registers allow arbitrary descriptor
 addresses, but the IOMMU exposes only the grant's 258-page arena starting at IOVA `0x1000`.
 Each direction has a page of 256 descriptors and a bank of 256 × 2048 bytes.
+
 TX leaves one descriptor free to distinguish full from empty. An ordinary frame
 uses one descriptor. A negotiated IPv4 TCP segmentation request uses a context
 and a data descriptor and reserves consecutive DMA slots through completion.
@@ -113,7 +119,9 @@ one EDU and one e1000e, full DMA translation and interrupt remapping.
 `IOMMU_TEST_VENDOR=amd` selects AMD-Vi; the default remains Intel VT-d. Q35 is the
 known test fixture, not a production discovery assumption. The runner uses a
 connected local socket and QEMU's length-prefixed raw Ethernet transport; it opens
-no TAP, user networking backend, host NIC or external network. Experimental
+no TAP, user networking backend, host NIC or external network.
+
+Experimental
 EtherType `0x88b5` frames exercise 60, 128, 512 and 1514-byte sizes. Each run observes
 40 actual TX frames and supplies matching RX frames across ring wraparound,
 graceful replacement and forced termination/replacement. It also checks endpoint
@@ -156,7 +164,9 @@ The kernel consumes the same reviewed acquisition, group and whole-unit handoff
 proofs in the normal boot path. DMA domains enroll before AMD interrupt-source
 tables are published. The shared grant runtime owns attributed fault intake and
 retirement; engines without grant bindings retain fail-stop fault handling.
-Normal userspace receives no legacy manager descriptor. Init retains supervision,
+Normal userspace receives no legacy manager descriptor.
+
+Init retains supervision,
 launches only the verified NIC role, and handles its death without an automatic
 restart loop. The shell inherits a private connection directory at FD 3, named
 by `TUNIX_ETHERNET_FD`; it receives no device or publication authority. Run
@@ -199,7 +209,9 @@ Each side receives ordinary shared mappings with immutable access ceilings:
 network writes SQ records/producer and CQ consumer; driver writes the other
 components. Every page within one backing has the same writer, so even a grown
 alias cannot reach fields belonging to the opposite writer. No object FDs are exported, so the other side cannot create writable
-aliases. `mprotect` cannot raise these ceilings or add execution. Buffer objects
+aliases. `mprotect` cannot raise these ceilings or add execution.
+
+Buffer objects
 are separate. The driver accepts fixed native shared objects funded by the wired
 backing budget whose byte extents fit the 32-bit mapping result. It verifies
 bounds and rights and rejects overlapping registrations, including aliases across
@@ -319,23 +331,31 @@ must finish before backing reuse; unknown completion retains the full grant.
 
 The default `NIC_QUEUE_PAIRS=0` selects the smaller of the online CPU count and
 the device's advertised maximum, following [Linux's virtio-net probe](https://github.com/torvalds/linux/blob/v6.12/drivers/net/virtio_net.c).
-A positive value supplies an explicit test or deployment preference. The device
+A positive value supplies an explicit test or deployment preference.
+
+The device
 grant allocates, charges and maps DMA backing for the selected pairs plus the
 kernel control page. The IOMMU and userspace see contiguous ranges over
 independently allocated physical frames. CPU revocation and completed DMA
-retirement precede frame reclamation. The control frame has no userspace alias. MQ requires the control queue's notify slot (twice the
+retirement precede frame reclamation.
+
+The control frame has no userspace alias. MQ requires the control queue's notify slot (twice the
 advertised maximum) to fit inside the reviewed 4 KiB aperture with a four-byte
 stride. This layout supports up to 511 pairs. If the control slot lies outside
-the aperture, the provider uses a single pair without MQ. A single remapped MSI-X route
+the aperture, the provider uses a single pair without MQ.
+
+A single remapped MSI-X route
 wakes the dispatcher, which publishes advisory events to scheduler-managed
 pair workers. Discovery negotiates features with bus mastering disabled, then
 reads the device's reset queue sizes. Each direction uses the smallest
 advertised maximum across selected pairs so every pair shares a DMA stride.
+
 Split rings and private 2 KiB packet buffers are sized from those depths.
 The driver allocates descriptor leases and a TX free-slot stack at setup.
 The shared network/driver SQ and CQ have their own negotiated depth.
 [Virtio split-ring and queue-size rules](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html#x1-410007) and
 [Linux modern PCI queue setup](https://github.com/torvalds/linux/blob/v6.12/drivers/virtio/virtio_pci_modern.c).
+
 No checksum/GSO/RSS offload is negotiated. RX snapshots precede descriptor repost;
 short valid frames are zero-padded to the common 60-byte Ethernet contract.
 
@@ -349,7 +369,9 @@ pair retires the entire instance, not an independently assigned queue.
 virtio devices by default; `NIC_MQ_MODEL=virtio` selects two modern devices.
 The explicit fresh `unshare -Urn` fixture supplies real multiqueue TAP descriptors
 without touching host interfaces or routes. Scripted traffic deliberately selects
-RX queues and tests every negotiated pair. The AMD-Vi UEFI fixture exercised
+RX queues and tests every negotiated pair.
+
+The AMD-Vi UEFI fixture exercised
 32 virtio pairs with eight guest CPUs and 256 RX/TX descriptors per pair. It
 checked per-pair traffic and DMA sizing and restarted the signed provider after
 retirement. The VT-d UEFI fixture selected two of four advertised pairs

@@ -1,14 +1,8 @@
 # Architecture and ownership map
 
-The [project priorities](design.md#project-priorities) target desktop performance,
-scalability and practical low-overhead security. Hybrid boundaries are deliberate
-performance experiments, not a requirement to minimize kernel functionality or
-maximize isolation at any cost.
+Firmware and GRUB load the kernel. Architecture code establishes paging, interrupts, clocks and CPU state before starting the scheduler. The first authenticated init comes from the embedded image. When an ext2 disk becomes root, the embedded tree remains accessible at `/recovery`.
 
-Boot firmware/GRUB loads the kernel. Architecture code establishes protected
-higher-half paging, interrupts, clocks and CPU state before scheduler/process
-startup. Initial authenticated init comes from embedded backing; an admitted ext2
-root supplies normal programs while the embedded tree remains at /recovery.
+Use this map to find the code responsible for a change. For the reasons behind the kernel/service split, see [project priorities](design.md#project-priorities).
 
 | Layer | Main source | Ownership boundary |
 | --- | --- | --- |
@@ -21,19 +15,12 @@ root supplies normal programs while the embedded tree remains at /recovery.
 
 ## Rules that cross subsystem boundaries
 
-Pin an object under its short metadata lock, then release that lock before backend
-I/O or service RPC. A retained pointer is not authority: credentials, descriptor
-rights, namespace policy and exact service incarnation still apply.
+| When you… | What to preserve |
+| --- | --- |
+| Call a backend or service | Pin the object under its short metadata lock, then release the lock before I/O or RPC. Check credentials, descriptor rights, namespace policy and service incarnation independently of the pin. |
+| Publish or withdraw an object | Prepare resources first and revalidate identity and revision at commit. Failed preparation exposes no partial authority. Close admission before draining accepted users. |
+| Lose a completion | Establish the outcome before retrying. If hardware retirement is uncertain, retain the DMA backing. |
+| Enter a namespace | Path visibility changes. Existing descriptors keep their rights. |
+| Map service data or adapter code | Treat shared headers and pointers as untrusted data. The application selects its adapter, pins the code while in use and retires it after quiescence. |
 
-Prepare resources before publication. Revalidate identity/revision before commit;
-failed preparation must not expose partial authority. Withdrawal closes admission
-before draining accepted users. Unknown completion is not permission to retry;
-uncertain hardware retirement retains backing rather than recycling DMA storage.
-
-Namespace entry changes pathname visibility, not existing descriptor rights.
-Shared memory carries data, not executable callbacks or trusted client pointers.
-Loadable adapter code is explicitly selected by the application, pinned while in
-use and retired after quiescence. Providers cannot inject it into clients.
-
-Use the linked subsystem contracts on the [main page](index.md) for exact limits,
-lock orders and tests. This overview intentionally avoids duplicating ABI layouts.
+Follow the [subsystem guides](index.md) for lock order, limits and tests.

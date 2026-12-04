@@ -21,19 +21,24 @@ interface ID chooses a protocol; it grants no authority.
 The first dense probe claims an attempted bit atomically. A tagged probe holds
 the slot while it updates the descriptor and control pointer. Signal reentry
 can fall back while either probe is in progress. Scalar, vectored and message socket I/O
-share one socket row. Libc descriptor/control wrappers reset negative hints. Raw changes can leave a thread using mediated I/O longer, without
+share one socket row. Libc descriptor/control wrappers reset negative hints.
+
+Raw changes can leave a thread using mediated I/O longer, without
 changing correctness. Positive entries check their control word every time.
 Fork inherits permanently closed pages at the same virtual addresses, including
 when the caller bypasses libc's fork wrapper. Exec starts a fresh cache and VM.
 Ordinary threads can enroll; cross-process shared VM or FD tables stay mediated.
 
-Results explicitly distinguish not submitted, rejected without effects, completed
-and unknown. Only the first two permit native fallback. Once an adapter is
-selected, dispatch never tries another adapter for that operation. An uncertain
-published write returns EIO. A completed read uses ACK/cancellation: copied bytes
-are returned even if ACK is lost; EFAULT promises preservation only after a
-confirmed cancellation. Contention uses try-only request arbitration so a signal
-handler cannot wait on a userspace lock held by its interrupted caller.
+| Adapter result | May libc retry through the native FD? | Caller-visible behavior |
+| --- | --- | --- |
+| Not submitted | Yes | The provider has accepted no work. |
+| Rejected without effects | Yes | The rejection establishes that native fallback cannot duplicate effects. |
+| Completed | No | Return the result. A completed read returns bytes already copied even if its ACK is lost. |
+| Unknown after publication | No | An uncertain write returns `EIO`. A read copy fault promises preserved input only after confirmed cancellation. |
+
+Once dispatch selects an adapter it never tries another adapter for that
+operation. Try-only arbitration lets a signal handler reenter without waiting
+on a userspace lock held by the interrupted caller.
 
 `service_stream_adapter.hpp` shares the checked-copy, sequence, wait and ACK
 mechanics between the reviewed stream protocols. The socket adapter uses a separate bounded batch/metadata protocol; it shares enrollment
@@ -76,7 +81,9 @@ process, descriptor table and provider. Individual providers retain their own
 admission policies. Network uses the
 [grouped socket policy](network-direct.md#lifetime-and-authority). An ungrouped
 binding uses three live 4-KiB pages, plus
-prepared inert backing for both peers. Withdrawal closes the control word, asks
+prepared inert backing for both peers.
+
+Withdrawal closes the control word, asks
 the service to detach, invalidates aliases, then releases the live physical pages.
 Confirmed detach permits server VA reuse. Without confirmation, server VAs also
 remain permanently mapped to inert pages: delayed accesses cannot hit a new
@@ -123,7 +130,9 @@ and copied requests use the same buffer implementation. Each request transfers
 at most 256 bytes; larger calls may return short counts. Read ACK can preserve
 bytes after failed copy; abandonment/expiry consumes an exposed lease to prevent
 redelivery. The copied broker has 16 request slots with rotating fetch order and
-bounded five-second RPC deadlines. The mediated reader has a dedicated operation
+bounded five-second RPC deadlines.
+
+The mediated reader has a dedicated operation
 lease; it holds no VFS table/position lock across RPC. Direct clients use distinct
 binding identities. Full/empty buffers return EAGAIN in nonblocking mode, or use
 interruptible kernel readiness waits in blocking mode. Control RPC itself can
@@ -182,26 +191,22 @@ under the loader lock. An independent handle pins that closure through all calls
 and cleanup. Closing the application's handle cannot override this pin. Static
 applications keep built-ins; authenticated service roles retain loader refusal.
 
-Sixteen stable libc-owned slots use nonrecycled 32-bit generations and a combined
-atomic generation/admission/count word. A stale reader cannot enter a reused
-slot. The hot path takes no loader/registry lock. With no active registration it
-adds only an atomic empty check, with no syscall. Opted-in loadable dispatch
-currently checks the process ID after admitting each candidate through the native
-query so
-raw fork and cross-process CLONE_VM cannot invoke copied callbacks. This adds an identity
-syscall per candidate to this optional path; built-in terminal/stream dispatch is unchanged.
-Eliminating that query would require a kernel-published process-lifetime marker,
-which is not introduced as part of this registration contract.
+### Dispatch and callback results
 
-Read/write callbacks are trusted in-process code and must be async-signal-safe,
-return normally, validate real descriptor authority through enrollment, and use
-recoverable copies for caller buffers. TLS admission suppresses recursive loaded
-callbacks (including signal reentry) in favor of built-ins/native I/O. It cannot
-make an arbitrary unsafe callback signal-safe. NOT_SUBMITTED permits another
-adapter to probe; REJECTED means a selected backend proved no effects and goes
-straight to native fallback. COMPLETED and UNKNOWN never replay. Invalid result
-sizes, reserved fields and states become EIO/unknown. Nonlocal exits can retain
-an admission count; they cannot make code safe to unload.
+Libc combines the slot generation, admission state and active count in one atomic word. Nonrecycled generations prevent entry through a stale slot. With no registrations, dispatch needs only an atomic empty check. The callback path takes neither the loader nor the registry lock.
+
+After admitting a candidate, libc checks process identity with one native query. This prevents raw fork and cross-process `CLONE_VM` from invoking copied callbacks. The identity syscall applies only to optional loaded adapters.
+
+| Result from a read/write callback | libc action |
+| --- | --- |
+| `NOT_SUBMITTED` | Let another adapter probe. |
+| `REJECTED` | The selected backend proved no effects. Go directly to native fallback. |
+| `COMPLETED` or `UNKNOWN` | Return the outcome without replay. |
+| Invalid size, reserved fields or state | Report `EIO` with unknown outcome. |
+
+Callbacks run as trusted application code. They must validate descriptor authority through enrollment, use recoverable copies for user buffers, be async-signal-safe and return normally. TLS suppresses recursive loaded callbacks, including signal reentry, and selects built-ins/native I/O. A nonlocal exit can leave an admission count live.
+
+### Unregistering and releasing bindings
 
 Unregister closes admission atomically. Active calls yield EBUSY immediately;
 retry after they return. The retire callback then runs outside both locks and
@@ -231,6 +236,7 @@ Libc fork disables every inherited registration and retains its code pin until
 exec/exit: copied counts can belong to vanished threads or inherited callback
 frames. Inherited slots cannot be unregistered or reused in the child. Fresh child
 registrations reuse eligible slots or allocate another bank under fresh identities.
+
 Adapters must initialize/repair their own forked private state before registering
 it again. Raw fork and CLONE_VM peers decline loaded dispatch before touching
 DSO callbacks. Raw fork does not rekey the existing loader, so fresh loading or

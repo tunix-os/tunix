@@ -18,48 +18,29 @@ Cryptographic implementations are consolidated under `kernel/crypto/`. Existing
 Monocypher imports remain in their vendor directory; service-signature policy
 uses those implementations rather than duplicating them. See
 [provenance](crypto-provenance.md) for exact FreeBSD and LibreSSL references
-and intentional differences. There is no public general-purpose crypto/TLS API.
+and intentional differences. For TLS and general-purpose cryptography in applications, see the [OpenSSL port](https-ports.md).
 
 ## Source trust and readiness
 
-The collector prefers RDSEED. If CPUID does not expose RDSEED, the approved fallback
-accepts RDRAND as the initial hardware trust source. Each instruction has bounded
-carry-checked retries. Readiness requires 64 bytes of successful hardware output;
-this is a collection threshold, not a claim of 512 independent bits of entropy.
-RDSEED and RDRAND share a hardware trust root. An advertised but failing RDSEED
-source is retried later; it does not silently select the fallback.
+| CPU observation | Collector action |
+| --- | --- |
+| RDSEED advertised | Prefer RDSEED. Check carry and bound retries. If collection fails, retry later on the same qualified CPU. |
+| RDSEED absent, RDRAND advertised | Accept carry-checked RDRAND under the documented fallback trust policy. The two instructions share a hardware trust root. |
+| 64 bytes successfully collected from the selected source | Mark Fortuna ready. This threshold counts bytes collected, independent of the source's actual entropy per byte. |
+| Neither source succeeds | Reads block or return `EAGAIN` in nonblocking mode. Programs that need secure allocator cookies may block during startup. |
 
-The boot log identifies availability, fallback selection and initial readiness.
-The collector stays on its qualified CPU and retries every 100 ms. Hardware
-samples feed pool zero and rotating higher pools. RDRAND and clock samples also
-supply supplemental input. Clock values, predictable counters and device writes
-cannot establish readiness. No software test proves the hardware RNG healthy;
-trusting the advertised CPU source is an explicit policy assumption.
+The boot log records source availability, fallback selection and readiness. The collector retries every 100 ms and feeds hardware samples to pool zero and rotating higher pools. Supplemental RDRAND, clock samples, predictable counters and writes to random devices cannot establish readiness by themselves.
 
-If neither source works, random reads block or return EAGAIN when nonblocking.
-Allocator-cookie initialization also needs secure randomness and can consequently
-block application startup. No persistent seed file or VM generation-change
-protocol is implemented. Snapshot rollback/VM cloning therefore is not qualified
-for cryptographic stream independence. These limits must not be bypassed with
-clock-only seeds.
+Trust in the CPU source is a policy assumption. Tunix has no persistent seed file or VM generation-change protocol. Cryptographic stream independence after a VM clone or snapshot rollback remains unqualified.
 
 ## API contracts
 
-- `getrandom(buf, size, flags)` accepts `GRND_NONBLOCK` and `GRND_RANDOM`; the latter
-  selects the same generator. Unknown flags return EINVAL. Before readiness,
-  blocking calls are interruptible and nonblocking calls return EAGAIN. Once
-  ready, valid requests of at most 256 bytes complete without signal-shortening;
-  larger requests can return a partial count. Bad user memory can still fail.
-- `getentropy` returns zero on complete success and -1 with errno on failure.
-  Its maximum request is 256 bytes; larger requests return EINVAL. It retries
-  interruptions while waiting for initial readiness.
-- `arc4random*` uses kernel output without caching secret state in libc. Raw fork,
-  ordinary fork, exec and shared-address-space callers cannot inherit duplicated
-  cached streams. The no-error-return APIs fail closed on unrecoverable errors.
-  `arc4random_uniform` uses rejection sampling to avoid modulo bias.
-- The two character devices support ordinary read/readv, O_NONBLOCK and poll.
-  Writes mix supplemental input without granting readiness authority. They do
-  not expose seed/key/pool state or seekable file positions.
+| Interface | Before readiness | Result and limits |
+| --- | --- | --- |
+| `getrandom(buf, size, flags)` | Blocking calls are interruptible. `GRND_NONBLOCK` returns `EAGAIN`. | Once ready, valid requests through 256 bytes complete without signal-shortening. Larger requests can return a partial count and bad memory can fail. `GRND_RANDOM` selects the same generator. Unknown flags return `EINVAL`. |
+| `getentropy` | Retries interruptions while waiting. | Returns zero on complete success or −1 with errno. Requests above 256 bytes fail with `EINVAL`. |
+| `arc4random*` | Obtains kernel output. | No-error-return functions fail closed on unrecoverable errors. `arc4random_uniform` uses rejection sampling. Libc keeps no secret stream state that raw fork, fork, exec or shared-VM callers could duplicate. |
+| `/dev/random`, `/dev/urandom` | Support `O_NONBLOCK` and poll. | Read with `read` or `readv`. Writes mix supplemental bytes without establishing readiness. The devices expose neither secret generator state nor a seek position. |
 
 Libc allocator cookies and `mkstemp` now request secure randomness. VM layout
 selection uses Fortuna when ready; early boot VM fixtures retain the documented
@@ -74,6 +55,7 @@ full extended state in a per-CPU slot sized during initialization, disables
 preemption, generates into resident kernel storage, and restores and wipes the
 slot before releasing preemption. It never allocates, waits or accesses user
 pointers. Calls in interrupt context or without allocated slots use scalar code.
+
 Explicitly SIMD-enabled handlers preserve the interrupted state through normal
 IRQ policy.
 Requests below 2048 bytes use scalar code; larger chunks use AVX2 or optional

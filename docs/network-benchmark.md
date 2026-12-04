@@ -57,21 +57,14 @@ Post-run verification rejects later affinity drift. Placement prevents migration
 it does not reserve host cores or remove unrelated work. Do not run builds or
 other VMs during measurements.
 
-Retained evidence includes:
-
-- Image, source and QEMU hashes; revision/diff, launch command and host topology/load.
-- Guest stack/NIC placement and host affinity before/after measurements.
-- Per-sample throughput, p50/p99 latency, direct completion and wait counts.
-- Separate application/stack/NIC CPU and resident-memory snapshots, retrying
-  explicitly unavailable process publications outside the timed interval.
-- Cross-owner frame handoffs/drops, private queue peak occupancy/publication
-  pressure, and each NIC pair's RX/TX/drop/peak-TX counts. Pressure is a failed
-  enqueue attempt, not necessarily packet loss: callers may retry.
-- Protocol deadline lateness at owner-turn entry. Zero/immediate local work is
-  excluded; this is not an interrupt timer accuracy measurement.
-- Native Linux peer CPU/RSS and QEMU thread CPU ticks. vCPU user ticks include
-  guest execution; they must not be called pure emulator overhead. Non-vCPU
-  helpers and the peer are measured separately.
+| Evidence | What to look for |
+| --- | --- |
+| Reproduction | Image, source and QEMU hashes, revision and diff, launch command, host topology and load, guest stack/NIC placement and host affinity before and after measurement. |
+| Application | Per-sample throughput, p50/p99 latency, direct completions and waits. |
+| CPU and memory | Separate application, stack and NIC CPU and resident-memory snapshots. Retry unavailable publications outside the timed interval. |
+| Packet path | Cross-owner handoffs and drops, private queue peak occupancy and each NIC pair's RX, TX, drops and peak TX. An unsuccessful enqueue counts as pressure even when a retry delivers the frame. |
+| Protocol timers | Lateness at owner-turn entry, excluding zero or immediate local work. This measures when the owner ran. |
+| Host cost | Separate Linux peer CPU/RSS, QEMU helper ticks and vCPU ticks. vCPU user ticks include guest execution. |
 
 The evidence parser rejects missing/duplicate workloads, accounting records,
 unqualified waits, unexercised NIC queues, drops and placement failures.

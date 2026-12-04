@@ -64,14 +64,15 @@ entry omits the username field. The spool `/var/spool/cron` is root-only. Jobs
 run with the selected account's UID, GID, and supplementary groups. The package
 routes job output to the service log and starts only the main Cronie scheduler.
 
-Cronie schedules in UTC. `CRON_TZ` accepts UTC and UTC0. Crontab changes are
-detected by Cronie's file checks at scheduler wakeups. During a forward clock
-step of less than three hours, Cronie catches up fixed-time jobs when the
-step skips them. During a backward step of less than three hours, it avoids
-rerunning fixed-time jobs in the repeated interval. Wildcard schedules follow
-Cronie's separate rules. Large corrections reset the scheduler to the new
-wall clock. `@reboot` jobs run once per Tunix boot. Init clears Cronie's marker
-after mounting the disk root, and Cronie keeps it across daemon restarts.
+Cronie schedules in UTC. `CRON_TZ` accepts `UTC` and `UTC0`. The scheduler
+checks for crontab file changes when it wakes.
+
+| Clock or lifecycle event | Scheduling behavior |
+| --- | --- |
+| Forward step of less than three hours | Catch up fixed-time jobs skipped by the step. Wildcard schedules follow their own rules. |
+| Backward step of less than three hours | Avoid rerunning fixed-time jobs in the repeated interval. |
+| Large clock correction | Reset the scheduler to the new wall clock. |
+| Tunix boot or daemon restart | Run `@reboot` jobs once per Tunix boot. Init clears Cronie's marker after mounting the disk root. The marker survives daemon restarts. |
 
 `make -j32 test-daemons` and `make -j32 test-daemons-uefi` exercise the pinned
 packages on a disposable ext2 root. The fixture checks SNTP supervision, runit

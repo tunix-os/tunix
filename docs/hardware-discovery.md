@@ -91,9 +91,11 @@ The VT-d display path supports the Intel graphics register layout implemented
 in the display driver. Its firmware mappings require matching stolen-memory,
 GGTT, RMRR and framebuffer evidence. AMD USB handoff identifies the firmware console when the framebuffer starts
 at a unique decoded, prefetchable VGA-class BAR. It contains PCI bus mastering
-and leaves scanout registers untouched. Continued display
-output and USB writes on the 9950X require a native boot. Other active display
-layouts may need their own driver. The RTL8168H optional driver requires the
+and leaves scanout registers untouched.
+
+The [9950X survey](hardware-survey-usb.md) records a native boot and a persisted USB report. Other active display layouts may need a different driver.
+
+The RTL8168H optional driver requires the
 supported MAC, complete isolation and a verified forwarding path. Nested
 exclusive PCIe paths are supported; a shared subtree requires a separate
 forwarding and isolation review.

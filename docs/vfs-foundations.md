@@ -74,7 +74,9 @@ roots from backends that explicitly opt into kernel mount publication (currently
 managed namespaces, FAT32 and ext2), and gives each mount one publication lifetime.
 It rejects mount covers in backends without stable dentry identity (`Filesystem::mountpoints`),
 stacking, bind aliases and cycles, including ownership cycles through detached
-covers. Detach removes the visible edge while retaining existing path pins;
+covers.
+
+Detach removes the visible edge while retaining existing path pins;
 `..` clamps at the detached root and getcwd fails with ENOENT. The mount keeps
 its former cover alive until final reclamation. This is not ordinary userspace
 unmount admission: filesystem owners implement busy checks, child retirement
@@ -103,29 +105,17 @@ eviction. Backend reads fill a complete 4096-byte page, including holes/tails.
 File-data and filesystem-metadata objects use the same cache mechanism.
 Embedded immutable files continue reading their permanent bytes directly.
 
-The boot/test budget is 128 pages, indexed by a 64-bucket hash table. Page
-descriptors have a bounded 2048-entry ceiling; payload frames are allocated on
-first fill outside the index lock. Before the background worker starts, the
-admission budget grows to at most one-sixteenth of then-free frames, capped at
-2048 pages (8 MiB). The eight metadata-reserved descriptors use prepaid storage.
-A short IRQ-safe index lock protects identity and pins. Per-page sleeping mutexes
-serialize contents; I/O and backend destruction occur outside the index lock.
-Miss replacement uses a bounded second-chance clock scan. A background worker flushes
-one backing object per iteration with epoch revalidation. Clean unpinned pages
-can be reclaimed explicitly, returning dynamically allocated physical frames; dirty, pinned or failed objects cannot be discarded.
+### Cache admission and writeback reserves
 
-Ordinary data objects cannot use eight reserved descriptors; the remaining
-admission limit follows the configured budget. Eight slots remain available
-for metadata. Exhaustion returns EAGAIN instead of initiating hidden writeback
-under a lock. AHCI additionally reserves two request slots and two boot-allocated
-64-KiB staging buffers per port for `block::Service::writeback`. Ordinary traffic
-has 32 separate slots and cannot consume those resources. Cache reads, writes
-and flushes use this reserve; reserved transfers cannot exceed one page. Both
-classes retain one FIFO and one active command, so flush cannot overtake writes.
-The block metadata identity must be created before allocation pressure. Reserved
-submission then allocates no staging memory; exhausted reserved slots return
-retryable EAGAIN. These bounds provide capacity, not a latency guarantee or an
-automatic retry/recovery worker.
+| Resource | Admission and pressure behavior |
+| --- | --- |
+| Bootstrap storage | Start with 128 stable page descriptors. Eight prepaid metadata buffers keep space available for filesystem metadata. Ordinary data cannot consume that reserve. |
+| Running cache | Grow descriptors in stable chunks and allocate payload frames on first fill. Spare RAM above the free-page reserve can fund residency. The global and per-mount caps are optional. See the [VM cache](vm-cache.md) for growth, reclaim and counters. |
+| Cache contention | Index locks protect identity and pins. Per-page sleeping mutexes serialize contents. I/O and backend destruction run outside the index locks. Reclaim can release clean, unpinned pages. Dirty, pinned or failed backing needs explicit retirement. |
+| AHCI writeback | Two request slots and two boot-allocated 64-KiB staging buffers per port are reserved separately from ordinary traffic. Reserved cache reads/writes/flushes use at most one page per transfer. Initialize the block metadata identity before pressure. |
+| Reserve exhaustion | Return `EAGAIN`. Reserved submission needs no new staging allocation. A reserve provides capacity without guaranteeing latency. Preserve ordering between writes and flush. |
+
+### Page leases and stable reads
 
 A lease owns one page lock. Drop it before acquiring another page, calling flush
 or reclaim, or releasing related namespace locks. `writable()` checks write
@@ -136,16 +126,20 @@ unchanged versions without a persistence fence; newer writes remain dirty. Expli
 sync additionally fences, even after completed pages are reclaimed. Neither a page
 write nor QEMU termination alone substitutes for that device flush.
 
-Backend EAGAIN explicitly means no publication and allows a later explicit retry.
-Other write/fence errors become sticky, retain failed backing and reject further
-access/writeback; uncertain writes are never replayed automatically. Failed reads
-publish no lease and may be retried. Filesystem fsync propagates sticky writeback
-errors; automatic device recovery and reset remain unsupported.
+| Backend outcome | Caller contract |
+| --- | --- |
+| Failed read | No lease was published. The caller can retry. |
+| `EAGAIN` on publication | Nothing was published. An explicit retry is allowed. |
+| Other write or fence error | Retain failed backing, make the error sticky and reject further access/writeback. `fsync` propagates the error. Uncertain writes cannot be replayed automatically. |
+
+Device reset and automatic recovery remain unsupported by this cache interface.
 
 `cache::freeze` adds a stable read epoch to a backing identity. It returns EBUSY
 instead of waiting behind a writeback owner. Under the writeback mutex it acquires
 the optional backend media barrier, rejects pinned/dirty/failed
-state, and invalidates all clean pages before admitting the first owner. Further
+state, and invalidates all clean pages before admitting the first owner.
+
+Further
 owners share the epoch; `thaw` releases the barrier only for the last owner.
 Writable leases and flush are refused while frozen. Backend callbacks run outside
 the index lock, and failed admission preserves pages and rolls back the barrier.

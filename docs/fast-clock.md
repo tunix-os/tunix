@@ -1,12 +1,13 @@
 # Fast clocks
 
-Libc `clock_gettime` for MONOTONIC and REALTIME reads a kernel-owned clock publication
-without a syscall when the kernel has qualified a common invariant TSC. Other
-clock IDs, older kernels without the publication, disabled fast reads and
-unqualified clock sources retain the syscall path. When qualified, kernel and libc realtime use the same monotonic clocksource,
-using a UTC anchor initialized from the RTC. Unqualified realtime uses the
-reference clock. A system without a valid RTC reports an unavailable wall clock
-until an administrator supplies an anchor.
+For elapsed time, use `CLOCK_MONOTONIC`. For a calendar timestamp, use `CLOCK_REALTIME`, which applies a UTC anchor to the running clock.
+
+| Condition | How libc serves `clock_gettime` |
+| --- | --- |
+| Qualified common invariant TSC, fast reads enabled | Monotonic and realtime read the kernel-owned publication in userspace. Both sides use the same clocksource and UTC anchor. |
+| Publication absent, fast reads disabled or clocksource unqualified | Read through the syscall. Unqualified realtime uses the reference clock. |
+| Other clock ID | Use its syscall path. |
+| No valid UTC anchor | Wall time is unavailable until an administrator supplies an anchor. A valid boot RTC supplies the initial anchor. |
 
 ## Wall-clock adjustments and SNTP
 
@@ -23,13 +24,16 @@ timed pthread lock both run in userspace. A parked deadline, setting UTC, and
 clock reads on an unqualified source use the kernel.
 
 The installed `sntp` client adapts the unicast path from Toybox 0.8.15.
-It uses the ordinary network service for IPv4, IPv6 and DNS. With no server
-argument it queries `pool.ntp.org` on UDP port 123. Plain `sntp` reports the
-remote time and estimated round-trip delay. `sntp -s` steps UTC once with
-administrator authority. `sntp -Ds` repeats in the foreground on a 1024-second
-interval after success, with a 64-second retry interval after failure.
-`-4` and `-6` select the address family, `-p` selects the port, and `-q`
-suppresses successful output. Local operators can supply an alternate server.
+It uses the ordinary network service for IPv4, IPv6 and DNS. The default server is `pool.ntp.org` on UDP port 123. Supply a server argument to override it.
+
+| Invocation or option | Behavior |
+| --- | --- |
+| `sntp` | Report the remote time and estimated round-trip delay. |
+| `sntp -s` | Step UTC once. Requires administrator authority. |
+| `sntp -Ds` | Repeat in the foreground. Wait 1,024 seconds after success or 64 seconds after failure. |
+| `-4`, `-6` | Select the address family. |
+| `-p`, `-q` | Select the UDP port or suppress successful output, respectively. |
+
 On an IPv4-only boot, the client's retries account for ordinary UDP's
 [fragment-ID retirement interval](network-configuration.md#ipv4-id-history-and-recovery).
 
@@ -64,7 +68,9 @@ The v1 header holds the first 32 cache-line floors. For larger systems a previou
 reserved length field describes additional read-only pages immediately after the
 header, with one floor per further CPU. Older libc uses its syscall fallback
 when executing beyond the header. Each CPU has a separate cache-line floor. It is the kernel's canonical CPU
-floor, not a periodically updated copy. Kernel reads also retain the existing
+floor, not a periodically updated copy.
+
+Kernel reads also retain the existing
 thread floor; scheduler accounting samples the outgoing thread before it may
 migrate, and samples the incoming thread after installing it as current. Thus
 the published destination floor includes the incoming thread's carried floor.
@@ -92,12 +98,14 @@ The flag is volatile and restored on reboot.
 
 ## Validation
 
-`make test-clock-page` covers conversion, floors and overflow boundaries under
-ASan/UBSan. `make test-userspace` covers raw/fast/raw ordering, read-only mapping,
-forced CPU migration, signal-handler use, bad outputs, fork/exec and runtime
-fallback. `FORCE_REFERENCE_CLOCK=1` exercises a genuinely unqualified publication.
-Required/AUTO/masked service execution and physical N100 coverage are separate
-qualification stages. Each AP must provide 32 correctly ordered IPI brackets within the original
+| Qualification | What it checks |
+| --- | --- |
+| `make test-clock-page` | Conversion, floors and overflow boundaries under ASan/UBSan. |
+| `make test-userspace` | Raw/fast/raw clock ordering, read-only mapping, forced migration, signal use, bad outputs, fork/exec and runtime fallback. |
+| `FORCE_REFERENCE_CLOCK=1` | Force a genuinely unqualified publication and exercise the reference clock. |
+| Service and hardware profiles | Qualify required, AUTO and masked service execution and physical N100 operation separately. |
+
+Each AP must provide 32 correctly ordered IPI brackets within the original
 50-us round-trip bound. Up to 128 attempts per AP allow latency-only outliers;
 RPC failure, backward sender time or a remote timestamp outside the bracket
 reject immediately, including on a late sample. Exhausting the budget retains

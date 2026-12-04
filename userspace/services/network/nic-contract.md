@@ -7,22 +7,17 @@ control connection as specified below.
 
 ## Queue and identity
 
-Every attachment is bound to a controlled driver incarnation and its own mapping
-set. Every direction has an SQ and CQ with separate producer/consumer cursor pages.
-Each cursor is written only by its owner. RX and TX use different queue identities;
-interface labels, pool-local integers and correlation cookies cannot select a peer.
-Queue sizes are powers of two from 2 through 32,768. Two minimum-size packet
-slots fit in one backing page, and 32,768 is the largest power of two
-representable by the v1 geometry reply's 16-bit depth fields. Cursor difference is unsigned
-modulo 2^64 and must not exceed capacity. Advance cannot exceed published work.
-Read shared descriptors into private snapshots; validate all fields from that
-snapshot. Corrupt framing/cursors terminate the queue through control lifetime.
+An attachment identifies one controlled driver incarnation and its mappings.
+RX and TX have distinct queue identities. A label, pool-local integer or
+correlation cookie cannot select a peer.
 
-Requests start at 1 and increase strictly within a queue. Before request or lease
-identity exhaustion, stop admission and establish a fresh queue; these identities
-never wrap. Ring cursor wrap is independent of request identity. Unsupported opcodes,
-nonzero reserved fields and flags fail admission. A valid consumed request gets one
-terminal CQE; failed validation that destroys framing instead closes the queue.
+| Queue field | Rule |
+| --- | --- |
+| Depth | A power of two from 2 to 32,768. Two minimum packet slots fit one page. The largest power of two representable by the v1 geometry reply's 16-bit depth is 32,768. |
+| SQ and CQ cursors | Each writer owns a separate cursor page. Compute distance modulo 2^64. Distance must fit the queue and consumption must stay within published work. |
+| Request and lease identities | Requests start at 1 and strictly increase within a queue. Establish a fresh queue before either identity space runs out. Cursor wrap does not renew an identity. |
+| Shared descriptors | Take one private snapshot and validate every field against it. Reject unsupported opcodes, reserved fields and flags. |
+| Result | Each valid consumed request receives exactly one terminal CQE. Corrupt framing or cursors close the queue through its control connection. |
 
 ## Buffers and ownership
 
@@ -34,18 +29,18 @@ withdrawal allows its slots to be backed again. Request and lease IDs increase
 across every such replacement. An SQ producer relinquishes byte
 access when publishing, including before the driver has consumed the record.
 
-TX length is one whole frame within negotiated bounds. Initial RX posting requires
-room for the negotiated maximum frame: truncating a packet silently is forbidden.
-The driver reserves private request state and terminal CQ capacity before consuming
-a valid submission. RX owns the posted buffer until a terminal result returns it.
-TX owns the submitted bytes until descriptor completion and all driver access end.
-Hardware completion is not remote delivery. CQ consumption releases result credit;
-it does not itself repost an RX buffer. A new post uses a fresh lease identity.
+Before consuming a valid submission, the driver reserves private request state
+and space for its terminal CQE.
 
-Valid operation failure returns a positive native errno, zero length and the exact
-request/cookie/lease/buffer. Successful TX returns the original frame length;
-successful RX returns actual frame length. Initial metadata flags are zero. Future
-offload metadata requires negotiated capabilities and a versioned extension.
+| Direction | On submission | Until completion | Successful CQE length |
+| --- | --- | --- | --- |
+| TX | Submit one whole frame within negotiated bounds. | The driver owns the bytes until the descriptor completes and all driver access ends. Remote delivery is a separate event. | Original frame length |
+| RX | Post space for the negotiated maximum frame. | The driver owns the buffer until the terminal result returns it. To repost, submit a fresh lease. | Actual frame length |
+
+On operation failure the CQE returns a positive native errno, zero length and
+the exact request, cookie, lease and buffer identities. Consuming a CQE releases
+result credit. Metadata flags are zero for the base operation. Offload extensions
+require negotiated capabilities and a versioned format.
 
 ## Queue pressure, cancellation and loss
 
@@ -73,7 +68,9 @@ ranges, duplicate leases, zero/nonzero reserved fields, completion reordering,
 full CQ, RX starvation, cancellation/completion races and peer loss. These cases
 use the N2 private queue state machine and ring adapter in `nic_queue.hpp` and
 `nic_ring.hpp`; `nic_control.hpp` decodes private control snapshots. Host and native
-fixtures qualify these primitives. Kernel enrollment, delegation and real shared NIC traffic are qualified separately
+fixtures qualify these primitives.
+
+Kernel enrollment, delegation and real shared NIC traffic are qualified separately
 by `test-nic-multi[-uefi]`. Its Internet fixture enrolls a 128-entry ring,
 funds 128 RX slots, withdraws idle posts down to eight, then grows to 64 before
 retirement. Native enrollment tests both depth endpoints and maps a packet object
@@ -110,11 +107,14 @@ publication and cannot resume it; only CLOSE may follow. A fence below already
 consumed work is invalid. Completion draining must continue during DRAIN; waiting
 for its response while refusing to consume the CQ can deadlock and is forbidden.
 The receiver reserves a control-reply slot independent of data completion credit.
+
 Only one control RPC is outstanding per connection. SETUP may select directional shared notifications on the TX lane; see
 `docs/nic-notifications.md` for counter/ticket ownership and park ordering. Zero
 features retain one-byte zero scan hints. Both modes accept hints during deferred
 DRAIN. Control and shared hint paths have no mutual FIFO ordering.
 No blocking RPC or allocation occurs under shared queue/descriptor table locks.
+
+### Shared mappings and cursor pages
 
 Initial shared-object mappings must cover exactly the negotiated ring extents:
 entries*64 bytes of records and one page per cursor. Entry arrays are page-rounded;
@@ -122,11 +122,14 @@ unused tail bytes are never descriptors. Cursor pages require zero reserved byte
 The producer can write only its entries/cursor pages, the consumer only its cursor;
 CQ reverses these roles. Components have disjoint extents in two backing objects grouped by write owner;
 there are no unauthorized writable aliases under the trusted binding policy.
+
 The first cursor cache line keeps zero reserved bytes. Negotiated directional
 notification state occupies cache lines at offsets 64 and 128 of the SQ cursor
 pages, outside that cursor record. Queue state remains private to each peer.
 Buffer registration forbids overlapping intervals of the same backing object,
 including aliases under different handles, until prior registration is retired.
+
+### Cancellation and retirement errors
 
 CANCEL reports ENOENT if the target is absent/retired and EALREADY if committed or
 already terminal. Its response does not release the buffer; only the target CQE
@@ -136,13 +139,17 @@ retirement failure: report EIO through control lifetime and retain uncertain bac
 not a successful close acknowledgment. Safe retirement may reclaim data results
 without individual CQ delivery only after the closed incarnation is observable.
 
+### Negotiated geometry and segmentation
+
 Queue depth is fixed for the lifetime of an enrolled mapping. Legacy QUEUE_OPEN
 retains its reserved bytes. QUEUE_GEOMETRY additionally reports separate TX/RX
 depth recommendations; the client and driver still validate actual kernel
 geometry at SETUP. Individual registrations and dense banks are mutually
 exclusive within a lane. Fixed packet objects are charged to the wired backing
 budget and their byte extents must fit the 32-bit BUFFER_MAP result. Multiple
-banks may back the same lane. Ordinary TX and RX carry 60–1514-byte frames independently of the hardware
+banks may back the same lane.
+
+Ordinary TX and RX carry 60–1514-byte frames independently of the hardware
 descriptor count. QUEUE_CAPABILITIES extends the geometry reply with a 64-bit
 feature mask. A mutually enabled TCPv4 segmentation bit on TX selects 16 KiB
 TX slots. A submission with that flag carries MSS in reserved[0]. The driver

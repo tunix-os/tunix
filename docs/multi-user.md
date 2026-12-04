@@ -41,7 +41,9 @@ One writer gate serializes canonical replacements and final admissions. Readers
 briefly lock the published account state to pin an immutable revision, then
 release the lock before hashing. Editors copy a private candidate and recheck
 its base revision at commit. The last reader wipes a retired revision. `/etc/tunix-users/accounts` is the authoritative root-only
-store; `/etc/passwd`, `/etc/group` and `/etc/shadow` are projections. Canonical
+store; `/etc/passwd`, `/etc/group` and `/etc/shadow` are projections.
+
+Canonical
 replacement precedes projection. A failure after that publication reports a
 possibly committed/degraded result; clients must not blindly replay it. Restart
 repairs projections from the canonical store. Initial import preserves existing
@@ -97,43 +99,40 @@ listing and exact retirement by identity.
 
 ## Boot, logout and VTs
 
-Fresh normal images create locked root/service accounts and an explicit
-first-boot marker. The provider reads the marker during startup, checks it again
-at setup commit and clears its cached flag after successful provisioning. Restart
-the provider after provisioning an image externally. Status and roster reads use
-in-memory state and can observe the prior complete revision during store I/O.
+| Boot image or policy | Console behavior |
+| --- | --- |
+| Fresh normal image | Root and service accounts start locked. The first console provisions a named member of `admin` with a private group, home and password. |
+| Fresh `make demo` image | `ROOT_LOGIN_POLICY=demo` uses normal authenticated login. Enter `root` and press Enter at the password prompt. |
+| Existing accounts | Normal image creation preserves the disk. Missing login policy selects authenticated login. A partial account database fails validation. |
+| Legacy disk missing all three account files | Perform the one-time migration with explicit root-console autologin. |
+| Embedded recovery | Provides physical maintenance access. |
 
-The first console provisions a named member of the `admin` group with a
-private group, home and password. Direct root password login starts locked. `make demo`
-selects `ROOT_LOGIN_POLICY=demo` for its fresh image. At the console, enter
-`root` and press Enter at the password prompt. The demo image uses the normal
-authenticated login path with an empty root password. Normal image creation
-preserves existing disks. A truly legacy image lacking all three account files is
-migrated once with explicit root-console autologin; partial existing databases
-fail validation. Missing login policy on an existing account installation selects
-authenticated login.
+`/etc/login.conf` is root-owned, denies group/other writes and accepts exactly one line: `mode=firstboot`, `mode=login` or `mode=autologin`. Autologin also requires service-side policy. A login command-line option cannot grant it.
 
-`/etc/login.conf` accepts exactly one line: `mode=firstboot`, `mode=login` or
-`mode=autologin`. It is root-owned and not group/world-writable. Autologin also
-requires service-side policy; passing a login command-line option is insufficient.
-Embedded recovery remains physical maintenance access, not an installation or
-authentication barrier.
+The provider reads the first-boot marker at startup, rechecks it at setup commit and clears its cached flag on success. Restart it after external provisioning. Status and roster queries can see the preceding complete revision during store I/O.
+
+### From admission to logout
 
 After final attempt-bound admission, login publishes terminal ownership, closes
 its auth connection, installs a clean environment/home/umask, removes unrelated
 FDs/device rights, sets all groups/GIDs/UIDs and execs the configured login shell.
 Login sends init a single admission record before handing control to the shell.
 Init retries an exact session close until acknowledged or already absent, then
-reuses that VT. A replacement provider receives only confirmed admissions from
+reuses that VT.
+
+A replacement provider receives only confirmed admissions from
 surviving workers, including their original terminal generation and start time. Service failure refuses new authentication without breaking
 existing shell data paths. Provider restart is bounded; startup errors leave PID 1
 alive for diagnostics/power control rather than unlocking a console.
 
-Tunix offers 63 physical endpoints from `/dev/tty0` through `/dev/tty62`, matching
-the Linux virtual-console capacity. Alt-F1 through Alt-F12 select the first
-12. Alt-Left and Alt-Right cycle through the full range. The input service
-sends one role-private action per key press.
-[Linux console limit](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/vt.h)
+### Virtual terminal selection
+
+| Action | Result |
+| --- | --- |
+| Alt-F1 through Alt-F12 | Select one of the first twelve physical endpoints. |
+| Alt-Left or Alt-Right | Cycle through all 63 endpoints, `/dev/tty0` through `/dev/tty62`. |
+
+The input service sends one role-private action per press. Capacity follows the [Linux console limit](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/vt.h).
 
 One terminal/input service pair serves the console set. Opening a terminal
 data path or selecting a VT allocates its line discipline, screen and parser
@@ -211,7 +210,9 @@ hash known answers, startup configuration and home preparation. The large-store
 fixture commits and reloads 6,600 extra accounts and 320 groups. Libc coverage
 includes a group with 16,000 members and caller-buffer exhaustion.
 `test-userspace` covers kernel login identity/peer credentials, inheritance,
-credential separation and retired physical TTY descriptions. `test-user-service`
+credential separation and retired physical TTY descriptions.
+
+`test-user-service`
 uses a real ext2 root for auth, setup, privacy, account tools, 64 live
 conversations, 192 roster entries and provider replacement. `test-login` types
 first-boot setup, failed/successful login,

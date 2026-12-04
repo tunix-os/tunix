@@ -53,10 +53,16 @@ Live siblings or unknown raw clones yield EBUSY. Entry keeps the caller's umask 
 credentials. Confined processes cannot create/enter views to recover pathname
 access, and signed roles cannot change their controlled launch view.
 
-unshare(CLONE_NEWNS), setns and process clone(CLONE_NEWNS) expose this subset.
-CLONE_NEWNS preserves propagation; TU_NS_ISOLATE leaves all peer/master groups.
-CLONE_FS and thread-local entry are rejected. Independently retained contexts leave
-room for future per-thread compatibility without silently changing native behavior.
+| Request | Effect on the filesystem view |
+| --- | --- |
+| `unshare(CLONE_NEWNS)` | Give the calling process a copied view. Preserve propagation relationships. |
+| Process `clone(CLONE_NEWNS)` | Start the child in a copied view, preserving propagation. |
+| `setns` | Join the view named by an authorized handle, subject to the single-task entry rule above. |
+| `TU_NS_ISOLATE` when copying | Leave all peer and master groups in the copy. |
+| `CLONE_FS` or thread-local entry | Rejected. All threads in a Tunix process share the view. |
+
+Filesystem contexts retain independent references so a future compatibility
+interface could support per-thread references.
 
 ## Traversal and restrictions
 
@@ -97,7 +103,9 @@ revisions under identity-ordered local writers, and either commit all recipients
 or leave all unchanged. Allocation, RPC, callbacks and final reclamation stay outside
 commit. Propagation groups are allocated on demand, charge the kernel metadata
 budget and use a live identity index. Slave groups retain a reference to their
-upstream group even after its last mount leaves. Removing the last reference
+upstream group even after its last mount leaves.
+
+Removing the last reference
 can retire a chain of groups, which the writer frees iteratively after dropping
 publication exclusion. Shared-slave events flow downstream only. Retired IDs
 never retarget new groups. Propagation configuration is a trusted kernel API.
@@ -121,7 +129,9 @@ context, capability, clone, admission, rollback and traversal cases. Growth test
 propagate across 96 namespaces, clone and list 98 attachments in one namespace,
 and retain 2,100 detached views. The live suite clones and retires 2,100
 independent propagation groups and exercises rollback when group preparation
-runs out of memory. The host graph test covers 4,096 peers and a 4,096-group
+runs out of memory.
+
+The host graph test covers 4,096 peers and a 4,096-group
 chain. Architecture changes
 also require host tests, explicit hardware/AUTO/masked service profiles and ext2-root
 regression coverage. Existing 9950X validation covers these profiles, concurrent

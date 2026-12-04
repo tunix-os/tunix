@@ -34,7 +34,9 @@ regions (r), forward/reverse scrolling (S/T and ESC D/M), and cursor save/restor
 (CSI s/u and ESC 7/8).
 SGR supports reset/bold/reverse-video/basic foreground and background/bright foreground, private cursor
 visibility 25 and alternate-screen 1049. Alternate exit restores saved cells and
-cursor. Applications must sanitize untrusted text; escape handling is intentional
+cursor.
+
+Applications must sanitize untrusted text; escape handling is intentional
 terminal behavior. A newly started service owns a fresh blank screen. It does
 not recover its predecessor's screen history. Input reset does not erase output.
 The [terminal library profile](terminal-userland.md) supplies the matching
@@ -42,12 +44,15 @@ The [terminal library profile](terminal-userland.md) supplies the matching
 
 ## Cursor shapes and blinking
 
-The shell default is a blinking underscore, with 500-ms visible/hidden phases.
-DECSCUSR (`CSI Ps SP q`) selects blinking block (0/1), steady block (2),
-blinking underline (3), steady underline (4), blinking bar (5), or steady bar (6).
-`CSI ? 25 h/l` controls visibility; `CSI ? 12 h/l` enables/disables blinking.
-Unsupported styles are ignored. Alternate-screen exit restores the saved cursor
-style, blinking and visibility; RIS (`ESC c`) restores the default screen/cursor.
+The shell starts with a blinking underscore. Each visible or hidden phase lasts 500 ms. Select an application's cursor with DECSCUSR (`CSI Ps SP q`).
+
+| Shape | Blinking `Ps` | Steady `Ps` |
+| --- | --- | --- |
+| Block | 0 or 1 | 2 |
+| Underline | 3 | 4 |
+| Bar | 5 | 6 |
+
+`CSI ? 25 h/l` shows or hides the cursor. `CSI ? 12 h/l` enables or disables blinking. Ignore unsupported styles. Leaving the alternate screen restores the saved style, blink and visibility. RIS (`ESC c`) restores the default screen and cursor.
 
 `terminal-srv` owns timing and restarts the visible phase on output, movement or
 style changes. It checks the clock in its existing owner loop; there is no new
@@ -75,10 +80,13 @@ cursor. The readable field carries a validated
 `TU_CURSOR_UNDERLINE/BLOCK/BAR` shape, independently of readiness messages.
 The kernel validates all bounds and renders the
 copied cells through the existing VGA/GOP backend, with no framebuffer mapping,
-DMA authority or user pointer retained. The service sends dirty rows in chunks of up to 64 cells
+DMA authority or user pointer retained.
+
+The service sends dirty rows in chunks of up to 64 cells
 and cursor changes. Submission is bounded and retries transient display contention
 at most eight times for a row; failure ends the service rather than acknowledging
 an uncertain display operation indefinitely. There is no atomic whole-frame swap.
+
 The GOP backend repaints a cursor only when it moves or its underlying cell
 changes; unchanged row submissions produce no pixel writes. Naturally aligned
 32-bit framebuffer modes use one store per pixel, retaining byte stores for
@@ -94,11 +102,19 @@ original byte stream, including ANSI sequences, independently of cell rendering.
 
 ## Interactive top
 
-On terminal stdin/stdout, bare `top` refreshes continuously. `q` quits, space
-refreshes, `P` selects CPU sorting and `M` selects resident-memory sorting.
-`-n` limits samples and `-d` sets the interval. Redirected output or `-b` keeps
-batch mode. The current fixed viewport shows at most 21 process rows, with bounded
-names. CPU percentages exclude IRQ time and use incarnation-matched samples.
+With terminal input and output, `top` refreshes continuously.
+
+| Key | Action |
+| --- | --- |
+| `P` | Sort by CPU usage. |
+| `M` | Sort by resident memory. |
+| Space | Refresh now. |
+| `q` | Quit. |
+
+Use `-n` to limit samples and `-d` to set their interval. Redirecting output or
+passing `-b` selects batch mode. The fixed viewport shows at most 21 process
+rows with bounded names. CPU percentages exclude IRQ time and match process
+incarnations between samples.
 
 Top saves termios, disables canonical processing and echo, retains ISIG and
 uses VMIN=1 with timed poll. Normal exit and handled INT/TERM/HUP restore termios,
@@ -113,7 +129,9 @@ deadlines and randomized bytes. `make test-display-cells` checks shape changes,
 canonical-cell preservation and bounded repainting. `make test-vim` and
 `make test-vim-uefi` additionally sample real VGA cells/GOP pixels for blinking,
 steady and hidden block/underline/bar cursors over an existing glyph, then check
-Vim startup and insert-mode cursor requests. Captures are deleted after parsing;
+Vim startup and insert-mode cursor requests.
+
+Captures are deleted after parsing;
 small `.cursor.json` records retain the observations.
 `make test-top` and `make test-top-uefi` run sequential real keyboard/shell tests
 for redraw, sort keys, suspension/resume, quit and interrupt. UEFI additionally

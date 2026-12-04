@@ -51,22 +51,15 @@ open obtains an immutable per-open text snapshot from the provider, then read,
 pread, seek and stat use that snapshot without further IPC. There is no
 executable mapping, symlink, mutation or device authority through this bridge.
 
-`vfs::Operations::open_unlocked` is the fallible preparation boundary after
-pathname resolution/permission checking and namespace unlock, before descriptor
-publication. It receives the opener's credential snapshot and retains the owning
-Path. Namespace rename/detach cannot free that object while a request waits.
-A failed preparation invokes normal File release and returns the reserved FD slot.
-The existing `open` callback still runs under topology protection; it must not
-perform service RPC. The nonfailing `opened` callback remains post-publication.
+### Opening a service-backed file
 
-For a provider incarnation, pending requests need resource accounting, deadlines,
-interruptible cancellation and non-reused request IDs. A reply after cancellation
-must not complete a newer request. Provider exit detaches its mount, rejects new
-requests, and wakes pending opens with an error. Already completed immutable file
-snapshots remain readable, but neither an old directory nor a pending request may
-silently attach to a replacement provider. Replacement publishes a new mount and
-new identity. Manifest and snapshot backing remain charged until final path/file
-retirement, including retained directory descriptors.
+| Phase | Lock and lifetime contract |
+| --- | --- |
+| Resolve and check access | Retain the owning Path and snapshot the opener's credentials. The existing `open` callback still runs under topology protection and cannot issue service RPC. |
+| Prepare before publishing the FD | `vfs::Operations::open_unlocked` can contact the provider after namespace unlock. The retained Path survives rename or detach while the request waits. Failure releases the File and reserved FD slot. |
+| Publish | The nonfailing `opened` callback runs after publication. Reads use the completed snapshot. |
+| Cancel or lose the provider | Use accounted, nonreused request IDs, deadlines and interruptible cancellation. A late reply cannot complete a newer request. Provider exit rejects new requests, detaches the mount and wakes pending opens with an error. |
+| Replace the mount | Publish a new identity. Old directories and pending opens keep their original backing. Completed snapshots stay readable. Manifest and snapshot charges last through final path/file retirement. |
 
 Views contain public CPU inventory/accounting and static kernel identity only. Private process data
 must wait for a request-scoped kernel authorization design; the service does not
@@ -134,6 +127,7 @@ service mounts through `tunix_namespace_compat(scope)`, enters the returned view
 and execs the requested program. Exec preserves that view. Other processes keep
 their original topology; ordinary filesystem backing remains shared. Threads must
 quiesce before entry, as for all native namespace switches. Root can reuse the delegated directory for nested views.
+
 A non-root process needs an approved `compat-view` grant to create a view,
 even if it receives a copy of root's directory FD. For example, enroll
 `/bin/compat-run` with fixed arguments for the desired command and start it
@@ -162,6 +156,8 @@ and IRQ work to irq. Invalid mode samples return EAGAIN; aggregate overflow retu
 EOVERFLOW. No memory totals, load averages, private argv or fabricated Linux CPU
 flags are supplied. This is a deliberately selected source-compatibility subset.
 BusyBox's upstream `sysctl` reads these files unchanged; writes fail EROFS.
+
+### Publication lifetime and provider authentication
 
 Each publication allocates two filesystem instances for the private namespace.
 The namespace and kernel metadata budgets account for live views and retained

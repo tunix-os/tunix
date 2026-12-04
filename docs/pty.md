@@ -14,20 +14,18 @@ continue to use read/write, termios, poll/select and job-control APIs.
 
 ## Application API
 
-`posix_openpt(O_RDWR | O_NOCTTY)` allocates a locked pair. `grantpt` assigns the
-slave to the caller's real UID/GID with mode 0600; `unlockpt` permits slave opens.
-`ptsname` and the bounded `ptsname_r` return `/dev/pts/N`. The latter returns an
-error number, preserves errno and leaves the output unchanged on failure.
-The slave supports ordinary VFS ownership/mode changes; device access still
-honors the caller's namespace attachment restrictions.
+| Operation | Result or caller obligation |
+| --- | --- |
+| `posix_openpt` with `O_RDWR` and `O_NOCTTY` | Allocate a locked master/slave pair and return the master FD. |
+| `grantpt` | Assign the slave to the caller's real UID/GID with mode 0600. |
+| `unlockpt` | Permit slave opens, subject to ordinary VFS permissions and namespace attachment restrictions. |
+| `ptsname`, `ptsname_r` | Obtain the slave path `/dev/pts/N`. The bounded form returns an error number, preserves errno and leaves the output unchanged on failure. |
+| `openpty` | Publish both FDs after all requested configuration succeeds. Neither FD is CLOEXEC. Prefer `ptsname_r` to the optional name buffer, which has no length argument. |
+| `login_tty` | Establish the session and controlling terminal and set up standard descriptors. A later failure can leave earlier changes in place. |
+| `forkpty` | Give the child a new session, controlling slave and standard descriptors. The parent receives the master. |
 
-`<pty.h>` and `<libutil.h>` expose `openpty`, `login_tty` and `forkpty` in libc;
-no separate libutil is required. `openpty` publishes its output descriptors only
-after all requested configuration succeeds. Its optional BSD-style name argument
-has no length; callers should instead use `ptsname_r`. Returned descriptors are
-not CLOEXEC. `forkpty` gives the child a new session, controlling slave and
-standard descriptors; the parent receives its master. `login_tty` can leave
-session/descriptor changes in place if a later operation fails.
+The slave supports ordinary VFS ownership and mode changes. Libc supplies
+`openpty`, `login_tty` and `forkpty` through `<pty.h>` and `<libutil.h>`.
 
 `openpty` derives the slave directly from its master with `TU_PTY_OPEN_PEER`.
 It performs no ambient pathname lookup. This and `TU_PTY_GRANT`/`TU_PTY_LOCK`
@@ -90,6 +88,7 @@ Final master-description close immediately closes shared admission and wakes
 waiters. Prepaid, sleepable retirement withdraws mappings, sends SIGHUP/SIGCONT to
 the foreground group, unlinks the slave and retires its service context. Duplicates,
 fork aliases and queued SCM_RIGHTS owners keep the same description alive.
+
 Transfer preserves rights and original attachments; peek creates a separate
 receiver owner, failed copyout preserves the queued owner, and unread ancillary
 disposal releases it. Close hooks do not allocate or wait for a worker. Kernel
@@ -97,21 +96,23 @@ instances, nodes, files, controlling-session associations
 and provider planes have explicit pins; the retirement worker breaks the pair's
 construction pin on its inode. Retained old files never become a new pair.
 
-Master reads initially return EAGAIN without input. After the last slave closes,
-accepted output drains before EIO; the slave can reopen while the master remains
-alive. Master writes can still queue input during that interval. Master close
-makes slave reads EOF and writes EIO. Provider loss hangs up every old pair;
-a restarted `terminal-srv` cannot retarget retained descriptors or mappings.
+| Event | Observable result |
+| --- | --- |
+| Master reads before input | Return `EAGAIN`. |
+| Last slave closes | Drain accepted output to the master, then return `EIO` on master read. While the master lives, the slave can reopen and master writes can queue input. |
+| Master closes | Slave reads see EOF and writes fail with `EIO`. |
+| Terminal provider exits | Hang up every old pair. A replacement provider cannot retarget retained FDs or mappings. |
 
-A pair consumes one `kernel.pty.max` credit until its final reference retires.
-The tunable defaults to 4,096, matching Linux's system-wide default for UNIX98
-PTYs. `kernel.pty.nr` reports retained pairs, including unlinked and quarantined
-objects. Lowering the limit gates new allocation with ENOSPC. Descriptor
-admission uses RLIMIT_NOFILE and binding records allocate on demand.
-The [VM page budget](service-dispatch.md#kernel-lifetime-and-locking) includes closed and
-fork-inert aliases until address-space teardown. Exhaustion preserves mediated
-I/O for direct bindings. Status slab allocation can fail ENOMEM when the
-provider runs out of VM backing. [Linux devpts limits and admission](https://github.com/torvalds/linux/blob/v6.12/fs/devpts/inode.c#L480-L504)
+### Admission and accounting
+
+| Resource | Policy |
+| --- | --- |
+| PTY pairs | Charge one `kernel.pty.max` credit until the final reference retires. Default 4,096. `kernel.pty.nr` includes unlinked and quarantined pairs. Lowering the limit gates new pairs with `ENOSPC`. |
+| FDs and bindings | `RLIMIT_NOFILE` governs descriptors. Binding records grow on demand. |
+| Protected mappings | Charge closed and fork-inert aliases until space teardown. When direct admission exhausts the [VM budget](service-dispatch.md#kernel-lifetime-and-locking), mediated I/O remains usable. |
+| Provider status slabs | Allocation can fail with `ENOMEM` when VM backing is exhausted. |
+
+The pair limit follows [Linux devpts admission](https://github.com/torvalds/linux/blob/v6.12/fs/devpts/inode.c#L480-L504).
 
 Line processing shares the console's bounded engine: 256-byte canonical lines,
 4096 input tokens and 8192 output bytes, with bounded master-side buffering.
@@ -133,13 +134,12 @@ lane. Owners and queues remain scheduler-managed.
 
 ## Validation
 
-- `make test-pty-status`: production publication helper under ASan/UBSan,
-  including 100000 concurrent waiter/publication handshakes.
-- `make -j32 test-pty USER_TEST_CPU_PM=1`: native BIOS suite, including PTYs,
-  existing terminal/job-control regressions, namespaces, rights and VM lifetimes.
-- `make -j32 test-pty-uefi USER_TEST_CPU_PM=1`: equivalent native UEFI coverage.
-- `make -j32 test-busybox`: real PS/2 input through `ptyrun sh`, nested ash jobs,
-  Ctrl-Z/fg/Ctrl-C, canonical input and physical-console restoration on ext2.
+| Test target | Coverage |
+| --- | --- |
+| `make test-pty-status` | Production publication helper under ASan/UBSan, including 100000 concurrent waiter/publication handshakes. |
+| `make -j32 test-pty USER_TEST_CPU_PM=1` | Native BIOS suite, including PTYs, existing terminal/job-control regressions, namespaces, rights and VM lifetimes. |
+| `make -j32 test-pty-uefi USER_TEST_CPU_PM=1` | Equivalent native UEFI coverage. |
+| `make -j32 test-busybox` | Real PS/2 input through `ptyrun sh`, nested ash jobs, Ctrl-Z/fg/Ctrl-C, canonical input and physical-console restoration on ext2. |
 
 The native PTY tests cover binary data, backpressure, copyout cancellation,
 slave reopen, dup/queued-transfer close semantics, resize/signals, foreground handoff, provider
@@ -147,7 +147,9 @@ restart, confinement and shared namespace backing. Forty-eight live masters
 verify growth beyond the former binding/mapping limits and assert actual shared
 completions. A separate test keeps 320 pairs open under one UID, checks data and
 readiness at status-page boundaries, lowers the live admission limit and verifies
-slot reuse after retirement. Run required/AUTO/masked service profiles after
+slot reuse after retirement.
+
+Run required/AUTO/masked service profiles after
 mapping or wait changes. The provider-loss fixture retains 270 additional pairs
 across restart and checks that the replacement can serve a fresh pair while old
 descriptors continue to report hangup.
@@ -157,5 +159,5 @@ The 2026-11-13 Ryzen 9950X/KVM qualification passed native BIOS and UEFI tests,
 required MWAITX/AUTO/masked service profiles, full kernel/userspace LTO under UEFI,
 nested BusyBox job control on ext2, the stream fixture and all eight BIOS/UEFI,
 AMD/Intel, one/two-IOMMU-engine NIC configurations. The full host suite passed;
-Doxygen generated without warnings. USB shell fixtures passed with both virtual
+USB shell fixtures passed with both virtual
 IOMMU vendors. Physical PTY validation on the N100 remains unqualified.

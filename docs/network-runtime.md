@@ -106,12 +106,16 @@ private publication/reference metadata; payload copying occurs after the builder
 reference is reserved and after dropping that mutex. No allocating backend or
 callback runs under the metadata lock.
 
-`create` returns a move-only `Pin` to private immutable bytes. `publish` adds an
-independent publication reference. `lookup` checks pool/slot/generation and pins
-atomically with withdrawal. `withdraw` prevents new lookup without invalidating
-existing readers. Pins keep storage alive through queue/timer transfer and close.
-They cannot be copied or released by forging a public key. Borrowed data pointers
-are valid only while their pin lives; callers must not cast away constness.
+| Packet operation | Ownership after the call |
+| --- | --- |
+| `create` | The caller owns a move-only `Pin` to private immutable bytes. |
+| `publish` | The publication holds its own reference. |
+| `lookup` | Check the pool, slot and generation and acquire a pin atomically with respect to withdrawal. |
+| `withdraw` | Close lookup admission. Existing reader pins remain valid. |
+
+Pins retain storage through queue or timer transfer and close. A public key
+cannot copy or release a pin. Borrowed byte pointers are read-only and valid
+only for the lifetime of their pin.
 
 The final reference drop, including one on another worker, appends the slot to a
 bounded deferred-reclaim list. Only the allocator owner calls `collect` to recycle
@@ -148,14 +152,12 @@ that loop is a deterministic test driver, not the future service idle policy.
 
 ## Validation
 
-- `make test-network-runtime`: production headers under ASan/UBSan; queue wrap,
-  pool exhaustion, stale/foreign lookup, out-of-order results, duplicate completion,
-  timer cancel/reuse/overflow and 10,000 virtual-clock/model operations.
-- `make test-network-runtime-tsan`: the same two-owner and forced retained-reader
-  races under host ThreadSanitizer, where supported by the host toolchain.
-- `make test-userspace`: the same fixture in Tunix, requiring its completion marker.
-  Two owners each complete 2,000 transferred packet leases. A delayed reader keeps
-  a withdrawn packet alive; remote final release cannot recycle it until collect.
+| Test target | Coverage |
+| --- | --- |
+| `make test-network-runtime` | Production headers under ASan/UBSan; queue wrap, pool exhaustion, stale/foreign lookup, out-of-order results, duplicate completion, timer cancel/reuse/overflow and 10,000 virtual-clock/model operations. |
+| `make test-network-runtime-tsan` | The same two-owner and forced retained-reader races under host ThreadSanitizer, where supported by the host toolchain. |
+| `make test-userspace` | The same fixture in Tunix, requiring its completion marker. Two owners each complete 2,000 transferred packet leases. A delayed reader keeps a withdrawn packet alive; remote final release cannot recycle it until collect. |
+
 - Exhausted-pool/timer shutdown verifies full credit/reference recovery without
   allocating teardown objects. Required/AUTO/masked service profiles retain the
   existing hardware-wait qualification independently of this virtual-clock harness.
@@ -236,6 +238,7 @@ worker thread, not the CPU. Startup RDTSCP records are observations only, marked
 `NETWORK_BENCHMARK=1` alone enables the controlled fixture's round-robin affinity
 and actual-placement checks. Services must not reserve one core per worker or
 encode CPU identity into socket ownership; dozens of services can share CPUs.
+
 `test-nic-multi NETWORK_OWNERS=16 NIC_TEST_CPUS=16 IOMMU_TEST_VENDOR=amd` runs
 functional multithread coverage; the runner rejects missing, duplicate or invalid
 worker startup records for the initial and restarted service. Protected modern virtio

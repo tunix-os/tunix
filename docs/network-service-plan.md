@@ -115,7 +115,9 @@ retained-instance/replacement headroom, qualified through copied and shared endp
 old instances cannot evade quotas; one quarantined device must not consume another
 device's reserved restart budget. Boot with at least two NICs and independent
 drivers, exercise concurrent traffic, then kill/restart one while verifying the
-other continues. Test wrong-interface tokens, cross-pool IDs, starvation and late
+other continues.
+
+Test wrong-interface tokens, cross-pool IDs, starvation and late
 completions. Cover distinct DMA domains on one IOMMU engine and the existing
 multi-engine fixtures where applicable, under both AMD and Intel backends.
 N3 adds multihomed route/ARP isolation tests; N7 includes mixed queue counts and
@@ -126,6 +128,7 @@ TCP in the kernel or allocate one kernel transport per TCP packet. The kernel
 validates identity, rights, bounds and lifetime; the service owns TCP semantics.
 Broker pools, direct-binding quotas and readiness publication must be audited
 against realistic connection counts, rather than inheriting echo-fixture limits.
+
 N7 adds bounded segmented descriptor/broker storage and process/provider queue
 groups; current limits and retirement contracts live in [direct sockets](network-direct.md)
 and [UDP sockets](network-udp.md). Keep close/dup/fork/poll regression coverage
@@ -295,6 +298,7 @@ charge, while the spill backing uses the separate, tunable
 `net.service.packet_handoff_bytes` allowance. It defaults to storage for approximately
 1,000 handoff records per logical worker, based on Linux's per-CPU input backlog
 default. Aggregate byte funding is separate from each lane or its drain quota.
+
 A reduction prevents new funding without dropping accepted records. A lane that
 has spilled can retain its final chunk for future traffic. TCP retains a rejected
 handoff in its existing retry backlog when funding fails. UDP and lossy hints keep
@@ -372,7 +376,9 @@ The N2 acceptance matrix passed BIOS/UEFI on AMD-Vi and VT-d, each with one and 
 IOMMU engines. Every run validated 160 shared frames, 20 starvation frames and 80
 copied frames, foreign-interface rejection, failed-export rollback beyond the
 object budget, full CQ, committed/queued cancellation, delayed-consumer drain,
-forced peer loss with concurrent unaffected traffic, and fresh replacement. Host
+forced peer loss with concurrent unaffected traffic, and fresh replacement.
+
+Host
 ASan/UBSan covers the production control/owner loop and packet state machines;
 ThreadSanitizer covers the concurrent ring/runtime fixtures. Native userspace,
 required-MWAITX/AUTO/masked waits, UEFI required-MWAITX, stream-service and legacy
@@ -392,6 +398,7 @@ checks five independent Internet sessions per run alongside all N2 traffic,
 restart and loss gates. The independent peer validates wire bytes, malformed
 quotes, PMTU, reversed input fragments, fragmented echo output and ICMP errors;
 host virtual-clock tests cover loss, overlap, expiry, floods and exhaustion.
+
 Required-MWAITX/AUTO/masked service execution and UEFI required-MWAITX also
 passed; Doxygen reports zero warnings. This is functional KVM coverage on the
 9950X, not physical NIC or scaling evidence.

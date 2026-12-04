@@ -3,7 +3,7 @@
 The NVMe backend implements the common [block API](storage.md); partitions,
 cache, FAT32/ext2 and executable loading use the same interfaces as AHCI.
 `NVME_BOOT=1` enables enrollment through a reviewed platform provider.
-`make demo ROOT_TRANSPORT=nvme` builds a fresh ext2 root and starts BusyBox.
+`make demo ROOT_TRANSPORT=nvme` builds a fresh ext2 root and opens the console login for zsh.
 AHCI remains the default transport. No raw userspace disk nodes or hardware
 queue mappings are exposed.
 
@@ -14,6 +14,7 @@ handoff claims configuration and a bootstrap BAR0 window, masks MSI-X, stops
 firmware queues and sizes the BAR under ownership. The device policy records
 the discovered identity and measured extent. The singleton group, live catalog
 path, ACS controls and remapper coverage must agree before ordinary acquisition.
+
 Domains enroll blocked before interrupt remapping. The native VT-d path instead
 consumes a retained whole-platform handoff, including shared groups. It rejects any
 reserved DMA range for the storage requester and normally publishes read-only geometry.
@@ -25,6 +26,7 @@ command set and doorbell bounds. VS must report 1.1 or later for driver startup;
 limits and active namespace IDs. Namespace IDs may be sparse. The decoder accepts a full 1,024-ID Identify page,
 and the driver sizes stable namespace records to the identities admitted by the
 block registry.
+
 Only unshared namespaces with power-of-two logical sectors from 512 through 4096 bytes, no metadata and
 no protection information are accepted. Discovery skips individual namespaces with
 unsupported formats or shared ownership and continues through the active list.
@@ -53,6 +55,8 @@ worker; they never copy data, allocate or wait.
 | Hardware command deadline | 5 seconds |
 | Protected DMA window | Sized for the online CPU count and per-queue staging budget; page zero remains unmapped |
 
+### Queue workers and DMA backing
+
 Each I/O queue has a scheduler-managed worker, CPU-local MSI-X handler and independent
 SQ/CQ and namespace ledgers. Submission selects a lane by current CPU modulo the
 negotiated queue count; an encoded ticket retains that lane across caller migration.
@@ -65,7 +69,9 @@ queue needs a doorbell pair, SQ/CQ backing and a remapped MSI-X vector. Set
 Features negotiates the count with the controller before Tunix allocates queue
 objects or per-namespace lanes. Each command slot owns staging pages for the negotiated payload and enough PRP
 list pages to describe it. The worker emits sequential IOVAs directly into the
-slot and links lists only when a transfer crosses a list boundary. One- and
+slot and links lists only when a transfer crosses a list boundary.
+
+One- and
 two-page transfers use inline PRPs. The driver divides the DMA budget across the negotiated queues. Queue depth
 is limited by those funds and CAP.MQES, accounting for both rings in whole pages. CID and in-flight tracking are allocated
 once at startup for the selected depth. The IOMMU populates page-table branches on
@@ -81,9 +87,11 @@ no SIMD state requirement; MMIO retains volatile register access. There is no
 borrowed-buffer or zero-copy contract.
 
 Runtime `vm.storage_profile` enables bounded CPU/wall, staging-copy, queue and
-completion diagnostics. See [the storage attribution report](storage-benchmark.md#v157-nvme-layer-attribution)
+completion diagnostics. See [the storage attribution report](storage-measurements.md#v157-nvme-layer-attribution)
 for measurement limits and the current upstream filesystem/VM bottlenecks.
 Having multiple queue pairs does not imply a caller keeps them occupied.
+
+### Flush ordering across queues
 
 A short namespace-wide epoch policy orders all its lanes. A flush charges a
 barrier behind every previously admitted request; later requests can queue but

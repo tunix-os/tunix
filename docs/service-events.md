@@ -26,12 +26,7 @@ and key acquisition happen outside these locks. Subscription removal completes
 before releasing file/key pins or stack wait storage; allocation, rights, signal
 and copyout failures use the same cleanup. No queue lock spans user copying.
 
-The return value counts ready descriptors. `event_ready` separately reports that
-the full 64-bit value changed or a futex wake was received. Wakes may be spurious;
-queues must always be inspected again. Deadline zero inspects without parking;
-UINT64_MAX waits indefinitely. Signal interruption returns EINTR even with
-SA_RESTART, like poll. Successful readiness need not consume anything. A failed
-copyout likewise consumes no queue payload and authorizes no request replay.
+Deadline zero inspects without parking and `UINT64_MAX` waits indefinitely. Signal interruption returns `EINTR` even with `SA_RESTART`, as for poll. Neither readiness nor failed copyout consumes a payload. A failed wait gives no basis for replaying a request.
 
 FD pins preserve existing close-during-poll semantics. Closing another duplicate
 does not cancel a pinned wait, and surviving writer references postpone HUP.
@@ -44,29 +39,23 @@ role incarnation semantics; notifications grant no additional authority.
 
 ## Multiple independent words
 
-`tunix_wait_events_many` uses a version-2, 56-byte envelope containing an array of
-1–8 `{address, expected}` specs. Each address must meet the same readable shared
-backing and alignment rules as v1. Admission snapshots the specs and pins each key;
-partial failure releases all acquired keys. Version 1 and its layout remain valid.
-The descriptor count/rights and absolute deadline keep their existing semantics.
+| API | Shared predicates | Readiness output |
+| --- | --- | --- |
+| `tunix_wait_events` (v1) | One aligned 64-bit word | Boolean `event_ready` |
+| `tunix_wait_events_many` (v2) | 1–8 address/expected-value pairs in a 56-byte envelope | Eight-bit `event_ready` mask, one bit per input |
+| `tunix_wait_events_vector` (v3) | Up to 128 predicates; request-sized storage above eight inline slots | `ready_words` points to a writable bitmap of `ceil(event_count / 64)` 64-bit words in input order |
 
-`event_ready` is an eight-bit readiness mask in v2, rather than v1's boolean.
-Each bit reports changed state or a possibly spurious wake for that subscription.
-The return value still counts ready FDs. The final park condition rechecks every
-retained predicate; all subscriptions are removed before any backing or stack
-storage is reclaimed. Ordinary poll/select construct no event subscriptions.
+All versions return the ready **FD count** separately. A predicate bit can
+mean a changed value or a spurious wake; inspect the queue before consuming.
+Multiword admission snapshots the specifications and releases all acquired keys on partial failure. Ordinary poll/select create no event subscriptions.
 
 V2 and V3 callers can set `TUNIX_EVENT_REPORT_PARK` for one wait. On success
 the flags also contain `TUNIX_EVENT_PARKED` if the calling thread switched off
 its stack on the poll queue at least once. Reinitialize flags before reusing
 the request. Descriptor readiness, predicate masks and deadlines are unchanged.
 
-`tunix_wait_events_vector` extends this to 128 predicates in the version-3
-envelope. Its `ready_words` pointer names `ceil(event_count / 64)` writable
-64-bit bitmap words. Predicate indices are stable from input through copyout.
-The kernel allocates request-sized storage beyond the eight inline slots.
-Version 1/2 callers retain their result layouts and ordinary allocation-free
-predicate storage. [Linux futex_waitv admission and allocation](https://github.com/torvalds/linux/blob/v6.12/kernel/futex/syscalls.c#L272-L300)
+V1 and v2 retain their original layouts and allocation-free predicate storage.
+[Linux futex_waitv admission and allocation](https://github.com/torvalds/linux/blob/v6.12/kernel/futex/syscalls.c#L272-L300)
 
 The internal NIC helper additionally offers an opt-in fast rescan when a
 predicate already changed. That userspace return does not sample FDs and requires
@@ -107,6 +96,7 @@ is no work, `wait(expected, fds, count, deadline, event_ready)` briefly waits us
 the existing qualified event helper, arms kernel notification, and enters the
 combined wait. The kernel rechecks the full sequence after subscription. Producers
 publish payload first, advance the sequence, then wake if the consumer was armed.
+
 Sequentially consistent arm/sequence operations close the park transition race.
 A producer that observed an armed consumer must finish its notification; process loss must also be
 observable through control lifetime. Thread cancellation inside publication is

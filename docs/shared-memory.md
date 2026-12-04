@@ -130,12 +130,14 @@ name publishes a new identity.
 
 System V segments are indexed by ID and key. Marking a segment for removal
 immediately withdraws its key. Its ID remains visible while attachments retain
-it, and is retired when the last one detaches. `kern.sysv.shmmni` limits
-registered segments and defaults to 4,096. `kern.sysv.shmmax` and
-`kern.sysv.shmall` default to the Linux values of `ULONG_MAX - 2^24` bytes
-and pages respectively. The backing also requires a representable signed
-file extent. Registered segments retain their page credits until their IDs
-retire.
+it, and is retired when the last one detaches. The backing must fit a signed file extent. A registered segment retains its
+page credits until its ID retires.
+
+| Control | Unit | Default |
+| --- | --- | --- |
+| `kern.sysv.shmmni` | Registered segments | 4,096 |
+| `kern.sysv.shmmax` | Bytes per segment | `ULONG_MAX - 2^24` |
+| `kern.sysv.shmall` | Pages across segments | `ULONG_MAX - 2^24` |
 
 System V attachment records allocate per attached extent and are indexed in the
 address space. Fork acquires a reference for each copied attachment. An error
@@ -157,10 +159,14 @@ O_TRUNC, WAIT32/WAIT64/private/event invalidation, retained-word wake identity,
 map/protect/unmap races, timeout/signal/wake competition and concurrent fork/exit. The regular `test-userspace`
 suite also runs these tests. The dedicated resize profile additionally forks
 a process with 32,769 aliases, truncates the shared object in the child and
-checks that both spaces lose access. Bootstrap VM tests exercise metadata/snapshot OOM,
+checks that both spaces lose access.
+
+Bootstrap VM tests exercise metadata/snapshot OOM,
 quota rollback, frame-pin retirement, sticky invalidation across regrowth,
 index cleanup and exact invalidation/shootdown accounting. Account tests hold
-96 distinct UIDs and check rollback and last-reference reclamation. The SysV
+96 distinct UIDs and check rollback and last-reference reclamation.
+
+The SysV
 userspace suite exercises 80 attachments to one segment through fork, partial
 unmap rejection, exit and final segment retirement, and 75 concurrent segments
 across five UIDs. The named-object suite holds 75 simultaneous semaphore

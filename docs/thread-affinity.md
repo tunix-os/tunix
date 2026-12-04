@@ -22,16 +22,20 @@ remains a separate hardware contract.
 
 ## Native contract
 
-`include/tunix/affinity.h` defines a fixed 40-byte request. GET returns the mask
-and ceiling; SET requires a nonzero mask and a zero `allowed` field. CPU bits
-outside the ceiling are rejected, not silently intersected. These original operations address CPUs 0 through 63. GET_WORDS and SET_WORDS
-accept a user buffer of 64-bit words. GET_WORDS requires room for the full CPU
-inventory and returns the bytes copied. SET_WORDS zero-extends short masks and
-reads through the last possible CPU word. Process ceilings and fork/clone
-inheritance use the full bitmap. Production CPU-local scheduling sizes admission from MADT discovery. A 65-vCPU KVM guest exercised the high affinity word, scheduled the calling
-userspace thread on logical CPU 64, and restored its original mask.
-`make -j32 test-wide-smp` repeats the RDTSCP placement check. Experimental shared
-scheduling still restricts admission to 64 CPUs. CPU-local profiling and self-test builds use the discovered inventory.
+The native affinity ABI uses a fixed 40-byte request. SET rejects CPUs outside
+the process ceiling. Fork and clone inherit the full bitmap.
+
+| Operation | CPU range | Call contract |
+| --- | --- | --- |
+| GET | 0–63 | Return the thread mask and process ceiling. |
+| SET | 0–63 | Supply a nonzero mask and zero the `allowed` field. |
+| GET_WORDS | Discovered CPU inventory | Supply enough 64-bit words for the inventory. Returns the byte count copied. |
+| SET_WORDS | Discovered CPU inventory | Short masks are zero-extended; reads stop at the last possible CPU word. |
+
+Production CPU-local scheduling, profiling and self-tests use MADT discovery.
+Experimental shared scheduling still admits at most 64 CPUs. In a 65-vCPU KVM
+guest, the test set the high affinity word, observed the caller on logical CPU
+64 with RDTSCP, and restored its original mask. Reproduce with `make -j32 test-wide-smp`.
 
 An all-zero target selects the caller. Other targets require PID, TID, process
 generation and kernel-thread incarnation. This reuses the existing **identity

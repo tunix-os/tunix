@@ -1,0 +1,273 @@
+# Process address spaces and stack protection
+
+## Entry, memory, and ownership
+
+Each address space owns paired roots sharing its lower-half tables. The full
+root borrows permanent supervisor branches; the restricted root maps only the
+entry trampoline, IDT, per-CPU entry metadata, GDT/TSS, entry stacks and IST stacks. Dynamic
+kernel PML4 branches are allocated before private roots exist and
+are never pruned, so subsequent kernel mappings remain visible in every process.
+VGA uses a supervisor high-half alias. User virtual addresses start at 64 KiB;
+kernel addresses, holes, and permission violations are rejected by checked copies.
+
+User reservations are now explicit half-open regions in an intrusive AVL index.
+Subtree gap summaries let mmap skip fragmented ranges without walking their page
+tables; unmap visits reserved extents and skips holes. Regions record permissions,
+a backing-origin reference and byte offset. Partial unmap/protect reserve up to
+two split nodes before mutation; OOM leaves the old region map intact. Compatible
+slices coalesce after protection changes. Fork copies region metadata and retains
+origins before copying COW leaves. A generation counts committed topology and
+permission edits.
+
+### Userspace stack policy
+
+`getrlimit`/`setrlimit(RLIMIT_STACK)` expose a process-wide soft/hard byte limit.
+The initial defaults are 8 MiB/unlimited. Limits are inherited by fork/clone and
+retained by exec; raising the hard limit requires effective UID zero.
+BusyBox ash exposes `ulimit -s` in KiB; use `ulimit -Ss 16384` to change only
+the soft limit, and `ulimit -Hs` to inspect the hard limit. Lowering
+a limit does not remove existing mappings or resident pages. Limits are not RAM
+reservations, and allocation or address-space collisions can stop growth sooner.
+
+The main stack starts with up to 64 KiB of zero-fill virtual mapping and grows
+downward on data faults or kernel user-copy misses. Each growth checks the calling
+process's current soft limit, prepares replacement zero-fill metadata, and moves
+a reserved 1-MiB inaccessible gap below the new lower boundary. Growth is batched
+up to 64 KiB where space and the limit permit. Only touched pages acquire physical
+frames; existing resident/COW pages stay in place. Fork copies bounds and guard
+metadata; shared-VM processes share the mapping but retain their own limits.
+Growth admitted by one shared-VM process is subsequently mapped for its peers.
+
+No growth crosses a neighboring mapping or makes the stack executable. Ordinary
+mapping/protection operations cannot remove or make the reserved gap accessible.
+Explicitly unmapping/replacing the bottom stack mapping disables automatic growth
+there. Faults beyond the limit or into a blocked gap deliver SIGSEGV. Compiler
+`-fstack-clash-protection` probes large native C/C++ frames so they cannot silently
+jump over a guard into an unrelated mapping. Handwritten assembly and externally
+built applications must obey equivalent probing rules.
+
+Pthread stacks have explicit, fixed virtual extents, configurable with pthread
+attributes, and demand-paged backing. See [pthread stack defaults](pthread-runtime.md#thread-runtime);
+they do not use the main stack's automatic VMA growth. Each thread's CET shadow stack has its own guarded reservation and backing budget.
+Handlers can use an alternate ordinary stack through [sigaltstack and SA_ONSTACK](process-lifecycle.md#signals-and-posix-scope). The native exec
+argument budget and initial-stack fit are described in [disk exec](disk-exec.md). `test-userspace` exercises stack growth,
+overflow, signal delivery, default/explicit pthread sizes and fork/exec limits;
+bootstrap VM tests check lazy residency, independent fork growth and collisions.
+
+### Demand paging and concurrency
+
+Anonymous mmap reserves zero-fill regions without allocating data pages. Immutable
+ELF segments populate file bytes and zero-fill partial pages/BSS on demand.
+Backing metadata is shared across fork/splits; resident frames belong to
+reference-counted PTEs with stable owned-page identities and explicit aliases.
+Fork shares resident pages COW; untouched pages remain absent. See
+[owned pages and residency](vm-pages.md) for fault preparation, compressed paging
+and wait pins.
+
+| Backing or fault | VM behavior |
+| --- | --- |
+| Ordinary private or POSIX/System V shared page | Eligible for pressure compression. Disk swap is unimplemented. |
+| CET or service/driver transport page | Remains wired. |
+| Regular ext2/FAT32 mapping | Uses a reclaimable canonical file page. A `MAP_PRIVATE` write creates anonymous COW backing. |
+| Anonymous allocation still fails after bounded reclaim | Report OOM and deliver `SIGKILL`. |
+| File EOF or file I/O fault | Deliver `SIGBUS`. |
+| Guard or permission fault | Deliver `SIGSEGV`. |
+
+See [file mapping contracts](vm-cache.md) for cache ownership and invalidation.
+
+A writer-preferring sleeping topology lock protects region/ancestor lifetimes.
+Uncontended readers use per-CPU counters; their lease tokens retain the original
+counter across migration. Writers close admission before draining every counter.
+
+Faults and checked copies hold shared leases, then one of 32 page-address-striped
+sleeping mutexes. Independent page domains can populate, COW and copy concurrently;
+same-page operations serialize through shootdown and alias access. Ancestor
+publication uses compare/exchange; losers release their private prepared table.
+Mapping edits, fork and permission changes require an exclusive topology lease.
+
+Immutable-source misses now pin the backing, prepare bytes without VM locks,
+and revalidate the address-space generation, backing identity and logical offset
+before installing a PTE. Discarded preparations release frames and backing pins
+outside topology locks. The CPL3 checked-copy helper uses this same source path.
+
+Checked copies preflight source misses outside topology, then retain topology
+through the actual complete copy so fork cannot write-protect its frame mid-copy.
+No copy retains an alias after its page lock. Regular-file faults use this preparation path with filesystem ownership
+exclusion; shared write faults additionally admit dirty state before publication.
+A valid buffer can still receive a partial copy if later page population runs out
+of memory.
+
+Futex admission populates before taking queue locks; wait predicates
+remain IRQ-masked, nonfaulting reads. Empty ancestors persist until space exit.
+
+Unmap/protect seek resident leaves, so a terabyte of untouched reservation costs
+a bounded page-table walk. Metadata splits are prepared before mutation; partial
+unmap can return ENOMEM without changing topology. Remaining scalability work
+includes preparing topology mutations outside the exclusive lease, shortening copy leases and reclaiming empty page tables.
+
+#### Syscall entry and return
+
+SYSCALL uses RAX for the operation and RDI/RSI/RDX/R10/R8/R9 for arguments.
+RCX/R11 are clobbered. Tunix defines its own ABI in `include/tunix/abi.h`; familiar
+Linux numbers/registers do not imply Linux binary compatibility. Kernel errors
+are negative errno; libc returns -1 and sets errno in the calling thread's TLS.
+Bootstrap TLS contains a self pointer at offset 0 and errno at offset 8.
+
+KPTI is always enabled. Entry saves state on a mapped per-CPU stack, loads the
+full root, clears AC, and transfers ordinary user frames to the current thread
+stack before C++. Return copies the frame back before loading the restricted
+root. SMEP and SMAP are required and enabled on every CPU; kernel user copies use
+supervisor direct aliases and require no STAC window. Interrupt entry establishes
+CPU-local GS; paranoid IST entry uses the kernel-programmed RDTSCP CPU index and
+compares the actual GS base with the expected CPU pointer. User GS may be any
+canonical value, including a negative address. A software IST probe exercises
+the kernel-CS/user-GS transition window. Real NMI/MCE and kernel faults remain
+fatal; user exceptions on ordinary stacks become process signals.
+
+Returns initially use IRETQ. Signal contexts cannot import privileged selectors,
+IOPL, NT, or VM flags. User RIP must be executable; ordinary user pages obey W^X.
+
+#### File mappings and ELF image admission
+
+Anonymous and regular ext2/FAT32 `mmap`, `munmap`, and `mprotect`, including
+PROT_NONE, are supported. File mappings also support `msync`; see
+[permission and synchronization limits](vm-cache.md).
+
+The loader checks ELF sizes, ranges, alignment, segment permissions, and entry.
+ET_EXEC and ET_DYN/PIE are supported. The kernel handles static relative
+relocations and PT_TLS, and maps PT_INTERP through the immutable VFS. Main images,
+the interpreter, library mappings, stack and bootstrap TLS use layout randomization;
+ET_EXEC text retains its specified address.
+
+Layout choices use Fortuna when initialized,
+with a non-cryptographic mixed atomic sequence/TSC fallback for early boot fixtures.
+See [secure randomness](random.md) for source trust and readiness limits.
+
+Stacks supply argc, argv, envp, AT_PAGESZ, AT_ENTRY, AT_PHDR, AT_PHENT, AT_PHNUM
+and AT_BASE. The native auxiliary vector also supplies the exec-time managed
+page count for `sysconf(_SC_PHYS_PAGES)`, including in capability mode.
+Static TLS uses x86 variant II before FS:0; the bootstrap TCB preserves
+self/errno at offsets 0/8.
+
+The native interpreter grows its startup records from the acyclic dependency
+graph and loads dependencies from `/lib` and `/usr/lib`. It validates ELF64/SysV
+symbol and RELA table extents,
+resolves symbols eagerly, applies RELATIVE/64/GLOB_DAT/JUMP_SLOT and classic TLS
+relocations and userspace IFUNC resolvers, installs TLS, enforces segment W^X and GNU_RELRO, and runs dependency
+constructors/finalizers. Compiler global-dynamic TLS uses its __tls_get_addr;
+local/initial-exec offsets use the same startup layout.
+
+It rejects text relocations,
+REL/RELR, symbol versions and unsupported relocation types. GNU-hash-only
+libraries, audit/interposition controls, preinit arrays,
+cyclic dependency initialization and general ELF/Linux ABI compatibility remain
+outside this contract. Executable segments and file-backed library pages use
+the kernel's demand-backed image API.
+Runtime `dlopen`/`dlsym`/`dlclose`, dynamic TLS and reclamation after application
+quiescence are described in [runtime-loader.md](runtime-loader.md).
+See [exec argument accounting](disk-exec.md#argument-and-interpreter-scripts)
+for the stack-derived argument and environment allowance.
+
+#### Fork and translation invalidation
+
+Fork shares reference-counted data frames and marks writable leaves COW in both
+roots. The child is published only after the parent's writable translations drain.
+A write fault copies shared storage; an exclusively owned COW page simply regains
+write permission. OOM during preparation rolls back references/tables. Checked
+kernel writes resolve COW as well. Unmapping retires up to 32 frames per acknowledged
+invalidation batch. Empty user page-table ancestors stay allocated until space exit.
+
+Each space tracks CPUs that may use its root. Entry publishes membership before
+the flushing CR3 load; leaving clears membership after loading the kernel root.
+A CPU entering after a shootdown's mask snapshot cannot reuse old translations.
+User invalidations target that mask; shared kernel changes still broadcast to all
+online CPUs. Without PCID, both entry/exit CR3 loads flush.
+
+With PCID, each CPU
+recycles tag 0 for full roots and tag 1 for its current restricted root. Scheduler
+admission invalidates tag 1 before reuse; entry/exit can then use no-flush loads.
+Both tags are invalidated on shootdown. INVPCID is required and also serves
+context-0 flushes when PCID is absent. Multiple cached process
+pairs and generation-based retention across scheduling remain future optimization.
+Past PCID/CET/boot qualification is recorded in
+[historical notes](historical_notes.md#cpu-boot-and-pthread-bring-up).
+
+Ordinary kernel and IRQ code stays GPR-only. Switches eagerly preserve full
+enabled extended state and TLS, including AVX-512 when available. Exec restores
+the initial FP environment. The FXSAVE diagnostic build also disables compiler
+AVX in userspace and tests the available SSE state instead.
+
+## Shadow stacks and PKRU
+
+Every native executable, interpreter and DSO must advertise the GNU SHSTK property.
+The bundled toolchain uses `-fcf-protection=return` and marks the audited assembly
+with the linker's `-z shstk` contract. Both loaders reject missing, malformed or
+incompatible properties. IBT is not required and there is no CET-disable API.
+`shadow_stack_status(uint64_t*)` reports `TU_SHSTK_ENABLED` through
+`TU_ARCH_PRCTL/TU_ARCH_SHSTK_STATUS`; hardware CPUID exposes PKU availability.
+
+Each user thread reserves 8 MiB for its shadow stack, with inaccessible pages at
+both ends. The top 64 KiB is resident at admission. A hardware CALL or kernel
+signal push at the resident frontier admits one more 4-KiB sealed page. Both
+the process and the original real UID pay for growth under their task-byte
+limits, and the global task-backing budget applies. Exceeding a limit faults
+the thread.
+
+Fork copies the calling thread's resident chain and charges the
+child for it. Threads absent from the child leave no shadow reservation there.
+Clone with a new ordinary stack and exec start with fresh shadow chains. Kernel ownership
+blocks ordinary mmap/protect/unmap/copyout from altering shadow regions.
+
+SSPs are preserved
+explicitly on scheduling, independently of SIMD. CET policy
+is immutable per CPU. Return validates the live task-owned reservation bounds
+without a VM lock; only exec/retirement can replace/release that reservation.
+Retirement releases mappings after the thread has left its stack and root.
+
+Signals save SSP and extended state in kernel-owned nesting records. Delivery
+pushes the handler restorer through a checked WRUSS helper, using a topology/page
+lease and IRQ exclusion to pin the active root. A normal handler RET consumes that
+entry; sigreturn verifies the expected SSP and restores the saved PKRU. Handlers
+start with PKRU=0, as do exec and initial tasks. Fork/clone inherit current PKRU;
+nested handlers restore their interrupted handler's rights. PKRU writes made by
+the handler do not escape signal return. CET failures report SIGSEGV with
+TU_SEGV_CPERR; protection-key faults report TU_SEGV_PKERR. Kernel CET faults are fatal.
+
+All public mappings currently use key 0. Key allocation/assignment, public shadow
+stack allocation for coroutines, and general language exception unwinding remain outside this interface. See [CET-aware nonlocal jumps](libc-runtime.md#cet-aware-nonlocal-jumps).
+Future APIs must coordinate
+ordinary stack, SSP, PKRU and signal restoration. PKU is data-access control, not
+instruction-fetch protection or an IPC authorization mechanism. Checked kernel
+copies use supervisor aliases and currently bypass PKRU while enforcing VM
+permissions; driver/service isolation continues to use process boundaries.
+
+`make test-cet` runs userspace CET/PKRU tests and intentional kernel return,
+shadow-store, direct-alias-store and shadow-guard violations. `test-xstate` checks
+userspace PKRU preservation under all save backends. Success on a CPU without
+PCID does not validate active PCID.
+
+## VM qualification and remaining work
+
+VM and loader foundations are implemented with explicit limits. Next
+extensions include shorter topology leases,
+multiple retained PCID pairs per CPU, and a stronger ASLR generator/seed source.
+The current PCID pair is safely reused at each scheduling admission; it does not
+retain translations for inactive processes. The N100 now provides active-PCID
+execution coverage; retaining multiple pairs remains a separate optimization.
+
+Host ASan/UBSan tests now also exercise the production interpreter's malformed
+metadata, relocation bounds, unsupported formats, weak symbols and TLS offsets.
+Boot checks cover sparse demand reservations, restricted-root exclusions,
+SMEP/SMAP and ELF rejection. Userspace races first-touch/COW faults and repeatedly
+executes a dynamic PIE with shared-library TLS and constructors/finalizers.
+Keytest independently exercises static PIE and compiler TLS.
+
+Host tests exercise the production region index against an independent interval
+oracle, including adversarial insertion/deletion, overflow and augmented gap
+search work. Boot failpoints cover metadata/split/fork rollback, coalescing and
+sparse unmap across a 1-TiB hole. The userspace suite requires concurrent region
+split/coalesce coverage. The opt-in benchmark reports fragmented-region search
+TSC ticks and visited nodes separately from functional tests. It also reports
+concurrent 256-byte copyout/copyin costs for one shared space, with one worker
+per CPU. These samples measure the current implementation; they do not establish
+a speedup over the old lock or hardware performance from TCG.

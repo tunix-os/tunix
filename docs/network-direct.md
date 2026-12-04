@@ -1,214 +1,147 @@
 # Direct socket I/O
 
-The built-in libc socket adapter uses process-bound shared pages for data I/O
-while the kernel retains socket creation, control, FD rights, mapping lifetime
-and poll aggregation. There is no provider-supplied executable code or automatic
-library loading. [Network contexts](network-udp.md) select an exact provider;
-[common dispatch](service-dispatch.md) owns enrollment and revocation.
+An application calls the usual socket or file I/O functions. For an eligible socket,
+libc exchanges data with the socket’s logical owner in `network-srv` through
+protected shared pages. The kernel still creates the socket, checks FD rights,
+controls mappings, handles blocking fallback and supplies poll readiness.
+The adapter is built into libc. Enrolling a socket loads no provider code.
 
-Grouped owner lanes use direct-interface ID 4. The old per-socket layout's ID 3
-is permanently retired and enrollment returns ENOTSUP before any mapping or
-request publication. Older libc therefore retains syscall fallback; new libc also
-falls back on kernels without ID 4. Native socket syscall layouts are unchanged.
-Interface IDs identify wire contracts, not authority.
+The [network context](network-udp.md) selects the provider incarnation.
+[Service dispatch](service-dispatch.md) supplies the common enrollment and
+revocation rules. The [wire layout](../include/tunix/network_direct.hpp) defines
+the records shared by libc and the socket owner.
 
 ## Data path
 
-`TU_INTERFACE_NETWORK` enrolls an existing Internet socket description. The
-kernel publishes its kind, rights, flags and addresses in a read-only control
-record. A mapping cohort shares one request/response lane per logical
-socket owner. The client writes requests; the provider writes responses.
-Neither side can change the other's page or replace the control metadata.
-The shared protocol is defined in `include/tunix/network_direct.hpp`.
+`TU_INTERFACE_NETWORK` enrolls an existing socket description. A **membership**
+identifies that socket in a group of mappings (a *cohort*) shared by one process
+and one provider incarnation. Sockets in the cohort with the same logical owner
+share a **lane**. That owner continues processing the socket even if its packets
+travel through a different NIC.
 
-Libc routes read/write, readv/writev, send/recv, sendto/recvfrom and
-sendmsg/recvmsg through the reviewed adapter. TCP sends batch up to four ordered
-896-byte chunks in one publication/completion. The owner submits the contiguous
-bytes to TCP in one send. This avoids flushing each chunk as a separate segment
-when TCP_NODELAY is enabled. A short send reports the accepted prefix across
-chunk boundaries. For a larger connected TCP write, libc can enroll a
-per-socket staging window on demand. The kernel checks the write right and
-maps the pages writable to the client and read-only to the exact provider.
-Libc copies the caller's prefix there before publication. The owner validates
-the length against the trusted mapping and copies the accepted prefix into its
-own retransmission buffer. The reply gives that byte count. The sender reuses
-the window only after completion. Fork, revocation and peer loss follow the
-same protected-mapping lifetime as receive windows. UDP sends remain atomic.
-Each page carries at most 3584 payload bytes. Larger UDP sends **and receive
-buffers** use the copied path, so the direct page limit cannot introduce extra
-receive truncation. Unsupported flags/ancillary forms also retain native handling.
-TCP may return a short count; callers must already handle partial stream I/O.
+| Mapping | Writer | Contents and lifetime |
+| --- | --- | --- |
+| Cohort controls | Kernel | 32 KiB holds 512 append-only socket records. Both peers read the admitted identity, kind, rights, flags and mapping addresses. A closed record never names another socket. |
+| Request page | Client | One outstanding publication per lane. The provider snapshots peer bytes before validating the operation, flags, lengths and chunk count. |
+| Response page | Provider | Echoes the membership identity and lane sequence. Libc snapshots and checks the result before using its bytes. |
 
-Owner workers copy request bytes into private storage before validating lengths,
-counts, flags and operation. Kernel-only attachment commands bind immutable
-endpoint/cookie/incarnation identities and mapping addresses. A shared request
-selects a kernel-admitted membership of that exact lane, never an arbitrary socket
-ID, another group, a control operation or a pointer. Completion echoes membership
-identity as well as the lane sequence.
-Kernel broker request IDs and owner-generated direct IDs occupy disjoint ranges.
-An owner handles at most one batch per binding per turn, preserving bounded NIC,
-timer and mediated-command work. Protocol state stays on the socket's owner,
-independent of its selected NIC.
+The kernel provisions a request/response page pair when the cohort first uses
+an owner lane. At the 513th enrollment, a fresh cohort can admit the new socket
+while the full one serves its existing members. Protected VM budgets govern
+growth. Only kernel attachment commands associate a lane with endpoint, cookie,
+incarnation and mapping addresses. A request can select only an admitted member
+of its own lane. Copied broker and direct request IDs use disjoint ranges.
+
+### Which transfer does libc use?
+
+The adapter handles `read`/`write`, vector I/O and the send/receive family,
+including message and address forms. Each owner processes at most one batch per
+binding per turn so NIC work, timers and copied commands also make progress.
+
+| Operation | Transfer and result |
+| --- | --- |
+| UDP send or receive | Inline capacity is 3,584 bytes. A send accepts one whole datagram. A larger send **or a larger caller receive buffer** uses the copied broker before submission. The page size therefore adds no receive truncation. UDP `MSG_TRUNC` can report the original length. |
+| Inline TCP send | Publish up to four ordered 896-byte chunks together. The owner submits the contiguous bytes as one send, so `TCP_NODELAY` need not flush each chunk separately. A short count covers the accepted prefix, including across a chunk boundary. |
+| Larger connected TCP write | On demand, the kernel checks write authority and maps a staging window writable by the client and read-only by the provider. Libc copies a prefix into it. The owner checks the mapped extent and copies accepted bytes into its retransmission buffer. Reuse the window only after completion. |
+| TCP read | Use an ordinary receive offer or an eligible [TCP receive window](#tcp-receive-windows). Both support short stream reads and peek. |
+| Unsupported direct form | Libc passes unsupported flags, ancillary data and vectors longer than the adapter’s 16 entries to the native path before publication. Ordinary socket semantics still apply, including TCP `SIGPIPE` and `MSG_NOSIGNAL`. |
 
 ## Acceptance and copies
 
-The client uses try-only arbitration. A signal handler or competing caller never
-waits on a userspace lock held by an interrupted caller. Contention selects the
-native path before publication. A full/empty direct operation may return EAGAIN
-with proof of no effects; libc then uses the native path for blocking/nonblocking,
-timeout and signal semantics. Once published, uncertain completion returns EIO
-and poisons that credit. It cannot trigger fallback or automatic retry.
+**Fallback requires a known outcome.** Libc tries to claim the lane without
+waiting on a userspace lock. A competing caller or a signal handler can use the
+native path before publishing anything. Once a request is visible to the owner,
+the response determines whether fallback is safe.
 
-Receives reserve one datagram or stream prefix. Libc snapshots the response,
-validates its bounds and performs recoverable payload, address and message-header
-copies before committing the offer. A confirmed cancellation preserves data after
-EFAULT. Failed cancellation reports EIO because preservation is uncertain. Bytes
-already copied successfully are returned even if the commit reply is lost.
-MSG_PEEK preserves the normal peek semantics; UDP MSG_TRUNC reports original
-length. TCP SIGPIPE/MSG_NOSIGNAL behavior is retained.
+| Observation | What libc can do |
+| --- | --- |
+| Lane busy before publication, or binding unavailable | Use native socket I/O. |
+| Owner returns `EAGAIN` with proof of no effects | Use the native path to apply current blocking, timeout and signal rules. |
+| Published request has an unknown outcome | Report `EIO` and retain the uncertain lane credit. Other members can use native I/O before publishing. Releasing one member cannot clear the credit or authorize replay. |
+| Receive payload and metadata already copied successfully, but commit reply lost | Return the completed read result once. Retrying the read could deliver the same bytes again. |
 
-A direct read lease lasts five seconds, measured from creation with a fresh clock
-sample. Expiry or detach consumes an exposed non-peek lease rather than redelivering
-possibly observed bytes. Expiry disables further requests on that binding; explicit
-binding retirement and fresh enrollment restore admission. A timeout is not proof
-that a send was unaccepted or that a UDP datagram will reach its destination.
+### Ordinary receive offers
 
-A read offer does not block sends in the opposite direction. Competing reads
-receive no-effect EAGAIN. Copied control operations wait for the owner's lease
-sequence to advance, using an explicit no-effect rejection and the exact reply
-sequence to avoid a lost wakeup. They neither expose internal EBUSY nor revoke a
-reader merely to query the socket. Direct ACK/cancel needs no mediated operation
-mutex, so it can release that wait.
+1. The owner reserves one datagram or stream prefix. Libc checks the response bounds and uses recoverable copies for the caller’s payload, source address and message header.
+2. On successful copyout, libc commits the token. A consuming read advances the socket. `MSG_PEEK` leaves the data queued.
+3. On a copy fault, libc cancels the token. Confirmed cancellation preserves the queued data and returns `EFAULT`. If cancellation cannot be confirmed, return `EIO`.
+4. The lease expires five seconds after creation, measured with a fresh clock sample. Expiry or detach consumes an exposed non-peek offer because the caller may already have seen the bytes. Expiry disables direct admission on that binding until retirement and fresh enrollment.
 
-Readiness retains the v1 envelope layout. The kernel snapshots its four state
-fields, publishes a newer sequence under the broker lock, wakes mediated
-waiters, and signals the matching endpoint's poll source. A newer sequence
-can release a lease waiter even when its readiness bits stay the same.
-The kernel records direct kicks by provider incarnation and enrolled logical
-owner. After capturing the broker generation, the dispatcher takes pending owner
-bits and checks copied-command availability. An idle direct kick needs no
-message allocation. A kick racing the scan advances the captured generation.
-The worker publishes the response sequence before checking the binding's kernel
-waiter count. The matching waiter arms before rechecking completion. Only a
-batch with a waiting client needs the completion-wake syscall.
-
-## Lifetime and authority
-
-The kernel and provider allocate membership records as sockets enroll. Each
-application/provider pair can have several mapping cohorts. A cohort contains
-512 append-only control records and 1/2/4/8/16 owner lanes, fixed by the signed
-provider's startup declaration. It consumes three VM regions per peer: 32 KiB
-of read-only controls plus separate request and response arrays of one page per
-lane. The kernel publishes all addresses. A full cohort continues serving its
-members while subsequent enrollments use fresh addresses, subject to retained
-VM mapping budgets.
-
-Closing or attenuating one socket closes its control record and coordinates its
-individual service detach. The record never reopens or names another socket;
-other memberships retain their rights. The last membership retires all group
-mappings with the common prepaid inert-backing protocol. An uncertain detach
-also closes that cohort to new members. VM admission failures select copied I/O.
-
-Warm direct I/O and retirement allocate nothing. A published unknown operation
-retains its lane's busy credit: other members of that lane fall back before
-publication. Releasing one membership does not reset this shared credit. Once
-all cohort memberships retire, the kernel retires its mappings. Later cohorts
-start with fresh lanes. No request is replayed to recover capacity. Lifecycle
-RPC uses a prepaid message envelope and calling-task request records.
-
-FD close/replacement, attenuation, exec and process retirement use the common
-revocation registry. Socket F_SETFL updates the read-only flags on every live
-membership of that description. Direct offers always return promptly; a copied
-retry checks the current file status before blocking. Toggling O_NONBLOCK on a
-dup therefore preserves direct enrollment and consumes no extra mapping slots. Fork inherits permanently closed mappings at the same addresses;
-fresh enrollment is required. Cross-process CLONE_VM/CLONE_FILES closes existing
-admission and stays mediated until ownership is exclusive again. Confirmed detach
-permits server-address reclamation; uncertain detach retains inert mappings.
-A caller cannot restore authority by rewriting a shared page or retaining a pointer.
-
-Provider loss closes only that incarnation's controls. Old descriptions never
-retarget a replacement. Runtime shutdown joins workers and explicitly unbinds the
-provider before destroying owner ledgers; unbinding permanently rejects that
-incarnation's later enrollment. Its provider record remains claimed until actual
-role retirement, preventing slot reuse from resurrecting an old provider. Kernel readiness follows direct changes through
-ordered owner publications coalesced per batch, preserving poll/select and copied/direct interoperability.
-
-## Qualification and limits
-
-`test-network-direct` exercises the production owner transport under ASan/UBSan:
-batch bounds, unchanged-publication no-replay, rights, malformed requests, wrong
-cancel tokens, expiry and detach. `test-nic-multi[-uefi]` requires a live direct
-marker for both service lifetimes. It checks actual shared response sequences,
-copied equivalence, vector/message I/O, metadata faults, signal reentry, raw fork,
-shared-VM/FD fallback, attenuation, exposed-read close, mixed control/read progress
-and a paused-provider unknown completion. TCP additionally requires an actual four-chunk shared completion.
-The existing TCP/UDP peer and lifetime tests remain mandatory.
-
-Run both IOMMU vendors with one/two engines under BIOS/UEFI, Linux/FreeBSD peers,
-the full host suite, native userspace, required/AUTO/masked service profiles,
-stream/terminal regressions and ext2-root coverage after binding changes.
-This remains functional qualification: worker polling, readiness publication and
-completion parking can enter the kernel. No zero-syscall, throughput or physical
-NIC performance claim follows from shared pages; see
-[network measurements](network-benchmark.md) for the separately qualified results.
-
-The final N6 run passed all of these gates on the Ryzen 9950X, including the eight
-platform profiles and both OS peers. Results are indexed in
-`build/network-n6-final-validation.log`; network transcripts and peer identities
-are under `build/nic-multi/n6-*`. `build/network-n6-qualification.json` records
-source/image hashes. Doxygen builds with zero warnings.
-
-## Wakes and file status
-
-A grouped binding records the exact provider incarnation and logical owner.
-A sleeping client publishes its waiter count and rechecks the completion
-sequence before parking. The owner publishes the response before checking that
-count. The dispatcher takes coalesced owner bits and pending copied-command
-state after capturing its event generation; a racing publication forces a
-rescan. Copied RPC completion wakes its slot and readiness wakes the endpoint's
-waiters. Provider loss wakes every affected class. Ordinary file status changes
-mirror into each enrolled control under the binding authority gate. Duplicate
-FDs share the update and blocking fallback consults the open description.
+During an offer, sends in the opposite direction can proceed. Competing reads
+receive no-effect `EAGAIN`. A copied control operation waits for the exact lease
+sequence to advance after a no-effect rejection. Direct commit/cancel can
+release this wait without taking the mediated operation mutex. The caller sees
+neither the internal `EBUSY` nor a forced cancellation of the reader.
 
 ## TCP receive windows
 
-A bulk stream read may fund two extra mappings on its existing binding. The
-kernel publishes their addresses in the read-only control record. The payload
-is read-only to the client. Both peers can update the separate cursor. IPv4
-and IPv6 share this protocol. Small reads can reuse a window already funded
-by a bulk read. An unfunded socket continues using transactional offers.
+A bulk stream read can fund two additional mappings on its binding. The kernel
+publishes both addresses in the read-only control record. Small reads can reuse
+an existing window. If allocation fails, ordinary receive offers remain available.
 
-The TCP owner publishes a prefix of contiguous received bytes. Its contents stay immutable while the owner appends to untouched suffix storage.
-Libc claims its absolute cursor, performs checked scatter and message-header
-copyout, then commits consumption with one compare-and-exchange. Peek and
-failed copyout leave the cursor unchanged. The owner collects the committed
-prefix before any competing reader, shutdown or release. It retains one byte
-for ordinary delivery so a local read can never clear the last byte behind a
-published poll event. Exhausting a batch hints the owner to refill it.
+| Phase | Socket owner | Libc reader |
+| --- | --- | --- |
+| Publish | Expose an immutable contiguous prefix in the client’s read-only payload mapping. Append only into untouched suffix storage. Retain one byte for ordinary delivery so a local read cannot consume the last byte behind a published poll event. | Inspect the published range. Only the separate cursor is writable by both peers. |
+| Read | Keep the exposed prefix stable. | Claim the absolute cursor, perform checked scatter and header copyout, then commit consumption by compare-and-exchange. Peek and failed copyout leave the position unchanged. Hint the owner to refill when the batch is exhausted. |
+| Withdraw | Exclude new claims and collect the committed prefix before a competing read, shutdown or release. A stalled claim has five seconds **from withdrawal** before expiry disables that publication. | A stale claim cannot commit. The client can acknowledge only bytes within its socket’s published prefix. |
 
-A competing operation excludes new claims before collecting the cursor. A
-stalled claim has a five-second deadline after withdrawal begins. Expiry
-disables that publication and prevents the reader from committing stale data.
-An application can acknowledge only bytes within its own published prefix.
-Protected mappings follow ordinary binding retirement and inert fork
-inheritance. A child may still read its inherited socket through fresh enrollment.
-Allocation failure preserves ordinary socket I/O. Windows are charged against
-the existing protected-mapping budgets and allocated for one reader at a time
-per socket.
+One reader at a time can hold a window for a socket. Both IP families use the
+same protocol. Receive and transmit windows charge the protected-mapping budget
+and follow ordinary binding retirement and inert fork inheritance.
 
-## Descriptor probes
+## Wakes and file status
 
-A successful `dup2(fd, fd)` validates the descriptor under the file-table lock
-and preserves the same membership, flags and mapping addresses. This matters to
-ports such as gnulib, which use self-duplication in select. Failed closes and
-unchanged rights limits also preserve existing memberships. Replacement of a
-distinct target, actual rights reduction, exec and descriptor-table sharing
-still coordinate retirement under the enrollment gate.
+| Waiter | Publication and recheck order |
+| --- | --- |
+| Provider dispatcher | Capture the broker event generation, then collect pending owner kicks and check copied work. A racing kick advances the generation and forces a rescan. An idle direct kick needs no message allocation. |
+| Client awaiting direct completion | Arm the kernel waiter count, then recheck the response sequence before parking. The owner publishes the response sequence before checking the count. Only a batch with a waiting client needs the completion-wake syscall. |
+| Copied caller or poll subscriber | Copied completion wakes the request slot. For readiness, the kernel snapshots the four v1 state fields, publishes the newer sequence under the broker lock and wakes the endpoint’s waiters. Owner publications coalesce per batch. A new sequence can wake a lease waiter even if the readiness bits stayed the same. |
 
-## IPv6 envelopes
+Provider loss wakes all affected classes. `F_SETFL` mirrors status into every
+live membership for the open description under the binding gate. Changing
+`O_NONBLOCK` through a duplicate keeps enrollment and its mappings. A later
+copied retry consults the current flags before blocking.
 
-IPv6 stream/datagram kinds 5/6 use the same bindings, owner lanes and lifetime
-protocol as IPv4. Their 24-byte peer and 32-byte datagram envelopes occupy
-previously unused tails of shared pages, preserving all IPv4 field offsets.
-Kernel-stamped kind selects interpretation; client memory cannot change family.
-Link-local scope identifies the admitted interface. See [IPv6](network-ipv6.md).
+## Lifetime and authority
+
+| Event | Effect on direct I/O |
+| --- | --- |
+| FD close, replacement or rights reduction | Close that socket’s record and coordinate its individual detach. Other members retain their rights. See [descriptor probes](#descriptor-probes) for operations that preserve the record. |
+| Last member retires | Retire the group mappings using prepaid inert backing. Confirmed detach permits reclaiming server addresses. Uncertain detach closes the cohort to new members and retains inert server mappings. Later cohorts use fresh addresses and lanes. |
+| Fork | The child inherits permanently closed mappings at the same addresses. It can use its inherited socket through fresh enrollment. A cached pointer carries no authority. |
+| Cross-process `CLONE_VM` or `CLONE_FILES` | Close existing admission and use mediated I/O until ownership becomes exclusive again. |
+| Exec or final process retirement | Revoke bindings through the common registry. Warm direct I/O and retirement require no allocation. Lifecycle RPC uses a prepaid envelope and calling-task request records. |
+| Provider exit or replacement | Close only that incarnation’s controls. Old descriptions never retarget. Orderly shutdown joins workers and unbinds the provider before freeing owner ledgers. Unbind closes future enrollment, and the provider record stays claimed until role retirement. |
+
+### Descriptor probes
+
+A successful `dup2(fd, fd)` checks the FD under the file-table lock and preserves
+membership, flags and mapping addresses. This matters to programs using gnulib’s
+select probe. A failed close or unchanged rights limit also preserves membership.
+Replacing a distinct target or actually reducing rights goes through revocation.
+
+### IPv6 envelopes
+
+The kernel stamps the socket kind. IPv6 stream/datagram kinds 5/6 use a 24-byte
+peer address and a 32-byte datagram envelope. Both occupy formerly unused page
+tails, preserving IPv4 offsets. A link-local scope names the admitted interface.
+See [IPv6 sockets](network-ipv6.md#sockets-and-dispatch).
+
+Grouped lanes use direct-interface ID 4. Retired per-socket ID 3 returns
+`ENOTSUP` before publishing a mapping or request. Older libc can therefore
+use the syscall path, as can newer libc on kernels without ID 4. The native
+socket syscall layout stays the same.
+
+## Qualification and limits
+
+| Test | Evidence |
+| --- | --- |
+| `test-network-direct` | ASan/UBSan exercises the production owner transport, batch bounds, unchanged-publication no-replay, rights checks, malformed requests, wrong cancel tokens, expiry and detach. |
+| `test-nic-multi[-uefi]` | Requires actual shared response sequences on both provider lifetimes and a four-chunk TCP completion. Checks copied/direct equivalence, vector/message I/O, metadata faults, signal reentry, raw fork, shared-VM/FD fallback, attenuation, close during an exposed read, mixed controls and a paused provider with unknown completion. |
+| Binding regression matrix | Run BIOS/UEFI with AMD/Intel and one/two IOMMU engines, TCP/UDP peer and lifetime tests (including Linux/FreeBSD peers), full host and native userspace suites, required/AUTO/masked service profiles, stream/terminal regressions and ext2-root coverage. |
+
+The N6 run on the Ryzen 9950X passed the eight VM profiles and both OS peers.
+See `build/network-n6-final-validation.log`, `build/nic-multi/n6-*` and
+`build/network-n6-qualification.json` for the matrix, peer identities and image
+hashes. These checks establish functional behavior. Polling, readiness and
+parking can still enter the kernel. Throughput has [separate measurements](network-benchmark.md).

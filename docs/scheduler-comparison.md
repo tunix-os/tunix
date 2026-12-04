@@ -197,6 +197,8 @@ idle pulls scan queued, movable tasks. If each sibling has one running task,
 a newly idle physical core can therefore go unused until another scheduling
 event. CPU-local request tuning is described in [interactive scheduling](scheduler-interactive.md).
 
+### SMT placement measurements
+
 A Ryzen 9950X KVM screen compared two separate cores (1,2) with both threads
 of one core (1,17), all in one LLC. Two sequential boots per placement ran
 in A/B/B/A order with helpers on 0,8,16,24. Guest masks and host affinity were
@@ -225,7 +227,9 @@ busy sibling pair in its LLC for work. It samples at most four logical CPUs
 once per idle episode, rate-limited to one search per 5 ms. A donor advertising
 eligible work receives a coalesced reschedule IPI. Its idle continuation
 checks the destination, affinity, migration pins, source sibling occupancy
-and cooldown after saving the stack. Only a yielding task may migrate this
+and cooldown after saving the stack.
+
+Only a yielding task may migrate this
 way. A successful move delays ordinary balancing of that task for 50 ms so
 short foreground wakeups do not immediately undo it. Affinity enforcement
 continues to operate during the cooldown. Searches use approximate snapshots;
@@ -284,6 +288,8 @@ final placement tie-break once every physical core has work. Actual thread
 placement frequency, migration costs and end-to-end application latency still
 need measurement with the dynamic policy. These trials used kernel process
 owners and measured completed reads, without hardware cache-miss counters.
+
+#### Process-local SMT tie breaking
 
 The default CPU-local scheduler now refines initial placement and already
 useful pushes with a same-process tie-break. Initial placement first selects

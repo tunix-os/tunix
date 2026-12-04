@@ -19,12 +19,19 @@ capctl verify listener
 capctl approve listener 17
 ```
 
-Use the candidate number printed by `stage` in place of 17. Staging again
-retires the earlier candidate. `capctl edit NAME /ENTRY` changes the draft
-entry. The current generation continues until approval or disable. Include an
-absolute module path before `--` to admit a late-loaded DSO and its dependencies.
-Words after `--` are administrator-fixed arguments. Shell expansions during
-staging are performed by the administrator's shell.
+Read the `stage` arguments in this example as follows.
+
+| Arguments | Meaning |
+| --- | --- |
+| `listener 0` | Profile name and permitted launcher UID (root here). |
+| `1001 1001` | Run the daemon with this UID and GID. Choose a dedicated unprivileged account when the daemon needs only a scoped operation. |
+| `4 22 tcp6/22` | Grant TCP bind on port 22 for IPv4 and IPv6. |
+| `-- --foreground` | Fix the daemon's arguments at staging time. The administrator's shell performs any expansions. |
+
+Before `--`, an absolute module path admits a late-loaded DSO and its dependencies.
+Approve the generation printed by `stage` in place of `17`. Staging again
+retires the earlier candidate. `capctl edit NAME /ENTRY` changes the draft.
+The approved generation continues serving clients until approval of its replacement or disable.
 
 A runit run script can consist of:
 
@@ -33,13 +40,15 @@ A runit run script can consist of:
 exec /usr/bin/profile-run listener
 ```
 
-The same command works outside runit. The launcher supplies the name. The kernel
-checks the launcher's real and effective UID, mount namespace, signed-role and
-no-new-privileges state, resolves the approved entry, and performs secure exec.
-It installs the specified real/effective/saved UID and GID, clears supplementary
-groups, supplies an empty environment, resets cwd and umask, and closes descriptors
-above stderr. The daemon can use descriptors 0–2 for supervised I/O. Choose a
-dedicated, unprivileged run UID for a daemon that needs only a scoped operation.
+Any authorized launcher can call `profile-run` by name, including outside runit.
+The kernel resolves the approved executable and applies these rules at secure exec.
+
+| Launch check or process attribute | Rule |
+| --- | --- |
+| Caller | Check real and effective UID, mount namespace, signed-role state and no-new-privileges state. |
+| Credentials | Install the configured real, effective and saved UID/GID. Clear supplementary groups. |
+| Initial process state | Supply an empty environment and reset the working directory and umask. |
+| Open descriptors | Keep descriptors 0–2 for supervised I/O. Close higher descriptors. |
 
 ## Scope and lifetime
 
@@ -52,45 +61,34 @@ dedicated, unprivileged run UID for a daemon that needs only a scoped operation.
 | `session-listener` | Fork one child eligible to launch the reviewed `NAME-session` monitor generation. Its launcher UID must match the listener’s run UID. |
 | `session-monitor` | Launch through a listener handoff. With `remote-auth`, fork a session under the nonroot identity admitted by the signed account provider. |
 
-Ordinary fork drops the profile. The listener handoff pins both generations
-and becomes usable only when the child securely execs the exact monitor.
-The provider binds an authenticated account to the monitor’s process and image
-incarnations. The monitor has 30 seconds to redeem the decision. The kernel
-rechecks provider identity and revocation, charges the child task to its new
-UID, and consumes the decision when it publishes the child. The shell receives
-the authenticated UID, GID, supplementary groups and login name. It inherits
-ordinary descriptor authority. See [OpenSSH](openssh.md).
-The signed account provider's extended admission gives the kernel the complete
-group vector. The kernel copies it before publishing the one-use authorization,
-then releases the monitor's group reference after the fork consumes it.
+### What survives a lifecycle change?
 
-Profiled operations select the exact provider incarnation captured at exec.
-Restart the client after provider replacement. Threads share grants. Fork and
-ordinary exec drop them. A separate process cannot clone the granted address
-space or share its descriptor table. A remote-auth endpoint checks the owning process, image and effective UID
-on I/O, including when a child inherits its descriptor. Remote authentication
-uses the account service's normal password, aging, revision and rate policies.
-Remote sessions allocate PTYs after the account transition so the resulting
-terminal belongs to the authenticated user.
+| Event | Result |
+| --- | --- |
+| Create a thread | Threads in the profiled process share grants. A separate process cannot clone the granted address space or share its FD table. |
+| Ordinary fork or exec | Drop the profile. Even an inherited remote-auth FD checks the owning process, image and effective UID on I/O. |
+| Provider restart | Operations select the exact provider incarnation captured at exec. Restart the profiled client to select the replacement. |
+| `capctl disable NAME` | Withdraw authority for future operations. Bound sockets, created namespace views and admitted requests retain their normal lifetimes. The process keeps its Unix credentials. |
+| Reconcile policy | An identical `capctl sync` preserves active clients. PID 1 reconciles the database before login and runit on disk boot. `capctl status` lists approved, live and staged generation IDs. |
 
-`capctl status` lists the approved, live and staged generation IDs.
-`capctl disable NAME` withdraws authority for future operations. Already
-bound sockets, previously created namespace views and admitted requests keep
-their normal lifetime. The process also retains its Unix credentials. An identical `capctl sync` preserves active clients.
-PID 1 reconciles the database on a disk boot before login and runit.
+### Remote login handoff
+
+1. The listener handoff pins the listener and monitor generations. Its fork child must securely exec the exact approved monitor before using the handoff.
+2. The signed account provider checks its normal password, aging, revision and rate policies. It binds its decision to the monitor process and image. The kernel copies the complete group vector before publishing the one-use authorization.
+3. The monitor has 30 seconds to redeem the decision. The kernel rechecks provider identity and revocation, charges the child task to its new UID and consumes the decision at child publication. It then releases the monitor's group reference.
+4. The shell receives the authenticated UID, GID, supplementary groups, login name and ordinary descriptor authority. The session allocates its PTY after the transition so the terminal belongs to that user. See [OpenSSH](openssh.md).
 
 ## Executable identity
 
-The manifest includes SHA-256 over the executable, PT_INTERP, transitive
-DT_NEEDED libraries and explicit modules. Staging reads each member through an
-immutable image-source FD. Exec and DSO mapping authenticate the source lease
-used for execution. Replacing a pathname after verification cannot replace the
-bytes behind that lease. The kernel caches the digest for the lifetime of the
-shared source. Profiled processes can execute approved ELF segments and the
-ordinary kernel-supplied userspace helpers. Anonymous, shared-memory and raw
-file mappings cannot introduce executable code. Review the program's interpreters,
-configuration and input handling when granting authority. A code digest attests
-to bytes; the administrator still chooses what those bytes can do with a grant.
+| When | What the kernel or staging tool verifies |
+| --- | --- |
+| Stage the profile | Hash the executable, `PT_INTERP`, transitive `DT_NEEDED` libraries and explicitly admitted modules with SHA-256. Read each through an immutable image-source FD. |
+| Exec or map a DSO | Authenticate the source lease used for execution. A later pathname replacement cannot change those bytes. Cache the digest for the lifetime of the shared source. |
+| Create executable mappings | Admit approved ELF segments and ordinary kernel-supplied userspace helpers. Refuse executable anonymous, shared-memory and raw file mappings. |
+
+Review interpreters, configuration and input handling when granting authority.
+The digest identifies the program bytes. It leaves the choice of what those
+bytes may do with a grant to the administrator.
 
 ## Package and local releases
 
@@ -106,22 +104,27 @@ Optional arrays `modules`, `grants` and `arguments` supply explicit DSO paths,
 additional grant names and fixed arguments respectively. Use numeric family and
 port zero for a declaration that needs only service access.
 
-`capctl stage-package listener example-package` stages a declaration from
-the installed manifest. Review and approve its exact generation. During
-replacement, tpkg withdraws affected live profiles, replays file updates, and
-checks the new inventory and actual image closure. Automatic renewal requires
-the same package, verified repository signer and admitted member paths. New
-dependency paths, changed declarations, removals and signer changes require
-administrator review. Unsigned and image-seeded packages use exact digest pins.
+| Origin or change | Approval procedure |
+| --- | --- |
+| Installed package | `capctl stage-package listener example-package` reads the declaration from the installed manifest. Review and approve the exact generation. |
+| Package upgrade | tpkg withdraws affected live profiles, replays file updates and checks the new inventory and actual dependency closure. Automatic renewal requires the same package, verified repository signer, unchanged declaration and admitted member paths. |
+| New dependency path, changed declaration, removal or signer change | Administrator review is required. Unsigned and image-seeded packages use exact digest pins. |
+| Local executable or DSO changes | Restage the profile, or enroll a member-specific Ed25519 key with `capctl trust-member NAME /PATH PUBLIC.pem` and import a signed replacement. |
 
-For locally maintained software, restage after editing a member, or enroll a
-member-specific Ed25519 release key with `capctl trust-member NAME /PATH PUBLIC.pem`.
-`capctl import-release NAME /PATH SIGNATURE` verifies a detached 64-byte signature
-over the following UTF-8/ASCII fields, each followed by LF, including the last:
-`tunix-cap-release-v1`, the profile name, the decimal active generation ID, the
-absolute member path, and the lowercase SHA-256 hex digest of the replacement.
-The generation in the signed message prevents replay after replacement. Other
-members, dependency edges and all granted operations remain subject to review.
+`capctl import-release NAME /PATH SIGNATURE` verifies a detached 64-byte
+signature over these five UTF-8/ASCII lines in order. Include a final LF.
+
+```text
+tunix-cap-release-v1
+<profile name>
+<decimal active generation ID>
+<absolute member path>
+<lowercase SHA-256 hex digest of the replacement>
+```
+
+Binding the signature to the generation prevents replay after replacement.
+The key applies only to that member. Other members, dependency edges and
+granted operations remain subject to review.
 
 ## Validation
 

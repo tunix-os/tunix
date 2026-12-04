@@ -27,7 +27,9 @@ of stack-owned waiter nodes. Registration precedes mutex release. Signal selects
 one unnotified node; broadcast selects every current unnotified node. Each node
 has its own futex word, eliminating generation wraparound and unrelated waiter
 wakeups. Signal completes the futex wake while holding the queue lock so the
-node's stack cannot retire underneath it. Timeout and notification arbitrate
+node's stack cannot retire underneath it.
+
+Timeout and notification arbitrate
 under that same lock; a claimed notification wins. No allocation or global lock
 is needed. Wait always reacquires the supplied mutex after a successful release,
 including on timeout. Dynamic binding to one mutex is enforced while waiters
@@ -94,11 +96,18 @@ returns through the helper's genuine CALL/RET/shadow-stack pair. Unrelated fault
 remain fatal. SELF_TESTS also injects UD2 to exercise recovery when optional wait
 features are absent. CPUID alone never enables a backend.
 
-The helpers perform monitor -> acquire recheck -> bounded wait, preceded by the
-caller's value load. AMD uses MONITORX/MWAITX, EAX=0xf0 (C0), ECX=2 (timer only),
-and strictly nonzero EBX. Intel uses UMONITOR/UMWAIT with C0.1 and an absolute TSC
-deadline. Each attempt is at most 500 ns worth of qualified TSC ticks, capped at
-4096 ticks; at most four attempts precede futex parking. Context switches, signals,
+### One qualified wait attempt
+
+The caller loads the value. The helper arms the monitor, rechecks with acquire semantics and waits only if the value still warrants it.
+
+| CPU backend | Instruction and timeout |
+| --- | --- |
+| AMD | `MONITORX/MWAITX` with EAX=0xf0 (C0), ECX=2 (timer only) and strictly nonzero EBX. |
+| Intel | `UMONITOR/UMWAIT` with C0.1 and an absolute TSC deadline. |
+
+Each attempt lasts at most 500 ns worth of qualified ticks, capped at 4,096 ticks. After at most four attempts libc parks through the futex path.
+
+Context switches, signals,
 migration and lost monitor state cannot leave an attempt dependent on a store.
 These instructions neither park the scheduler thread nor provide memory ordering.
 One-CPU guests skip polling/wait instructions and promptly park. The PAUSE fallback
@@ -106,21 +115,28 @@ has the same four-attempt bound, including when common TSC qualification fails.
 
 AUTO prefers MWAITX, then WAITPKG, after CPL3 and common-TSC qualification.
 Event waits (conditions, once, semaphores, internal metadata locks and shared
-rings) use that hardware preference. Mutex/RW acquisition instead uses PAUSE/futex
+rings) use that hardware preference.
+
+Mutex/RW acquisition instead uses PAUSE/futex
 when WAITPKG is the selected backend, including condition mutex reacquisition.
 Pinned N100 measurements support this operation-class exception; the
 [9950X measurements](amd-validation.md#results-and-policy-decision) leave
 MWAITX's hardware preference unchanged. This is a static
 backend/operation policy, not per-object runtime training or a claim of optimal
 selection for every application or WAITPKG CPU. If neither backend qualifies,
-AUTO uses bounded PAUSE before futex parking. On the N100, WAITPKG remains the
+AUTO uses bounded PAUSE before futex parking.
+
+On the N100, WAITPKG remains the
 AUTO backend for event waits. Explicit diagnostic modes still apply to all primitives; AUTO
 benchmarks exercise production selection.
+
 Diagnostic builds (SELF_TESTS or PERF_TESTS) expose `<tunix/sync.h>` for quiescent-phase selection of
 park, PAUSE, MWAITX or WAITPKG, and thread-local wait/wake/hardware-attempt counters.
 Unavailable backends return ENOTSUP; forcing them cannot override qualification.
 Counters are absent from production, and uncontended operations do not consult
-backend selection. Hardware counters count helper attempts, not measured residency
+backend selection.
+
+Hardware counters count helper attempts, not measured residency
 or power savings. TPAUSE was not added: current waits all have an address predicate.
 
 References: [AMD APM Volume 3](https://docs.amd.com/v/u/en-US/24594_3.37),
@@ -220,7 +236,9 @@ warms up twice, then records nine samples. Modes are compared adjacently for
 each workload/thread count; the first mode rotates across cases to reduce order
 bias (`interleaved_modes=1` in metadata). Workloads cover one shared lock, short
 critical work, independent and striped 256-byte-spaced locks, contending lock pairs,
-condition/semaphore ping-pong and 1:7 writer/reader mixing. Thread counts are
+condition/semaphore ping-pong and 1:7 writer/reader mixing.
+
+Thread counts are
 1/2/4/8/16; handshakes use two threads. Each worker performs 4096 operations/sample.
 Samples include overall elapsed time, operation count, sampled p50/p95/p99 operation
 latency (RDTSCP every 64 operations), library futex calls/hardware attempts, and
@@ -245,7 +263,9 @@ The native host harness links the **production assembly helpers**, probes both
 allowed test CPUs in bounded children, tests timer expiration and a prior store,
 and measures a small two-thread 0/1/2 lock harness against Linux futex parking.
 It reports nine-sample median/max elapsed time, summed worker thread CPU time, and
-aggregate wait/wake/attempt counts for 200,000 operations per sample. This harness
+aggregate wait/wake/attempt counts for 200,000 operations per sample.
+
+This harness
 is neither execution coverage for the full tunix libc nor a tunix kernel timing
 result. Unavailable instruction families are explicitly reported, not passed as
 executed. The process CPU affinity is confined to the chosen allowed CPUs for
@@ -270,7 +290,9 @@ recorded use of the forced hardware backend.
 scheduled nanoseconds, dispatches, IRQ-return preemptions, CPU migrations and
 parks. It returns ENOTSUP outside SELF_TESTS/PERF_TESTS. Accounting is local to
 the running thread/CPU, with IRQ exclusion for snapshots; no global timestamp or
-counter is updated on each switch. Each dispatch interval starts immediately
+counter is updated on each switch.
+
+Each dispatch interval starts immediately
 before the context switch and ends on return to the idle continuation. It
 includes kernel/IRQ execution and host vCPU descheduling, but excludes guest
 blocked/run-queue time. It is guest scheduled wall time, not host CPU residency,
@@ -288,7 +310,9 @@ Lifecycle workloads report 32 create/join operations or a batch of 32 detached
 creations per sample, with 2 warmups and 9 recorded samples. They record sampled
 operation latency percentiles/max and time until runtime mappings return to a
 warmed baseline. Detached reclamation observation polls every 100 us and therefore
-includes polling/scheduling delay. Compiler TLS and key TLS each run 100,000
+includes polling/scheduling delay.
+
+Compiler TLS and key TLS each run 100,000
 accesses per sample; their distributions are sample means rather than per-access
 tail samples. Runtime snapshots report current/peak owned mapping bytes and live
 application threads (excluding the reaper); mapping bytes are reserved virtual
@@ -313,7 +337,9 @@ instead of pointers to another process's waiter stack. They permit spurious
 wakeups and require the application to obey POSIX dynamic mutex binding. Shared
 condition waits require a shared mutex, release it only after enrollment and
 reacquire it before returning, including on timeout. Both condition modes
-resolve a pending deferred cancellation before removing the waiter. A canceled
+resolve a pending deferred cancellation before removing the waiter.
+
+A canceled
 waiter passes on a concurrent notification before reacquiring the mutex and
 running cleanup. The completion check uses the libc TCB. Kernel TIDs distinguish
 owners across fork; the TCB supplies the identity without a syscall on acquisition.

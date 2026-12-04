@@ -6,13 +6,14 @@ retain upstream licensing. Two local integration patches are described below.
 The license is MIT. No network access is needed for a tunix build. Review upstream changes and rerun the ACPI tests when updating
 this pin; do not silently follow a branch.
 
-`ACPI_NAMESPACE` defaults on with PCI discovery. `ACPI_RUNTIME` follows it and
-`ACPI_HARDWARE` follows runtime, so normal boot uses full initialization and a
-persistent interpreter. `ACPI_RUNTIME=0` selects discovery-only operation;
-`ACPI_HARDWARE=0 ACPI_RUNTIME=1` retains a restricted interpreter for comparison.
-AUTO discovery-only boot can continue without roots after namespace rejection;
-full hardware initialization fails closed because hardware writes cannot be
-rolled back by discarding objects.
+`ACPI_NAMESPACE` defaults on with PCI discovery. `ACPI_RUNTIME` defaults to the namespace setting, and `ACPI_HARDWARE` to the runtime setting.
+
+| Build profile | Interpreter and hardware behavior |
+| --- | --- |
+| Normal PCI discovery | Full initialization with a persistent interpreter. Hardware initialization failure stops the path because earlier writes may have taken effect. |
+| `ACPI_RUNTIME=0` | Discovery only. AUTO boot may proceed without roots after namespace rejection. |
+| `ACPI_RUNTIME=1 ACPI_HARDWARE=0` | Retains a restricted interpreter for comparison. |
+
 The build uses C11, freestanding kernel flags and `-mgeneral-regs-only`; the
 instruction audit includes the C objects. The host adapters and policy live in
 `kernel/firmware/namespace.cpp`, with resource normalization in
@@ -23,12 +24,16 @@ handlers that reject region accesses. The `ACPI_HARDWARE=1` profile uses
 the unmodified upstream `default_handlers.c` for PCI namespace/bridge resolution
 and ordinary regions. Per-object symbol renames route its installer through a
 Tunix wrapper and its memory map callbacks through live register adapters.
-`io.c` uses the same live callbacks for mapped GAS registers. Table loader maps
+`io.c` uses the same live callbacks for mapped GAS registers.
+
+Table loader maps
 remain private copies, except the validated FADT-selected FACS, which is mapped
 live. DataTableRegion remains explicitly denied until a live table-view adapter
 is implemented; stores must never silently modify private discovery copies.
 Review these pinned integration points against `source/uacpi.c`, `source/io.c`,
 `source/default_handlers.c` and `include/uacpi/internal/opregion.h` on updates.
+
+## Discovery-only builds and table access
 
 For discovery-only builds, `UACPI_REDUCED_HARDWARE` compiles out events, power
 management and the firmware global-lock machinery. This is a build restriction, **not** a claim that the
@@ -47,7 +52,9 @@ aliases, and share the VM retirement path. MMIO callbacks pin bounded live-map
 records with a short IRQ-safe lock around one native-width transaction. No
 allocation or sleeping lock occurs in a register callback. SystemIO handles
 enforce extent bounds and kernel port exclusions; CF8 transactions share the
-inventory selector lock. PCI routing uses validated MCFG, or legacy access only
+inventory selector lock.
+
+PCI routing uses validated MCFG, or legacy access only
 when MCFG is absent. The basic PCI header remains outside firmware write access.
 Hardware initialization failures retain state and stop; interpreter reset cannot
 roll back completed hardware writes. Firmware and device claims share a boot-long
@@ -65,6 +72,9 @@ trusted platform code. Discovery-only uses one boot worker and resets the
 interpreter before publishing copied roots. The `ACPI_RUNTIME=1` mode
 retains it until reboot, uses atomic allocation accounting and a sleeping mapping
 lock, and supports concurrent ordinary-thread evaluation through uACPI's locks.
+
+## Deferred ACPI work
+
 Two preallocated-work queues execute GPE and notification callbacks in separate
 BSP-pinned ordinary threads. Submission is IRQ-safe and allocates nothing; workers
 copy callback/context and clear queue ownership before invocation, permitting
@@ -88,6 +98,8 @@ reports events without changing device ownership. There is no suspend/wake or
 native hotplug policy. SCI storm containment masks delivery, retains state and
 halts CPUs through fatal NMI; the threshold is 4,096 events per 100 ms.
 `ACPI_STORM_TEST=1` is a separate four-event/60-second qualification profile.
+
+## Local changes to upstream uACPI
 
 Local patches, to review explicitly when updating upstream:
 

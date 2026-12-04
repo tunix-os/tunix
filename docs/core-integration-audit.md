@@ -199,7 +199,9 @@ database/store/auth, service policy/dispatch, storage layout/broker policy,
 PTY status and network work-schedule targets. The BIOS AMD-Vi KVM
 `test-user-service` fixture exercised authentication, rights and provider
 replacement. `test-storage-tools` checked scoped disk operations, persistent
-bytes and broker replacement on a disposable ext2 image. The BIOS AMD-Vi `test-tpkg-tools` fixture
+bytes and broker replacement on a disposable ext2 image.
+
+The BIOS AMD-Vi `test-tpkg-tools` fixture
 passed native POSIX locks and SQLite rollback/WAL checks, abrupt VM stop,
 recovery with Linux SQLite and checkpoint verification after a Tunix reboot.
 The live `test-userspace` suite also passed, including

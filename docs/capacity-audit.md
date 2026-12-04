@@ -5,6 +5,8 @@ through application delivery, and samples the VM, VFS and device registries it
 depends on. The rows below name admission or performance limits visible in the
 source. They are not evidence that every limit costs time on a desktop workload.
 
+## Socket and terminal bindings
+
 | Area and source | What happens at the limit | Follow-up and acceptance test |
 | --- | --- | --- |
 | Socket broker in `kernel/ipc/network_socket.cpp` | Protocol objects, endpoints, and signed provider records allocate on demand. Broker endpoints charge managed RAM until provider RELEASE acknowledges or the provider retires. Descriptor publication follows `RLIMIT_NOFILE`. Copied RPCs use calling-task storage, provider-local FIFO dispatch and indexed replies. Retained endpoint and queued-release records have separate ownership. | Keep retirement evidence distinct from live allocation. [Linux socket allocation and descriptor publication](https://github.com/torvalds/linux/blob/v6.12/net/socket.c#L436-L473) |
@@ -13,10 +15,20 @@ source. They are not evidence that every limit costs time on a desktop workload.
 | Physical virtual consoles | Tunix exposes the Linux capacity of 63 endpoints with a 64-bit activation mask. Screen, line discipline and login state are allocated on first use. Ordinary polling visits only allocated consoles or the endpoint changed by a reply. | Test independent sessions and focus wrapping at the highest console index. [Linux VT capacity](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/vt.h) |
 | Copied terminal requests (`kernel/tty/service.cpp`) | Each live caller owns one kernel request until reply or retirement. Per-lane FIFOs and indexed replies replace the shared slot array; a stalled incarnation retires pending calls before their stacks can unwind. | Exercise retirement concurrent with admission to a replacement provider. |
 | PTY pairs (`kernel/tty/pty.cpp`, `include/tunix/pty_service.h`) | Pair records and 64-record status slabs grow with demand. System admission uses Linux's tunable 4,096-pair default. Exact identity indexes support kernel and provider lookup. | Linux's reserve distinguishes the initial devpts instance from independent instances. Tunix currently has only the boot devpts backing. [Linux devpts admission](https://github.com/torvalds/linux/blob/v6.12/fs/devpts/inode.c#L480-L504), [Linux defaults](https://github.com/torvalds/linux/blob/v6.12/include/linux/tty.h#L20-L22) |
+
+## Service owners and NIC transport
+
+| Area and source | What happens at the limit | Follow-up and acceptance test |
+| --- | --- | --- |
 | `owner_matrix.hpp`, `socket_ids.hpp` and `runtime/service.hpp` | Startup-sized power-of-two logical owners. The owner count follows the 16-bit IPv4 ID partition geometry, and the wide broker transfers ready owner indices in batches. Per-interface state scales with the delegated NIC vector. IPv4 live configuration, routes and DHCP contributions grow independently of the v1 envelope and snapshots are paged. A sealed vector allows atomic replacement beyond one page within the existing shared-memory budgets. Packet lane backing allocates on the first publication to each active source/destination pair. UDP, TCP, output, error and frame lanes have a 32-entry inline ring and grow through byte-funded overflow chunks on bursts. The runtime `net.service.packet_handoff_bytes` setting governs spill backing across all owners independently of payload memory and scheduling quanta. | Qualify idle scan cost as the number of workers grows. For each message type distinguish retry-safe backpressure, deliberate lossy hints and datagram loss. Exercise a stalled peer alongside a healthy one. |
 | NIC transport in `include/tunix/nic_queue.h` and `network/nic_contract.hpp` | Broker bundles allocate on demand and retire through peer indexes. Wired backing stays charged while aliases survive. Software credits grow within negotiated ring geometry. Its 16-bit depth fields represent powers of two up to 32,768. Packet objects follow the wired budget and the 32-bit mapping extent. Modern virtio pair count and descriptor depths follow CPU and device discovery within the reviewed notify aperture. DMA backing grows from the negotiated geometry as scattered physical frames. Other hardware DMA descriptor counts are separate. | Keep byte and pinned-memory accounting explicit if extending the ABI. Qualify stalled peers and ring replacement without reusing live DMA backing. |
 | Stream service fixture | Direct clients enroll into a growing provider index. Copied requests use caller-owned FIFO/index records and individual completion. Backing grows with queued bytes up to a configurable buffer instance's byte budget. The fixture defaults to Linux's 16-page pipe capacity. | Exercise 80 direct bindings, 48 simultaneously fetched copied requests, byte capacity and uncertain detach retirement. [Linux pipe defaults](https://github.com/torvalds/linux/blob/v6.12/include/linux/pipe_fs_i.h) |
 | Scoped discovery (`kernel/ipc/services.cpp`) | Scopes, listeners and controlled directories allocate from separate ordinary and controlled RAM-backed budgets under descriptor limits. Name indexes grow with live listeners. Pending endpoints consume copied-transport bytes on demand and honor `net.core.somaxconn` with Linux's 4,096 default. Names follow the 255-byte single-component limit. | Exercise multiple retained controlled incarnations and recovery under memory pressure. [Linux listen policy](https://github.com/torvalds/linux/blob/v6.12/net/socket.c#L1775-L1786) |
+
+## Internet protocols and resolver
+
+| Area and source | What happens at the limit | Follow-up and acceptance test |
+| --- | --- | --- |
 | TCP listener and SYN cache (`tcp/listener.hpp`, `tcp/syncache.hpp`) | Tickets and prepaid half-open entries allocate as handshakes arrive. Separate SYN and completed occupancies follow the effective listener backlog. Tuple lookup and timer storage grow with active handshakes. Accept consumes a publication-order FIFO. | Continue auditing the kernel endpoint ledger. [Linux accept FIFO](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/inet_connection_sock.c#L1311-L1331) |
 | TCP tuple directory (`tcp/directory.hpp`) | Each bind or accepted child contributes one reclaimable record. Intrusive port, listener and tuple indexes use stable records; lookup shards partition locking without imposing capacity. Established tuple lookup does not scan port reservations. | Test dense listeners and multiple addresses. Keep port ownership and tuple withdrawal atomic across the two locks. [Linux bind/established/listener tables](https://github.com/torvalds/linux/blob/v6.12/include/net/inet_hashtables.h) |
 | IPv4 `internet/owner.hpp` | The ARP index grows with peers under the Linux soft/hard defaults. Pending datagrams use byte credits per next hop, an expiry FIFO and a ready list. Frame storage grows to the tunable 1,000-frame Linux Ethernet default. Fragment trains advance under the owner work budget with the 16-bit datagram length limit. Path MTU exceptions allocate per validated destination and next hop. Collision reclaim uses the Linux route-exception geometry. | Audit upper transport and IPv6 egress bounds separately. |
@@ -28,21 +40,41 @@ source. They are not evidence that every limit costs time on a desktop workload.
 | IPv6 transmit and UDP handoff in `ipv6/owner.hpp`, `network_socket.hpp` and `runtime/service.hpp` | IPv6 output queues datagrams under byte budgets and builds fragments as NIC credits become available. Runtime packet backing follows payload size. The copied UDP broker allocates large backing by request size, up to ordinary IPv4 and IPv6 wire lengths. Short direct reads can report the full record length. | Keep TCP request batching independent of UDP record size. Exercise broker retirement while a large provider copy is in progress. [Linux neighbor queue](https://github.com/torvalds/linux/blob/v6.12/net/core/neighbour.c), [Linux IPv6 fragmentation](https://github.com/torvalds/linux/blob/v6.12/net/ipv6/ip6_output.c#L808) |
 | UDP queue accounting in `udp/endpoint.hpp` and `packet_storage.hpp` | Receive queues charge backing and record bytes, including empty packets. Send handoff pins charge their socket until retirement, even after socket close. Linux-style `net.core.{r,w}mem_*` controls replace the old per-socket setting ceiling. The owner allocates size classes under a separate packet memory budget. | Expose owner packet funding as a service knob and measure contention under transmit pressure. [Linux UDP receive accounting](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/udp.c#L1412-L1480) |
 | TCP memory in `tcp/receive_pool.hpp` and service tuning | Chunks and retained batch backing grow on demand under a shared byte allowance initialized with the Linux `tcp_mem` high-watermark formula on managed RAM. The allowance is tunable. The per-connection sequence-space and negotiated TCP window impose independent ceilings. | Measure fairness with many readers and distinguish socket pressure from retained handoff backing. |
+
+## Process state and virtual memory
+
+| Area and source | What happens at the limit | Follow-up and acceptance test |
+| --- | --- | --- |
 | CPU clock references (`clock_references.hpp`) | Process-bound weak entries allocate on demand and index full target identities and nonrecycled signed tokens. Expired entries retire on lookup failure or growth sweeps. Fork copies the token sequence and observation floors under the process lock. | Exercise thousands of references, stale identities, fork and exec rekeying. [Linux CPU clock lookup](https://github.com/torvalds/linux/blob/v6.12/kernel/time/posix-cpu-timers.c) |
 | ELF exec and DSO mapping (`kernel/proc/userspace.cpp`, `kernel/mm/user_memory.cpp`, `include/tunix/loader_object.hpp`) | Header table storage follows the checked count up to Linux's 64 KiB limit. DSO staging follows the load segments and gaps. The interpreter pathname uses `PATH_MAX`; scratch follows the file's declared pathname size. Dynamic entries, startup callback arrays and TLS storage use their checked sizes. | Review alignment and loader object and handle limits. [Linux ELF loading](https://github.com/torvalds/linux/blob/v6.12/fs/binfmt_elf.c) |
 | VM in `kernel/mm/user_memory.cpp`, `kernel/include/kernel/cache_mappings.hpp` and `cpu.hpp` | Resizable shared-memory mappings grow with an object-local address-space index. Resize takes one pin per participating space. Active-space and shootdown masks now follow the CPU count, with one inline word on smaller systems. | Replace fixed CPU masks end to end. Exercise mapping revocation and shootdowns above the old thresholds. |
 | Shared object accounting (`user_memory.cpp`) | UID accounts, System V segment records and per-space attachments allocate on demand. Kernel backing uses sparse page slots. Wired objects reserve extent and object metadata pages from RAM-derived system and UID budgets. System V uses the Linux defaults for maximum segment size, page reservation and registered segment count. | Review separate NIC wire geometry and pinned memory accounting. [Linux shared-memory limits](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/shm.h) |
+
+## IPC objects and local transports
+
+| Area and source | What happens at the limit | Follow-up and acceptance test |
+| --- | --- | --- |
 | POSIX named shared memory and semaphores (`named_memory.cpp`) | Kernel names and libc semaphore mappings grow on demand. Limits are 255 name bytes for shared memory and 251 for semaphores, excluding the leading slash. An unlinked object's lifetime is independent of its old name. | Verify quota scaling alongside the common shared-object accounting. [GNU libc shared-memory and semaphore naming](https://github.com/bminor/glibc/blob/master/posix/shm-directory.c) |
 | POSIX message queues (`posix_queue.cpp`) | Queue names and actual messages allocate on demand. Defaults are 256 live queues system-wide, ten messages and 8 KiB per message. `fs.mqueue.*` sets the system limit, per-queue maxima and creation defaults. Machine administrators can request Linux's privileged dimensions. `RLIMIT_MSGQUEUE` charges configured capacity to the creating real UID until the last reference retires. | Qualify tuning under pressure and retain queue lifetime across unlink and notification. [Linux mqueue policy](https://github.com/torvalds/linux/blob/v6.12/ipc/mqueue.c) |
 | System V message queues (`message_queue.cpp`) | IDs, keys and messages allocate on demand. Linux defaults are 32,000 queues, 8 KiB per message and 16 KiB per queue. The per-queue byte limit also bounds zero-length record count. The `kern.sysv.msg*` sysctls control admission. | Exercise queue removal while copies are in flight and preserve typed ordering under pressure. [Linux System V message admission](https://github.com/torvalds/linux/blob/v6.12/ipc/msg.c) |
 | System V semaphore sets (`semaphore_set.cpp`) | IDs and keys are indexed, sets allocate from their requested size, and batch scratch follows the submitted operation count. Exit visits only the process's sparse undo entries. Four `kern.sysv.sem*` sysctls expose Linux's defaults. The maximum usable set size follows the 16-bit `sem_num` ABI. | Exercise high-index membership, rollback, undo cleanup and hard-limit changes. [Linux defaults](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/sem.h) |
 | Pipes and local transports (`transport.cpp`) | Pipe and FIFO payload frames now allocate on writes. Capacity and UID page budgets use Linux defaults and runtime controls. Local socket and channel record count follows queued bytes. Ancillary descriptor lists allocate to the submitted count up to Linux's per-message limit of 253. Copied queues allocate segments on demand under RAM-backed byte accounting. Linux send-buffer defaults and `SO_SNDBUF` control each direction and bound Unix record sizes. Native channel record sizes follow the queue byte budget. | Qualify dynamic queue behavior against Linux under sender and receiver pressure. [Linux pipe policy](https://github.com/torvalds/linux/blob/v6.12/fs/pipe.c), [Linux ancillary limit](https://github.com/torvalds/linux/blob/v6.12/include/net/scm.h) |
+
+## VFS and block storage
+
+| Area and source | What happens at the limit | Follow-up and acceptance test |
+| --- | --- | --- |
 | VFS in `vfs.hpp`, `vfs.cpp`, `mount_namespace.hpp` and `mount_events.cpp` | Descriptors, namespaces and mount records allocate on demand. Mounts use Linux's 100,000 default per namespace. Namespace creation charges the creator effective UID. Clone and listing storage follow the live attachment count. Propagation groups allocate on demand, charge metadata bytes and retain upstream references. Propagation scratch follows receivers, and servicefs retirement uses detached records. | Receiver discovery still scans published views. Include detached FDs and concurrent clone/propagation in stress tests. [Linux mount admission](https://github.com/torvalds/linux/blob/v6.12/fs/namespace.c#L2351-L2369), [Linux group ID allocation](https://github.com/torvalds/linux/blob/v6.12/fs/namespace.c#L236-L255) |
 | Advisory byte-range locks (`record_locks.cpp`) | Live ranges allocate on demand and index through both their inode and descriptor table. Blocking callers use task-owned wait records. Contended inodes acquire an independent wait channel, and wake delivery retains it through retirement. | Exercise more than 2,048 ranges and 128 contended inodes, split/merge, cancellation and cross-inode deadlocks. [Linux record-lock allocation](https://github.com/torvalds/linux/blob/v6.12/fs/locks.c) |
 | Storage in `block_device.hpp`, `block_observation.hpp`, `nvme_protocol.hpp` and NVMe startup | Disk registrations and per-device admission, cache and partition state grow with discovery. Published disk addresses remain stable across hotplug. NVMe negotiates queues against the online CPU count, controller grant and usable interrupt resources. NVMe sizes each software lane from its usable hardware entries, with separate writeback credits. The common ledger uses constant-time FIFO and free-list operations. USB BOT and AHCI grow their software backlogs on demand. USB releases overflow storage after disconnect and final ticket release. AHCI discovers independent HBAs and allocates ports and IOVA coverage per implemented-port bitmap. Its Q35 handoff extends register ownership before accessing upper ports. Controller admission follows the PCI inventory. NVMe reads successive Identify Active Namespace List pages and allocates state for the returned IDs. Disk observation and storage-control state use stable, demand-allocated slots. | Enumerate namespaces across Identify pages and size registry entries on discovery. Negotiate queue count/depth with controller, CPU and DMA/MSI-X resources. Exercise sparse IDs, multiple controllers and hot retirement before reusing identities. |
 | Ext2 geometry and directories (`ext2.hpp`, `ext2_concurrency.hpp`, `ext2_index.cpp`) | Group geometry follows the validated superblock. Writable mounts allocate group locks and locality hints. Concurrent edits save only encountered groups and track packed descriptor records in the staged block. Directory lengths follow the disk inode and block tree. HTree validation allocates one bit per checked block. | Exercise cross-group replay and HTree insertion under pressure. Initial HTree validation still scans the tree. [Linux ext2 mount sizing](https://github.com/torvalds/linux/blob/v6.12/fs/ext2/super.c#L1014-L1039) |
 | POSIX ACLs (`posix_acl.cpp`, `ext2_mutation.cpp`, libc `acl.cpp`) | Ext2 allocates checked entry vectors from each ACL's serialized size and bounds placement by the actual xattr extent. Inode snapshots share backing and detach before ACL edits. The native variable-length vector follows Linux's xattr byte ceiling. Libc entry handles survive additions and reordering. | Exercise 400 named users in decoding, 80 named entries in live ext2 mutation, and legacy raw envelope refusal. [Linux ACL allocation](https://github.com/torvalds/linux/blob/v6.12/fs/posix_acl.c) |
 | Storage broker (`userspace/services/storage/runtime.cpp`) | Enrolled disk grants grow with startup discovery and become immutable at readiness. Numbered lookups use a sorted index and partition snapshots stream in batches. Accepted conversations allocate on demand, with a FIFO for workers and a poll set sized to live connections. Combined waits follow `RLIMIT_NOFILE`. | Worker concurrency is a separate runtime policy. Exercise pending jobs during disconnects and under memory or descriptor pressure. [Linux poll admission](https://github.com/torvalds/linux/blob/v6.12/fs/select.c#L910-L947) |
+
+## Accounts and device discovery
+
+| Area and source | What happens at the limit | Follow-up and acceptance test |
+| --- | --- | --- |
 | Account service (`userspace/services/user/runtime.cpp`, `database.cpp`, `store.cpp`) | Conversations, UID rate windows and login-roster records allocate with admission. The canonical store grows by record, with sparse memberships and checked dynamic line input. Imports index account names for group and shadow references. | Live name and ID queries still scan the published rows. Kernel credential snapshots use Linux’s 65,536 supplementary-group limit and share sorted backing for large sets. The account-service protocol retains its 16-entry inline format and transfers larger complete vectors in one sealed descriptor. Signed remote admission copies the full vector to the kernel. [Linux supplementary group ceiling](https://github.com/torvalds/linux/blob/v6.12/include/uapi/linux/limits.h#L5) |
 | Home provisioning (`user/home.cpp`) | Root-owned skeleton files stream into the pending home. Traversal allocates records and descriptors for the current ancestry. Filesystem space, descriptor admission and memory govern growth. | Test wide and deep copies, interrupted setup recovery, and rejection of untrusted entries. [Linux Shadow directory copying](https://github.com/shadow-maint/shadow/blob/4.17.4/lib/copydir.c) |
 | PCI discovery in `kernel/include/kernel/pci.hpp` and `kernel/pci/discovery.cpp` | Firmware roots, their windows and per-root discovery results grow during enumeration. The function inventory and group catalog grow with discovery. Parent and root indexes use native widths. Exported group IDs are 32-bit. | Allocate root records from the validated firmware count and preserve scoped configuration/IOMMU ownership. Test multi-segment identity at the old boundary. |
@@ -91,78 +123,30 @@ failure as well as successful growth, including removal while DMA is outstanding
 
 ## Linux reference policies
 
-- Linux allocates a protocol object on socket creation and attaches it to a
-  file descriptor. Tunix now allocates protocol objects on admission. The
-  kernel broker still charges retained descriptions through provider release.
-  [Linux protocol allocation](https://raw.githubusercontent.com/torvalds/linux/master/net/core/sock.c)
-  [Linux socket descriptor publication](https://raw.githubusercontent.com/torvalds/linux/master/net/socket.c)
+### Processes, memory and files
 
-- Linux grows its descriptor array and allocation bitmaps with demand. The
-  process's `RLIMIT_NOFILE` governs admission under the tunable `fs.nr_open`
-  ceiling, which defaults to 1,048,576. Tunix uses the same default ceiling
-  with sparse descriptor storage. [Linux descriptor
-  implementation](https://github.com/torvalds/linux/blob/master/fs/file.c)
-  [Linux fs controls](https://docs.kernel.org/admin-guide/sysctl/fs.html#nr-open)
-- Linux's `vm.max_map_count` limits areas per process. File and image reverse maps
-  in Tunix now account allocated membership without an independent per-object
-  cap. Shared-memory resize indexes distinct spaces and takes pins individually. [Linux VM controls](https://docs.kernel.org/admin-guide/sysctl/vm.html#max-map-count)
-- Linux tmpfs allocates dentries and indexes enumeration offsets. Tunix's
-  managed namespaces allocate entries on demand and index both names and
-  cookies. [Linux directory offsets](https://github.com/torvalds/linux/blob/v6.12/fs/libfs.c)
-  [Linux tmpfs](https://github.com/torvalds/linux/blob/v6.12/mm/shmem.c)
-- Linux's whole-file kernel reader checks the signed size and its caller's
-  budget. Tunix's copied image ABI charges bytes and metadata to the existing
-  RAM-derived user-backing budget. Embedded cache owners are allocated and
-  indexed on demand. [Linux kernel file reader](https://github.com/torvalds/linux/blob/v6.12/fs/kernel_read_file.c)
-- Embedded service signatures cover the complete linker extent. The signer
-  streams the file and records its exact length and digest. File size does
-  not increase the signer's hash workspace. [Linux IMA file hashing](https://github.com/torvalds/linux/blob/v6.12/security/integrity/ima/ima_crypto.c)
-- Linux tracks metadata writeback dependencies on each inode's mapping. Tunix
-  tracks coalesced physical ranges with demand-allocated index nodes. A wide
-  dependency set can stay inode-scoped. [Linux buffer dependencies](https://github.com/torvalds/linux/blob/v6.12/fs/buffer.c)
-- DHCPv4 router, classless route and DNS lists follow validated option bytes.
-  Immutable lease vectors survive owner handoff and retire at lease expiry.
-  DNS observation pages through the entire list at an exact generation.
-  [dhcpcd's DHCPv4 option and route handling](https://github.com/NetworkConfiguration/dhcpcd/blob/v10.1.0/src/dhcp.c)
-- DHCPv6 IA_NA bindings and DAD conflicts allocate from the validated address
-  records. Leases share immutable vectors, and outbound admission follows the
-  actual exchange bytes. DHCPv6 DNS and search lists and RA options allocate from
-  the received extent. Live RA entries use the separate 64-per-kind, per-link
-  admission policy. [dhcpcd's DHCPv6 client](https://github.com/NetworkConfiguration/dhcpcd/blob/v10.1.0/src/dhcp6.c)
-  [systemd-networkd RA admission](https://github.com/systemd/systemd/blob/v257/src/network/networkd-ndisc.c)
-- x86 extended-state images follow the enabled CPUID component sizes and
-  alignment. The canonical initial image retains the architectural prefix.
-  [Linux XSAVE layout discovery](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/fpu/xstate.c)
-- MADT interrupt source overrides grow as records are discovered. Routing
-  applies the override for legacy ISA sources and for the FADT SCI, including
-  SCI sources outside the legacy range. [Linux SCI setup](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/acpi/boot.c)
-- AMD-Vi provisions command and event buffers per remapper with 512 hardware
-  entries each, matching Linux. Intel's legacy invalidation queue retains its
-  256-entry format. Admission and wraparound follow each ring's programmed
-  extent, and command admission preserves a cleanup reserve independently.
-  [Linux AMD-Vi ring sizes](https://github.com/torvalds/linux/blob/v6.12/drivers/iommu/amd/amd_iommu_types.h#L216-L225)
-- ACPI interrupt diagnostics share the regular kernel log's configurable
-  retention. Console mirroring follows a worker cursor and does not allocate a
-  second message queue. [Linux deferred console output](https://github.com/torvalds/linux/blob/v6.12/kernel/printk/printk.c#L4239-L4277)
-- Signed role profiles validate the full compiled device and endpoint rule spans.
-  The registry itself remains constrained by the number of distinct authenticated
-  roles. Runtime publication budgets remain independent of rule-table size.
-- USB HID sizes report buffers from the validated descriptor under Linux's
-  16 KiB report limit. The signed input service uses a negotiated capacity
-  for reads and variable-sized copied output tickets. xHCI allocates DMA
-  backing for the actual direction sizes. [Linux usbhid startup](https://github.com/torvalds/linux/blob/v6.12/drivers/hid/usbhid/hid-core.c)
-- xHCI reads the maximum Event Ring Segment Table size from HCSPARAMS2.
-  Its primary interrupter starts with two 256-TRB segments, capped by the
-  controller's advertised capacity. The cycle changes only at the full ring
-  wrap. [Linux xHCI event ring provisioning](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/host/xhci-mem.c#L2103-L2135)
-- Linux zswap provisions codec contexts per CPU and kswapd runs per memory node.
-  Tunix provisions one refault workspace and reserve slot per online CPU. Its
-  pressure coordinator can wake migratable compression helpers under severe
-  pressure, up to the online CPU count. [Linux zswap](https://github.com/torvalds/linux/blob/v6.12/mm/zswap.c)
-  [Linux reclaim](https://github.com/torvalds/linux/blob/v6.12/mm/vmscan.c)
-- Linux enumerates NVMe active namespace pages by resuming after the last ID
-  and sizes PCI queues from host and controller resources. Tunix now decodes a
-  whole Identify page, resumes after its last ID and allocates namespace state
-  for discovered IDs.
-  [Linux namespace scan](https://raw.githubusercontent.com/torvalds/linux/master/drivers/nvme/host/core.c)
-  [Linux PCI queue setup](https://raw.githubusercontent.com/torvalds/linux/master/drivers/nvme/host/pci.c)
+| Resource | Sizing or admission rule | Reference |
+| --- | --- | --- |
+| Socket objects | Allocate at admission. The kernel broker charges retained descriptions through provider release. Linux associates the protocol allocation with the published descriptor. | [Linux protocol allocation](https://raw.githubusercontent.com/torvalds/linux/master/net/core/sock.c) · [Linux socket descriptor publication](https://raw.githubusercontent.com/torvalds/linux/master/net/socket.c) |
+| Descriptor numbers | Grow sparse storage on demand. Per-process `RLIMIT_NOFILE` operates under `fs.nr_open`, with the same default ceiling of 1,048,576 as Linux. | [Linux descriptor implementation](https://github.com/torvalds/linux/blob/master/fs/file.c) · [Linux fs controls](https://docs.kernel.org/admin-guide/sysctl/fs.html#nr-open) |
+| VM mappings | Linux counts VMAs per process. Tunix charges allocated reverse-map memberships and pins distinct spaces individually during shared-memory resize. | [Linux VM controls](https://docs.kernel.org/admin-guide/sysctl/vm.html#max-map-count) |
+| Directory entries | Allocate managed entries on demand and index both names and enumeration cookies. | [Linux directory offsets](https://github.com/torvalds/linux/blob/v6.12/fs/libfs.c) · [Linux tmpfs](https://github.com/torvalds/linux/blob/v6.12/mm/shmem.c) |
+| Copied and embedded images | Charge copied bytes and metadata to the RAM-derived user-backing budget. Allocate embedded cache owners on demand. Linux checks the signed file size and caller budget. | [Linux kernel file reader](https://github.com/torvalds/linux/blob/v6.12/fs/kernel_read_file.c) |
+| Signed image hashes | Cover the complete linker extent. The signer streams bytes and records the exact length and digest using constant hash workspace. | [Linux IMA file hashing](https://github.com/torvalds/linux/blob/v6.12/security/integrity/ima/ima_crypto.c) |
+| Writeback dependencies | Index coalesced physical ranges per inode. A large dependency set can remain inode-scoped. | [Linux buffer dependencies](https://github.com/torvalds/linux/blob/v6.12/fs/buffer.c) |
+| Compressed paging | Fund a refault workspace and reserve slot per online CPU. Under severe pressure wake migratable helpers up to that count. Linux uses per-CPU codec contexts and per-node reclaim. | [Linux zswap](https://github.com/torvalds/linux/blob/v6.12/mm/zswap.c) · [Linux reclaim](https://github.com/torvalds/linux/blob/v6.12/mm/vmscan.c) |
+
+### Network, firmware and devices
+
+| Resource | Sizing or admission rule | Reference |
+| --- | --- | --- |
+| DHCPv4 | Size router, route and DNS lists from validated option bytes. Immutable vectors survive owner handoff through lease expiry. DNS observations can page through one exact generation. | [dhcpcd's DHCPv4 option and route handling](https://github.com/NetworkConfiguration/dhcpcd/blob/v10.1.0/src/dhcp.c) |
+| DHCPv6 and router advertisements | Size IA_NA, DAD, DNS, search and RA option storage from validated records. Leases share immutable vectors. Outbound admission counts actual exchange bytes. Live RA admission separately allows 64 entries per kind per link. | [dhcpcd's DHCPv6 client](https://github.com/NetworkConfiguration/dhcpcd/blob/v10.1.0/src/dhcp6.c) · [systemd-networkd RA admission](https://github.com/systemd/systemd/blob/v257/src/network/networkd-ndisc.c) |
+| Extended CPU state | Size and align enabled components from CPUID. Keep the architectural prefix in the initial image. | [Linux XSAVE layout discovery](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/fpu/xstate.c) |
+| Interrupt overrides | Grow the MADT override list as records arrive. Apply overrides to legacy ISA sources and to the FADT SCI, including an SCI outside the legacy range. | [Linux SCI setup](https://github.com/torvalds/linux/blob/v6.12/arch/x86/kernel/acpi/boot.c) |
+| Remapper rings | Use 512 hardware entries per AMD-Vi command or event ring and 256 for legacy Intel invalidation. Wrap at the programmed extent and reserve room for cleanup independently. | [Linux AMD-Vi ring sizes](https://github.com/torvalds/linux/blob/v6.12/drivers/iommu/amd/amd_iommu_types.h#L216-L225) |
+| Interrupt logging | Use the normal log retention budget. A worker mirrors from its own cursor without a second message queue. | [Linux deferred console output](https://github.com/torvalds/linux/blob/v6.12/kernel/printk/printk.c#L4239-L4277) |
+| Signed roles | Validate the full compiled rule spans. Distinct authenticated roles bound the role registry. Endpoint publication has its own runtime budget. | Tunix role policy |
+| USB HID | Allocate to descriptor-validated sizes under the 16-KiB report limit. Negotiate input capacity, allocate copied output tickets by size and provision DMA for each direction. | [Linux usbhid startup](https://github.com/torvalds/linux/blob/v6.12/drivers/hid/usbhid/hid-core.c) |
+| xHCI events | Read ERST capacity from HCSPARAMS2. Start the primary interrupter with up to two 256-TRB segments. Change cycle only at full ring wrap. | [Linux xHCI event ring provisioning](https://github.com/torvalds/linux/blob/v6.12/drivers/usb/host/xhci-mem.c#L2103-L2135) |
+| NVMe namespaces | Decode a complete Identify page, resume after its last ID and allocate state for discovered namespaces. Linux also sizes PCI queues from host and controller resources. | [Linux namespace scan](https://raw.githubusercontent.com/torvalds/linux/master/drivers/nvme/host/core.c) · [Linux PCI queue setup](https://raw.githubusercontent.com/torvalds/linux/master/drivers/nvme/host/pci.c) |

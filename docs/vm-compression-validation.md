@@ -12,7 +12,7 @@ userspace, required MWAITX/AUTO/masked service execution, BIOS/UEFI SDK executio
 low-memory pressure, BIOS/UEFI shared resize, Intel/AMD ext2 writes, Intel/AMD USB
 shells, process queries, full-LTO pressure and full-LTO UEFI SDK execution. The
 host codec/store tests use ASan/UBSan and compare both encode/decode directions
-against the system liblz4. Doxygen completed without warnings.
+against the system liblz4.
 
 Bootstrap VM tests exercise alias-allocation failure, exact reversible-page
 recovery, COW and token fork, pins, permissions, failed restoration, concurrent
@@ -30,7 +30,9 @@ VM: fifteen pages per sixteen have LZ4-friendly patterns; the remaining pages
 contain pseudorandom, poorly compressible data. It checks process v4 paged-byte
 accounting and positive net pool savings, then disables new pool admission and
 verifies child OOM/SIGKILL, wait and parent recovery. Twenty consecutive full-LTO
-runs passed after the final fault-headroom fix. A subsequent final smoke also
+runs passed after the final fault-headroom fix.
+
+A subsequent final smoke also
 passed; these unpinned runs are functional evidence, not latency benchmarks.
 The CPU-scaled pager passed on the 9950X with both two and twelve KVM vCPUs.
 The fixture checks that the worker ceiling equals the online CPU count and

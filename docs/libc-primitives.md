@@ -12,13 +12,10 @@ application startup. The input is the kernel's usable common CPU feature word,
 including enabled extended state, rather than raw CPUID from whichever CPU is
 currently running the resolver. Ordinary kernel code remains GPR-only.
 
-- `memcpy`, `memmove`, `memset`: scalar fallback, AVX2 bulk loops, optional
-  AVX-512 F/BW/VL loops from 256 bytes. FSRM selects REP copies below 32 bytes.
-- `memcmp`, `memchr`, `strlen`, `strnlen`, `strcmp`, `strncmp`, `strchr`, `strrchr`:
-  AVX2 byte masks and BMI bit scans, with unsigned-byte comparisons.
-- Early-terminating searches never issue a vector load across a page boundary.
-  This includes `memchr`, whose caller may supply a bound beyond the first match.
-  Copy/fill operations touch only the specified extent; moves preserve overlap.
+| Primitive | Selected implementation | Access boundary |
+| --- | --- | --- |
+| `memcpy`, `memmove`, `memset` | Scalar fallback or AVX2 bulk loops. AVX-512 F/BW/VL loops are eligible from 256 bytes. FSRM selects REP for copies below 32 bytes. | Copy and fill touch exactly the requested extent. `memmove` preserves overlap. |
+| `memcmp`, `memchr`, `strlen`, `strnlen`, `strcmp`, `strncmp`, `strchr`, `strrchr` | AVX2 byte masks and BMI bit scans with unsigned-byte comparison. | Early-terminating searches avoid vector loads across a page boundary, including `memchr` when its bound exceeds the first match. |
 
 There is no automatic boot benchmark, persistent `/etc` tuning, unconditional
 prefetch or cache flush. ERMS is published but does not force REP for large

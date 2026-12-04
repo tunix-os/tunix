@@ -29,32 +29,25 @@ CPU-local scheduling sizes its masks from discovery. H2 retains a 64-CPU mask
 and shares the other policies’ task admission budget. See [task scalability](task-scalability-plan.md)
 for budgets, arithmetic bounds, retained charges and measured limits.
 
-The CPU-local scheduler also supports a fixed-priority class for
-`SCHED_FIFO` and `SCHED_RR`. Each CPU uses intrusive FIFO lists in 99 priority bands.
-Higher-priority wakeups preempt a running task, with FIFO position and
-unexpired RR service preserved across the handoff. A 5-ms RR quantum arms
-the local timer when equal-priority work is ready. The current implementation
-keeps realtime queues CPU-local and uses normal affinity handoff if a task's
-CPU becomes ineligible. A policy change to a ready task updates its queue
-membership under the thread and run queue locks. Explicit changes to a running
-task apply after switching to its CPU's idle stack. The old class finishes
-accounting first, and class changes retain the fair request and outstanding lag.
+### Realtime classes and CPU budgets
 
-Each CPU gives the realtime class 95 ms of every 100 ms window when ordinary
-work competes for the CPU. This uses Linux's default 95% share with a shorter
-window for desktop responsiveness. Realtime tasks can use spare cycles, which
-still count against the current window. A local deadline makes ordinary work
-eligible when the budget is spent and restores realtime precedence when the
-window renews. A lone realtime task can run ticklessly. Accounting uses elapsed
-dispatch time, so interrupt delivery and nonpreemptible regions affect the
-handoff latency. An explicit realtime grant requires machine-administration
-authority. The pthread API targets the caller's own process and uses complete
-thread identities.
+| Scheduling event | CPU-local realtime policy |
+| --- | --- |
+| Select a runnable task | `SCHED_FIFO` and `SCHED_RR` use intrusive FIFO lists in 99 priority bands. A higher priority wakeup preempts the runner. Preserve its FIFO position and remaining RR service. |
+| Run equal-priority RR tasks | Arm a local 5-ms quantum when a peer is ready. A lone realtime task can run ticklessly. |
+| Compete with ordinary work | Realtime receives 95 ms of each 100-ms window. It may use spare cycles, which still count against the window. Local deadlines restore ordinary eligibility when the budget runs out and realtime precedence when it renews. |
+| Change policy or affinity | Update a ready task under thread and run-queue locks. Apply explicit changes to a running task on its CPU's idle stack, after accounting the old class. Preserve fair request and outstanding lag. An ineligible CPU uses normal affinity handoff. |
+
+Tunix uses Linux's default 95% share with a shorter window for desktop responsiveness. Accounting measures elapsed dispatch time, so interrupt delivery and nonpreemptible regions affect handoff latency. An explicit realtime grant requires machine-administration authority. The pthread interface uses complete thread identities in the caller's process.
+
+### Inherited and protected priorities
 
 The scheduler's priority source API composes the base priority with the highest
 live source on a thread. Each synchronization object owns its intrusive source
 and a lifetime lease on the target. A source can move a ready thread between
-classes or request a handoff on its running CPU. A local runner with no competing
+classes or request a handoff on its running CPU.
+
+A local runner with no competing
 ready tasks can change its effective priority on the same stack under the run
 queue lock. Withdrawing a source restores the
 highest remaining contribution or the base policy. Base policy queries and

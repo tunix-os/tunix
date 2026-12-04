@@ -205,7 +205,9 @@ The table shows medians of three sequential samples at 24 workers.
 From one to 24 workers, Tunix throughput increased 11.3× for compression,
 14.9× for decompression, and 10.5× for Stockfish. Decompression stayed
 within 2% of native Linux from 16 through 24 workers. Compression showed
-its widest gap at 14 workers, where it was 34% slower. Across the three
+its widest gap at 14 workers, where it was 34% slower.
+
+Across the three
 24-worker samples, the compressor used about 18.6 CPU equivalents on Tunix
 and 21.6 on Linux, according to the benchmark's CPU usage counter.
 The two-sample Linux control with THP disabled narrowed the compression gap

@@ -14,6 +14,7 @@ the final root byte. ASCII case is folded; opaque label bytes remain distinct.
 A dot or NUL inside a wire label cannot masquerade as a text separator/terminator.
 `parse` accepts ASCII host-style labels (including A-labels), root and one trailing
 dot; it does not perform Unicode conversion or escaped-name input parsing.
+
 `decode` accepts compressed names with checked packet bounds and a 255-byte expanded
 wire limit. Like glibc, it bounds compression traversal by the message length.
 Unsupported extended labels,
@@ -30,6 +31,7 @@ whole-message RR framing. A matching UDP TC response requests a separate TCP
 attempt rather than publishing partial answers. Truncated, unrelated, malformed
 and unsupported-version outcomes are distinct. Record counts follow the header
 and must fit the checked packet extent, including the 65,535-byte TCP wire limit.
+
 Selection reuses inline scratch for small replies and grows its workspace on
 demand. Allocation failure reports capacity before any selection is published.
 The parser rejects trailing bytes outside records.
@@ -79,7 +81,9 @@ randomized jitter. `Io::classify` performs semantic selection before completion:
 invalid graphs/referrals can fail over, and capacity failures stay distinct.
 A valid UDP TC response retries TCP on the same server; TC on
 TCP fails over rather than looping. Matched FORMERR/BADVERS or unsupported EDNS
-version retries without EDNS once per upstream. A strict questionless FORMERR may
+version retries without EDNS once per upstream.
+
+A strict questionless FORMERR may
 trigger that downgrade after endpoint/ID matching; it never yields cacheable data.
 With EDNS already disabled it triggers failover. SERVFAIL/REFUSED and other
 nonterminal error replies fail over; valid NOERROR/NXDOMAIN messages go to the
@@ -167,7 +171,9 @@ valid through eviction, policy changes and cache clearing.
 number of evictions allowed on one insertion. The default entry allowance is
 4,096, matching [systemd-resolved's unicast cache](https://github.com/systemd/systemd/blob/v258/src/resolve/resolved-dns-cache.c#L18-L20).
 Tunix also defaults to a 4 MiB logical byte allowance, TTL caps of 86400/900
-seconds and 16 evictions per insertion. Either a zero entry or byte allowance
+seconds and 16 evictions per insertion.
+
+Either a zero entry or byte allowance
 disables caching. TTL caps affect new insertions. Zero TTL is never raised to a
 minimum. Shrinking the allowances evicts cached values at the owner boundary.
 `charged_bytes` includes live entries and their address backing. `index_bytes`
@@ -209,15 +215,19 @@ The adapter allocates a record for each admitted upstream attempt. Each has a
 512-byte query limit and a 4096-byte receive chunk. TCP framing allocates
 message storage from the validated length prefix, up to the 65,535-byte wire
 limit. Slot retirement releases that backing.
+
 TCP handles partial writes, split length prefixes/bodies, multiple coalesced frames,
 connection failure and EOF. Buffered suffixes request another owner turn without
 waiting for a new readiness edge. Oversized/truncated UDP input fails explicitly;
 it cannot become a successful partial DNS answer. Ordinary EDNS policy advertises
-at most 4096 bytes. DNS queries use a trusted owner-local atomic-DF hint:
+at most 4096 bytes.
+
+DNS queries use a trusted owner-local atomic-DF hint:
 queries are bounded to 512 bytes, avoid fragment-ID leases and do not wait for
 the provider-restart quiet period used by fragmentable UDP. Oversized paths
 report EMSGSIZE through the owner error lane. Public socket requests cannot
 select this internal hint; ordinary fragmentable UDP keeps its existing gates.
+
 Stop releases local endpoint registration; the native TCP engine
 retains orphan connections and retransmit bytes until protocol retirement. Slot
 reuse cannot reclaim those buffers or any NIC/DMA backing.
@@ -286,7 +296,9 @@ A timeout or cancellation affects one waiter. Only loss of the last interested
 waiter queues producer cancellation. Peer loss discards results and completion
 credits without sending to a replacement peer. A terminal result owns its data;
 its event timestamp determines whether each waiter met its deadline, even when
-bounded delivery runs later. Stop/reply/discard callbacks are nonblocking and
+bounded delivery runs later.
+
+Stop/reply/discard callbacks are nonblocking and
 nonreentrant; replies consume the borrowed answer pointer before returning.
 Process queued stops after polling returns, then acknowledge logical producer
 retirement after its completion/cancellation method returns. Groups remain charged
@@ -313,6 +325,7 @@ independently encoded messages, name/record limits, compressed CNAME/SOA records
 EDNS/RCODE/error cases, TCP split/coalescing/lifetime cases, deterministic hostile
 mutations and real guard pages.
 The same source is compiled freestanding and executed by `make test-userspace`.
+
 `make test-network-dns-transactions` tests the production state machine with
 explicit clocks, admission failure, frozen policy, ID collisions, stale/wrong
 callbacks, server order, EDNS error variants, TCP failure, pressure, cancellation
@@ -366,7 +379,7 @@ DNS servers, hostname downloads or physical NIC DNS interoperability.
 The November 10, 2026 integration run passed the eight BIOS/UEFI × Intel/AMD ×
 single/multiple-remapping-unit NIC profiles on Ryzen KVM, plus a separate BIOS/AMD
 profile with both GCC LTO switches enabled. Native userspace and required-MWAITX,
-AUTO and masked-fallback service execution passed; Doxygen emitted no warnings.
+AUTO and masked-fallback service execution passed.
 These are functional emulator results, not physical DNS or throughput measurements.
 
 ## Native request descriptors
@@ -441,45 +454,73 @@ observations return E2BIG when the current policy exceeds their array sizes.
 
 The initial policy has no upstreams. Centrally configured policy allocates up to
 256 upstreams and 256 suffixes, matching systemd-resolved's manager counts.
-Learned link contributions use a separate publication. An optional
+Learned link contributions use a separate publication.
+
+An optional
 interface/attachment pair restricts attempt
 admission to that current route. Zero pairs use ordinary routing. Upstream identity
 is not an additional capability. Scoped servers bind an eligible source on their exact interface/attachment,
 including when a globally preferred route uses another link. Stale/down or
-unroutable scopes fail instead of borrowing another link. Network configuration
+unroutable scopes fail instead of borrowing another link.
+
+Network configuration
 cannot move a bound source to another attachment while its socket remains live.
 [systemd-resolved manager admission counts](https://github.com/systemd/systemd/blob/v257/src/resolve/resolved-manager.h)
 Each admitted transaction sizes its retry and EDNS downgrade state from its
 selected upstream list. The legacy management request's array size does not
 limit that internal state.
+
+### DHCP-learned DNS settings
+
 DHCPv4 contributes server addresses across active leases, ordered by server
 preference and interleaved across interfaces. Each entry is tied to the
 lease address and its exact attachment. Static general servers and an explicit
 root rule take precedence over learned servers. Private static domain rules
-keep their original server indices, and their failures remain final. New
+keep their original server indices, and their failures remain final.
+
+New
 requests use the new resolver view after lease publication or expiry.
 Learned lists use immutable vectors. A learned suffix may match contributions
 on multiple interfaces with the same longest canonical suffix. Each selected
-endpoint retains the attachment generation of its own contribution. Learned
+endpoint retains the attachment generation of its own contribution.
+
+Learned
 publication under allocation pressure is retried by the IPv6 control owner.
 New work needing that learned view returns unavailable until publication succeeds.
 Management snapshots and edits contain static policy. Use `ip dhcp show` to
 inspect each lease's DNS list.
 
-Defaults are a five-second transaction timeout, 500-ms retry, two-second retry
-cap, 10-ms backpressure retry, three rounds, EDNS 1232; 16 aliases and the DNS
-wire extent for addresses and name targets; eight groups, 32 waiters/group;
-four jobs and four events/turn; scan/reply/stop budgets 64/16/4; 4,096 cache entries, 4-MiB logical
-cache budget, 16 reclaim steps, positive TTL cap 86400 and negative cap 900 seconds.
-The header names units explicitly. Snapshot before editing; retry/selection limits
-use their existing validation. The address policy is per IP family, with zero
+The resolver starts with these defaults:
+
+| Setting | Default |
+| --- | --- |
+| Transaction timeout | 5 s |
+| Retry policy | 500 ms initial retry, 2 s retry cap, 10 ms backpressure retry, 3 rounds |
+| EDNS payload | 1,232 bytes |
+| Answer limits | 16 aliases; addresses and name targets may fill the DNS wire extent |
+| Concurrent work | 8 groups, 32 waiters per group |
+| Work per turn | 4 jobs and 4 events |
+| Scan, reply and stop budgets | 64, 16 and 4 respectively |
+| Cache | 4,096 entries, 4 MiB logical budget, 16 reclaim steps |
+| TTL caps | 86,400 s positive, 900 s negative |
+
+Take a management snapshot before editing. The management header specifies
+the units for each field.
+
+The address policy is per IP family, with zero
 selecting the DNS wire extent. Group and waiter admission limits are tunable
 independently of per-turn work. Maximum quanta are 8 jobs/turn and 4 wire
-events/turn. Scan/reply/stop maxima are 256/256/8 and must be nonzero. Cache entry and byte allowances are separately tunable. Reclaim steps are 1–8192.
-TTL caps are at most INT32_MAX. Zero groups/waiters reject new admissions;
+events/turn. Scan/reply/stop maxima are 256/256/8 and must be nonzero.
+
+Cache entry and byte allowances are separately tunable. Reclaim steps are 1–8192.
+TTL caps are at most INT32_MAX.
+
+Zero groups/waiters reject new admissions;
 zero cache entries/bytes disables cache insertion. Reductions do not revoke live
 jobs. Each descriptor supplies one pending-client identity and at most two
-simultaneous questions. Active handles use the common broker memory budget and
+simultaneous questions.
+
+Active handles use the common broker memory budget and
 descriptor limits. Allocation failure before publication returns `ENOBUFS`.
 An owner processes queued continuations and readiness publications under its
 completion budget, independently of how many completed descriptors remain open.
@@ -504,17 +545,25 @@ upstream list and clears domain rules; `clear` removes upstreams and rules.
 fields, including `_ns` units; the provider validates related limits atomically.
 `set` creates unscoped entries; use `bind` or `load` to configure their links.
 
-`ip dns load [FILE]` defaults to `/etc/network/resolver.conf`. It preflights the
-whole file, then replaces one exact-generation snapshot. Supported lines are
-`nameserver IP_ENDPOINT [dev INTERFACE]`, `route DOMAIN [SERVER_INDEX...]`,
-`search DOMAIN [SERVER_INDEX...]` and `option NAME VALUE`, with whitespace/#
-comments. Server indices are zero-based nameserver declaration order. A scoped
-interface name is resolved through the same retained management FD.
-The parser reads complete lines with demand-allocated storage. Unknown directives,
-malformed values or provider validation errors leave the previous policy unchanged. A load
-replaces all servers/domain rules and retains snapshot options unless overridden.
-It is not a live file watcher. Init loads the optional file after selecting the
-provider and before interface setup; service restart requires reapplication.
+### Resolver configuration file
+
+`ip dns load [FILE]` defaults to `/etc/network/resolver.conf`. Whitespace
+separates fields; `#` introduces a comment.
+
+| Directive | Effect |
+| --- | --- |
+| `nameserver IP_ENDPOINT [dev INTERFACE]` | Declare an upstream. Resolve an optional interface through the retained management FD. |
+| `route DOMAIN [SERVER_INDEX...]` | Associate the routing suffix with upstreams. |
+| `search DOMAIN [SERVER_INDEX...]` | Declare a search suffix and its optional upstreams. |
+| `option NAME VALUE` | Override the corresponding snapshot option. |
+
+Indices start at zero in nameserver declaration order. The parser allocates
+space for complete lines and preflights the entire file before replacing one
+exact-generation snapshot. Unknown directives, malformed values or provider
+rejection leave the prior policy intact. Success replaces all servers and
+domain rules; unspecified options keep their snapshot values. Init loads the
+optional file after provider selection and before interface setup. Reapply
+after service restart; there is no file watcher.
 
 IPv4 endpoints use `IPv4[:PORT]`; IPv6 uses `IPv6` or `[IPv6]:PORT`.
 Link-local upstreams require `dev INTERFACE` in a file, or a `%INTERFACE`/
@@ -592,17 +641,18 @@ A request freezes its candidates, shared routing snapshot, policy/view identity
 and one overall deadline at publication ACK. Upstreams for each attempted
 candidate are selected from that snapshot. Each expanded absolute name has a separate
 cache/coalescing key; an expanded negative answer is never cached under the
-unqualified input. Coalescing remains owner-local: absolute and search requests
-with different original names can occupy different owners. Negative DNS answers
-may advance to another explicitly configured candidate; upstream failures,
-resource errors and timeouts are final. After a scoped candidate, an unmatched
-unqualified absolute tail is suppressed, so it cannot leak into the general pool.
-An unavailable/empty matching scope is final too.
+unqualified input.
 
-For coupled address lookup, both families use the same candidate, upstream set
-and deadline. A positive family can succeed alone; two positive answers must
-agree on the canonical name. Search advances only when both families return
-valid negatives, so a later suffix cannot supply an address for a different host.
+### When a search continues
+
+| Candidate outcome | Resolver action |
+| --- | --- |
+| Valid negative answer | Try the next explicitly configured candidate within the original deadline. After a scoped candidate, suppress an unmatched unqualified tail so the name cannot leak to the general pool. |
+| Empty or unavailable matching scope | End the request in that scope. |
+| Upstream failure, resource error or timeout | End the request with that error. |
+| Coupled A/AAAA lookup | Both families use the same candidate, upstream set and deadline. One positive can succeed alone. Two positives must agree on the canonical name. Advance to another suffix only after two valid negatives. |
+
+Coalescing is owner-local. Absolute and search requests with different original names can land on different owners.
 
 Continuation admission is staged until the owner callback returns; no recursive
 pending-registry mutation occurs. Search steps never reset the caller deadline.

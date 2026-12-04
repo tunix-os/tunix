@@ -1,96 +1,48 @@
 # Structured kernel log delivery
 
-The native v1 descriptor API and `/bin/dmesg` are implemented. See
-hardware-observation.md for the larger sequence.
-
-Retain bounded structured records in one early ring and per-CPU runtime rings.
-Records carry CPU, local sequence, severity, component, message, timestamp validity,
-truncation and loss. Writers allocate nothing and never acquire a reader-owned
-lock: a contended ring drops the record and counts the loss. Ordinary
-process-context mirroring writes directly to the console. ACPI interrupt
-messages enter the same structured rings, with a worker mirroring them after
-interrupt return. They share configured retention and standard loss reporting.
-Fatal/NMI output never waits on ordinary log state.
-The native API keeps timestamp validity explicit. `dmesg` displays untimed
-early-boot messages as `[0.000000]`; other unqualified clocks display `[time unknown]`.
-Qualified common-TSC time permits approximate merge order, not causality.
-
-A native root-only open returns a read-only, mandatory-CLOEXEC descriptor. Reads
-recheck effective UID; entering capability mode cannot create ambient log access.
-Snapshot mode captures per-ring ends at open and reaches EOF; follow mode waits
-for later records and supports nonblocking read/poll. Descriptor inheritance is
-ordinary open-file-description sharing, with serialized consumption and no
-consumption on failed copyout. Records are copied into bounded kernel staging
-before user access; no ring or descriptor-table lock survives copyout/wait.
-
-A worker coalesces readiness notifications. Appending a record never walks poll
-subscribers or takes their locks. Readers may overrun: report overwritten records
-and contention losses explicitly, including after snapshot creation. Opening a
-view does not pin ring slots or stop writers. Each open funds its own cursors under normal descriptor admission.
-
-Native dmesg gathers a bounded snapshot and sorts timestamped records with stable
-CPU/sequence tie breaks. Unknown-time early records retain ring order. Follow uses
-a bounded reorder window, flushes on a deadline, and identifies records arriving
-behind its emitted time watermark. It never promises strict cross-CPU ordering.
-Messages are escaped for terminal safety; arbitrary kernel bytes must not become
-terminal control instructions. There is no destructive clear/write-log API.
+`/bin/dmesg` reads structured kernel messages through `tunix_log_open` (`include/tunix/kernel_log.h`). Use [hardware observation](hardware-observation.md) for device inventory.
 
 ## Bounds and operation
 
-`include/tunix/kernel_log.h` defines the fixed record and `tunix_log_open`.
-The early ring has 128 slots. Each online CPU gets 128 runtime slots by default.
-Use the GRUB parameter `log_buf_len` or build with
-`make disk-uefi KERNEL_LOG_BUF_LEN=4M` to grow runtime retention. Like Linux,
-requests round up to a power of two and clamp at 2 GiB. Tunix splits the
-budget evenly into whole per-CPU record slots and retains its baseline capacity
-when the requested allocation fails. [Linux printk buffer sizing](https://github.com/torvalds/linux/blob/v6.12/kernel/printk/printk.c)
+Writers append to the early ring or their CPU's runtime ring without allocating or taking a reader lock. Each record carries a CPU, a nonwrapping local sequence, severity, component, message, timestamp validity and truncation/loss information. Common-TSC timestamps permit an approximate cross-CPU order.
 
-A record holds up to 32 component bytes and 384 message bytes. Readers get one complete record per read; short buffers fail
-with EMSGSIZE, and nonblocking empty follow reads fail with EAGAIN. A snapshot's
-ends are captured independently, not as one global atomic instant. Duplicated
-or inherited descriptors share consumption; new opens have independent cursors.
-No transfer right is granted. Already-open views remain subject to effective-UID
-checks. Capability mode prevents new ambient opens, but does not revoke existing
-explicit descriptor authority.
+| Reader operation | Contract |
+| --- | --- |
+| Open | Effective UID zero is required. The descriptor is read-only, mandatory-CLOEXEC and has no transfer right. Capability mode prevents ambient opens. |
+| Read | Recheck effective UID. A successful read returns one whole record. A short buffer gives `EMSGSIZE`. Failed copyout leaves the cursor in place. |
+| Snapshot | Capture each ring's end independently at open. Reads reach EOF at those ends. |
+| Follow | Wait or poll for new records. An empty nonblocking read gives `EAGAIN`. While a follower exists, a worker checks cursor changes every 10 ms. |
+| Duplicate or inherit | The open file description serializes consumption across its descriptors. A separate open funds independent cursors. |
+| Overrun | Report overwritten records and contended writer drops, including losses after snapshot open. A reader never pins a ring slot. |
 
-`LOG_LEVEL` selects retained structured KLOG severity. `LOG_MIRROR=0` suppresses
-ordinary KLOG console output without disabling retention; its default is 1.
-Unstructured printf, fatal output and userspace output are not captured by this
-API. NMI/MC/DF fatal output keeps its independent emergency path. The existing
-diagnostic RAM transcript serves a different purpose and remains unchanged.
+The kernel stages the record before copyout and drops ring and descriptor-table locks before copying or waiting. Writers count contention losses with a saturating atomic update. The worker coalesces readiness notifications so appending never walks poll subscribers. The API exposes no destructive clear or write operation.
 
-The notification worker checks follow-view cursor changes every 10 ms while
-any follow view exists. Deferred mirroring also wakes that worker and uses
-an independent console cursor. The 10-ms follow interval coalesces reader
-notifications under normal scheduling. Log writers never wait for reader-owned locks, though
-contended loss accounting uses an atomic saturating update. Per-ring sequence
-numbers never wrap. Timestamps use qualified common-TSC nanoseconds; otherwise
-they remain explicitly unknown.
-[Linux deferred console output](https://github.com/torvalds/linux/blob/v6.12/kernel/printk/printk.c#L4239-L4277)
+| Retention or output control | Behavior |
+| --- | --- |
+| Ring size | 128 early records and 128 runtime records per online CPU by default. Each record holds up to 32 component bytes and 384 message bytes. |
+| `log_buf_len` (GRUB), e.g. `make disk-uefi KERNEL_LOG_BUF_LEN=4M` | Round up to a power of two, clamp at 2 GiB, then split into whole record slots per CPU. Allocation failure retains the baseline. |
+| `LOG_LEVEL` | Select the structured KLOG severities to retain. |
+| `LOG_MIRROR` | Default 1. Setting 0 suppresses ordinary console mirroring while preserving retention. Process-context messages mirror directly. Interrupt-context ACPI messages wake the worker, which mirrors from its own cursor. |
+| Emergency and unstructured output | NMI/MC/DF use an independent fatal path. Unstructured printf, userspace output and the diagnostic RAM transcript are outside the record stream. |
 
-`dmesg` grows its sorting buffer to hold the snapshot. `dmesg -w` (also
-`--follow`) uses at most 256 records and a 10-ms reorder interval. Capacity flushes
-may shorten that interval. Loss/unknown-time records sort before timestamped
-records; timestamp ties use ring/sequence/arrival order. Later batches below the
-emitted timestamp watermark are marked `[late]`. Control bytes and non-ASCII
-bytes are escaped, so messages cannot inject terminal commands. Filtering and
-JSON output are not implemented.
+Linux references cover [buffer sizing](https://github.com/torvalds/linux/blob/v6.12/kernel/printk/printk.c) and [deferred console output](https://github.com/torvalds/linux/blob/v6.12/kernel/printk/printk.c#L4239-L4277).
 
-Severity tags use the same palette as kernel console output: bright red errors,
-yellow warnings, light cyan information, light green debug and dark gray trace.
-Colors default on for terminal output. `--color=always` preserves them through a
-pipe (for example `dmesg --color=always | less -R`); `--color=never` disables them.
-Only trusted severity tags emit SGR codes; component/message controls remain
-escaped. `--record FILE` always writes plain text, including with a color option.
-The early-boot zero display does not mark the underlying timestamp as valid or
-change merge ordering.
+### Reading and following the log
 
-`dmesg -H` (`--human`) prints a calendar marker when the minute changes and
-relative deltas within that minute. Calendar conversion uses the realtime and
-monotonic clocks sampled at launch. Records with unavailable calendar conversion
-use monotonic output. On a terminal, snapshots open the installed `less` pager
-automatically. `-P` (`--nopager`), follow mode and redirected output stream
-directly. The recovery BusyBox pager displays plain text.
+| Invocation | Display and ordering |
+| --- | --- |
+| `dmesg` | Grow the sorting buffer to hold the snapshot. |
+| `dmesg -w` or `--follow` | Merge up to 256 records over a 10-ms reorder interval. A full buffer can flush earlier. Mark records older than the emitted timestamp watermark as `[late]`. |
+| `dmesg -H` or `--human` | Show a calendar marker when the minute changes and relative deltas within the minute. Sample realtime and monotonic clocks at launch. Use monotonic output if calendar conversion is unavailable. |
+| `-P` or `--nopager` | Bypass the installed pager for human-readable terminal snapshots. Follow mode and redirected output also stream directly. The recovery BusyBox pager shows plain text. |
+| `--color=always` or `--color=never` | Override automatic terminal coloring. |
+| `--record FILE` | Write plain text regardless of color selection. See **File-backed diagnostic capture** below. |
+
+For colored output through a pager, use `dmesg --color=always | less -R`.
+
+Loss and untimed records precede timestamped records. `dmesg` shows early untimed boot records as `[0.000000]` and other unqualified timestamps as `[time unknown]`. Ties use ring, sequence and arrival order.
+
+Only trusted severity tags generate terminal colors. Errors are bright red, warnings yellow, information light cyan, debug light green and trace dark gray. The formatter escapes control and non-ASCII message bytes. Filtering and JSON output are unsupported.
 
 ## Validation
 

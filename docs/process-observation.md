@@ -160,11 +160,15 @@ Resident RAM is the existing resident leaf-reference count minus explicitly
 classified MMIO leaves. This adds no extra shared increment to ordinary page
 faults. Lazy reservations do not count until faulted; PROT_NONE backing does.
 COW counts in each address space before and after copying. Each mapped shared
-alias counts separately, so summed RSS is not unique physical memory. User CET
+alias counts separately, so summed RSS is not unique physical memory.
+
+User CET
 shadow pages, helper pages, borrowed terminal rings and trusted device DMA RAM
 count; page tables, kernel stacks, unmapped cache pages and device registers do
 not. The device provider explicitly marks DMA RAM at reservation; cache type
-alone is not evidence of RAM. Activation/revocation maintains the MMIO subset
+alone is not evidence of RAM.
+
+Activation/revocation maintains the MMIO subset
 under exclusive VM topology ownership. A query takes that same topology lease
 and performs constant-time reads; it never scans PTEs. Processes sharing one VM
 report the same VM totals. Retired VMs have no RSS-valid bit; peak RSS and an
@@ -212,7 +216,9 @@ publication. A successful terminating wait transfers self and previously
 collected descendant usage under the relationship lock, atomically with registry
 removal. Failed status copyout, WNOHANG without a result, stop/continue reports,
 and mere zombie observation transfer nothing. Competing collectors charge at
-most once. If automatic collection wins while a wait is copying status, that
+most once.
+
+If automatic collection wins while a wait is copying status, that
 wait returns ECHILD rather than falsely reporting a second successful reap.
 Reparenting transfers collection authority, not accumulated child charges.
 SIGCHLD ignore and SA_NOCLDWAIT discard uncollected usage. Fork starts fresh
@@ -243,7 +249,7 @@ nanosecond, not a read-overhead or accuracy guarantee. Kernel/IRQ attribution,
 clocksource calibration, cross-CPU sampling and host descheduling retain the
 limits described above. CPU clocks exclude IRQ time. Userspace-service execution
 is charged to that service, not added to its clients. Process CPU limits and
-CPU timers share this accounting. See [process CPU limits](userspace.md#process-cpu-limits)
+CPU timers share this accounting. See [process CPU limits](process-limits.md#process-cpu-limits)
 for enforcement and [fast clocks](fast-clock.md) for clock-setting support.
 
 The v3 interface and POSIX-style `ps` metadata, selection and formatting are
@@ -282,18 +288,23 @@ application code starts and refreshes it after fork; a pthread registry pin keep
 that capture alive through lookup but does not pretend to pin the kernel TID.
 Task-index lookup tests visibility before accessing the kernel-thread pointer.
 
-Every lookup and read checks current authority. The caller may always inspect
-itself and its own threads. An unconfined effective-root caller may inspect other
-processes; another unconfined caller needs its effective UID to match all three
-real/effective/saved target UIDs. Foreign-thread clocks are not exposed. Capability
-mode allows only the caller's process/threads, including after inheriting a foreign
-reference. Permission is a snapshot at lookup/read, not a persistent grant.
+### Who may sample a CPU clock?
+
+| Caller and target | Authority checked at lookup and again at read |
+| --- | --- |
+| Own process or thread | Allowed, including in capability mode. |
+| Another process, unconfined effective root | Allowed. |
+| Another process, other unconfined caller | The caller's effective UID must match **all three** of the target's real, effective and saved UIDs. |
+| Foreign thread, or foreign process in capability mode | Denied, including when the caller inherited a reference. |
+
+A clock reference identifies its target. It grants no lasting permission to inspect it.
 
 Zombie processes and exiting/retired threads are expired targets. Stale/unknown
 clock reads and resolution queries return EINVAL. Exec preserves references to
 surviving identities, but references to terminated or rekeyed threads expire.
 A read that proves a target expired releases its record. Admission sweeps
 expired targets as the table grows and retries once under allocation pressure.
+
 A live target keeps its token across permission changes. Tokens begin at 16,
 increase monotonically and never reuse an old value. Exhausting the signed
 31-bit token space returns EOVERFLOW, and existing references remain usable.
@@ -305,7 +316,9 @@ locks the thread briefly: an off-stack thread can be sampled directly; an on-sta
 thread receives a temporary migration pin before the reader releases the lock and
 calls its owning CPU. Acquiring that pin while on-stack excludes a previously
 detached migration. The callback samples with IF clear; pin release restores
-scheduler eligibility. The caller holds a temporary task lease, and no registry or
+scheduler eligibility.
+
+The caller holds a temporary task lease, and no registry or
 clock-table lock spans the RPC. No lock or shared increment was added to hot mode
 transitions. Per-reference observation floors prevent backward returned values
 from bounded cross-CPU clock skew or differently timed IRQ attribution. This does
@@ -327,9 +340,12 @@ capability-mode self-only access for both ABI versions. V2 additionally exercise
 user/syscall/sleep attribution, two worker threads and retained exit totals,
 CPU mode validity, demand faults, COW, PROT_NONE, shared aliases, unmap, zombie
 counters and successful exec preservation. Normal builds do not run those probes.
+
 `test-userspace` also runs them. `make test-execution-account` checks active and
 completed intervals, nested IRQ mode changes, inactive periods and concurrent
-publication under sanitizers. Kernel VM self-tests check explicit MMIO versus
+publication under sanitizers.
+
+Kernel VM self-tests check explicit MMIO versus
 DMA RAM classification and borrowed/closed terminal RSS. `make test`
 includes it and region-index byte-total checks against a randomized interval oracle.
 Scheduler changes additionally require the host-appropriate service-execution
@@ -392,14 +408,17 @@ MWAITX. These are functional checks, not performance or physical-hardware result
 `ps` uses the v3 metadata and POSIX-style selection/formatting described below.
 `top` continues to consume the native v2 measurements.
 
-`top -b -n 3 -d 1` prints three CPU-sorted snapshots one second apart. On redirected output, bare `top` prints one batch after a one-second measurement
-interval. On a terminal it now starts interactive mode. `-p PID` filters rows.
-CPU percentage uses user+kernel deltas matched by incarnation, with 100% meaning
-one CPU; multithreaded processes may exceed 100%. New or unavailable samples show
-`-`, not zero. Batch mode emits no interactive escape sequences. See
-[terminal screen](terminal-screen.md) for interactive controls and restoration.
-Delay accepts integer seconds 1..3600; counts and PID selectors
-accept positive integers up to 1000000. Unsupported options return status 2.
+| Invocation or option | Behavior |
+| --- | --- |
+| `top` on a terminal | Start the [interactive display](terminal-screen.md). |
+| `top` with redirected output | Print one batch after a one-second measurement interval. Batch output contains no interactive escapes. |
+| `top -b -n 3 -d 1` | Print three CPU-sorted snapshots one second apart. |
+| `-p PID` | Filter to that process. |
+
+CPU percentage uses user and kernel deltas for the same incarnation. One busy
+CPU counts as 100%; a multithreaded process can exceed it. A dash indicates a
+new or unavailable sample. Delays accept 1–3,600 whole seconds. Counts and PID
+selectors accept 1–1,000,000. Unsupported options exit with status 2.
 
 Snapshots are bounded to 4096 records and fail explicitly on overflow. Incarnation
 matching uses a sorted linear merge; rendering sorts by CPU percentage with PID
@@ -422,7 +441,9 @@ bytes plus NUL, joining argv with spaces, with an explicit truncation bit. Empty
 arguments and quoting cannot be reconstructed from this display snapshot. It
 never includes envp, follows fork, changes only at successful exec, and is also
 initialized for controlled services and init. Later writes to user argv do not
-change it. Access is allowed to self, effective UID 0, or a caller whose effective
+change it.
+
+Access is allowed to self, effective UID 0, or a caller whose effective
 UID matches all three target user IDs when the target is not a secure exec.
 Image/credential checks precede disclosure under the existing locks. Other callers
 receive no argument bytes or validity bit; basic process metadata retains its
@@ -435,6 +456,8 @@ exit and zombie states take precedence in the utility. User scheduling currently
 has neutral nice 0 and no nice-changing syscall. EEVDF does not supply a static
 POSIX priority number: PRI, flags, kernel addresses and wait channels display `-`
 rather than fabricated values or kernel pointers.
+
+### POSIX ps selection and output
 
 `ps` defaults to matching its effective UID and controlling-terminal identity;
 without a controlling terminal it matches other terminal-less processes of that
@@ -450,7 +473,9 @@ CPU percentage, UTC start and arguments; `-l` adds state, memory and scheduling
 columns. Repeatable `-o` accepts up to 32 fields, custom headers up to 127 bytes,
 and empty headers; all-empty headers suppress the header line. After `=`, the
 remainder of that single argument is the header, so use separate `-o` arguments
-for additional columns. Supported fields are `ruser,user,rgroup,group,pid,ppid,
+for additional columns.
+
+Supported fields are `ruser,user,rgroup,group,pid,ppid,
 pgid,pcpu,vsz,nice,etime,time,tty,comm,args`, plus `sid,uid,gid,rss,stat,nlwp,pri,
 addr,wchan,flags,stime`. `uid`/`gid` are effective numeric IDs. VSZ/RSS are KiB,
 TIME is cumulative user+kernel time, ELAPSED is wall time since creation, and
@@ -496,7 +521,9 @@ The demo includes htop 3.5.3 with the wide ncurses ABI. The guest fixture checks
 UTF-8 process names and ncurses input, combining marks and wide columns through
 a PTY. The local console supports a subset of [single-column Unicode glyphs](terminal-screen.md). Htop reads process rows
 in v3 batches. Per-process CPU percentages compare scheduled time across two
-samples of the same incarnation. Each logical CPU meter uses deltas of the v2
+samples of the same incarnation.
+
+Each logical CPU meter uses deltas of the v2
 user, kernel, IRQ and idle counters. RSS is resident mapped RAM. The memory
 meter reports used as managed RAM minus estimated available RAM. File and block
 cache occupy their own buf/cache segment. Load averages,

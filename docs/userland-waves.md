@@ -1,58 +1,27 @@
 # Userland profiles and roadmap {#userland_waves}
 
-Userland sequence, following the completed ports/SDK, core utilities,
-archive/text tools, terminal libraries/zsh and Vim waves. The implementation contracts live in the linked subsystem guides.
+The demo disk includes the native ports below. The embedded recovery image keeps its own BusyBox tools. [Ports and SDK](ports.md) describes how to build from source. [tpkg](tpkg.md) describes binary packages and installation.
 
-| Wave | Scope |
+| Wave | User-facing result |
 | --- | --- |
-| 6 | [Implemented TLS/HTTPS ports](https-ports.md): OpenSSL, certificate trust, curl/libcurl and GNU wget |
-| 6.5 | Local users/groups, authentication, login sessions and account-switching policy |
-| 7 | Selected util-linux libraries/tools including fdisk/cfdisk, upstream less and GNU ed |
+| 1–3 | [SDK](ports.md), [GNU coreutils](coreutils-port.md), [archive and text tools](archive-tools.md) |
+| 4–5 | [Terminal libraries and zsh](terminal-userland.md), [Vim](vim-port.md) |
+| 6 | [OpenSSL, certificate trust, curl and wget](https-ports.md) |
+| 6.5 | Local accounts and authenticated console sessions |
+| 7 | Upstream less, GNU ed and selected util-linux tools |
 | 8 | @subpage native_toolchain_plan "Self-hosting GNU C and C++ toolchain" |
-| 9 | Native CMake/CTest, htop, FAT32 and ext2 utilities, and GRUB for x86-64 UEFI |
-
-Keep Tunix's native mount/umount/df and hardware queries where their interfaces
-already meet the need. New ports use the existing pinned-source SDK workflow.
+| 9 | CMake/CTest, htop, FAT32 and ext2 tools, x86-64 UEFI GRUB |
+| 10 | System identification, device names, kernel log display and memory reporting |
 
 ## Wave 6.5: local accounts and login
 
-[Accounts and console logins](multi-user.md) records the implementation,
-provisioning policy, private canonical database, authentication/admission
-boundaries, native tools and four VTs. Existing installations keep their
-accounts; fresh normal images create a regular administrator and locked root,
-while demo prompts for login with a blank root password. BusyBox recovery stays independent.
-
-The same user-srv owns future PAM-like adapters and account-switching policy.
-Privileged `su`/`sudo` execution/frontends follow the qualified login path; full
-PAM/module ABI, sudoers grammar and directory accounts are not implemented.
-Those extensions must bind exact executable/argv/environment, caller incarnation,
-namespace/confinement and terminal-child lifecycle, rather than treating a
-successful password check as transferable credential authority.
+Fresh normal images provision an administrator and lock direct root login. Demo prompts for root with an empty password. Existing installations keep their accounts. For the four virtual terminals, account switching and the limits of PAM-like policy, see [accounts and console logins](multi-user.md).
 
 ## Wave 7: pager, editor and scoped storage
 
-The [pager/editor/utility profile](wave7-tools.md) supplies upstream less, GNU ed
-and selected util-linux libraries and tools. Image-file partition editing uses
-ordinary VFS permissions. [Native storage authority](storage-capabilities.md)
-separates bounded probing, scoped raw content IO and validated table commits,
-using the existing FD capability/transfer machinery. Mount namespace authority
-remains independent.
+Use ordinary VFS permissions to edit a disk-image file. To edit a native disk, libfdisk stages a proposed table and submits one validated commit using a descriptor from `storage-srv`. Authentication runs through `user-srv`. Data I/O remains in kernel VFS/cache/block code.
 
-Init enrolls explicit grants into the signed storage-srv, which obtains
-requester-bound administrator decisions from user-srv. Tools receive attenuated
-kernel descriptors; data IO stays in kernel VFS/cache/block code. The libfdisk
-adapter stages table writes privately and explicitly commits once. Interactive
-planning takes no exclusive whole-medium lease. No ambient raw device nodes,
-client-reported authentication results or per-read service proxy are involved.
-
-Demo installs the ports under /usr and retains the independent BusyBox embedded
-root. BIOS/UEFI disposable-disk fixtures exercise image tools and native
-AHCI/NVMe administration, permissions, authentication, replacement and persistent
-bytes. Physical media qualification remains separate.
-
-Use pinned archives and small patches first; substantial adaptations can move to
-maintained forks. Native CPU/CET/IFUNC policy and the Make jobserver remain intact.
-All 9950X builds use -j32. Native N100 qualification remains deferred until requested.
+See [pager, editor and disk utilities](wave7-tools.md) for the port and disposable BIOS/UEFI tests. [Scoped storage authority](storage-capabilities.md) defines grants, session lifetime and what a tool may retry.
 
 ## Wave 9 — native development and installation tools
 
@@ -84,7 +53,9 @@ The demo package supplies CMake 4.5.0, CTest and their matching modules. On
 Tunix, use `cmake -S . -B build -G 'Unix Makefiles'`, then `cmake --build
 build -j 24` on the 24-vCPU development guest. CMake detects the native GCC
 and G++ and can execute configure probes. The host SDK supplies
-`cmake/tunix-toolchain.cmake` for cross builds. It finds target headers and
+`cmake/tunix-toolchain.cmake` for cross builds.
+
+It finds target headers and
 libraries in the SDK and finds build tools on the host. C++ ports select a
 matched Tunix cross GCC/G++ pair with `TUNIX_CROSS_CC` and `TUNIX_CROSS_CXX`.
 Use `make -j32 test-cmake` for the native compiler, mixed C/C++ project and
@@ -116,30 +87,15 @@ partition in its boot profile.
 
 ## Wave 10 — system tools and observation
 
-- `dmesg -H` groups native log records by calendar minute with relative
-  timestamps and pages terminal snapshots. Use `-P` to bypass the pager.
-  Follow mode streams directly and the recording format remains monotonic.
-  See [Kernel log](kernel-log.md).
-- Development images report `0.0.1-<short-commit>` in the boot banner,
-  `uname -r` and each bundled service and driver's `--version` output.
-  `make tunix-version` prints the selected string. Release builds use
-  `TUNIX_RELEASE=1` to select `0.0.1`. Git-less development builds use
-  `0.0.1-unknown`. The suffix identifies the checked-out commit. Local
-  changes still participate in the existing executable hashes and signatures.
-  Third-party drivers may version their own binaries independently. Record
-  the Tunix build version and use the matching SDK headers for the target
-  kernel and service APIs. Version strings are descriptive metadata.
-- `lspci` resolves vendor, device and class names from `/usr/share/pci.ids`.
-  Use `-n` for numbers, `-nn` for names and numbers, `-D` for PCI domains,
-  `-s` for slot selection, `-d` for ID selection, `-i` for a local override
-  and `-v` for the native capability summary. The existing `--json` schema
-  remains numeric. The bundled [PCI ID Repository snapshot](../data/pci/pci.ids)
-  is pinned to commit `7b231cfd76ccfeb2d465575bb95993bbfbc291a7` from
-  [pciutils/pciids](https://github.com/pciutils/pciids). Keep its license header
-  when updating the file.
-- The Tunix terminfo entry and input service agree on F1 through F12.
-  htop's memory meter separates file-backed cache from used pages using
-  the [system observation API](process-observation.md#system-statistics).
+| Tool | What the user sees |
+| --- | --- |
+| `dmesg -H` | Calendar minutes and relative times, with a pager for terminal snapshots. `-P` bypasses the pager. Follow streams directly and recordings keep monotonic timestamps. See [kernel log](kernel-log.md). |
+| `uname -r`, bundled `-srv` and `-drv` binaries with `--version` | The same build version as the kernel boot banner. `make tunix-version` prints the build selection. |
+| `lspci` | Vendor, device and class names from `/usr/share/pci.ids`. Use `-n` for numbers, `-nn` for both, `-D` for domains, `-s` or `-d` to select by slot or ID, `-i` for another database and `-v` for capabilities. JSON retains numeric IDs. |
+| `htop` | Terminal function keys F1–F12 and separate used and file-cache memory from the [system observation API](process-observation.md#system-statistics). |
 
-`make -j32 test-htop` checks the disk-root commands, a file-cache growth
-sample and physical F2/F10 delivery in QEMU, alongside the native PTY test.
+Development builds use `0.0.1-<short-commit>` (or `0.0.1-unknown` without Git). `TUNIX_RELEASE=1` selects `0.0.1`. The suffix identifies the checkout. Executable hashes and signatures also reflect uncommitted build inputs. Third-party drivers can use independent versions and must build against the target kernel/service SDK.
+
+The [bundled PCI ID database](../data/pci/pci.ids) comes from [pciutils/pciids revision 7b231cf](https://github.com/pciutils/pciids/tree/7b231cfd76ccfeb2d465575bb95993bbfbc291a7). Preserve its license header on update.
+
+`make -j32 test-htop` checks the disk-root commands, file-cache growth and F2/F10 delivery through QEMU's emulated keyboard, alongside the PTY test.

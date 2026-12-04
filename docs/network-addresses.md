@@ -10,12 +10,10 @@ an explicitly selected provider. [TCP](network-tcp.md) and the
 
 ## Conversion contracts
 
-`inet_pton` accepts strict dotted decimal IPv4 and compressed IPv6, including an
-embedded IPv4 tail. IPv4 leading zeros, whitespace, IPv6 brackets and zone suffixes
-are rejected. Invalid text returns zero without modifying the destination;
-unsupported families return -1 with EAFNOSUPPORT. `inet_ntop` emits lowercase
-IPv6, compressing the first longest run of at least two zero words. Insufficient
-capacity returns ENOSPC without partial output. IPv4-mapped IPv6 uses a dotted tail.
+| Conversion | Accepted input or output form | Failure |
+| --- | --- | --- |
+| `inet_pton` | Strict dotted decimal IPv4 or compressed IPv6 with an optional embedded IPv4 tail. Reject IPv4 leading zeros, whitespace, IPv6 brackets and zone suffixes. | Invalid text returns zero and preserves the destination. Unsupported family returns −1 with `EAFNOSUPPORT`. |
+| `inet_ntop` | Lowercase IPv6 with the first longest run of at least two zero words compressed. IPv4-mapped IPv6 uses a dotted tail. | Insufficient capacity reports `ENOSPC` without partial output. |
 
 The legacy IPv4 parser accepts one through four components, octal and hexadecimal,
 with checked widths. Only whitespace may follow the address. `inet_ntoa` uses a
@@ -27,17 +25,24 @@ There is no useful bulk SIMD workload here to justify a separate dispatch path.
 
 `getaddrinfo` returns independently owned lists released with `freeaddrinfo`.
 The result pointer is cleared before validation and remains null on failure;
-partial allocations are reclaimed. Numeric inputs bypass DNS and hosts-file I/O.
-Null node selects loopback, or wildcard addresses with AI_PASSIVE. Numeric ports
-are bounded to 65535. IPv6 numeric `%scope-id` accepts numeric scope IDs only.
-AI_CANONNAME supplies the first result's canonical name; its variable-length
-storage belongs to that allocation, rather than being repeated in every node.
+partial allocations are reclaimed.
+
+### Numeric addresses and defaults
+
+| Input or flag | Result |
+| --- | --- |
+| Numeric host or port | Numeric hosts bypass hosts-file I/O and DNS. Ports must fit 0–65535. An IPv6 `%scope-id` must be numeric. |
+| Null node | Return loopback, or wildcard addresses with `AI_PASSIVE`. |
+| `AI_CANONNAME` | Store the canonical name in the first result's allocation. |
+
+### Looking up names
 
 Hostname lookup reads `/etc/hosts` in the calling process's current filesystem
 view, matches aliases case-insensitively with DNS label-aware identity, then uses
 native asynchronous DNS request FDs through its selected network context.
 `localhost` remains available without a provider or readable hosts file. There
 is no global libc hosts cache, ambient provider selection or NSS plugin loading.
+
 Missing/inaccessible hosts files permit DNS; malformed inputs and I/O
 errors are reported rather than publishing partial matches. Both text databases
 are streamed to EOF. Line storage grows as needed, and address storage grows
@@ -47,15 +52,20 @@ configured resolver policy. Result lists can include TCP and UDP variants for ea
 
 When both families are needed, libc uses one coupled A/AAAA request. Both
 questions use the same candidate and DNS scope; a positive answer remains usable
-when the other family fails. IPv6 results precede IPv4. AF_INET6
+when the other family fails. IPv6 results precede IPv4.
+
+AF_INET6
 with AI_V4MAPPED returns mapped IPv4 when AAAA has no usable answer, or with
 AI_ALL includes both. This is not full RFC 6724 sorting. IPv6 connectivity depends on the selected provider's admitted addresses and routes; IPv4-mapped socket endpoints are not supported.
+
 Search uses the provider's scoped domain policy and one request-wide deadline;
 terminal-dot inputs remain absolute. AI_ADDRCONFIG reads configured non-loopback
 families from the selected provider and avoids queries for absent families.
 The query works in capability mode and returns an empty mask when the provider
 is absent or retired. An IPv4-only view can return mapped addresses when
-AI_V4MAPPED is requested. IDNA and interface-name zone IDs remain unimplemented.
+AI_V4MAPPED is requested.
+
+IDNA and interface-name zone IDs remain unimplemented.
 DNS presentation escapes preserve
 literal dots/NULs in labels; raw Unicode input is rejected without IDNA conversion.
 
@@ -71,10 +81,15 @@ capacities are checked before either output is copied. NI_NOFQDN does not shorte
 remote names; no local DNS-domain setting exists yet. Existing explicit
 NI_NUMERICHOST behavior bypasses reverse lookup even with NI_NAMEREQD.
 
-Native timeouts/unavailable/resource results map to EAI_AGAIN, negative DNS
-answers to EAI_NONAME, invalid replies to EAI_FAIL and syscall failures to
-EAI_SYSTEM with retained errno. Interrupted reads close their request descriptors
-and return EAI_SYSTEM/EINTR. There is no legacy gethostbyname/gethostbyaddr API yet.
+| Native result | libc result |
+| --- | --- |
+| Timeout, provider unavailable or resource exhaustion | `EAI_AGAIN` |
+| Negative DNS answer | `EAI_NONAME` |
+| Invalid reply | `EAI_FAIL` |
+| Syscall failure | `EAI_SYSTEM` with the original errno |
+| Interrupted descriptor read | Close the request FD and return `EAI_SYSTEM` with `EINTR`. |
+
+Legacy `gethostbyname` and `gethostbyaddr` are outside this API.
 
 ## Validation and references
 

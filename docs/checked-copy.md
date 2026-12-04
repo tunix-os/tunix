@@ -1,87 +1,37 @@
 # Recoverable userspace copies
 
-Approved design, 2026-10-29. This is a general kernel/libc facility for transparent
-service-backed interfaces, not a replacement for ordinary memcpy and not an IPC
-authority mechanism. Ordinary memcpy keeps its existing contract and implementation.
+`tunix_copy_checked` lets libc copy a caller's buffer into or out of a shared service transport and report a short transfer if the buffer faults. Use ordinary `memcpy` when both ranges are known to be accessible.
 
-## Contract and implementation sequence
+## Copy contract {#contract-and-implementation-sequence}
 
-1. Supply one immutable RX helper page in each executable address space, discovered
-   through a Tunix auxiliary-vector tag. Fork retains its location; exec gets a
-   fresh mapping. Deny unmap, replacement, protection/key changes and writable
-   aliases through public VM operations. The helper uses normal calls/returns and
-   preserves CET shadow-stack balance. Applications cannot register recovery PCs.
-2. Provide a leaf copy function returning the number of bytes NOT copied. Zero
-   means success; zero-length copies do not access either pointer. Nonzero results
-   may follow modification of a destination prefix. Overlap is unsupported. Reject
-   non-user ranges/overflow before copying. Do not claim snapshot or rollback.
-3. Resolve demand paging and COW normally first. Recover only user data-access
-   page faults at exact audited helper instructions, including denied PKU access.
-   Never bypass PKRU, catch CET violations, mask machine faults, or intercept
-   application instructions or return-address faults. A recovery redirect remains
-   within the leaf function and returns normally. No process-global signal handler,
-   per-call registration, or mutable thread-local recovery flag is needed.
-4. Start with GPR-only REP MOVSB and explicit residual accounting. Measure scalar
-   small-copy and capability-selected ERMS/FSRM variants before tuning. Optional
-   SIMD variants require their own exact fixup/progress validation. There is no
-   syscall on the resident successful path; paging still enters the kernel.
-5. Qualify source/destination boundary faults, demand-zero/COW, partial progress,
-   protected helper mappings, ordinary fault delivery, signals/nesting, PKU, CET,
-   fork/exec, threads and concurrent mapping changes before terminal integration.
-6. Integrate shared terminal transport with libc dispatch and coordinated process,
-   descriptor and foreground revocation. Keep the same userspace service behind
-   mediated fallback. Cross-process CLONE_VM retains that fallback policy.
+The return value is the **number of bytes left uncopied**. The helper never sets `errno`. The wrapper can derive progress as `length - remaining` and apply its own short-I/O or `EFAULT` rules. Source and destination must not overlap.
+
+| Condition | Observable result |
+| --- | --- |
+| Zero length | Returns zero without touching either pointer. |
+| Overflow, non-user range, or missing auxiliary tag | Returns the full length before copying. This also lets libc run on an older kernel. |
+| Resident, accessible data | Copies with GPR-only `REP MOVSB` in userspace. Returns zero on completion. |
+| Demand or COW fault | The VM tries normal fault resolution first. A resolved fault resumes the copy. |
+| Unresolvable user data fault at an audited copy instruction, including PKU denial | The kernel redirects execution within the leaf helper. It returns the residual count normally. A destination prefix can already have changed. |
+| Fault in application code, on return, or during an unrelated signal handler | Ordinary fault delivery applies. CET, PKRU and machine-fault handling remain in force. |
+
+The kernel installs one immutable RX helper page per executable address space. `TU_AT_CHECKED_COPY_V1` names the function directly. Fork preserves its address and shares resident code. Exec installs a fresh reservation. Public VM operations exclude replacement, writable aliases, unmapping and permission or key changes. Applications cannot nominate recovery instructions. See `include/tunix/checked_copy.h` for the public entry point.
+
+A signal can interrupt the copy. Normal signal context restoration resumes it, even if the handler itself called the helper. The fixup needs no thread-local recovery flag and the call returns with its CET shadow stack balanced.
 
 ## IPC responsibilities
 
-Writers reserve unpublished storage, copy, then release-publish a completed chunk.
-A failed copy must not expose an incomplete request. Readers retain response credit
-through copying and acknowledge according to the operation's consumption policy.
-Wrappers decide EFAULT versus a short transfer; the primitive reports progress and
-never sets errno. A disconnect after exposure can have an uncertain outcome and
-must not trigger automatic replay. Direct clients can lie about copying: client
-ACKs do not authenticate access or establish that data was never observed.
+| Participant | Obligation |
+| --- | --- |
+| Writer | Reserve unpublished storage. Publish only a successfully copied chunk, with release ordering. |
+| Reader | Hold the response credit during the copy. Acknowledge consumption according to the operation's contract. |
+| Service | Validate lengths, indices, ownership and any shared headers against a private snapshot. A client's acknowledgement cannot prove what it read. |
+| Wrapper | Check the connection identity and revocation state. A copy from retired pages can still succeed. Once a request is exposed, a lost acknowledgement leaves its outcome uncertain. |
 
-Recovery does not pin buffers, prevent concurrent mutation, or validate a message.
-Trusted service state uses validated local snapshots of untrusted shared headers;
-lengths, indices and ownership still need checks. Large messages may transfer
-shared-buffer leases instead of copying. Successful copies from inert retired
-terminal pages do not prove live authority: protocol sequencing and revocation
-remain necessary. Keep the kernel authority gate and immutable connection identity.
+The helper accesses only the caller's mappings. Concurrent writers can change the source, and recovery neither pins the buffer nor rolls back a partial copy. Large transfers can use a shared-buffer lease. See [direct terminal I/O](terminal-direct.md) for publication, consumption and fallback during revocation and shared-VM use.
 
-The helper is freely callable within a process's existing address space; it grants
-no cross-process access. Only its recognized data instructions suppress fault
-signals. Interrupted copies resume through normal signal context restoration;
-faults inside unrelated signal handlers keep normal behavior. Async signal safety
-of the complete IPC wrapper is a separate property from this leaf primitive.
+## Validation {#status}
 
-## Status
+`make test-userspace` exercises dynamic exec, COW, fork, residual counts at both buffer boundaries, protected helper mappings, PKU write denial, ordinary fault delivery and concurrent `mprotect`/`munmap`. The nested signal test samples a live `REP MOVSB`, faults a second copy in the handler and checks the resumed outer bytes. The PKU test restores PKRU after verifying the denied store.
 
-The v1 helper and libc entry are implemented. `include/tunix/checked_copy.h`
-defines `TU_AT_CHECKED_COPY_V1` and `tunix_copy_checked`. The private auxiliary tag
-names the function directly, not an ELF vDSO header. The kernel stores the helper
-address in Space; only trusted VM code supplies it. Fork shares immutable code
-backing when resident and preserves the address. Exec installs a new reservation.
-Normal mmap searches exclude it, and mprotect/munmap reject it. No key-changing
-public API is currently exposed; future VM APIs must retain this restriction.
-
-The initial implementation intentionally uses one GPR-only REP MOVSB variant,
-without claiming optimal throughput. Noncanonical ranges and overflow are rejected
-before access. If an older kernel omits the auxiliary tag, libc reports all bytes
-uncopied; it never silently substitutes an unsafe memcpy. Zero-byte calls succeed.
-The source, destination and return stack are in the caller's address space. A
-faulting return stack is outside the recovery contract and retains normal fault
-handling. PKU tests deny key-0 writes after preparing the call/return frames,
-verify no protected destination store, then restore PKRU before ordinary execution.
-
-`make test-userspace` runs the native copy suite, including dynamic exec, COW,
-source/destination boundary residuals, helper protection, PKU write denial,
-ordinary fault delivery and concurrent mprotect/munmap. Its signal stress requires
-observing a live REP MOVSB instruction in the interrupted context, executes a
-faulting copy in the signal handler, and verifies the resumed outer bytes. Run
-required MWAITX, AUTO, masked fallback and UEFI service-launch checks sequentially.
-Evidence is retained as `build/checked-copy-*.log`; these are functional KVM tests,
-not throughput or bare-metal qualification.
-
-Transparent terminal dispatch now uses this facility. See terminal-direct.md for
-its separate publication, authority, read-transaction and lifetime contracts.
+Run the required MWAITX, AUTO, masked fallback and UEFI service-launch checks sequentially. `build/checked-copy-*.log` records functional KVM coverage. Scalar or SIMD alternatives would need throughput measurements and their own instruction-level progress and fault tests.

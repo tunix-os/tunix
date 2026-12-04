@@ -177,6 +177,8 @@ ability to modify profiles. Init has no hardware permission merely because it
 can request a driver start. Fork does not create another authorized instance;
 the launch integration enforces this along with successful-exec role loss.
 
+### Budget charging and reclamation
+
 The extra budgets cover authority resources, not all process allocations. Normal
 task/creation-UID, VM, descriptor and IPC limits still apply independently. Device
 grants count exposed grant objects; the existing isolation-group index separately
@@ -189,7 +191,9 @@ Prepared, active, revoking and quarantined grants remain charged. Service exit
 cannot reset per-instance or role-wide charges. The serialized instance ledger
 reserves the complete reviewed device bundle before grant publication: one grant,
 8 KiB DMA capacity, one DMA object and one IRQ route. These are reserved ceilings,
-so even a not-yet-prepared grant consumes its whole bundle. Reclamation releases
+so even a not-yet-prepared grant consumes its whole bundle.
+
+Reclamation releases
 the bundle only after the final grant object loses every reference and its DMA,
 IOMMU publications and group obligations are retired. Reclaiming backing and making
 a device reusable remain separate proofs. This conservative bundle avoids a second
@@ -204,6 +208,8 @@ close their files and detach their address spaces explicitly so retained grant
 pins cannot create a process/file ownership cycle. Actual hardware cleanup still
 runs through the existing asynchronous retirement worker.
 
+### Protected endpoint names
+
 Protected endpoint rules use exact canonical names (1–63 lowercase ASCII letters,
 digits, dots or hyphens), a nonzero protocol version and publish/connect rights.
 Names have zero padding; no prefix matching or wildcards. Validation rejects
@@ -211,6 +217,7 @@ duplicate role/rule entries, unknown roles/ABI/rights, missing launch targets,
 conflicting policy definitions, multiple publishers and absent or version-mismatched
 connect targets. Protected publishers must be singleton roles;
 multi-instance global publication needs an explicit namespace/selection design.
+
 No current role reserves a global OS endpoint: the existing EDU `edu` endpoint lives in a private scope
 and still uses descriptor authority. Client admission and transport/queue limits
 remain the existing IPC contracts; a future protected connection must additionally
@@ -238,25 +245,34 @@ Adding a role requires a reviewed compiled description and provider, not a user
 manifest or a new policy language. The current descriptions cover the hardware
 service launch family; init remains kernel-boot-only.
 
-`TU_SERVICE_CONTROL` (542) exposes controlled-launch operations through
-`<tunix/service.h>`: `tunix_service_role()` queries the active role,
-`tunix_service_start(role)` starts the grant-free bootstrap and returns its child
-PID, and `tunix_service_start_device(role, &result)` starts the hardware entry
-and returns zero with checked output containing its PID, connect-only scope,
-stop/ready pipes, UID and nonzero kernel process incarnation as protocol instance.
-`tunix_service_restart_device(role, scope, &result)` replaces a retired provider
-behind an existing private connection directory; `tunix_service_query(scope,
-&identity)` returns its live PID/UID/incarnation. Query is allowed in capability
-mode and confers no launch or publication authority.
-Nonzero reserved arguments and unknown operations are rejected. The role ID
+### Controlled launch API
+
+`<tunix/service.h>` exposes these operations through `TU_SERVICE_CONTROL` (542).
+
+| Operation | Result on success |
+| --- | --- |
+| `tunix_service_role()` | Reports the caller's active role. |
+| `tunix_service_start(role)` | Starts the grant-free bootstrap and returns its child PID. |
+| `tunix_service_start_device(role, &result)` | Starts the hardware entry. Returns zero and fills in the PID, connect-only scope, stop/ready pipes, UID and nonzero process incarnation. The incarnation identifies the protocol instance. |
+| `tunix_service_restart_device(role, scope, &result)` | Replaces a retired provider behind the existing private connection directory. |
+| `tunix_service_query(scope, &identity)` | Reports the live PID, UID and incarnation. Available in capability mode; confers no launch or publication authority. |
+
+Nonzero reserved arguments and unknown operations are rejected.
+
+The role ID
 is descriptive, not a capability; UID 0, parentage, a copied ID or an ordinary
 exec of a signed image cannot authorize START. Only init's active role may start
 EDU, NIC, terminal or input services. Init itself is kernel-boot-only. Capability-mode callers cannot start roles.
+
 The returned child uses ordinary wait/signal supervision; a PID is not a stable
 service credential or a grant handle.
 
-The kernel selects exact boot-verified immutable image backing, bypassing pathname
-selection. Controlled load requires the expected authenticated role, no ELF
+#### Executable selection and bootstrap arguments
+
+Core services use boot-verified immutable backing. Controlled PCI driver launch
+can also select an independently endorsed executable from the mounted root. The
+kernel verifies a private snapshot and loads those same bytes. See
+[driver package admission](tpkg.md#userspace-driver-packages) for trust and fallback. Controlled load requires the expected authenticated role, no ELF
 interpreter, and the static relocation path, which rejects external dependencies.
 Normal unsigned/dynamic applications keep their existing loader behavior. Init's
 startup image now follows this same controlled static-image requirement.
@@ -274,12 +290,16 @@ task/UID admission still applies. The parent relationship is retained solely for
 ordinary supervision; caller signal handlers, file table, cwd, credentials and
 limits are not used as the service's startup context.
 
+#### Instance lifetime
+
 `service_instance::Ledger` is a pure, externally serialized admission/lifecycle
 helper. The kernel uses a short spinlock for its instance charges and role reads;
 no allocation, load, user copy or wait runs under that lock. A process-embedded,
 noncopyable lease reserves a role slot before image/task preparation and remains
 inert until successful load and activation bind it to that process incarnation
-and image epoch. Failed preparation drops the unpublished process and its charge.
+and image epoch.
+
+Failed preparation drops the unpublished process and its charge.
 The caller image mutex serializes START against exec, and termination is checked
 again before publication. There is no periodic scan or data-path role lookup.
 Lease membership is immutable between process publication and final destruction;
@@ -301,7 +321,9 @@ reactivated, even for the same signed image. Instance slots remain charged until
 the owning process object is actually destroyed, after its tasks, VM, files,
 controller cleanup, wait ownership and remaining process pins have retired. This
 intentionally includes zombies, retained ancestry and a live ordinary program
-that replaced a role through exec. It is conservative: supervisors must finish
+that replaced a role through exec.
+
+It is conservative: supervisors must finish
 old-process cleanup before expecting that slot back. A start after cleanup is a
 new incarnation, not reuse of an old lease. No auto-restart loop is introduced.
 `waitpid` may return before the reaper drops its final process pin, so a supervisor
@@ -352,7 +374,9 @@ role. Publication and accept check that owner, and connection refuses a retired
 publisher. The publication file, listener and accepted server transports have
 mandatory CLOEXEC; descriptor duplication cannot clear it. These anonymous IPC
 objects are not transferable through SCM_RIGHTS under the existing VFS leaf-object
-policy. Hardware roles cannot fork, preventing endpoint or shared-ring inheritance.
+policy.
+
+Hardware roles cannot fork, preventing endpoint or shared-ring inheritance.
 Successful exec retires hardware, closes provider endpoints and replaces the old
 address space; old publication scopes cannot be republished. Ordinary private scopes retain
 their existing semantics. No globally reserved name or global publication charge
@@ -405,7 +429,9 @@ is not proof that the new listener is already serving.
 for readiness with a deadline, reports waitpid status, requests shutdown via EOF,
 and escalates to SIGKILL after a configurable grace period. Final wait still obeys
 kernel retirement and is not a hard real-time guarantee. Explicit restart reuses
-the directory, with bounded retries for retained role/group cleanup. There is no
+the directory, with bounded retries for retained role/group cleanup.
+
+There is no
 automatic crash loop, restart budget service, dependency graph or transparent RPC
 replay. Hardware directories retain immutable catalog epoch/record identity;
 replacement must reacquire that exact binding. Quarantine cannot redirect a
@@ -484,7 +510,9 @@ Resource tests additionally exercise complete bundle charges, both ceilings,
 wrong-owner release, overflow, and refusal to reclaim a charged revoked lease.
 `test-service-launch` includes the pinned-capable BIOS service suite;
 `test-service-launch-uefi` exercises the same launch and service wait contracts
-under OVMF. Use `SERVICE_TEST_WAIT=waitpkg` explicitly on the N100, alongside AUTO
+under OVMF.
+
+Use `SERVICE_TEST_WAIT=waitpkg` explicitly on the N100, alongside AUTO
 and masked fallback. Guest tests check poisoned caller context, root/fork/ordinary
 signed-exec denial, same-process threads, clone-sharing refusal, failed/successful
 exec, two-instance exhaustion, termination and repeated restart. The existing
@@ -531,19 +559,12 @@ mutable role profiles or a global service namespace.
 
 ## Terminal software role
 
-The terminal entry uses UID/GID 3, umask 0077, `/sbin/terminal-srv` and a fixed
-bootstrap argument. Init launches it before ordinary applications. For a native
-GPU console, the display launch entry supplies one lookup descriptor on FD 0.
-The kernel binds it to the terminal incarnation, image and selected GPU. After
-GPU retirement, signed init may explicitly offer a new lookup descriptor to
-the current terminal owner; a live presentation session rejects replacement.
-See the [native console contract](terminal-screen.md#native-virtio-console). It receives
-fresh attenuated diagnostics, not inherited terminal-input authority. Its private
-terminal service operation authenticates the active role and registered process
-owner. It can fetch bounded terminal requests/input, emit bounded display output,
-and request INT/QUIT/TSTP only for the kernel's current foreground group. It has
-no arbitrary signal-target, device, protected-name or delegated-launch authority.
-Ordinary exec of the signed pathname remains unprivileged and exits with code 77.
+| Terminal role boundary | Policy |
+| --- | --- |
+| Launch | Init starts `/sbin/terminal-srv` before ordinary applications, with UID/GID 3, umask 0077 and a fixed bootstrap argument. Ordinary exec of the signed path remains unprivileged and exits with code 77. |
+| Diagnostics and input | Issue fresh attenuated diagnostic descriptors. Authenticate the active role and registered owner before fetching bounded requests or input or emitting display output. |
+| Native GPU lookup | Supply one lookup descriptor on FD 0, bound to terminal incarnation, image and selected GPU. After retirement, signed init may offer a new descriptor to the current owner. A live presentation session rejects replacement. [Native console contract](terminal-screen.md#native-virtio-console) |
+| Job control | Permit INT, QUIT or TSTP only for the kernel's current foreground group. The role has no arbitrary signal-target, device, protected-name or delegated-launch authority. |
 
 Hardware START_DEVICE rejects the software entry. Exec/exit revokes its terminal
 binding, wakes clients with EIO/HUP, and keeps the singleton ledger slot charged

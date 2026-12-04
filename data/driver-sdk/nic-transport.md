@@ -48,3 +48,19 @@ draining and batched completion. When a live RX lane exhausts its credits it
 leaves the next device frame pending. Protocol clients may also implement the
 wire format directly. Device matching, reset, IRQ acknowledgement, DMA
 retirement and any new privileged provider operations remain hardware-specific.
+
+### Deploying a driver
+
+Build against the target core's SDK and keep the driver self-contained. Choose
+the provider profile that corresponds to the device interface your code uses.
+Sign the final ELF after stripping it. Ship the executable and its detached
+`.record` together under `/usr/libexec/drivers/`. Package installation checks
+the installed ABI. At controlled launch the kernel authenticates the executable
+and checks the running ABI and PCI match before issuing the existing scoped
+device grant.
+
+For a locally signed replacement, root enrolls the public key with
+`driverctl enroll PUBLIC.pem nic` and selects the installed driver with
+`driverctl select VENDOR:DEVICE NAME-drv`. Boot or retire and restart the
+device owner to activate the replacement. The private signing key stays with
+the builder. Use `driverctl selected VENDOR:DEVICE` to inspect the selection.

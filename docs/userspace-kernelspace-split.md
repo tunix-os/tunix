@@ -21,6 +21,7 @@ scoped services, shared backing, and process-shared futexes. Libc provides SPSC
 record rings and qualified bounded hardware waits followed by kernel parking.
 The PIT bootstrap IRQ API and opt-in VT-d/EDU grants are implemented; general
 physical PCI/MMIO/DMA assignment remains gated. The boot display and PS/2 input remain in-kernel.
+
 An opt-in [kernel block/AHCI backend](storage.md) implements the initial storage
 transport, alongside the reviewed userspace NIC service. The shared block cache,
 writable FAT32/ext2 and optional ext2 root are implemented. A signed userspace
@@ -101,7 +102,9 @@ A device grant is an owning kernel object associated with an authorized driver
 process and a hardware isolation boundary. Initially the kernel is the chief
 grant authority: an Ed25519-signed executable identity selects a compiled role
 profile, and a controlled launch path authorizes the running instance. SHA-512
-binds the complete executable bytes to that role. Signature verification,
+binds the complete executable bytes to that role.
+
+Signature verification,
 compiled profiles and controlled grants are implemented. Ordinary exec of a
 signed binary does not acquire OS service authority.
 The [service identity contract](service-identity.md) defines these checks. A later

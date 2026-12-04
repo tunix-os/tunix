@@ -1,14 +1,6 @@
 # FAT32
 
-Current writable mounts, ACL updates, privileged execution, durability and disk-root
-contracts are in [Writable filesystems](writable-filesystems.md). The reader and
-read-only fixture contracts below apply to those explicit profiles.
-
-The kernel FAT32 backend reads stable partition views through the shared block
-cache and AHCI. It provides ordinary VFS open/read/seek/stat/getdents behavior.
-Normal boot still uses the embedded root/devfs; data disks and mounts require an
-explicit trusted kernel owner. The test fixture mounts one disposable volume at
-`/mnt`.
+The kernel FAT32 backend reads files and directories from a stable partition view through the shared cache. This page covers format admission, filename lookup and the read-only fixture, which mounts a disposable volume at `/mnt`. For mutation, synthetic permissions and clean shutdown, see [writable filesystems](writable-filesystems.md). For mounting by device, label or UUID, see [mount administration](mount-filesystems.md).
 
 ## Reader and format policy
 
@@ -19,13 +11,12 @@ directory for ambiguous long/short aliases and validates the selected chain
 before returning it. A caller using `read` directly must first validate its Entry;
 ReadCursor is a trusted per-volume hint, never imported from media/userspace.
 
-Supported geometry is FAT32 with power-of-two logical sectors from 512 through 4096 bytes matching the
-reader, power-of-two clusters no larger than 32 KiB, and one or two FATs. The
-reader bounds all extents against the partition and volume. It checks backup BPB
-agreement when a backup is present, respects the active FAT, and compares mirrored
-entries as chains are traversed. Dirty/hard-error state, free/bad/reserved links,
-truncated chains, loops and unsupported version/reserved fields are refused.
-FSInfo hints are not used; only their advertised location is checked.
+| On-disk field | Reader admission rule |
+| --- | --- |
+| Sector and cluster size | Logical sectors are powers of two from 512 through 4096 bytes and must match the reader. Clusters are powers of two through 32 KiB. All extents must fit both partition and volume. |
+| FAT copies | Accept one or two. Respect the active FAT and compare mirrored entries as each chain is traversed. |
+| Boot parameters and FSInfo | Check agreement with a present backup BPB. Check the advertised FSInfo location and ignore its allocation hints. |
+| State and chains | Refuse dirty/hard-error state, free/bad/reserved links, truncated or cyclic chains, and unsupported version or reserved fields. |
 
 This is not an fsck implementation: it does not scan every allocated cluster or
 detect all cross-linked files and lost allocation. It validates visited chains
@@ -40,8 +31,7 @@ volume. A directory has up to 65,536 physical slots including long-name slots.
 Short-name generation scans the occupied aliases and long names once. Its
 candidate range follows the directory's allocated slots. Longer UTF-8 names
 fail with ENAMETOOLONG at the 255-byte pathname-component limit.
-Four-KiB sectors have parser-level support; live FAT32 qualification currently
-uses 512-byte logical sectors only.
+The original read-only fixture used 512-byte sectors. The [dosfstools qualification](userland-waves.md) also exercises formatted volumes on 4-KiB logical-sector namespaces.
 
 The format reference is Microsoft's [FAT32 File System Specification 1.03](https://www.isdaman.com/alsos/protocols/fats/fatgen103.pdf).
 See also [Linux's chain traversal](https://github.com/torvalds/linux/blob/v6.12/fs/fat/cache.c)
@@ -49,14 +39,12 @@ and [directory slot limit](https://github.com/torvalds/linux/blob/v6.12/include/
 
 ## Names and synthetic metadata
 
-The approved initial matching policy preserves UTF-8 long names, folds only ASCII
-letters, and compares non-ASCII bytes exactly. No Unicode normalization or full
-case folding occurs. Legacy short names decode through fixed CP437, including
-NT lowercase flags. A long name and its short alias resolve to the same inode;
-readdir returns the long name when present. LFN sequence/checksum/padding and
-UTF-16 surrogate pairs are validated. Invalid sequences fail instead of silently
-falling back to an alias. Volume labels are skipped; VFS supplies `.` and `..`
-from pinned ancestry. Ancestor directory-cluster cycles are refused on lookup.
+| Directory entry | Lookup and enumeration |
+| --- | --- |
+| Long name | Preserve UTF-8. Fold ASCII letters and match non-ASCII bytes exactly. No normalization or full Unicode case folding. |
+| Short alias | Decode CP437 and honor NT lowercase flags. The alias and long name resolve to the same inode. Readdir prefers the long name. |
+| Malformed long-name sequence | Validate sequence, checksum, padding and UTF-16 surrogate pairs. Return an error even if a short alias follows. |
+| Volume label, dot or ancestor | Skip volume labels. VFS supplies `.` and `..` from pinned ancestry. Refuse ancestor directory-cluster cycles on lookup. |
 
 All objects are owned by uid/gid 0. Directories use mode 0555; regular files use
 0444, regardless of the FAT read-only attribute. These are synthetic mount
@@ -72,7 +60,9 @@ this noexec/nosuid/nodev policy.
 interns inodes by physical short-entry offset (root uses a separate identity),
 so simultaneous alias lookups share Node identity. The cache has 64 buckets and
 at most 1024 retained inodes including root. It has no eviction yet: admitting a
-new inode past that bound returns ENOSPC. Existing cached inodes remain usable.
+new inode past that bound returns ENOSPC.
+
+Existing cached inodes remain usable.
 Directory enumeration streams disk records and does not intern every entry.
 Dentries are not cached; consequently FAT directories cannot host nested mounts
 yet. MountBinding refuses such cover edges with EBUSY. Supporting them requires
@@ -92,7 +82,9 @@ Inode-scoped chain hints are copied/published under the metadata mutex while the
 filesystem I/O guard excludes mutation; inode publication invalidates them. The
 pure reader also supports caller-owned cluster hints, which must be invalidated
 after chain changes. Directory
-enumeration keeps a per-open disk cursor and 512-byte record buffer. Backward
+enumeration keeps a per-open disk cursor and 512-byte record buffer.
+
+Backward
 seeks or a failed-copy cookie mismatch restart traversal. Dup/fork share these
 cursors and the open-file offset. VFS reserves the offset, releases its short
 mutex before backend I/O and user copyout, then commits transferred bytes.

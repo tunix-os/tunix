@@ -8,18 +8,17 @@ count=0. Reset generation and cursor to zero to begin another traversal. A curso
 is opaque. USB resumes after the last published device identity in its index.
 Withdrawn devices can leave gaps between identities.
 
-CPU and PCI inventories and their details use generation 1 after boot publication.
-BLOCK and BLOCK_DETAIL share a generation that advances when a new disk identity
-is registered. USB has its own generation. BLOCK_MEDIA and PARTITION share a
-separate generation for changes to medium and partition state. PARTITION groups
-records in medium order, with each group containing the corresponding medium
-record's partition count. This lets lsblk join both snapshots in one pass.
-A changed mutable traversal
-returns EAGAIN without copying an inconsistent page. Restart with generation and
-cursor zero. Identities are boot-local observations, never persistent identities
-or device authority. USB slot reuse and new media-view lifetimes receive fresh identities; IDs never wrap.
-The original CPU/PCI strides and 760-byte query layout are preserved; detail and
-block/USB/partition kinds are additive union members.
+| Inventory | Generation and traversal |
+| --- | --- |
+| CPU, PCI and their details | Generation 1 after boot publication. The original CPU/PCI strides and 760-byte query layout are preserved. |
+| BLOCK and BLOCK_DETAIL | Share a generation. Registering a new disk identity advances it. |
+| USB | Has its own generation. Reusing a slot yields a fresh identity. |
+| BLOCK_MEDIA and PARTITION | Share a generation for medium and partition changes. Partition groups follow medium order and the medium's partition count, so `lsblk` can join both snapshots in one pass. A new media view receives a fresh identity. |
+
+A mutable traversal that changes returns `EAGAIN` without copying an
+inconsistent page. Restart with generation and cursor zero. Identifiers never
+wrap and convey only boot-local observations. Detail, block, USB and partition
+kinds extend the original query union.
 
 Malformed sizes, versions, kinds, reserved fields and out-of-range cursors return
 EINVAL; failed user copies return EFAULT and may partially modify output.
@@ -57,7 +56,9 @@ device IDs, class/revision, parent bridge address when known and diagnostic-only
 status. PCI_DETAIL joins by observation ID and reports unique parsed capabilities
 and ambiguous capabilities independently. Presence does not mean MSI, ACS, ATS or
 another feature is active. Public bit assignments do not depend on private enum
-numbering. Parent indexes become addresses, never pointers. JSON uses null for
+numbering.
+
+Parent indexes become addresses, never pointers. JSON uses null for
 an unknown parent. Overall complete/partial/unavailable status comes from PCI
 discovery; absence of records is not evidence of complete discovery.
 BAR addresses, raw config bytes, serials, grant tickets and service authority are
@@ -82,13 +83,19 @@ consistent combined snapshot. Unknown catalogs are not reported as empty disks.
 Whole-disk WritableView discovers under its exclusive epoch. Selected volume
 leases share a medium session, which owns and publishes one validated catalog
 until the last volume retires. Namespace attachment counts update mounted/root
-observations without probing disk bytes. ReadOnlyView can publish under its whole-medium
+observations without probing disk bytes.
+
+ReadOnlyView can publish under its whole-medium
 freeze; independent frozen readers and their slices share reference-counted catalog
 identities. Releasing one reader leaves the catalog intact until the final
 publishing reader/slice retires. Repeated discovery in the same frozen epoch
-preserves IDs. An unscanned view does not invent metadata. A whole-medium write withdraws metadata before cache
+preserves IDs. An unscanned view does not invent metadata.
+
+A whole-medium write withdraws metadata before cache
 mutation. Once the view selects an exact validated catalog entry, bounded writes
-cannot reach the table and metadata can remain published. Close withdraws before
+cannot reach the table and metadata can remain published.
+
+Close withdraws before
 returning ownership; failed close/poison can retain metadata with a failure flag.
 That flag reports a known view failure, not comprehensive drive-health telemetry.
 Identity and generation exhaustion cannot wrap: exhausted generation reads fail
@@ -97,13 +104,17 @@ with EOVERFLOW, and withdrawal still clears claims before medium reuse.
 Ext2/FAT32 publish filesystem kind only after successful open, not from guessed
 partition type codes. VFS mount attach/detach updates the mounted flag during the
 actual topology transition. Busy unmount leaves it set; detach with retained files
-clears it while preserving catalog ownership until those files retire. Boot-root
+clears it while preserving catalog ownership until those files retire.
+
+Boot-root
 publication marks `/`; other mounts expose their native st_dev identity and an
 attached flag. Arbitrary mount paths and filesystem/mount associations for shared read-only
 views remain pending; their partition catalogs are supported. Currently unowned
 or unscanned disks have unknown catalogs even if an earlier temporary parser
 observed them. No historical scan
 is presented as a current table.
+
+### Reading disk and USB observations
 
 `lsblk` takes a bounded generation-consistent metadata snapshot before output,
 retrying changes up to four times. JSON nests partition records under each disk
@@ -141,7 +152,9 @@ control bytes and uses '?' for unknown CPU topology. JSON contains numeric masks
 from the public header; validity bits distinguish unavailable from measured zero.
 JSON version 1 denotes the output schema. Exit status is 0 for complete output,
 1 for partial/unavailable discovery or query/output failure, and 2 for usage
-errors. There is no automatic pager or network-based ID database lookup.
+errors.
+
+There is no automatic pager or network-based ID database lookup.
 All four commands share the native utility ELF with argv[0] dispatch. Embedded
 /bin exposes them; fresh roots install them. Existing persistent roots can use
 /recovery/bin. Selectable columns, filters and friendly ID databases remain pending.
@@ -152,7 +165,9 @@ model strings, denied/partial queries, USB restart/churn and option errors.
 `test-usb-inventory` checks the production metadata registry's bounds, pagination,
 stale generations/identities, slot reuse, controller state and withdrawal.
 The live process-info suite exercises all query kinds, invalid requests,
-confinement and command exec. The disk-root test exercises BLOCK/MEDIA/PARTITION, verifies the root st_dev
+confinement and command exec.
+
+The disk-root test exercises BLOCK/MEDIA/PARTITION, verifies the root st_dev
 association, and executes lsblk while ext2 owns the medium. `test-block-observation`
 checks the production metadata registry under sanitizers. Partition-I/O tests
 check shared-reader/slice retention, whole-disk mutation and final-owner invalidation; ext2/FAT32 write tests

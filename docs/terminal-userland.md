@@ -10,6 +10,7 @@ They share Tunix's libc, CET, compiler ISA baseline and optional GCC LTO.
 BusyBox for scripts; the embedded boot/recovery image remains independent of
 ports. Missing zsh falls back to BusyBox, including `/recovery/bin/sh` when the
 disk root lacks a bootstrap shell. Explicit Bash builds retain their selection.
+
 `/etc/zsh/zshrc` supplies the prompt, Emacs editing, upstream completion and
 bounded on-disk history; users can override it in `~/.zshrc`.
 The first login runs the normal completion audit and saves a versioned dump
@@ -17,6 +18,7 @@ in the user's home. Later logins reuse the dump for the stock completion
 paths while it remains current. That cache is refreshed when the completion
 directories, system startup file or package database change. Custom function
 paths use the regular `compinit` audit.
+
 The default prompt is `user@hostname:cwd$ `, with bright green user/hostname,
 bright cyan full working directory, and white `:` and `$`. It uses the existing
 basic palette plus bold, with Zsh prompt escapes tracking display width.
@@ -82,6 +84,7 @@ existing kernel sessions, signals and foreground groups for jobs. A private adap
 limit slots to Tunix's sparse stack/process limits, preserving the public native
 ABI. History uses upstream link-based locking by default. The optional
 `HIST_FCNTL_LOCK` setting and `zsystem flock` use native file record locks.
+
 Login-name initialization falls back to the credential-derived
 username when login accounting is unavailable. Unsupported optional facilities,
 including the general libm math-function module, the zsh socket module, the optional zsh PTY module,

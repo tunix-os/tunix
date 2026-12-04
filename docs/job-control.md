@@ -3,7 +3,7 @@
 Tunix runs a signed userspace terminal service for the physical console and
 [pseudo-terminals](pty.md).
 The kernel owns sessions, process groups, foreground authority, VFS endpoints,
-keyboard IRQ/decoding and display sinks. Userspace owns canonical editing, echo,
+keyboard IRQs and display sinks. The [input service](usb.md) interprets USB HID reports. The terminal service owns canonical editing, echo,
 byte transformations, termios state and signal-character recognition. The previous
 kernel line discipline has been removed. Kernel logs and the controlled init and
 terminal roles' diagnostic output remain independent of the service.
@@ -26,7 +26,7 @@ terminal roles' diagnostic output remain independent of the service.
 Disk roots containing zsh select it as the interactive shell; the embedded
 boot/recovery image retains BusyBox. Bash remains an explicit build profile.
 PTYs provide independent byte-stream terminals; additional serial termios modes
-remain future work. See [terminal-direct.md](terminal-direct.md)
+remain future work. See [direct terminal I/O](terminal-direct.md)
 for protocol bounds, read expiry and uncertainty, lifetime hooks and qualification.
 
 Fork children inherit permanently closed terminal mappings at the same virtual
@@ -55,11 +55,15 @@ Session-leader exit detaches ownership before resuming jobs, flushes service sta
 and marks the old session hung up. Reads/writes from that session then fail EIO;
 poll reports HUP. A fresh session can acquire the terminal independently.
 
-Background reads send SIGTTIN, or return EIO when it is blocked/ignored or the
-group is orphaned. TOSTOP writes and modifying terminal controls use SIGTTOU;
-blocked/ignored SIGTTOU permits them, while orphaned unsuppressed access fails EIO.
-Default stops retry the interrupted terminal syscall after continuation; caught
-handlers follow EINTR/SA_RESTART. Poll does not generate job-control signals.
+| Background terminal operation | Signal | If blocked or ignored | Orphaned group |
+| --- | --- | --- | --- |
+| Read | `SIGTTIN` | Fail with `EIO`. | Fail with `EIO`. |
+| Write with TOSTOP, or modify terminal controls | `SIGTTOU` | Permit the operation. | Fail with `EIO` if the signal is unsuppressed. |
+| Poll | None | Sample readiness. | No job-control signal. |
+
+After a default stop, continuation retries the interrupted terminal syscall.
+Caught handlers follow the ordinary `EINTR` and `SA_RESTART` rules.
+
 The native termios ABI now has twelve control-character slots, including VINTR,
 VQUIT and VSUSP. Native applications must be rebuilt; this is not a Linux ABI.
 Timed reads and additional VMIN values remain future work. PTYs share this
@@ -120,7 +124,9 @@ allocates VM-owned zeroed pages before exposing the connection; `close_service_m
 consumes that prepared backing without allocation and transfers its lifetime to
 VM teardown. Failed preparation leaves the mapping unchanged. The lower-level
 `retire_service_mapping` variant retains adapter ownership of explicitly supplied inert
-backing. Close admission before requesting service detach. Confirmed detach
+backing. Close admission before requesting service detach.
+
+Confirmed detach
 permits alias reuse; uncertain detach replaces service aliases with inert backing
 too, so delayed stores cannot reach a new connection. Keep exposed client mappings
 inert until VM teardown; bound retained credits and use the syscall path when they
@@ -172,7 +178,7 @@ MWAITX, AUTO and masked profiles pass, with hardware attempts and zero PAUSE in
 the required hardware profile. BusyBox jobs/pipelines/mode restoration, production
 service demo, Bash, UEFI keyboard rendering and AMD DMA/IRQ regressions also pass.
 The subsequent direct integration matrix is recorded in
-`build/terminal-direct-results.json`; see terminal-direct.md for its adversarial
+`build/terminal-direct-results.json`; see [direct terminal I/O](terminal-direct.md) for its adversarial
 read/write and lifetime coverage. Device regressions account for init's persistent
 terminal child and its pre-service stdout initialization. The runner rejects
 unexpected panics without waiting for timeout.

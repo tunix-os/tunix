@@ -19,7 +19,9 @@ nesting and removes vanished waiter state, preserving the caller's explicit
 nesting and buffered contents. It retains independent COW buffers. Raw kernel
 fork calls do not run these libc hooks. Explicit input ownership suppresses
 implicit cross-stream prompt flushing to avoid registry/stream lock inversion;
-flush prompts before acquiring input ownership. Ordinary terminal reads retain
+flush prompts before acquiring input ownership.
+
+Ordinary terminal reads retain
 automatic line-buffered prompt flushing.
 Global flush and prompt walks pin one stream at a time. They release the
 registry before acquiring its stream lock or writing. New opens go ahead of
@@ -80,6 +82,7 @@ C.UTF-8 uses Unicode 17.0 data and assigns width per scalar, with zero-width
 combining and format characters and two columns for wide/fullwidth characters.
 Digits and hexadecimal digits use the ASCII sets. The generated tables and
 their regeneration script are derived from the [Unicode Character Database](https://www.unicode.org/Public/17.0.0/ucd/).
+
 Regenerate the checked-in table with
 `python3 tools/generate_unicode_ctype.py UCD.zip userspace/libc/unicode_ctype_data.inc`.
 The generator checks the archive's SHA-256 and the data license is in
@@ -101,7 +104,7 @@ future work. There is no host libm fallback.
 `gettimeofday` uses the existing realtime clock path and truncates nanoseconds
 to microseconds. The obsolete timezone argument must be NULL; otherwise it fails
 with EINVAL. Clock admission/fallback and checked fast reads remain unchanged.
-`alarm` and ITIMER_REAL use the [process timer contract](userspace.md#process-interval-timers).
+`alarm` and ITIMER_REAL use the [process timer contract](process-limits.md#process-interval-timers).
 `utime` forwards seconds through utimensat, preserving native namespace, rights
 and timestamp-resolution rules. No wall-clock mutation API is added.
 
@@ -148,22 +151,19 @@ the explicit environment to the new image, including to `/bin/sh` when the
 existing executable-text fallback runs. Names with a slash bypass PATH lookup.
 The default search path is `/bin`. [GNU `execvpe` reference](https://raw.githubusercontent.com/bminor/glibc/master/posix/execvpe.c)
 
-`lockf` reuses process-owned `fcntl` range locks. Lengths are relative to the
-current file offset, with negative lengths extending backward and zero extending
-through EOF and future growth. `F_LOCK` uses the existing interruptible,
-cancellable blocking operation. `F_TEST` reports a competing lock as `EACCES`.
-The ext2 and FAT32 guests check conflict detection, ownership and offset
-preservation. [POSIX `lockf` reference](https://man7.org/linux/man-pages/man3/lockf.3p.html)
+### Advisory file locks
 
-`flock` supplies shared and exclusive advisory locks on regular files and
-directories. Each open file description owns its lock across `dup`, fork,
-exec and descriptor transfer. Explicit unlock or final descriptor/transfer
-release drops it. A contended mode conversion drops the current lock and
-then waits or returns `EWOULDBLOCK`. Byte-range locks have separate ownership.
-Both acquisition and unlock require the descriptor's `LOCK` right. Waits
-are interruptible and use demand-funded inode-local state. Open participants
-reuse that state across repeated operations. Final close and waiter retirement
-reclaim it. [Linux `flock` contract](https://www.man7.org/linux/man-pages/man2/flock.2.html)
+| Interface | Owner and range | Contention and release |
+| --- | --- | --- |
+| `lockf` | Uses process-owned `fcntl` byte-range locks. Length is relative to the current offset. Negative lengths extend backward and zero extends through EOF and future growth. | `F_LOCK` waits interruptibly and is cancellable. `F_TEST` reports a competing lock as `EACCES`. |
+| `flock` | Shared or exclusive whole-file lock on a regular file or directory. The open description retains ownership across dup, fork, exec and descriptor transfer. | A contended conversion drops the current lock, then waits or returns `EWOULDBLOCK`. Explicit unlock or release of the final descriptor/transfer drops the lock. |
+
+Both `flock` acquisition and unlock require the descriptor's `LOCK` right.
+Waits are interruptible. Participants reuse demand-funded inode-local state
+until final close and waiter retirement. Ext2 and FAT32 guest tests cover
+`lockf` conflicts, ownership and offset preservation.
+[POSIX lockf](https://man7.org/linux/man-pages/man3/lockf.3p.html) ·
+[Linux flock](https://www.man7.org/linux/man-pages/man2/flock.2.html)
 
 ## Filesystem observations
 

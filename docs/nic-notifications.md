@@ -22,16 +22,18 @@ A peer cannot modify another NIC's bell or the worker's private aggregate event.
 
 ## Publication and parking
 
-Capture all notification sequences before **every** work predicate, including
-configuration/recovery phases, before scanning queues. Capturing after a phase
-check can absorb its wake and strand an idle owner waiting for an ACK. After release-publishing
-SQ entries, CQ entries or returned credits, advance the local sequence with a
-sequentially consistent operation, then inspect the peer's arm ticket. An unarmed
-peer requires no syscall. A nonzero fresh ticket needs one futex wake; remember
-that exact ticket only when the kernel reports a matched waiter. A zero-match
-wake can race enrollment after the peer already captured the published sequence.
-The next publication must retry while that ticket remains armed. Further publications for that ticket
-coalesce. A delayed publisher must not read a newer ticket after completing an old
+Capture notification sequences **before** checking any work predicate, including configuration or recovery. Capturing after checking a phase can absorb its wake and strand an owner waiting for an ACK.
+
+After release-publishing SQ entries, CQ entries or returned credits, advance the local sequence with sequentially consistent ordering. Read the peer's arm ticket and apply these rules:
+
+| Ticket and wake result | Publisher action |
+| --- | --- |
+| Peer unarmed | Skip the syscall. |
+| Fresh nonzero ticket | Wake the futex for this ticket. |
+| Wake matched a waiter | Remember the exact ticket. Later publications can coalesce while it stays armed. |
+| Zero matches or error | Leave the ticket eligible for retry on the next publication. A zero-match wake can race enrollment after the consumer captured the sequence. |
+
+A delayed publisher must not read a newer ticket after completing an old
 wake and mark it notified accidentally.
 
 Before kernel parking, the consumer publishes a fresh nonzero ticket in its own
@@ -98,7 +100,7 @@ required MWAITX/AUTO/masked service execution, all eight Intel/AMD × BIOS/UEFI 
 one/two-IOMMU NIC profiles, mixed multiqueue profiles and real Linux/FreeBSD TCP
 peers. Required mode recorded hardware attempts with zero PAUSE fallback.
 Repeated idle management queries qualify capture-before-configuration ordering.
-The v1/v2 C and C++ headers and Doxygen build passed with no documentation warnings.
+The v1/v2 headers passed both C and C++ build checks.
 
 All services/drivers remained scheduler-managed. Virtual runs used two pinned
 host vCPUs; native runs used all four N100 CPUs. Timing runs were sequential,
@@ -131,4 +133,4 @@ Compact evidence lives in `build/nic-events-final.json`,
 `build/nic-events-tail.json`, `build/httpget64-bells[-copied]/` and
 `build/rtl8169/bells-{copied,shared}-native-20261109.json`. Bulk capture/disk and
 transfer staging is disposable after verification. The wired single-queue IRQ and receive-batch measurements are in the
-[RTL8168H driver report](rtl8169.md#wired-n100-batch-and-loss-measurements).
+[RTL8168H driver report](rtl8169-receive.md#wired-n100-batch-and-loss-measurements).

@@ -9,18 +9,20 @@ service role, raw NIC access or configuration authority is required to download.
 httpget [-4|-6] [-o FILE] [--address IP] [--timeout SECONDS] http://HOST[:PORT]/PATH
 ```
 
-Without `-o`, the last URL path component is used in the current directory, or
-`index.html` for a directory URL. Query strings do not enter the filename.
-`--timeout` sets socket send/receive inactivity timeouts (1–3600 seconds, default
-30); it is not a whole-download deadline. The client reports completion bytes
-and progress every 16 MiB. SIGINT/SIGTERM abort and remove its temporary output.
+| Option | Behavior |
+| --- | --- |
+| `-o FILE` | Select an output path. Otherwise use the last URL path component in the current directory, or `index.html` for a directory URL. The query string is excluded. |
+| `-4` or `-6` | Restrict lookup and connection attempts to one address family. By default the resolver uses the provider's configured families. |
+| `--address IP` | Connect to the supplied numeric address while preserving the URL hostname and port in the HTTP Host header. |
+| `--timeout SECONDS` | Set send/receive inactivity timeouts from 1 to 3600 seconds (default 30). Transfers may run longer while making progress. |
+
+The client reports progress every 16 MiB and the final byte count. SIGINT and
+SIGTERM abort the download and remove its temporary output.
 
 Hostnames use libc and the selected `network-srv` DNS policy. Demo learns the QEMU
 forwarder at `10.0.2.3` from DHCP. `ip dhcp show en525400123456` shows the lease
 and its DNS servers. `ip dns show` inspects static policy and `ip dns load` applies
-`/etc/network/resolver.conf`. Numeric URLs bypass DNS, and `--address`
-provides an explicit numeric override. The original URL hostname and port remain
-in the HTTP Host header. For example:
+`/etc/network/resolver.conf`. Numeric URLs bypass DNS. To download by name:
 
 ```sh
 httpget -o /home/image.iso http://MIRROR_HOST/path/image.iso
@@ -39,11 +41,9 @@ accepts only plain `http://` URLs. It reports redirects and their Location but
 does not follow them; use a final HTTP download URL. There is no TLS, resume,
 proxy, authentication, decompression or wget/curl compatibility promise.
 
-IPv4 and IPv6 are supported. `-4`/`-6` restrict lookup and connection attempts;
-otherwise hostname lookup uses the provider's configured families. IPv6 literal
-URLs require brackets, for example `http://[2001:db8::2]:8080/file`. `--address`
-accepts either family while preserving the original Host header. URL zone IDs
-are not supported; numeric scoped overrides use libc's `%interface-id` syntax.
+IPv6 literal URLs require brackets, for example `http://[2001:db8::2]:8080/file`.
+For a scoped IPv6 address, pass `%interface-id` in the numeric override. URL
+zone IDs are unsupported.
 
 ## QEMU Internet access
 
@@ -205,6 +205,7 @@ all seven binary transfers had no repeated server payload sequence numbers,
 with exact persisted byte checks and clean e2fsck. Host sanitizer tests cover
 buffer sizes from one byte to one MiB, discard mode and incomplete buffered
 output; the NIC host test covers credit exhaustion, later delivery and closure.
+
 The updated two-NIC live fixture passed retained starvation bursts, full-CQ
 cancellation/drain, concurrent traffic and exact-device restart. Required MWAITX
 service execution passed with actual worker/dispatcher hardware attempts and no
@@ -242,7 +243,7 @@ No concurrent builds or other benchmark VMs ran during the transfers. Exact
 and clean e2fsck passed. The guest meets the initial approximately 3.77-second
 absolute target. This does **not** establish Linux-equivalent efficiency: host
 curl uses loopback without the guest stack/NAT, and the N100 reference uses a LAN
-path with a Wi-Fi peer and a slower CPU. The [native Realtek comparison](rtl8169.md#worker-placement-comparison-2026-11-09)
+path with a Wi-Fi peer and a slower CPU. The [native Realtek comparison](rtl8169-throughput.md#worker-placement-comparison-2026-11-09)
 therefore remains a separate experiment. Immediate small writes are substantially
 slower; default buffered file output is close to discard in this fixture.
 
@@ -292,7 +293,7 @@ same fixture measured discard **2.841/2.569 s**, buffered output including fsync
 readonly fsck passed. Evidence is in `build/httpget64-bulk/`. The comparable native
 N100 median improved to **6.028 s** discard and **5.776 s** file output, versus
 its Linux LAN median **2.648 s**. See the
-[native profile](rtl8169.md#scheduler-managed-receive-path-profile-2026-11-09)
+[native profile](rtl8169-throughput.md#scheduler-managed-receive-path-profile-2026-11-09)
 for clock/notification costs and comparison limits.
 
 ## TCP log transfer

@@ -46,7 +46,9 @@ sessions, foreground groups, signals and window size use the existing kernel
 contracts; line processing and shared I/O remain in `terminal-srv`. Vim's bundled
 libvterm renders child escape sequences inside its buffer. Its child `TERM=xterm`
 describes that emulator, while the physical console still uses `TERM=tunix` and
-its narrower display capabilities. Ncurses installs the upstream xterm,
+its narrower display capabilities.
+
+Ncurses installs the upstream xterm,
 xterm-color and xterm-256color entries for applications inside that emulator.
 No editor-specific kernel API is added.
 The current Vim port disables pathname Unix channels (`ch_open('unix:...')`).
@@ -89,15 +91,20 @@ Use host-appropriate parallelism and run VMs sequentially. The native fixture
 checks scripted edits, syntax/runtime/help, Vim9, loader calls, persistent undo
 and swap recovery after SIGKILL. Real keyboard input covers insert/navigation,
 undo/redo, suspend/resume, shell escape, an interactive `:terminal` shell with
-Ctrl-Z/fg/Ctrl-C, save and terminal restoration. Scripted PTY jobs verify controlling
+Ctrl-Z/fg/Ctrl-C, save and terminal restoration.
+
+Scripted PTY jobs verify controlling
 session/foreground identity, two independent terminals, bidirectional input,
 resize, signal delivery, child-exit tail draining, terminfo/ZLE and pipe-channel I/O. Display
 checks inspect VGA cells or GOP glyph/color pixels and delete captures after
-retaining concise JSON evidence. The 50,000-line substitution/save workload
+retaining concise JSON evidence.
+
+The 50,000-line substitution/save workload
 records guest wall time; functional, unpinned timings are not cross-OS benchmarks.
 The GOP backend avoids repainting an unchanged cursor for each row and uses
 aligned 32-bit pixel stores where possible; packed/unaligned modes retain byte
 stores. The service boundary and framebuffer mapping policy are unchanged.
+
 Qualify both development and `SELF_TESTS=0 SCHED_DEBUG=0 USER_LTO=1 KERNEL_LTO=1`
 profiles. Changes to libc/runtime also require native userspace/SDK, terminal and
 required hardware/AUTO/masked service regressions.

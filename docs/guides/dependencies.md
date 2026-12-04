@@ -9,11 +9,11 @@ not include the upstream implementations in the API reference.
 - @subpage md_third__party_2rtl8169_2README_8tunix "Realtek firmware provenance"
 - @subpage md_qemu_2README_8tunix "Tunix development patches"
 
-The host cryptographic differential test (`test-fortuna`) also needs OpenSSL
-development headers and libcrypto (`libssl-dev` on Debian/Ubuntu). No host
-cryptographic library is linked into the kernel or target libc.
+## Host libraries for differential tests
 
-Compressed-store differential tests (`test-compression` and
-`test-compression-tsan`) load the host `liblz4.so.1` runtime (`liblz4-1` on
-Debian/Ubuntu). Target compression links only the pinned freestanding block
-codec; no host library enters the kernel.
+| Test target | Host dependency on Debian/Ubuntu | Tunix implementation under test |
+| --- | --- | --- |
+| `test-fortuna` | `libssl-dev` (headers and libcrypto) | Kernel SHA-256 and ChaCha20 |
+| `test-compression`, `test-compression-tsan` | `liblz4-1` (`liblz4.so.1` at runtime) | Pinned freestanding LZ4 block codec |
+
+These libraries supply independent results on the host. The kernel links its own implementations.

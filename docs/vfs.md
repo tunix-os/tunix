@@ -35,7 +35,9 @@ inventing a path. Process syscalls now select these helpers through their filesy
 Legacy topology remains for boot construction and kernel fixtures. Shared dentry
 cover counts protect mountpoints even when published in a different view.
 The trusted MountNamespace owner supplies reference lifetime and a local topology
-lock. Its clone operation pins a source snapshot, prepares new attachments and
+lock.
+
+Its clone operation pins a source snapshot, prepares new attachments and
 revalidates before commit, remapping root/cwd by identity while retaining shared
 filesystem backing. Namespace and view allocations charge metadata bytes until
 final release, including detached views. Shared/private/slave/shared-slave
@@ -50,6 +52,7 @@ Its root/cwd paths and umask are snapshotted together on fork; native threads
 share the context and exec retains it. Cwd replacement drops displaced owning
 paths after the context lock is released. File, named-memory and message-queue
 creation read umask from this context, independently of credential locking.
+
 The owning namespace selects absolute lookup, executable interpreters and
 directory enumeration; normal boot imports its selected root/devfs/recovery
 and storage attachments before starting processes. See [the namespace plan](mount-namespaces.md) for pending
@@ -57,6 +60,8 @@ scoped mount authority and provider publication. Process-wide namespace switches
 require one actual task; native inspect/copy/join handles attenuate independently. Relative directory-FD
 lookup follows the original published attachment tree; absolute lookup uses the
 selected namespace. Detached roots remain disconnected from replacements.
+
+### Embedded root and directory backends
 
 The embedded root contains `/bin/init`, `/bin/child`, `/bin/keytest`, and
 `/bin/service-demo` as
@@ -83,14 +88,20 @@ crossing. `..` at the devfs root returns to `/`; `..` at `/` stays there.
 The root and devfs are explicitly initialized before init. Directory entries,
 nodes and mounts keep boot-long initial owners and immutable metadata. Owning
 paths now protect lookup results, open files and cwd; dynamic objects use explicit
-reclamation callbacks. See [VFS foundations](vfs-foundations.md). Child lookup/enumeration scan the small bootstrap table. Scoped walks briefly pin the selected and original-FD namespaces under global
+reclamation callbacks. See [VFS foundations](vfs-foundations.md).
+
+Child lookup/enumeration scan the small bootstrap table. Scoped walks briefly pin the selected and original-FD namespaces under global
 admission, then retain ordered local topology and backing ancestry leases. They
 hold no global lock across backend lookup/I/O. Rename takes the backing writer;
-managed directories also retain individual mutation locks. The managed backend
+managed directories also retain individual mutation locks.
+
+The managed backend
 indexes names and directory cookies with one pair of links per entry. Entries
 grow on demand; enumeration resumes at the first live cookie at or above the
 requested offset. Enumeration returns copied records and releases namespace locks
-before user copyout. `Filesystem` lookup/enumeration operations and
+before user copyout.
+
+`Filesystem` lookup/enumeration operations and
 file `Operations` are separate backend interfaces. A bootstrap device registry
 associates names and major/minor identifiers with character-device operations.
 
@@ -99,26 +110,31 @@ cancellation and server-death handling. Filesystems and the page cache remain
 kernel-owned under the [hybrid architecture](userspace-kernelspace-split.md). The interfaces can block and
 return errors, and no descriptor-table spinlock spans a backend call. They do
 not implement general remote filesystem/device adapters; the terminal uses its
-own authenticated userspace broker. Trusted kernel APIs now provide bounded
+own authenticated userspace broker.
+
+Trusted kernel APIs now provide bounded
 mutable namespaces, directory revisions, link/unlink/rename and mount publication.
-The embedded root and devfs publish no mutable directory entries. The synthetic
+The embedded root and devfs publish no mutable directory entries.
+
+### Descriptor paths and named FIFOs
+
+The synthetic
 `/dev/fd` directory enumerates the caller's open descriptors. High-numbered
 aliases allocate a name only while a lookup retains it. Enumeration generates
-the same synthetic inode and name directly without allocating an alias. Ext2 supports
+the same synthetic inode and name directly without allocating an alias.
+
+Ext2 supports
 persistent FIFO names and transient pipe buffers. Their access and lifetime
 rules are described in [IPC](ipc.md).
+
 Exec obtains an owning immutable `vfs::Image` after VFS permission checks.
 Embedded spans remain permanent; ext2 snapshots retain source/media ownership
 through lazy VM and fork lifetimes. See [disk execution](disk-exec.md) for the
 image callback, reclaimer, quotas and native copied-snapshot and leased-source dependency opens.
 
-Explicit kernel mounts support [FAT32](fat32.md) and
-[ext2 with modes, ACLs and symlinks](ext2.md), including writable files and public
-creation/unlink/rename APIs. See [writable filesystems](writable-filesystems.md)
-for mutation, permissions, ACLs and durability. General userspace mount/unmount
-calls remain unsupported. FAT32/ext2 use the bounded shared block cache
-for file data and metadata over the opt-in [kernel block/AHCI backend](storage.md);
-embedded reads still use permanent bytes directly. Immutable nodes are root-owned
+[FAT32](fat32.md) and [ext2](ext2.md) share kernel file caching and [block I/O](storage.md). Embedded files read directly from permanent bytes. See [writable filesystems](writable-filesystems.md) for mutation, permissions and synchronization, and [mount administration](mount-filesystems.md) for the native userspace commands and namespace authority.
+
+Immutable nodes are root-owned
 with fixed modes; process credentials now enforce search/open/execute permissions.
 Console/tty nodes are 0600, while null/zero are 0666. Persistent roots provide [local account databases](multi-user.md). Ext2 enforces mutable ownership and modes. Major/minor device IDs use `(major << 32) | minor` in tunix's
 own ABI. Immutable embedded files report zero timestamps; disk backends supply
@@ -134,18 +150,23 @@ detected wait cycles return EDEADLK. Ranges support SEEK_SET/CUR/END, backwards
 lengths and zero-length locks through future EOF. Access mode and the descriptor's
 LOCK right govern acquisition.
 
-Closing any descriptor for the inode, including a dup2 replacement or a
-close-on-exec descriptor, releases that process's locks on the inode. Fork
-does not inherit locks. Independently shared CLONE_FILES tables release locks
-associated with that table when a slot closes. Descriptors retained across exec
-preserve their locks. Exit releases the process's locks regardless of table
-sharing. Ranges and contended-inode wait channels allocate on demand. Each
+| Descriptor or process event | Effect on process-owned range locks |
+| --- | --- |
+| Close any FD for the inode | Release that process's locks on that inode. This includes `dup2` replacement and close-on-exec. |
+| Fork | The child does not inherit the parent's locks. |
+| Close a slot in an independently shared `CLONE_FILES` table | Release the locks associated with that table for the inode. |
+| Exec | Descriptors retained across exec preserve their locks, subject to the close rule above. |
+| Exit | Release the process's locks regardless of descriptor-table sharing. |
+
+Ranges and contended-inode wait channels allocate on demand. Each
 descriptor table tracks its own ranges for exec and exit, and waiting requests
 keep their records on the calling task's stack. Deadlock checks follow a bounded
 chain of selected blockers, as Linux does. A range split prepares spare
 records before committing the edit.
 [Linux POSIX record locks](https://github.com/torvalds/linux/blob/v6.12/fs/locks.c)
-Range lookup follows the inode's own range list. Only contended inodes occupy
+Range lookup follows the inode's own range list.
+
+Only contended inodes occupy
 a wait channel. Updates publish a per-inode sequence before notifying waiters
 outside descriptor and registry locks. A shared owner graph still detects
 cycles spanning different inodes. Exhaustion returns ENOLCK. Ordinary I/O
@@ -255,6 +276,7 @@ foreground authority and PS/2/display hardware. The terminal supports ICANON,
 ECHO, ECHOE, ECHOK, ECHONL, ICRNL, OPOST/ONLCR, ISIG, NOFLSH and TOSTOP.
 VINTR, VQUIT and VSUSP request kernel-scoped signals to the foreground group.
 VERASE, VKILL, VEOF and optional VEOL select canonical editing/boundaries.
+
 Canonical reads wait for a completed line or EOF boundary and return at most
 one such record, retaining the unread suffix for small buffers. EOF is a queue
 boundary, not a stored byte or permanent hangup. Echoed tabs expand to eight
@@ -300,7 +322,9 @@ The hard handler drains available bytes into a preallocated 256-byte queue and
 wakes a scheduler-managed kernel worker. The existing IRQ dispatcher owns LAPIC EOI. No user
 code, allocation, decoding, logging, terminal echo or blocking occurs in the
 hard handler. The worker decodes scan codes and publishes normalized reports
-through the shared PS/2 and USB input inventory. `input-srv` sends mapped
+through the shared PS/2 and USB input inventory.
+
+`input-srv` sends mapped
 keystrokes to `terminal-srv` through their shared ring. The terminal service
 performs editing, echo and line processing. Driver/route storage is kernel-owned and permanent; opening or
 closing a terminal does not change hardware ownership. It stays separate from
@@ -348,7 +372,7 @@ Anonymous transport files have no namespace node. Their backend supplies stat,
 readiness, a subscription source and endpoint release. Generic file operations
 must check for a null node before querying namespace properties. File pins keep
 endpoint/source lifetime stable across checked copies and blocking operations.
-Terminal readiness is published after input/termios updates. See docs/ipc.md for
+Terminal readiness is published after input/termios updates. See [IPC](ipc.md) for
 poll/select admission, authority and concurrent-close semantics.
 
 
@@ -413,7 +437,9 @@ The shared resolver follows up to 40 symlinks. The submitted path is limited to
 4095 bytes plus its terminator. Link targets are walked as separate fragments,
 with storage sized to each target and released as it is consumed. The sum of
 targets and unread suffixes can exceed 4095 bytes. Search checks apply to each
-expanded component. O_NOFOLLOW
+expanded component.
+
+O_NOFOLLOW
 refuses a final link; AT_SYMLINK_NOFOLLOW returns/checks the link itself. Strict
 capability-directory resolution rejects absolute and `..` components in both
 literal input and expanded targets. Keep this resolver policy even though the

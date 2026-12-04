@@ -83,7 +83,9 @@ The kernel splits only at the range edges and charges new coverage before
 population. Pending coverage excludes compression and pressure reclaim while
 ordinary faults populate the pages outside the topology writer. Failed requests
 return their new charge. Unmap releases the corresponding charge and ordinary
-COW replacements retain the virtual lock. File cache reclaim distinguishes
+COW replacements retain the virtual lock.
+
+File cache reclaim distinguishes
 pressure from explicit storage-layout invalidation. Ext2 writes and allocation
 that add extents retain the canonical frame and its translations. Ext2 and FAT32
 keep the surviving partial page resident when changing EOF, including changes
@@ -135,6 +137,7 @@ segment metadata. Encoded payload size is reported separately; global VM page
 tables/allocator infrastructure are outside the pool's accounting. Segment
 startup/fragmentation can temporarily exceed the nominal per-page savings, so
 pressure policy must measure net recovered RAM rather than count codec successes.
+
 The pool ceiling defaults to 25% of allocator-managed RAM and grows on demand.
 The denominator excludes firmware holes/reservations, includes allocated usable
 RAM and remains independent of current free memory. Runtime shrink preserves

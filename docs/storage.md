@@ -50,43 +50,47 @@ USB may append an attachment later. Disk identities are never reused, so
 open volumes and cache state stay bound to their original medium across replug.
 Each registered device owns a copied description with transport, optional PCI
 location, transport unit (AHCI port, NVMe NSID or USB attachment sequence),
-and bounded sanitized model/serial strings. The additive BLOCK_DETAIL observation query and lsblk expose these fields without
+and bounded sanitized model/serial strings.
+
+The additive BLOCK_DETAIL observation query and lsblk expose these fields without
 changing existing query sizes or granting raw disk access. Attachment coordinates are
 boot-local; model/serial strings neither prove uniqueness nor grant authority.
 Callers own their handles and must not release a
 handle concurrently with another operation on that handle. Requests validate
 sector arithmetic, device bounds, transfer size and flush support before dispatch.
 
-`submit_batch` admits at most 32 requests and returns an exact accepted prefix;
-failed and later output slots remain untouched. This is software admission, not
-a promise of one hardware doorbell. Every accepted handle still needs release.
-`poll` inspects one exact ticket without copying or waiting for I/O; a busy result
-means lock contention and requires retry, not waiting for completion activity.
-For a device's owned request set, capture `observe` before scanning, then use
-`wait_activity` with an absolute monotonic deadline only if pending work remains
-and every inspection succeeded. Rescan after every wake. This initial primitive
-watches one device; it does not promise atomic multi-device waiting. Completed
-read data is collected through `wait`, and uncertain tickets remain unreleasable
-until the backend proves retirement. Backends without these hooks return
-unsupported; the original synchronous interface remains available.
+| Block operation | Caller contract |
+| --- | --- |
+| `submit_batch` | Admit up to 32 requests and return the exact accepted prefix. Failed and later output slots stay untouched. Every accepted handle needs release. Software admission does not imply a single hardware doorbell. |
+| `poll` | Inspect one exact ticket without copying or waiting. A busy result means lock contention: retry the inspection. |
+| `observe`, `wait_activity` | Capture the device generation before scanning its owned tickets. Wait with an absolute monotonic deadline only if all inspections succeeded and work is pending. Rescan after every wake. |
+| `wait` | Collect completed read data. Uncertain tickets cannot be released until the backend proves retirement. |
+
+The activity primitive watches one device. Backends lacking the asynchronous
+hooks report unsupported; callers can still use synchronous block I/O.
 
 The shared request ledger defaults to one active command, preserving AHCI's
 behavior. An explicitly configured depth supports out-of-order completions while
 publishing queued requests in FIFO order. Flush waits for all prior active
 commands and blocks later publication until its completion. A backend using this
 ledger across hardware queues must share one ledger or supply a namespace-wide
-admission predicate. Independent FIFOs alone cannot establish a cross-queue barrier.
+admission predicate.
+
+Independent FIFOs alone cannot establish a cross-queue barrier.
 Tickets keep stable slot numbers across backlog growth. FIFO dispatch, queued
 cancellation and slot recycling take constant time. A full serial-transport backlog
 doubles its metadata storage under the owning mutex before admitting more work.
 NVMe uses queue-local ledgers plus the shared `block::Order` epoch policy; AHCI
 retains one ledger per port. No userspace asynchronous-I/O ABI is implied.
 
+### AHCI slots and DMA staging
+
 Each AHCI port starts with 32 ordinary generation-tagged slots and grows on demand,
 with two dedicated writeback slots. Both classes support transfers up to 64 KiB. Both classes share one
 FIFO; flush cannot overtake preceding work. Ordinary submission allocates staging;
 writeback submission uses two boot-allocated 64-KiB buffers, permanently bound to
 the reserved slot IDs. These buffers are CPU staging, separate from the DMA arena.
+
 Submission snapshots writes into owned staging;
 reads copy into the caller's buffer only after successful completion. A caller
 may release its original write buffer after submit returns. Waiting and memory
@@ -98,7 +102,9 @@ The arena has 17 boot-owned pages per populated port: one command/FIS page and
 16 data pages. Individually mapped physical pages form a contiguous IOVA window;
 physical contiguity is unnecessary. IDENTIFY, LBA48 FIS and PRDT encoding use the
 same checked helpers tested on the host. The command table fits 168 scatter/gather
-descriptors in its control page. The contiguous staging path uses one descriptor. READ/WRITE DMA EXT and an advertised
+descriptors in its control page.
+
+The contiguous staging path uses one descriptor. READ/WRITE DMA EXT and an advertised
 cache-flush command are the only runtime commands. The codec supports 512- and
 4096-byte logical sectors; the current QEMU IDE fixture accepts only 512-byte
 logical sectors, so 4096-byte logical sectors have host coverage only.
@@ -170,6 +176,8 @@ an absent table; whole-disk filesystem probing requires a separate explicit choi
 The layout follows the [UEFI partition format](https://uefi.org/specs/UEFI/2.10_A/05_GUID_Partition_Table_Format.html),
 with the stricter admission bounds above.
 
+### Partition view ownership
+
 `partition_view.hpp` provides kernel-only `ReadOnlyView` objects over a registered
 device. Admission returns EBUSY if the cache's writeback mutex is occupied; it
 does not wait behind an in-progress flush. The first view takes a media read lease
@@ -184,7 +192,9 @@ Each slice owns the physical disk's shared metadata-cache identity and
 uses absolute byte offsets. Unaligned starts/ends never create a second cache
 identity or expose bytes outside the slice. Slices survive parent-view closure;
 an empty read at EOF succeeds, while crossing EOF fails before copying. Reads
-hold one page lease at a time. An I/O failure may leave a copied prefix, so a
+hold one page lease at a time.
+
+An I/O failure may leave a copied prefix, so a
 parser must publish only on complete success. Whole-device size follows the
 reported logical sectors. On a partial last cache page, reads zero the padding
 and writeback submits only the sectors present on the device.
@@ -209,6 +219,8 @@ normal unmount. These APIs expose no raw userspace handles. External media
 replacement and hotplug remain future work. Hardware ownership/IOMMU isolation
 must already be established; software leases cannot constrain an external writer.
 
+### Parser and device qualification
+
 `make test-partition` runs the production parser with ASan/UBSan and kernel flags,
 using independent Python/zlib fixtures, malformed tables, checksummed semantic
 errors, failed reads, output rollback and range arithmetic. It is part of `make test`.
@@ -221,13 +233,18 @@ Run `test-partition-io` and `test-partition-io-uefi` sequentially for both
 GPT disk and an MBR disk through actual DMA/IRQ and the shared cache, checking
 unaligned slices, parent closure, aliases and EOF rejection. The host compares
 every byte afterward. Two KVM CPUs, a live NIC service and keyboard progress
-are required. Live sectors are 512 bytes; 4-KiB sectors retain host coverage only.
+are required.
+
+Live sectors are 512 bytes; 4-KiB sectors retain host coverage only.
 The fixtures end one sector into a cache page. The MBR fixture writes, flushes,
 reopens and restores the last two sectors, crossing the final page boundary.
+
 The admission fixture also writes/restores a scratch sector outside partitions,
 proves stale-cache invalidation, dirty/pinned refusal, completed-request retention,
 ordinary/reserved mutation rejection and protection through last-slice closure.
-The host still requires byte-for-byte original contents at the end. Failure-mode
+The host still requires byte-for-byte original contents at the end.
+
+Failure-mode
 AHCI tests require retained uncertain mutations to reject read admission.
 `test-media-gate` exercises concurrent reader/mutation exclusion under sanitizers;
 `test-block-device` checks the integrated backend call and request-charge lifecycle.
@@ -267,14 +284,18 @@ producers, write-buffer snapshots, queue growth/cancellation, retained uncertain
 backing, BME readback,
 late completion, untouched disk extents, keyboard progress and NIC admission.
 The normal profile also holds completed requests beyond the initial 32 slots, denies ordinary staging allocation and requires real shared-cache
-read/write/flush to complete through the reserved slots. Host queue tests verify
+read/write/flush to complete through the reserved slots.
+
+Host queue tests verify
 that reserved requests retain FIFO order and reject transfers over 64 KiB (or the smaller device limit).
 Unit overflow closes NIC admission too; group refusal stops before DMA activation.
+
 The two-controller fixture places one disk behind each isolated root port and
 checks both controllers through PCI readback. Its I/O-error profile checks that
 containment clears bus mastering on the failed HBA while the peer continues
 serving verified reads. Run `test-ahci-multi[-uefi]` and `test-ahci-multi-error`
 for these cases.
+
 The successful profile checks command traces for actual ATA flushes, then kills
 QEMU without graceful shutdown and verifies data. No host block device, loop
 mount or privileged disk operation is used.

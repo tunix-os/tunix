@@ -7,6 +7,8 @@ path and SHA-256 for source reproducibility; that manifest hash is not part of
 Tunix's signature algorithm suite. Files retain their BSD-2-Clause OR CC0-1.0
 license notices; see LICENCE.md. No local vendor patches.
 
+## Kernel integration
+
 The kernel uses `crypto_ed25519_check` and `crypto_sha512` from the optional
 Ed25519 translation unit. The main source supplies curve/verification primitives.
 The default `crypto_eddsa_check` uses a different hash and must not replace the
@@ -18,9 +20,12 @@ Both translation units compile with freestanding kernel flags, GPR-only code and
 no dynamic allocation. The upstream verifier uses cofactored verification and
 rejects out-of-range signature scalars. We retain upstream acceptance semantics;
 we do not treat signature bytes as unique identities or claim a stricter point
-validation API. The only trusted public key is the build-generated Ed25519 key,
-not a key supplied by an executable or userspace. Every fixed-length input is
-checked by the Tunix record parser before entering the library.
+validation API. The Tunix record parser checks every fixed-length input before entering the library.
+
+| Verification path | Source of trust |
+| --- | --- |
+| Embedded service launch | Build-generated Ed25519 public key. An executable cannot supply its own trust anchor. |
+| Controlled launch of a disk driver | The kernel enforces the class-specific driver signer policy as well as executable identity and ABI compatibility. See the [driver packaging contract](../../docs/tpkg.md). |
 
 References: [upstream Ed25519 manual](https://monocypher.org/manual/ed25519),
 [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032.html), and

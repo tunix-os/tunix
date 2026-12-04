@@ -102,16 +102,22 @@ dispatch. Unknown cache or SMT topology supplies no candidate.
 
 The profiling image allocates one row per discovered CPU before AP startup.
 The QEMU fixture follows a directory of guest physical pages, so the rows can
-span noncontiguous RAM. Per-CPU rows also report dispatches and remote reschedule IPIs. The latest
+span noncontiguous RAM. Per-CPU rows also report dispatches and remote reschedule IPIs.
+
+The latest
 256 input trace records per CPU retain an opaque report sequence,
 timestamps and the current worker's last notification and dispatch. The input
 owner stamps the sequence into its private terminal-ring record. For echoed
 input the host joins report publication, input fetch, shared-ring publication,
 terminal consumption and emitted output by sequence. Repeats lack an originating
-report and a coalesced output can represent several inputs. The fixture reads per-CPU trace cursors while the guest runs, injects 32
+report and a coalesced output can represent several inputs.
+
+The fixture reads per-CPU trace cursors while the guest runs, injects 32
 isolated keys, then stops the guest to collect all 32 complete chains.
 Stopping the guest immediately before injection distorts the first keystrokes.
-Use `INTERACTIVE_KEYS=1` for a separate key-only sweep. No key values enter the trace. The
+Use `INTERACTIVE_KEYS=1` for a separate key-only sweep. No key values enter the trace.
+
+The
 instrumented image adds clock reads and diagnostic calls. Normal builds omit
 these probes. Set `INTERACTIVE_PROFILE=0` for the separate full-LTO performance
 image. It runs the same workloads and skips all host trace snapshots.
@@ -181,6 +187,7 @@ overlaps with the claiming worker's last wake were 14.58 ms and 109.05 ms.
 All workers were occupied at admission for 0 and 2 requests, respectively.
 A repeat of the unloaded run measured 14.90 ms total queue time and 9.89 ms
 of wake overlap, with 2 arrivals at full occupancy.
+
 With six competitors and 1 ms requests, total queue time fell to 54.67 ms,
 wake overlap fell to 40.53 ms, and no request arrived with both workers busy.
 Equal-weight workers delayed by CPU competition explain much of this queue

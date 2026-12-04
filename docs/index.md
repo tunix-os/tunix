@@ -1,21 +1,10 @@
 # Tunix developer guide
 
-Tunix is a UNIX-like x86-64 OS written primarily in freestanding C++20. It requires
-the common Zen 3 / Tiger Lake feature baseline, admitted by CPU capabilities rather
-than model names. Core memory, processes, VFS and storage remain in the kernel;
-terminal, input interpretation and selected device/compatibility services use
-explicit userspace authority and IPC. This is not full POSIX/Linux compatibility.
-
-The target is a fast, scalable consumer desktop OS with practical security at
-low overhead. Its hybrid explores modern x86-assisted service isolation while
-keeping performance-critical storage in kernelspace. Read the
-[project priorities](design.md#project-priorities) before choosing architecture
-or persistence tradeoffs; maximum assurance is not the goal.
+Tunix is a UNIX-like x86-64 desktop OS written primarily in freestanding C++20. Memory management, processes, VFS and storage run in the kernel. Services handle terminal input, networking and selected devices through explicit capabilities and IPC. CPU admission checks the common Zen 3 / Tiger Lake feature set.
 
 ## Guides by topic
 
-Expand a topic in the HTML sidebar to browse its guides. Start here introduces
-both the kernel architecture and the contracts for native applications/services.
+For a first build, open **Start here**. For a design change, consult the [ownership map](architecture-overview.md) and [project priorities](design.md#project-priorities). The subsystem guides below describe the implemented interfaces and their limits.
 
 - @subpage guide_start "Start here"
 - @subpage guide_services "Services, capabilities and IPC"

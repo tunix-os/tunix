@@ -3,8 +3,7 @@
 GNU coreutils 9.12 supplies 89 native commands under `/usr/bin`, with manuals
 under `/usr/share/man/man1` and upstream license/authorship notices under
 `/usr/share/licenses/coreutils`. The default `make demo` root includes this
-profile. The shell remains BusyBox ash; `/bin` and embedded `/recovery` retain
-the reviewed BusyBox/bootstrap inventory. PATH prefers `/usr/bin`.
+profile. The default demo login shell is [zsh](terminal-userland.md). Scripts can still use BusyBox `/bin/sh`, and recovery keeps its embedded commands.
 
 ## Build and install selection
 
@@ -33,8 +32,8 @@ No kernel SIMD policy changes or permanent worker affinity are introduced.
 
 The patches admit the Tunix triplet, use opaque native stdio through gnulib,
 recognize its FILE declaration for mini-GMP, use native pthread affinity for
-`nproc`, avoid assuming every resource limit exists, and refuse unavailable
-mount enumeration/global synchronization. GNU's regular configure probes discover
+`nproc`, check which resource limits exist, and report unavailable operations in
+the GNU port. GNU's regular configure probes discover
 ACL and filesystem support; no successful Linux execution is substituted for
 native evidence. GMP/OpenSSL/NLS/xattr dependencies are disabled for this profile;
 gnulib's bundled integer/hash implementations remain available. POSIX-draft ACL
@@ -42,23 +41,17 @@ support is enabled through Tunix's existing libc and ext2 backend.
 
 ## Installed command profile
 
-`[`, `b2sum`, `base64`, `base32`, `basenc`, `basename`, `cat`, `chgrp`, `chmod`, `chown`
-
-`cksum`, `comm`, `cp`, `csplit`, `cut`, `date`, `dd`, `dir`, `dircolors`, `dirname`
-
-`du`, `echo`, `env`, `expand`, `expr`, `factor`, `false`, `fmt`, `fold`, `install`
-
-`groups`, `head`, `id`, `join`, `link`, `ln`, `ls`, `md5sum`, `mkdir`, `mktemp`
-
-`mv`, `nl`, `nproc`, `nohup`, `numfmt`, `od`, `paste`, `pathchk`, `pr`, `printenv`
-
-`printf`, `ptx`, `pwd`, `readlink`, `realpath`, `rm`, `rmdir`, `seq`, `sha1sum`, `sha224sum`
-
-`sha256sum`, `sha384sum`, `sha512sum`, `shred`, `shuf`, `sleep`, `sort`, `split`, `stat`, `sum`
-
-`sync`, `tac`, `tail`, `tee`, `test`, `touch`, `tr`, `true`, `truncate`, `tsort`
-
-`tty`, `uname`, `unexpand`, `uniq`, `unlink`, `vdir`, `wc`, `whoami`, `yes`
+| Task | Installed commands |
+| --- | --- |
+| List and inspect files | `dir`, `dircolors`, `du`, `ls`, `od`, `stat`, `vdir` |
+| Resolve names and paths | `basename`, `dirname`, `pathchk`, `pwd`, `readlink`, `realpath` |
+| Create, link and modify files | `cp`, `dd`, `install`, `link`, `ln`, `mkdir`, `mktemp`, `mv`, `rm`, `rmdir`, `shred`, `sync`, `touch`, `truncate`, `unlink` |
+| Inspect or change identity and permissions | `chgrp`, `chmod`, `chown`, `groups`, `id`, `whoami` |
+| Digest or encode bytes | `b2sum`, `base32`, `base64`, `basenc`, `cksum`, `md5sum`, `sha1sum`, `sha224sum`, `sha256sum`, `sha384sum`, `sha512sum`, `sum` |
+| Select, combine and order records | `cat`, `comm`, `csplit`, `cut`, `head`, `join`, `paste`, `shuf`, `sort`, `split`, `tac`, `tail`, `tee`, `tsort`, `uniq` |
+| Format and count text | `expand`, `fmt`, `fold`, `nl`, `pr`, `ptx`, `tr`, `unexpand`, `wc` |
+| Evaluate expressions and format values | `[`, `echo`, `expr`, `factor`, `false`, `numfmt`, `printf`, `seq`, `test`, `true`, `yes` |
+| Inspect and run programs | `date`, `env`, `nohup`, `nproc`, `printenv`, `sleep`, `tty`, `uname` |
 
 The recipe is the authoritative install inventory; the native test also checks
 startup for the complete profile. `install` comes from upstream's `ginstall`
@@ -67,44 +60,18 @@ build target. Bash builtins may shadow external commands; use `/usr/bin/printf`,
 
 ## Interfaces and limits
 
-The supporting libc work includes recursive stream ownership, unlocked byte I/O,
-opaque buffer observations, `freopen`, C/POSIX wide storage/conversion, floating
-classification, `utime`, `gettimeofday`, group enumeration, program-name access,
-legacy tokenization, and native directory ownership/batching. See
-[portable libc contracts](libc-portability.md). Dynamic and static programs share
-these implementations, rather than separate compatibility runtimes.
+For the underlying stream, numeric, directory and locale interfaces, see [portable libc](libc-portability.md). The port preserves filename and content bytes, uses C conventions, and ships without translated catalogs.
 
-`uname` reports the running kernel's bootstrap identity: Tunix, nodename `tunix`,
-release `development`, version `unversioned`, architecture `x86_64`. This is not a
-Linux version promise. Hostname mutation/UTS namespaces are not implemented.
-`nproc` uses the caller's admitted thread mask; `--all` uses the kernel-published
-online count, including with clock fallback. Its OpenMP environment overrides
-retain upstream semantics. No service or driver is pinned to a CPU.
+| Command or feature | Tunix behavior |
+| --- | --- |
+| `uname` | Reports `Tunix`, node `tunix` and machine `x86_64`. Release and version both come from the running kernel's build version. |
+| `nproc` | Reports the caller's admitted thread mask with upstream OpenMP overrides. `--all` uses the published online CPU count, including with clock fallback. |
+| `stat -f` | Reads VFS allocation counters without a sync. Ext2 counts metadata and excludes reserved blocks from `f_bavail`. Unknown backends return `ENOTSUP`. The separate [native df](mount-filesystems.md) queries the mount namespace. |
+| GNU `sync` | `sync FILE...` uses `fsync` and `sync -d FILE...` uses `fdatasync`. The port rejects unavailable global or filesystem-wide operations. |
+| User/group names | Libc looks up the namespace's public account files. The kernel enforces numeric permissions and ACLs. See [account authority](multi-user.md). |
+| Security metadata | The port supports POSIX-draft ACLs on ext2. Generic xattrs and SELinux/Smack contexts are outside the package profile. |
 
-`stat` file mode is available, and `stat -f` uses a generic VFS allocation snapshot
-implemented by ext2. Unknown backends return ENOTSUP. Counts use filesystem block
-units, include metadata allocation and subtract ext2-reserved blocks from
-`f_bavail`; observations do not force synchronization. Mount-table enumeration
-is not implemented, so `df` is excluded and mount-list-dependent options can
-report unavailability. This is not a synthetic `/proc/mounts` implementation.
-
-`sync FILE...` and `sync -d FILE...` use real `fsync`/`fdatasync`. Global sync and
-`sync -f` are unavailable and return a failure, including no-argument invocation.
-The upstream successful no-op for hosts lacking `sync` is deliberately rejected.
-Clock mutation and unsupported administrative options also return errors.
-
-Libc offers ASCII in C/POSIX and Unicode scalar handling in C.UTF-8. Filename and
-content bytes are preserved. The port uses C conventions and ships without
-translated message catalogs. Account lookup/enumeration retains descriptive bootstrap root
-metadata, with numeric IDs for other credentials; it is not an authentication
-or mutable `/etc/passwd` implementation. ACL permissions remain kernel-enforced.
-Extended attributes and SELinux/Smack contexts are outside this profile.
-
-Tools requiring missing platform/administrative facilities remain excluded:
-`arch`, `coreutils` (single-binary form), `hostname`, `kill`, `uptime`, `chcon`,
-`chroot`, `df`, `hostid`, `logname`, `mknod`, `nice`, `pinky`, `runcon`,
-`stdbuf`, `stty`, `timeout`, `users`, and `who`. This does not remove similarly
-named bootstrap commands already supplied by BusyBox/native recovery.
+The GNU package excludes `arch`, the single-binary `coreutils`, `hostname`, `kill`, `uptime`, `chcon`, `chroot`, `df`, `hostid`, `logname`, `mknod`, `nice`, `pinky`, `runcon`, `stdbuf`, `stty`, `timeout`, `users` and `who`. Some names have separate native or BusyBox implementations.
 
 ## Validation
 

@@ -43,6 +43,7 @@ front's range occupied until the device retires it. See the
 Signed init authorizes the physical console at launch and explicitly delegates each replacement GPU incarnation. Multi-client display-srv policy is a future extension. The kernel attests the process, executable image
 and provider incarnation, enforces mapping ceilings, and owns final device
 retirement. Bind each lane to its exact output, rights and admitted surfaces.
+
 A child or replacement image enrolls afresh; inherited or revoked mappings
 follow Tunix's inert service-binding rules. Pin provider-local records until
 the last asynchronous reference retires. The C++ helper runs within that
@@ -61,16 +62,13 @@ resource owners before issuing hardware work. Keep those slow-path reservations
 out of ordinary presentation. Serialize state transitions on the output owner;
 do slow allocations or waits outside shared locks.
 
-After submission, revoking a lease or unplugging the output closes admission.
-Keep the candidate and last confirmed backing in the device ledger. Only the
-matching backend confirmation publishes the new active state. Preserve the
-displaced backing independently until its release fence. A definitive
-non-activation and drain discards the candidate. An uncertain result keeps
-the transaction submitted and blocks another modeset until readback or proven
-quiescence. Reject late and duplicate completions. A successful late activation
-after disconnect updates physical ownership without reopening admission.
-The final owner may destroy its records only after device retirement; user
-driver process destruction cannot itself release kernel DMA backing.
+| Event after submission | Output-owner action |
+| --- | --- |
+| Lease revoked or output unplugged | Close admission. Keep the candidate and last confirmed backing in the device ledger. |
+| Matching backend confirms activation | Publish the active state. Retain displaced backing until its own release fence. A late success after disconnect updates physical ownership with admission still closed. |
+| Definitive non-activation and drain | Discard the candidate. |
+| Outcome uncertain | Keep the transaction submitted. Block another modeset until readback or proven quiescence. Ignore stale and duplicate completions. |
+| Driver process exits | Retain kernel DMA backing. Destroy ownership records only after device retirement. |
 
 ## Presentation progress
 

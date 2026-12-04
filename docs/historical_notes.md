@@ -236,6 +236,8 @@ MWAITX passthrough. KVM uses `host,migratable=off,enforce=on,topoext=on` and
 vCPUs pinned to `1–6,9–14`, helpers to `0,8,16,24`, and a 32-GiB guest. All
 recorded capacity, placement and churn runs reported no host swapping.
 
+### Task population and reclamation
+
 `build/task-scale-qualified/manifest.json` records the final capacity ladder.
 Both rounds at every population completed TLS/identity checks, directed lookup,
 wake/run/retirement, charge recovery, timers and separate-process pipe handoffs.
@@ -265,7 +267,9 @@ cleanup queued/held counters return to zero. Global charges plateau at 5,995,264
 bytes and libc mappings at 2,387,968 bytes, including retained identity pages.
 The final aggregate runqueue hold histogram has p99 at most 1,023 ns, with an
 observed maximum of 160,164 ns; the maximum instrumented timer handler is 49,974
-ns. These are cumulative guest wall-time observations, including VM descheduling,
+ns.
+
+These are cumulative guest wall-time observations, including VM descheduling,
 not hard real-time bounds. The 100-ms idle sample adds one timer IRQ for its own
 sleep deadline. A 4096-thread deadline storm completes; no 65,536-simultaneous-timer
 hardware claim is made (the host timer model tests 65,536 members).
@@ -321,7 +325,9 @@ DRAM bandwidth or scheduler-independent transport latency. The reusable working
 set is cache-resident; setup/mapping and cleanup costs are separate. Earlier
 isolated four-CPU runs varied substantially (`build/ipc-throughput-4` and
 `build/ipc-throughput-repeat-4`): channel bulk rates were 1546–2340 MiB/s and AUTO
-rings 6383–23920 MiB/s. Keep both rather than selecting the fastest run. The
+rings 6383–23920 MiB/s.
+
+Keep both rather than selecting the fastest run. The
 one-CPU wait policy parks promptly; the SMP AUTO policy uses only qualified,
 independently bounded MWAITX attempts before the shared futex slow path. WAITPKG was not
 selected by that historical AUTO policy.

@@ -43,64 +43,37 @@ BUILD_DIR and is not committed.
 
 ## Workloads and interpretation
 
-Each of five samples creates a fresh service and connection, warms 32 requests,
-then measures 128 transforms. AUTO and the qualified hardware backend are
-interleaved with transport order rotated between samples. Isolated cases compare
-64- and 1024-byte copied/shared payloads at outstanding depths 1 and 8, plus a
-65536-byte shared case at both depths. Shared pools negotiate the tested payload
-size, eight slots and page-rounded strides. Copied setup always offers its 1024-byte
-maximum. There are 30 isolated workload groups, with five samples each.
+Every sample starts a new service and connection, warms 32 requests and measures 128 transforms. The runner interleaves AUTO and qualified hardware waits and rotates transport order across five samples.
 
-Six mixed groups use a 1024-byte sparse client at depth 1 alongside an eight-request
-busy client and an unrelated compute thread. The busy client has its own connection
-and event-loop owner; computation does not voluntarily yield. Both stay active
-through the sparse client's measured interval. Their progress counters must advance
-inside that interval. Sparse throughput/tails are reported alongside busy completion
-counts and compute batches, not interpreted as an equal CPU-share guarantee.
+| Workload | Request geometry | What the runner checks |
+| --- | --- | --- |
+| Isolated (30 groups) | Copied or shared 64 and 1,024 bytes at depths 1 and 8. Shared also runs 65,536 bytes at both depths. | A shared pool negotiates eight page-rounded slots at the requested payload size. Copied setup offers its 1,024-byte maximum. |
+| Mixed (six groups) | One sparse 1,024-byte client at depth 1, one busy client at depth 8 on its own connection and event-loop owner, and one compute thread that never voluntarily yields. | Busy completions and compute batches must advance during the sparse measurement. Report both alongside sparse throughput and tails. |
 
-Launch time covers scope/pipes/fork through listener publication. Setup time covers
-connection/authentication/handshake/mapping (and any remaining worker startup).
-Steady elapsed time includes submits, ordered result collection, byte validation,
-RELEASE and clock reads. Per-request latency starts before submit and ends when
-the client collects the result; it excludes that result's subsequent validation
-and RELEASE. Depth-eight collection order can delay observation of results already
-ready. This is neither one-way transport latency nor worker execution latency.
-Shutdown time includes client cleanup, busy-thread joins when applicable, service
-worker joins, process reap and scope cleanup.
+### What each time includes
 
-Each sample reports nearest-rank p50/p95/p99/max of 128 observed request latencies.
-Summary p99 is the median of five sample p99s, not a pooled percentile or confidence
-bound. This small baseline is insufficient to characterize rare tails.
+| Interval | Start and end |
+| --- | --- |
+| Launch | Scope, pipes and fork through listener publication. |
+| Setup | Connect, authenticate, handshake, map and finish any pending worker startup. |
+| Steady state | Submission through ordered collection, byte validation, RELEASE and clock reads. |
+| Per request | Immediately before submission through client collection. Subsequent validation and RELEASE are outside this interval. At depth eight a completed request can wait its turn for collection. |
+| Shutdown | Client cleanup, busy-thread and worker joins, process reap and scope cleanup. |
 
-Client wait/transport/scheduled-time counters cover the measured 128 requests.
-Worker sums and dispatcher counters span their loops, including setup/warmup and
-shutdown; worker scheduling numbers aggregate two threads. Busy-client counters
-span its lifetime, while `busy_measured_requests` and compute batches cover the
-sparse interval. Busy completion counts publish in batches of eight, so interval
-boundaries can shift attribution by one batch; they are not per-request execution
-timestamps. Guest scheduled time is not host CPU residency. Wait counters
-count helper attempts, not retired instructions. Statistics snapshots themselves
-add diagnostic overhead, including a final snapshot under the worker mutex.
+Sample percentiles (p50/p95/p99/max) use nearest rank over 128 client-observed latencies. The summary p99 is the median of the five sample p99s. These short runs provide limited evidence about rare tails.
 
-Transport counters count send/recv/poll attempts, including failed attempts, and
-positive transferred bytes. `server_poll_calls` also counts the dispatcher's
-combined event/FD waits; these calls may return immediately. Libc futex-park
-counters exclude these native combined waits. Transport counters exclude client
-setup, close, clock, futex and allocator syscalls; dispatcher counts include
-HELLO/READY/OFFER. Shared mode still
-sends SUBMIT/ACCEPTED/TERMINAL/RELEASE records. Exactly 160 bytes travel in each
-direction per measured shared request, versus 160 + payload bytes for copied mode.
-This is record traffic, not total memory-copy work: shared mode still copies client
-input and snapshots it privately before acceptance. Payload verification remains
-real work in both modes.
+### Counter scope
 
-Peak logical requests and configured shared-pool/snapshot bytes are recorded.
-They exclude the fixed service object (which retains copied storage even in shared
-mode), its private completion-event page, libc/kernel bookkeeping, stacks,
-allocator caching and lazy residency.
-They are not physical-memory high-water measurements. Page-fault counts, detailed
-copy attribution and per-worker rather than aggregate CPU distribution remain
-instrumentation extensions; no kernel ABI was changed for this baseline.
+| Counter | Population and interpretation |
+| --- | --- |
+| Client wait, transport and scheduled time | The measured 128 requests. Waits count helper attempts. Guest scheduled time can include host descheduling. |
+| Workers and dispatcher | Whole loops including setup, warmup and shutdown. Worker time sums two threads. Snapshots add overhead, including a final snapshot under the worker mutex. |
+| Busy progress | Busy-client counters cover its lifetime. `busy_measured_requests` and compute batches cover the sparse interval. Batched publication can shift attribution by eight requests. |
+| Transport calls | Count send, receive and poll attempts (success or failure) and positive bytes. Dispatcher counts include HELLO/READY/OFFER and combined event/FD waits, even immediately ready waits. Libc futex-park counts exclude combined waits. Client setup, close, clock, futex and allocator calls are excluded. |
+| Record bytes per direction | SUBMIT/ACCEPTED/TERMINAL/RELEASE cost 160 bytes per shared request or 160 plus payload size in copied mode. Shared still copies client input and takes a private snapshot. Both modes verify the payload. |
+| Logical storage | Peak requests and configured pool/snapshot bytes. Excludes the fixed service object (including retained copied storage), completion-event page, bookkeeping, stacks, allocator caching and lazy residency. |
+
+Resident-memory peaks, page faults, per-worker CPU distribution and detailed copy costs need separate instrumentation.
 
 ## Interpretation and remaining work
 

@@ -71,20 +71,29 @@ Guest timings include filesystem work.
 | `make -j32 test-gnu-package-install` | Live signed installation, package upgrade, ownership checks and an unprivileged compile |
 | `make -j32 test-gnu-bootstrap` | A clean persistent disk, source manifest, native bootstrap comparison and subsequent port rebuild |
 
+#### Installing or reusing native packages
+
 The development and maintainer package locks live under `build/gnu-development`.
 Use lock replay to stage existing binaries. The multi-hour self-hosted GCC
 build runs only on an explicit `make test-gnu-bootstrap`. Normal builds,
 `make demo` and the general test suite skip it.
+
 Plain `make demo` includes the packaged GCC/G++, binutils, Make and development
 files. Staging prefers compatible cached packages. On a new host without compiler
 packages or prepared compiler products, run `make gnu-packages` once to produce
-the seed. The full maintainer package set is opt-in. The persistent bootstrap
+the seed. The full maintainer package set is opt-in.
+
+The persistent bootstrap
 fixture refuses to replace a previous build disk. Use `GNU_BOOTSTRAP_DIR`
-to retain separate runs. Native build guests default to 24 vCPUs on the 9950X,
+to retain separate runs.
+
+Native build guests default to 24 vCPUs on the 9950X,
 and use the available CPU count on smaller hosts. Perl, Libtool and the compiler
 bootstrap use a matching job count. The explicit two-token Make jobserver test
 still exercises token exhaustion and recovery. Set `GNU_BOOTSTRAP_JOBS`, `GNU_BOOTSTRAP_MEMORY_MIB`
-and `GNU_BOOTSTRAP_DISK_MIB` for the build guest. The host's Make jobserver
+and `GNU_BOOTSTRAP_DISK_MIB` for the build guest.
+
+The host's Make jobserver
 controls host jobs independently. The serial log includes compiler diagnostics,
 wall time and sampled process-group memory and filesystem use. A 250 ms sample
 can miss short peaks and summed process RSS counts shared pages in each process.
@@ -98,22 +107,29 @@ exported by that build; the assembled root owns the matching interpreter and
 libc. Coreutils links its long-double helpers from libm even when LTO folds
 the corresponding configure probes to constants.
 
+#### Native GCC bootstrap findings
+
 GCC's x86 scheduling-table generator uses a heap worklist for its depth-first
 state traversal. The upstream recursive walk exhausted Tunix's original 64 KiB user CET
 shadow stack, even though its ordinary stack still had space. With the same
 machine description, the iterative Tunix generator and the original Linux-hosted
 generator produced byte-identical `insn-automata.cc` (SHA-256
 `21d6d5f64b01f8aed5aadda1b1f608ad36cb1c37f210846ebc93450e004b6984`).
+
 User shadow stacks now support [accounted demand growth](userspace.md).
 The first-stage GCC and G++ passed their internal self-tests after libc gained
-nested stream pushback. Compiling libstdc++'s `tzdb.cc` then reached the same
+nested stream pushback.
+
+Compiling libstdc++'s `tzdb.cc` then reached the same
 guard in the compiler's garbage collector (`ggc_set_mark`). The page fault had
 its shadow-stack-access bit set, and the fault address was eight bytes below
 the first usable shadow page. The guarded demand-growth tests cover 10,000
 nested calls, signal delivery on an unbacked leaf, fork accounting and
 resource-limit refusal in KVM. With SHSTK active, the native first-stage
 compiler subsequently built `tzdb.o` and the archiver incorporated it in
-libstdc++'s C++20 archive. GCC subsequently completed its upstream comparison
+libstdc++'s C++20 archive.
+
+GCC subsequently completed its upstream comparison
 of stage two and stage three on the persistent build disk with 24 guest CPUs.
 The resulting compiler rebuilt Make, Autoconf, Automake, Libtool and GNU ed.
 Ed passed its upstream tests. A fresh guest installed `rebuilt-ed.tpkg` and
@@ -128,53 +144,32 @@ single-configuration run for timing comparisons.
 GNU tar's extraction of the generated header archive also exercises VFS
 `mkdirat` semantics for an existing `.` entry.
 
+#### Compiler test coverage
+
 The host-driven DejaGnu board lives in `tests/toolchain/dejagnu`. Set
 `DEJAGNU` to its absolute `site.exp`, select `--target_board=tunix` and set
 `TUNIX_DG_RUNNER` to the absolute `tools/toolchain_guest_run.py` for execution
 tests. On the 9950X, selected cross-tool suites recorded 807 GAS passes (4
 unsupported), 124 linker-script passes (1 expected failure, 16 unsupported),
 31 GCC diagnostic passes, 341 G++ diagnostic passes (3 expected failures),
-and one libstdc++ type-trait compilation pass. These counts cover the selected
+and one libstdc++ type-trait compilation pass.
+
+These counts cover the selected
 tests only. The same board ran GCC's `gcc.dg/c99-bool-1.c` in a Tunix guest,
 and G++'s `g++.dg/eh/ehopt1.C` passed execution under C++98, C++11 and C++17.
 The separate C++ DSO fixture exercises the dynamic loader and unwinder.
 
 ## Toolchain contracts
 
-- **8.1. Process launch.** Disk exec leases the compiler image through the page
-  cache. `test-sdk` covers large images and argument vectors, interpreter chains,
-  ordered spawn actions and inherited stack limits. [Disk exec](disk-exec.md)
-- **8.2. GNU target.** BFD, GAS and ld.bfd use the native x86-64 ELF ABI. The
-  GCC specs select Tunix startup files, PIC, eager binding, SysV hash, stack
-  probing and SHSTK. Dynamic executables name `/lib/ld-tunix.so`; static PIE
-  uses its own relocation startup. The C qualification covers IFUNC and
-  compares a released GNU ed build against the wrapper SDK. [SDK](ports.md)
-- **8.3. Hosted C++.** libstdc++ uses native pthreads, unversioned symbols and
-  no GNU-unique emission. Normal C++ links share the libgcc unwinder. The
-  guest tests thread-local destruction, containers, filesystem access,
-  atomics, RTTI and singleton identity, and catches an exception thrown from
-  a dynamically loaded DSO before closing it. [Runtime loader](runtime-loader.md)
-- **8.4. Native packages.** Compiler drivers and binutils install in `/usr/bin`.
-  Compiler-private executables live under `/usr/libexec/gcc`, target support
-  files under `/usr/lib/gcc`, public headers under `/usr/include` and shared
-  runtimes under `/usr/lib`. GMP, MPFR and MPC supply GCC's arithmetic
-  prerequisites. Recursive Make supports both FIFO and inherited-pipe
-  jobservers. [GNU Make jobserver](https://www.gnu.org/software/make/manual/html_node/POSIX-Jobserver.html)
-- **8.5. Maintainer tools.** Bash, GNU awk, M4, patch, pkgconf, Perl,
-  Autoconf, Automake, Libtool, Bison, flex and Texinfo support native
-  configure and regeneration. The bootstrap keeps Autoconf 2.69 and Automake
-  1.15.1 in a private prefix for the pinned toolchain releases.
-- **8.6. LTO and delivery.** The archive test requires the linker to consume
-  GCC IR using the matching plugin. The Linux ports frontend builds and
-  locks the optional development packages. Tunix installs them through
-  ordinary `tpkg` transactions. The native rebuild uses an offline source
-  manifest and shell driver. [Package management](tpkg.md)
-- **8.7. Bootstrap.** `bootstrap-lean` uses the native seed to build stage one,
-  uses stage one to build stage two, and compares its output with stage three.
-  The persistent ext2 build disk retains the build tree across clean shutdown.
-  The final package fixture copies the rebuilt ed payload to a fresh guest,
-  checks ownership and exercises an edit, write and readback.
-  [GNU native bootstrap](https://gcc.gnu.org/install/build.html)
+| Component | Tunix contract | Qualification |
+| --- | --- | --- |
+| Process launch (8.1) | Disk exec leases compiler images through the page cache. | `test-sdk` exercises large images and argv, interpreter chains, ordered spawn actions and inherited stack limits. See [disk exec](disk-exec.md). |
+| GNU target (8.2) | BFD, GAS and ld.bfd target native x86-64 ELF. GCC selects Tunix startup, PIC, eager binding, SysV hash, stack probes and SHSTK. Dynamic exec uses `/lib/ld-tunix.so`. Static PIE has its own relocation startup. | Test IFUNC in C programs and compare a GNU ed release build with the [wrapper SDK](ports.md). |
+| Hosted C++ (8.3) | libstdc++ uses native pthreads and unversioned symbols, disables GNU-unique emission and shares the libgcc unwinder. | Test TLS destruction, containers, files, atomics, RTTI, singleton identity and an exception crossing a dynamically loaded DSO. See [runtime loading](runtime-loader.md). |
+| Package layout (8.4) | Drivers and binutils in `/usr/bin`, private executables in `/usr/libexec/gcc`, target support in `/usr/lib/gcc`, public headers in `/usr/include` and shared runtimes in `/usr/lib`. GCC uses GMP, MPFR and MPC. | Recursive Make supports FIFO and inherited-pipe [jobservers](https://www.gnu.org/software/make/manual/html_node/POSIX-Jobserver.html). |
+| Maintainer tools (8.5) | Bash, GNU awk, M4, patch, pkgconf, Perl, Autoconf, Automake, Libtool, Bison, flex and Texinfo handle configure and regeneration. | Pinned bootstrap releases use private Autoconf 2.69 and Automake 1.15.1. |
+| LTO and delivery (8.6) | The host frontend builds and locks packages. Tunix installs through [tpkg](tpkg.md) and rebuilds with an offline manifest and shell driver. | The archive test requires the matching linker plugin to consume GCC IR. |
+| Bootstrap (8.7) | `bootstrap-lean` builds stage one with the seed, stage two with stage one and compares stages two and three. The ext2 build tree survives clean shutdown. | The final fixture installs the rebuilt ed payload in a fresh guest, checks ownership and reads back an edit. See [GNU native bootstrap](https://gcc.gnu.org/install/build.html). |
 
 The supported compiler languages are C and C++ for a single 64-bit Tunix ABI.
 Multilib, Graphite/ISL, sanitizers and GDB remain outside the qualified set.
@@ -187,7 +182,7 @@ Multilib, Graphite/ISL, sanitizers and GDB remain outside the qualified set.
 | ELF geometry and metadata | The host GCC 15.2 `cc1plus` has a 1.61 MiB dynamic string table. Dynamic symbols, strings and relocations are now bounded by readable mapped segments. PIE and DSO extents use available user VA. Static PIE checks each relocation table against file-initialized segment bytes. The SDK fixture executes a static PIE with 44,000 relative relocations and IFUNC startup. |
 | Process launch | Exec uses a stack-derived argument budget, with 2 MiB at the default stack size. Spawn grows beyond its 32 inline actions. Existing file descriptor inheritance and CLOEXEC rules apply. |
 | Vectored I/O | The native limit was 16. File and socket operations now accept 1024 entries. Small lists stay inline. FreeBSD also publishes IOV_MAX=1024. |
-| Descriptors | Sparse allocation supports up to 1,048,576 slots per process. The initial soft and hard limits are 1,024. Privileged processes can raise their hard limit subject to `fs.nr_open`. Use poll or persistent readiness for high descriptors. |
+| Descriptors | Sparse allocation grows under `fs.nr_open` (default 1,048,576). See [process limits](process-limits.md) for soft and hard defaults and admission rules. Use poll or persistent readiness for high descriptors. |
 | Pipes and processes | A 12-job native build exhausted the former 16-object budget in concurrent shell substitutions. Pipes and live FIFOs have a per-UID page reservation with a 16-page default per pipe, on-demand payload backing and atomic 4 KiB writes. Make's pipe jobserver exchanges single-byte tokens. Default scheduler builds admit 1024 processes and 4096 threads system-wide. |
 | Build shell | The packaged Bash supports temporary files on ext2 and handles a 12,000-byte here-document in the native guest. |
 | Paths, dependencies and packaging | Loader basenames and explicit absolute plugin paths use the native limits of 255 and 4095 bytes. Program headers use the 64 KiB executable-loader limit. Startup metadata grows with the actual dependency graph, and TLS follows validated segment sizes and alignment. The package validator accepts native ET_DYN binaries and nonexecutable x86-64 ET_REL objects under /usr/lib with validated section-table bounds. |

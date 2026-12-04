@@ -11,7 +11,7 @@ and CPU topology on other hosts.
 ```sh
 make -j32             # Kernel and bundled userspace prerequisites
 make test             # Host policy, parser and lifetime checks
-make demo             # Fresh ext2 root, BusyBox shell, production boot profile
+make demo             # Fresh ext2 root, console login and zsh
 make docs             # HTML guides plus API/source reference
 ```
 
@@ -19,6 +19,33 @@ Demo replaces its selected root image on every launch. For persistent data use
 `make run ROOT_DISK=1 ROOT_IMAGE=/path/to/root.img`. Both paths retain normal
 hardware discovery and admission; demo disables boot self-tests, not safety checks.
 See [writable roots](writable-filesystems.md) for offline checking and shutdown.
+
+## Live USB
+
+`make -j32 live-usb` builds a standalone GPT image at
+`build/live-usb/images/tunix-live-usb.img`. Boot it via the firmware's UEFI
+removable-device entry. The image contains the demo package set and a writable
+16 GiB ext2 root on the stick. It uses the normal login prompt with the demo
+`root` account and an empty password. Set `LIVE_USB_LOGIN=firstboot` to set up a
+password-protected administrator instead. This profile uses loopback networking
+and leaves internal storage outside the boot stack.
+
+`ROOT_SIZE_MB`, `PORTS`, package cache and lock options, and `LIVE_USB_IMAGE`
+select the size, packages and output. The builder refuses to replace an
+existing image. The destination USB drive must hold the full image including
+the EFI partition.
+
+To grow the ext2 root on a larger stick before its first Tunix boot:
+
+1. Write the **whole image** to the stick. Open that device in GParted on Linux and, if prompted, move its backup GPT to the end.
+2. Unmount partition 2 if Linux mounted it. In **Resize/Move**, extend its **right edge** into the free space. Keep its start and partition 1 (the ESP) in place.
+3. Apply the operation so both partition 2 and its ext2 filesystem grow. Shut down Linux and choose the USB device in the firmware's UEFI boot menu.
+
+See the [GParted manual](https://gparted.org/display-doc.php?name=help-manual).
+
+`make test-live-usb IOMMU_TEST_VENDOR=amd` grows a copy of the image before its
+first boot, then checks the larger root, USB keyboard login, persistence across
+reboot and clean power-off.
 
 ## Documentation build
 
@@ -38,7 +65,9 @@ docs/guides. Each guide belongs to one topic via `@subpage`; ordinary Markdown
 links provide cross-references without assigning a second parent. When adding a
 guide, add its Doxygen page ID to the appropriate topic and rebuild. Use the ID
 from its generated HTML filename (without `.html`); a file link can resolve
-without establishing sidebar ancestry. Check the generated navigation as well
+without establishing sidebar ancestry.
+
+Check the generated navigation as well
 as warnings.log. Keep existing guide paths stable for header and external links.
 Heading anchors use GitHub-style IDs, so Markdown section links also work in HTML.
 In header comments, use `@ref` with the guide's page ID and a label: a bare `.md`

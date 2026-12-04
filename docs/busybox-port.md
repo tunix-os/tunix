@@ -5,10 +5,14 @@ applet names installed alongside `/bin/busybox`. The result is a static x86-64
 static PIE with CET shadow stacks, no unresolved symbols and no host libraries.
 Init retains signed service authority; the ordinary shell child receives none.
 
-`make run` and `make run-uefi` use BusyBox. `BASH=1` selects the existing Bash
-profile; `BUSYBOX=0` selects keytest. Explicit legacy `BASH=0` also selects keytest
-unless `BUSYBOX=1` is supplied. Selecting both shells is an error. The profiles
-are build choices, not a new guest configuration service.
+| Build selection | Interactive program |
+| --- | --- |
+| Default `make run` or `make run-uefi` | BusyBox shell |
+| `BASH=1` | Bash profile |
+| `BUSYBOX=0` | Keytest when Bash is not selected |
+| Explicit legacy `BASH=0` | Keytest unless `BUSYBOX=1` is supplied |
+
+Selecting both shells is a build error.
 
 ## Source and build
 
@@ -23,7 +27,9 @@ Run `make busybox-source` to check the checkout and print its path, or
 use HOSTCC; target compilation uses `tools/native-cc.py`, native headers/libc,
 the existing x86-64-v3 flags and CET. The supported hardware minimum is the
 common Intel Tiger Lake / AMD Zen 3 feature baseline, including mandatory kernel
-and userspace CET shadow stacks, INVPCID and PKU. `-march=x86-64-v3` is the
+and userspace CET shadow stacks, INVPCID and PKU.
+
+`-march=x86-64-v3` is the
 compiler instruction target, not the complete hardware admission policy; it does
 not lower the supported minimum to Skylake / Zen 1. RDPID is part of the intended
 minimum, but is not yet checked by the current CPU admission mask.
@@ -36,6 +42,7 @@ All generated files stay under BUILD_DIR. Upstream output is in
 configuration and ELF hashes. The driver fingerprints the fork's tracked/untracked source, native headers,
 libc archive, startup, flags, wrapper, linker script, configuration, applet manifest
 and tool versions. Matching inputs plus an unchanged ELF hash reuse the artifact.
+
 Changed inputs trigger a clean upstream build because upstream dependencies do
 not track the wrapper's implicit inputs. Publication replaces the completed ELF
 only after validation; the build remains serialized by its per-directory lock.
@@ -62,7 +69,9 @@ The regular library selection remains unchanged when the option is off.
 
 The selected names are `[`, ash, cat, chmod, chown, cp, echo, env, false, grep,
 head, kill, less, ln, ls, mkdir, mv, printf, pwd, rm, rmdir, sed, sh, tail, test, touch,
-true and wc. Ash uses normal PATH lookup and fork/exec, with internal globbing
+true and wc.
+
+Ash uses normal PATH lookup and fork/exec, with internal globbing
 and canonical terminal input. Plain executable scripts fall back to `/bin/sh`;
 BusyBox's own re-exec path is `/bin/busybox`, since `/proc/self/exe` is unavailable.
 The native profile enables job control through a signed
@@ -70,10 +79,14 @@ userspace line discipline and kernel foreground/signal authority; the disposable
 fixture exercises Ctrl-C/Ctrl-Z, jobs/bg/fg, pipelines and terminal-mode restoration.
 A TUNIX_NATIVE-only ash change saves stopped-job termios and restores it on fg,
 while restoring shell modes on stop/signal. Fancy line editing, networking and
-standalone applet lookup remain disabled. `ulimit -s` exposes stack limits in KiB (`-S` soft, `-H` hard);
+standalone applet lookup remain disabled.
+
+`ulimit -s` exposes stack limits in KiB (`-S` soft, `-H` hard);
 `ulimit -u` exposes the native creation-UID task limit. `ulimit -a` lists these
 supported classes. Bare `ulimit`/file-size limits and other unsupported classes
-fail explicitly. `times` remains disabled in this shell port. Special-node
+fail explicitly. `times` remains disabled in this shell port.
+
+Special-node
 copying also fails explicitly. Root-only passwd/group descriptions are not an
 account database; filesystem credentials and numeric ownership still apply.
 
@@ -105,27 +118,15 @@ comes only from its separate compiled signed-role policy.
 
 ## Validation
 
-- `make test-libc-endian`: native-header pure conversion tests on the host.
-- `make test-libc-port`: production helpers under ASan/UBSan, including path/device
-  encoding, option errors/resets/end markers and allocated formatting.
-- `make test-native-cc`: actual partial links, main in a static archive, CET and
-  rejection of an unavailable host library; it never executes a native ELF on Linux.
-- `make test-busybox-host`: Linux-host native-profile and Internet-enabled normal-library
-  builds, command dispatch/status, binary stdin copying, missing files and hostname.
-  These binaries use host libc and are not evidence of native applet execution.
-- `make -j4 test-bash`: KVM native libc/fork/CET and Bash regression, PS/2 editing,
-  display and EOF/reaping. The init self-tests also run the shared port-helper
-  test against actual Tunix libc and print `userspace: native port libc helpers passed`.
-
-- `make test-libc-pattern`: production matchers under ASan/UBSan; the same cases
-  also run inside the native guest fixture.
-- `make -j4 test-busybox IOMMU_TEST_VENDOR=amd` (or `intel`): native production
-  root-disk fixture with two KVM vCPUs. Exercises command dispatch, PATH, quoting,
-  globbing, pipelines, redirection, scripts, statuses, background waits, signal
-  traps, file/directory/link mutations, unprivileged denial, libc helpers and
-  interactive PS/2 backspace/command/exit. The existing root runner then checks
-  persistence and offline filesystem consistency. Artifacts are under
-  BUILD_DIR/busybox-guest/busybox-results. This is functional emulator evidence.
+| Test target | Coverage |
+| --- | --- |
+| `make test-libc-endian` | Native-header pure conversion tests on the host. |
+| `make test-libc-port` | Production helpers under ASan/UBSan, including path/device encoding, option errors/resets/end markers and allocated formatting. |
+| `make test-native-cc` | Actual partial links, main in a static archive, CET and rejection of an unavailable host library; it never executes a native ELF on Linux. |
+| `make test-busybox-host` | Linux-host native-profile and Internet-enabled normal-library builds, command dispatch/status, binary stdin copying, missing files and hostname. These binaries use host libc and are not evidence of native applet execution. |
+| `make -j4 test-bash` | KVM native libc/fork/CET and Bash regression, PS/2 editing, display and EOF/reaping. The init self-tests also run the shared port-helper test against actual Tunix libc and print `userspace: native port libc helpers passed`. |
+| `make test-libc-pattern` | Production matchers under ASan/UBSan; the same cases also run inside the native guest fixture. |
+| `make -j4 test-busybox IOMMU_TEST_VENDOR=amd` (or `intel`) | Native production root-disk fixture with two KVM vCPUs. Exercises command dispatch, PATH, quoting, globbing, pipelines, redirection, scripts, statuses, background waits, signal traps, file/directory/link mutations, unprivileged denial, libc helpers and interactive PS/2 backspace/command/exit. The existing root runner then checks persistence and offline filesystem consistency. Artifacts are under BUILD_DIR/busybox-guest/busybox-results. This is functional emulator evidence. |
 
 ## Installation and default startup
 
@@ -159,18 +160,13 @@ select a writable disk root for persistent files.
 
 Installation and startup tests:
 
-- `make test-busybox-default` and `test-busybox-default-uefi`: default installation,
-  alias identity/modes, ordinary-child authority, PATH applets/pipelines, actual
-  PS/2 input, display pixels, foreground stop/resume/interrupt and EOF/reaping.
-- `make test-busybox-root` and `test-busybox-root-uefi`: fresh production ext2 root,
-  signed services, shell writes through real AHCI and offline e2fsck/persistence.
-- `make test-busybox-fat32` and `test-busybox-fat32-uefi`: production shell with
-  FAT32 cat/cp/mv/sed/grep/head/tail/touch/rm/mkdir/rmdir, expected chmod refusal,
-  explicit VFS sync and offline data/fsck checks.
-- `make test-busybox-recovery`: preserves an older disposable root without sh,
-  boots the embedded recovery shell, and verifies source-image preservation.
-- `make test-busybox-install`: shared manifest, hard links, non-setuid mode and
-  collision refusal. `test-root-image-tools` retains preservation/locking checks.
+| Test target | Coverage |
+| --- | --- |
+| `make test-busybox-default` and `test-busybox-default-uefi` | Default installation, alias identity/modes, ordinary-child authority, PATH applets/pipelines, actual PS/2 input, display pixels, foreground stop/resume/interrupt and EOF/reaping. |
+| `make test-busybox-root` and `test-busybox-root-uefi` | Fresh production ext2 root, signed services, shell writes through real AHCI and offline e2fsck/persistence. |
+| `make test-busybox-fat32` and `test-busybox-fat32-uefi` | Production shell with FAT32 cat/cp/mv/sed/grep/head/tail/touch/rm/mkdir/rmdir, expected chmod refusal, explicit VFS sync and offline data/fsck checks. |
+| `make test-busybox-recovery` | Preserves an older disposable root without sh, boots the embedded recovery shell, and verifies source-image preservation. |
+| `make test-busybox-install` | Shared manifest, hard links, non-setuid mode and collision refusal. `test-root-image-tools` retains preservation/locking checks. |
 
 The earlier `test-busybox` fixture retains broader scripts, permissions, signals
 and job-control coverage. Bash remains an explicit regression profile. Results
@@ -185,7 +181,7 @@ stopped pipelines, Ctrl-C and `mode-job` through PS/2. `tests/terminal_mode_job.
 checks that a resumed raw-mode job regains its own settings; the echoed shell
 commands between stop and fg exercise restoration of the shell's canonical mode.
 These tests continue using a disposable ext2 root, not the user's normal images.
-Direct terminal transport is now enabled and qualified; see terminal-direct.md.
+See [direct terminal I/O](terminal-direct.md) for enrollment and fallback.
 Publish tested BusyBox fork commits before publishing their superproject reference.
 
 ## Pager
@@ -236,7 +232,7 @@ the same image passed on retry. Both results are retained in
 `build/less-final-uefi{,-retry}.log`, with the retry command/image hash under
 `build/less-uefi-evidence`. Other evidence is `build/less-final-{bios,host,host-port}.log`.
 This does not qualify the N100 or resolve the existing intermittent OVMF startup
-issue documented in terminal-screen.md.
+issue documented in [terminal screen handling](terminal-screen.md).
 
 AUTO/MWAITX/masked service execution also passed (`build/less-service.log`). The
 BusyBox fork change is committed locally as `12a71f8ff`; it must be published

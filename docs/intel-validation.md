@@ -22,29 +22,18 @@ power-residency or bare-metal performance claim follows from these checks.
 
 ## CPU and service evidence
 
-The PCID/INVPCID implementation and libc hardware-wait policy have not changed
-since the previous Intel revision. The newer terminal mapping retirement and
-disk-backed exec paths use the existing address-space and shootdown machinery;
-direct terminal waits use the qualified libc backend.
+The terminal retirement and disk-backed exec tests exercised the existing address-space and shootdown paths. The N100 service runs used the following profiles. Counts exclude the initial qualification probe.
 
-- Common-TSC, forced reference-clock/HLT, and native MONITOR/MWAIT idle tests
-  passed. Active-PCID runs reported `PCID-active=2 INVPCID-tested=2`, after
-  reading actual CR4 state and testing warmed translations, PTE replacement and
-  acknowledged remote shootdowns. CET/PKU were enabled on both CPUs.
-- Required WAITPKG passed under BIOS and OVMF, with common-TSC and CPL3
-  qualification (`features=0x2 usable=0x2`). BIOS recorded 1,993 worker and 223
-  dispatcher hardware attempts; OVMF recorded 1,970 and 292. Both recorded zero
-  PAUSE fallback. Counters exclude the initial qualification probe.
-- AUTO passed with 1,841 worker hardware attempts. The established WAITPKG
-  mutex/RW acquisition PAUSE exception remains intentional; it is not a failed
-  qualification. No AUTO policy change was needed.
-- Masking PCID, WAITPKG and MWAITX passed the same service suite with
-  `PCID-active=0 INVPCID-tested=2`, no usable hardware-wait backend and zero
-  worker/dispatcher hardware attempts. PAUSE/futex fallback remained functional.
-- All four service profiles also passed checked-copy boundary/COW/fork/exec/
-  signal/protection tests, direct-terminal mapping/rights/foreground/CLONE_VM
-  tests, terminal-srv death/restart, CET enforcement, PKRU preservation and
-  pthread synchronization. These are actual guest tests, not host simulations.
+| Service profile | Worker hardware attempts | Dispatcher hardware attempts | Observation |
+| --- | ---: | ---: | --- |
+| Required WAITPKG, BIOS | 1,993 | 223 | Common TSC and CPL3 qualified (`features=0x2 usable=0x2`). Zero PAUSE fallback. |
+| Required WAITPKG, OVMF | 1,970 | 292 | Same qualification and zero PAUSE fallback. |
+| AUTO | 1,841 | — | The policy permits PAUSE during mutex/RW acquisition. |
+| PCID, WAITPKG and MWAITX masked | 0 | 0 | No usable hardware wait. PAUSE/futex fallback passed with `PCID-active=0 INVPCID-tested=2`. |
+
+The active-PCID tests read CR4, warmed translations, replaced PTEs and checked acknowledged remote shootdowns (`PCID-active=2 INVPCID-tested=2`). Both CPUs enabled CET and PKU. Common-TSC, forced reference-clock/HLT and native MONITOR/MWAIT idle tests also passed.
+
+All four service profiles exercised checked-copy boundary faults, COW, fork/exec, signals and protection. They also covered terminal mapping rights, foreground changes, `CLONE_VM` fallback, service death/restart, CET enforcement, PKRU preservation and pthread synchronization.
 
 Principal commands, run separately and sequentially:
 

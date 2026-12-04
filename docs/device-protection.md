@@ -1,60 +1,23 @@
 # Device protection and PCI/IOMMU architecture
 
-Normal boot uses firmware-driven read-only PCI inventory and persistent ACPI
-initialization, live regions, reservations and SCI/GPE/Notify delivery. `_OSC`
-requests no native control. `ACPI_RUNTIME=0` retains discovery-only operation.
-Default `make run` / `make run-uefi` use Q35 with an emulated IOMMU and
-`IOMMU_BOOT=1` activates the reviewed virtual-platform runtime described below.
-Normal init can launch the reviewed signed NIC service, and an explicit disk-root
-profile adds kernel AHCI. General EDU grants and fault injections remain laboratory opt-ins.
+The kernel owns PCI configuration, IOMMU translation, interrupt routing and
+revocation. A controlled userspace driver receives a grant for a specific
+device in an admitted isolation group. Hardware discovery alone authorizes
+no DMA. Faults or uncertain retirement can require retaining backing until
+the kernel can establish that the device has stopped using it.
 
-D0–D6 are qualified for the bounded Intel VT-d and AMD-Vi Q35 laboratory profiles. Generic
-catalog/resource/acquisition/takeover mechanisms (P1–P4) are implemented, but
-general userspace authority, physical handoff providers and physical qualification
-remain gates. [AMD validation](amd-validation.md) records the backend fixes,
-BIOS/OVMF coverage and remaining physical/multi-engine limits. `include/tunix/device.h` defines the laboratory version-3 ABI.
+| To understand | Start here |
+| --- | --- |
+| Firmware inventory and resource acquisition | [Hardware discovery](hardware-discovery.md), [ACPI and PCI runtime](acpi-pci-runtime.md) |
+| Grant ownership, lock order and lifetime | [Device contract](device-contract.md), [activation and quarantine](#activation-revocation-and-quarantine) |
+| Driver launch and independent updates | [Service identity](service-identity.md), [driver packages](tpkg.md#userspace-driver-packages) |
+| Emulated hardware and fault tests | [Normal Q35 runtime](#normal-virtual-platform-runtime), [validation profiles](#validation-profiles-and-limitations) |
+| Physical qualification | [N100 VT-d handoff](n100-handoff-work.md), [N100 Realtek driver](rtl8169.md), [AMD USB survey](hardware-survey-usb.md) |
 
-[N100 physical-platform preparation](n100-hardware.md) records the actual board's
-firmware/PCI inventory, production-parser replays and remaining physical gates.
-Its two VT-d engines require four-level translation; its graphics RMRR and
-firmware ownership require a physical handoff policy distinct from the Q35 fixture.
-The design below specifies the intended general v1 design, including requirements
-beyond that laboratory ABI; implementation sections state its actual limits.
-This plan owns architecture, implementation status and acceptance gates; the
-[D0 contract](device-contract.md) owns detailed protocol, lifetime and locking rules.
-Neither document makes an unimplemented requirement a qualified guarantee.
-[Historical notes](historical_notes.md#device-protection-and-emulator-qualification)
-retain the emulator failures and past qualification evidence.
-
-The accepted initial authorization path is the kernel-first
-[service-role plan](service-identity.md): build-authenticated executable identity,
-compiled role ceilings and controlled service launch. A userspace manager
-hierarchy is deferred. The existing EDU manager/ticket adapter remains a laboratory
-consumer while that path is implemented; the manager delegation contracts below
-apply to that adapter and future delegated authority, not a prerequisite policy
-daemon for first-party services.
-
-Build kernel-enforced device ownership around a group-scoped grant. Keep PCI
-configuration, address translation, interrupt routing and revocation in the kernel;
-let the userspace driver manage approved registers and queues within that boundary.
-Read-only discovery precedes protected acquisition and DMA activation. Both
-backends have independent implementations; shared ownership contracts do not imply
-shared register or invalidation protocols. The opt-in runtime adapter uses D0's
-pure helpers. Network protocols and scheduler/wait optimizations remain outside
-this milestone.
-
-## Explicit N100 physical qualification
-
-The diagnostic-only `N100_HANDOFF=1` provider completed a native activation on
-the reviewed AZW MINI S / N100: both VT-d engines and interrupt remapping enabled,
-restricted firmware graphics preserved, and userspace/WAITPKG tests completed.
-This is separate from normal Q35 admission. Whole-board ownership remains with
-the kernel/firmware; no physical device grants or restart/reuse guarantees follow.
-See [platform drivers](platform-drivers.md) for source boundaries and
-[N100 evidence](n100-hardware.md#first-successful-native-vt-d-activation-2026-10-30)
-for readbacks and untested obligations. Statements below about physical assignment
-remaining unqualified still apply to general provider/grant policy.
-
+The D0–D6 milestones below describe the Q35 Intel and AMD laboratory
+profiles. Physical results apply to the devices and firmware configurations
+in the linked reports. The EDU manager/ticket adapter exercises delegation
+in the lab; normal first-party drivers use controlled kernel launch.
 
 ## Scope
 
@@ -96,7 +59,9 @@ requester through the shared Q35 provider before enabling translation. The
 provider verifies idle AHCI and a stopped AMD engine where present, retains
 resource/configuration claims, and clears bus mastering with readback. It accepts
 the reviewed chipset/display/bridge inventory and up to two acquired e1000e
-bindings. EDU remains laboratory-only. Normal NIC acquisition reserves complete
+bindings.
+
+EDU remains laboratory-only. Normal NIC acquisition reserves complete
 extents and verifies quiescence before takeover. Domains enroll before interrupt
 initialization; AMD tables cannot admit a requester after that boundary. Init can
 then launch the signed NIC role through the same group/lifecycle/grant policy as
@@ -625,7 +590,9 @@ validated interrupt routes and all quota reservations.
 Publish user access only after protection is established and the device is ready;
 enable bus mastering as the final hardware activation step. A trusted preparation
 procedure that itself uses DMA needs its own protected mappings and retirement
-ownership, without exposing registers to userspace. Rollback after hardware
+ownership, without exposing registers to userspace.
+
+Rollback after hardware
 publication uses the same retirement machinery as revocation; it is not ordinary
 object destruction.
 An explicitly selected laboratory policy may admit a device without proven reset
@@ -688,7 +655,9 @@ Reserve cleanup storage, bounded fault records and command capacity for containm
 before hardware publication. Each runtime fault consumer reserves room for its
 unit's complete hardware log (VT-d CAP.NFR or the configured AMD event ring).
 A short read leaves additional records pending for attribution. Actual hardware
-overflow still triggers unit containment. Ordinary work cannot consume that reserve. A stalled
+overflow still triggers unit containment. Ordinary work cannot consume that reserve.
+
+A stalled
 hardware queue can defeat even reserved capacity; deadlines then escalate rather
 than falsely certifying completion. An overflowed log cannot establish that the
 records still present identify every affected requester. Unit containment includes
@@ -806,37 +775,24 @@ performance evidence. Maintain separate functional and performance conclusions.
 
 ## Implemented discovery and configuration access
 
-The production [firmware decoder](../kernel/firmware/io_tables.cpp) is called by
-normal ACPI discovery on both boot paths. Each optional table retains at most
-16 KiB of copied bytes and 128 indexed top-level records; MCFG allows 32
-allocations. Missing tables are normal. Malformed tables, duplicate tables/engine
-records, invalid known fields and exhausted limits fail discovery transactionally,
-following the existing ACPI error policy. The complete copied table is checksummed;
-physical reads remain bounded to 256 bytes and allocate no frames.
+Normal ACPI discovery calls the [firmware decoder](../kernel/firmware/io_tables.cpp) on both boot paths. It validates and checksums each optional table and sizes the record index from its contents. A missing optional table is normal. Malformed data, ambiguous duplicates or allocation failure prevent publication.
 
-MCFG decodes bus-zero-relative bases with checked aperture arithmetic and rejects
-physical or same-segment bus overlap. DMAR walks DRHD/RMRR/ATSR/RHSA/ANDD/SATC/SIDP
-layouts and bounded device paths. IVRS accepts revisions 1/2, IVHD 10h/11h/40h,
-fixed device/alias/range entries, F0h HID entries and IVMD extents. Alternative IVHD
-formats for one engine are retained separately. The layouts follow Intel VT-d revision 4.0 and
-AMD IOMMU revision 3.10
-([AMD-authored specification mirror](https://kib.kiev.ua/x86docs/AMD/IOMMU/48882-3.10.pdf)).
-IVMD byte extents remain exact;
-Any future reserved-memory mapping policy must check outward page rounding. Unknown delimited
-records are retained with `understood=false`. Unknown variable IVHD entry types
-have no generic stride: retain the enclosing record, mark it incomplete and stop
-walking that record. The flag describes structural decoder coverage, **not**
-assignment eligibility. Cross-record requester ownership, scope resolution,
-reserved-memory policy, engine selection and register capability checks belong
-to takeover and engine admission. Discovery itself never programs IOMMU registers.
+| Firmware input | What discovery retains |
+| --- | --- |
+| MCFG | Bus-zero-relative bases with checked aperture arithmetic. Reject overlapping physical apertures or overlapping buses in a segment. |
+| DMAR | DRHD, RMRR, ATSR, RHSA, ANDD, SATC and SIDP layouts and checked device paths. |
+| IVRS | Revisions 1/2, IVHD 10h/11h/40h, fixed device/alias/range entries, F0h HID entries and exact IVMD byte extents. Retain alternative IVHD formats for the same engine separately. A reserved-memory mapping must check outward page rounding. |
+| Unknown record with a length | Retain it with `understood=false`. |
+| Unknown variable IVHD entry | There is no generic stride. Keep the enclosing record, mark it incomplete and stop walking that record. |
 
-The [PCI scanner](../kernel/pci/discovery.cpp) takes explicit roots and a read-only
-transport. Its inventory limit is 512 functions and 32 roots, with at most 256
-queued buses per root. Only reachable, firmware-configured buses are scanned;
-unconfigured bridges remain diagnostic. Bus ranges must descend within their
-parent window without sibling overlap or cycles. Width/alignment/range checks
-precede every read. Conventional/extended capability walkers track visited
-aligned offsets, check known minimum sizes and retain selected capability offsets.
+These layouts follow Intel VT-d revision 4.0 and [AMD IOMMU revision 3.10](https://kib.kiev.ua/x86docs/AMD/IOMMU/48882-3.10.pdf). The decoder records structural coverage. Takeover separately resolves requesters and scopes, checks reservations and register capabilities, and selects engines. Discovery reads tables without programming the IOMMU.
+
+### PCI discovery
+
+The [PCI scanner](../kernel/pci/discovery.cpp) takes explicit roots and a read-only transport. Inventory storage follows discovered functions and roots. A root's bus numbers are bounded by the PCI bus-number field. Only reachable, firmware-configured buses are scanned. Unconfigured bridges remain diagnostic.
+
+Check width, alignment and range before every read. Child bus ranges must stay inside the parent window, without sibling overlap or cycles. Conventional and extended capability walkers track visited aligned offsets, validate known minimum sizes and retain selected capability offsets.
+
 Unknown capabilities and ARI/SR-IOV remain diagnostic; this is not a full capability
 payload decoder. Duplicate known IDs clear their usable offset and set an
 ambiguity mask. QEMU 11.1.2's AMD IOMMU exposes this case with two MSI
@@ -906,6 +862,8 @@ interpreter for concurrent evaluations. These diagnostic profiles do not establi
 physical ownership. AUTO can continue after unsupported/partial discovery; explicit
 profiles require complete discovery. Foundational ACPI errors remain fatal.
 
+### Table memory and register access
+
 Runtime allocation charging is atomic and copied-table mapping uses a sleeping
 lock. GPE and notification callbacks use separate scheduler-managed workers and preallocated,
 IRQ-safe submissions. Callbacks may requeue/free themselves; drains include
@@ -940,6 +898,8 @@ not a driver data-path API. SystemIO handles validate complete widths against
 their extents. Live regions remain bounded to 1 MiB each and the managed device
 VA arena; allocation/unsupported cases fail explicitly.
 
+### SCI and AML operation regions
+
 SCI defaults to level/low and honors explicit MADT interrupt overrides. Routes
 are BSP-affine and retain stable callback storage; removal masks and drains
 accepted vectors before context release, with fail-stop on uncertain retirement.
@@ -962,6 +922,7 @@ PCI handle until detach. Larger declarations open only the requested field for
 each access and release its mapping or handle afterward. This accommodates BIOS
 tables describing whole chipset apertures while preserving ownership checks on
 each transaction. Firmware ownership reservations retain their normal lifetime.
+
 An extent inside one MCFG function uses the existing PCI callbacks with its
 decoded segment/BDF/offset. Partial ECAM overlaps, ambiguous layouts,
 cross-function transactions and unsupported PCI widths reject. Ordinary memory
@@ -1139,15 +1100,20 @@ aliases, checks agreement with the PCI catalog, and refuses unresolved scope,
 conflicting/overlapping unit registers,
 reserved-memory requirements or stale/incomplete discovery. Multiple segments
 and units are represented without assuming a bus-zero root or an IOMMU address.
+
 Current reserved-memory policy is refusal; no RMRR/IVMD identity map is invented.
 Unresolved routing, reserved-memory obligations, invalid catalog groups and an
-actual requester routed to different units reject the complete plan. After every
+actual requester routed to different units reject the complete plan.
+
+After every
 function has a checked route and all unit apertures are disjoint, an unsupported
 translation capability refuses all units in its PCI segment. Refusal propagates
 through shared isolation groups to a fixed point. Such units retain a diagnostic
 reason and cannot invoke handoff providers or be consumed. Independently complete
 segments remain eligible. This does not admit dormant advanced capabilities or
-infer that an unsupported facility is disabled. Multi-unit/segment refusal and
+infer that an unsupported facility is disabled.
+
+Multi-unit/segment refusal and
 alias closure have sanitizer host coverage. Active VM qualification covers one or
 two VT-d or AMD-Vi engines in a single segment; cross-segment refusal remains synthetic coverage.
 
@@ -1171,12 +1137,9 @@ units enable interrupt remapping without fabricated IOAPIC entries. SCI delivery
 resumes after all required units are enabled and the IOAPIC owner is installed. These are implementation limits,
 not facts inferred from a host chipset.
 
-The only active platform/device handoff provider remains the reviewed Q35 emulator
-profile. Normal boot and laboratory adapters share `kernel/iommu/q35_handoff.cpp`;
-they are not physical-hardware ownership procedures. General physical providers,
-firmware-managed DMA handoff and reserved-region policy still require review and
-qualification. Both Intel and AMD emulated DMA/remapping backends are exercised;
-both backends now have two-engine emulator fixtures.
+Both Intel and AMD have two-engine emulator fixtures. The Q35 provider in `kernel/iommu/q35_handoff.cpp` supplies the virtual handoff used in this qualification. For physical controller quiescence, reserved-memory evidence and assignment criteria, use [boot hardware discovery](hardware-discovery.md) and the [N100 handoff record](n100-handoff-work.md).
+
+The following sizes describe the acquisition fixture at this checkpoint.
 
 The resource tree has 4,096 nodes and 2,048 exclusion slots; the acquisition
 fixture retains at most eight records. Exhaustion refuses acquisition without
@@ -1188,20 +1151,29 @@ writes, avoiding status W1C bits. ROM probing and arbitrary writes are absent.
 The engine has eight non-reused domains, 4-KiB pages and three-level AMD walks.
 IOVA apertures default to 2 MiB; attachment may explicitly select 1–8 leaf pages
 (2–16 MiB). NVMe selects 8 MiB under its reviewed controller DMA budget. The
-arena size is immutable after attachment and never expands through map calls. VT-d selects four-level 48-bit walks when CAP advertises
+arena size is immutable after attachment and never expands through map calls.
+
+VT-d selects four-level 48-bit walks when CAP advertises
 them, otherwise three-level 39-bit walks; engines supporting neither are refused.
 The fourth root retains the same bounded low-IOVA arena and physical-address
 limits. Both initial attachment and regrant use the selected context AW/root.
 `IOMMU_TEST_INTEL_AW_BITS=39|48` selects the emulator width for laboratory targets;
 the runner requires actual selected-walk and DMA/IRQ evidence for every engine.
+
 The checked DMAR structure subset also accepts revision-2 firmware, while unknown
 records/revisions remain non-authoritative. Reserved-DMA obligations still refuse
-unreviewed handoff. Published infrastructure remains boot-owned. Intel retains one trusted IOAPIC bank
+unreviewed handoff. Published infrastructure remains boot-owned.
+
+#### Interrupt sources and routes
+
+Intel retains one trusted IOAPIC bank
 per engine for online CPUs/vectors/trigger modes with exact source validation.
 AMD provisions separate tables for distinct IOAPIC requesters and invalidates
 the selected source on pin updates. The transition checks every controller
 for masked pins and outstanding remote EOIs. AMD directed EOI requires
-version 0x20 or newer on every participating controller. The laboratory fixture
+version 0x20 or newer on every participating controller.
+
+The laboratory fixture
 exercises one IOAPIC. Non-direct Intel scope paths and destinations above 255
 remain unsupported. Completion failures poison admission.
 
@@ -1251,6 +1223,8 @@ The group is acquired before lease publication, revalidated after copyout and
 again before activation, and released only after the bound lifecycle proves reuse.
 Quarantine retains group ownership even after process collection.
 
+### Group and multifunction fixtures
+
 `tools/pci_group_fixture.py` creates the explicit Q35 test conditions before any
 vCPU runs: EDU endpoints sit directly behind separate root ports, whose supported
 ACS controls are enabled and read back via QEMU qtest. The temporary PCIEXBAR and
@@ -1283,7 +1257,9 @@ The public manager ABI selects reviewed policy IDs and immutable catalog
 epoch/record IDs. A bounded read-only catalog query returns one candidate at a
 time with its group, obligations and fixed policy limits; it publishes no physical
 addresses or grant eligibility assertion. SCOPE creates an immutable single-record
-manager view. Views cannot widen, enumerate or lease outside their parent scope,
+manager view.
+
+Views cannot widen, enumerate or lease outside their parent scope,
 and retain the original manager's incarnation/image binding. Driver authority
 still delegates through one-use launch tickets, not inherited manager handles.
 The bootstrap's candidate set remains the two trusted EDU provider bindings;
@@ -1305,21 +1281,27 @@ observed groups. There is no per-device group bypass; unresolved ownership of an
 member refuses the lease. Emulator results still do not qualify physical isolation.
 
 The fixed-width version-3 protocol is in `include/tunix/device.h`. All input fields
-not used by an operation must be zero. Bootstrap MANAGER publishes an
+not used by an operation must be zero.
+
+Bootstrap MANAGER publishes an
 incarnation/image-bound manager; LEASE selects an exact epoch/record/policy and
 returns supervisor and one-use ticket descriptors. CLAIM binds a private process
 space/table and publishes an operating descriptor. PREPARE publishes one IRQ
 descriptor in slot 0 and inaccessible MMIO/arena VAs, plus an 8-KiB arena at IOVA
-0x1000. The fixed arena is a grant-owned subobject, with no independent descriptor
+0x1000.
+
+The fixed arena is a grant-owned subobject, with no independent descriptor
 or lifetime. Its complete description is returned by PREPARE; no separate object
 ID/query operation is needed for this single-arena profile. Unused descriptor
 slots remain zero. Obsolete protocol versions are rejected before mutation.
+
 ACTIVATE returns only syscall status. STATUS snapshots phase, generation, event
 sequence and retained arena bytes. REVOKE closes admission and queues cleanup;
 ARM accepts the observed IRQ sequence after the driver clears device status.
 The bootstrap ticket's STATUS reports retained grant-record count in `argument`,
 charged arena bytes in `bytes`, and consumed runtime fault-record count in
 `sequence`. Grant STATUS uses `argument` for a stable reason enum.
+
 The separate CATALOG ioctl starts with epoch/after zero and returns one candidate;
 continue with its epoch and record as the next `after` cursor. Record zero marks
 the end. A stale epoch returns EAGAIN, unsupported policy ENOTSUP, and a selection
@@ -1327,6 +1309,8 @@ outside a narrowed view EPERM. SCOPE uses the same selector as LEASE and publish
 one manager view after successful copyout. Closing a view does not revoke grants;
 the supervising manager process retains that responsibility. Dynamic manifests
 and independently delegated manager processes are not implemented.
+
+### MMIO mappings and unit locks
 
 Every device has one 4-KiB reviewed MMIO page, two dedicated zeroed coherent RAM
 pages, one MSI event and one exclusive domain generation. Two device leases and
@@ -1343,17 +1327,20 @@ publication and the nonblocking revocation latch do not take it. This initial
 bounded adapter intentionally serializes control transactions, not queue I/O.
 It is not the short state lock described in D0: it may span VM work/copyout and
 bounded hardware waits, while catalog, descriptor and IRQ state locks never do.
+
 A per-unit controller mutex serializes bounded table/command submission. Controller
 objects retain the engine binding, submission/fault locks,
 fault IRQ/worker, containment latch and queue-test completion storage. Devices
 bind one controller for their boot-long lifetime. A separate group-index mutex
 serializes complete-catalog leases before taking a controller submission lock;
 cross-controller groups cannot borrow a sibling engine's provider evidence.
+
 Manager identity remains independent of unit health, while lease/activation
 admission checks the selected controller. Uncertain containment still closes all
 controllers and stops the platform. One-unit profiles retain BIOS/OVMF,
 multifunction, queue-pressure and overflow coverage. Two-unit profiles exercise
 independent DMA/MSI, queue progress and unit-scoped overflow in a running guest.
+
 Owned completion tokens wait outside the submission mutex, under the affected grant's transition mutex
 and Pending enrollment. The boot-long coherent status word is monotonic: fenced
 VT-d wait descriptors let a later completion subsume earlier batch markers
@@ -1361,6 +1348,7 @@ without resetting a word still observed by another waiter. Tokens bind their
 engine, cannot be copied and are consumed by successful wait; sequence exhaustion
 fails rather than recycling an outstanding identity. This ordering follows
 [VT-d 4.0 sections 6.5.2.8 and 6.5.2.11](https://cdrdv2-public.intel.com/671081/vt-directed-io-spec.pdf).
+
 AMD COMPLETION_WAIT uses coherent store/fence bits (AMD 3.10 Table 34) and the
 same owned-token contract. Both backends submit under the engine-owned mutex
 and wait outside it. AMD fault intake rechecks the producer after unmasking,
@@ -1391,20 +1379,26 @@ boot-owned until acknowledged. No new public control operation or production
 queue-pressure trigger is introduced. Serial, command, qtest and per-round
 IQH/IQT evidence are retained under `build/device-queue/results`.
 
+### Interrupt routing and retirement
+
 Device idle/sanitization and IRQ retirement waits also hold only the affected
 grant's transition mutex. Each eligible
 device has a preallocated scheduler-managed cleanup worker; a separate migratable
 worker drains unit faults under an independent fault mutex. The engine's irreversible uncertainty
 latch is atomic so fault intake can run during a command wait.
+
 STATUS reads a short event-lock-protected phase/charge snapshot on the caller's
 CPU. ARM uses that same lock to serialize MSI masking/rearming with interrupt
 publication, activation and the revoke latch; it cannot enable a revoked source.
 REVOKE closes admission without taking the transition mutex. CLAIM also stays
 on the caller's CPU; hardware setup/activation and cleanup remain migratable.
+
 Only message-route creation/retirement uses scoped BSP execution. Short shared
 register locks serialize bus mastering against unit-fault containment; fault
 attribution epochs prevent a stale drain from clearing a newer notification.
-No unit mutex is held across command completion or per-device waits. No locks are held while
+No unit mutex is held across command completion or per-device waits.
+
+No locks are held while
 waiting for exec's CPU-detachment condition. Setup, activation, CPU publication
 and retirement retain D0 Pending enrollment until their operations settle.
 
@@ -1424,6 +1418,7 @@ rechecks sticky status after enabling MSI. Unit faults mask their interrupt and
 wake the ordinary scheduler-managed worker; the worker attributes records before retiring or
 reusing a requester. Runtime primary-log overflow contains the whole unit as
 described above; uncertain invalidation stops the platform with backing retained.
+
 The basic cleanup waits for EDU idle, wipes its
 entire internal 4-KiB DMA buffer, blocks/drains the domain, removes the IRTE and
 retires pending APIC delivery. EDU has no qualified FLR; idle/sanitize is its
@@ -1435,7 +1430,9 @@ queue runs behind one ordinary worker in the existing authenticated copied/share
 service runtime. The runtime's optional transform callback executes outside its
 locks and must settle any asynchronous operation before returning. The driver
 uses direct register/arena access for submission, IRQ descriptor polling for
-completion. Invalid unsubmitted requests can return FAILED; uncertain hardware
+completion.
+
+Invalid unsubmitted requests can return FAILED; uncertain hardware
 completion revokes and terminates the service so clients retain UNKNOWN outcomes
 without replay. A worker never reuses its command arena while completion is
 uncertain.
@@ -1490,6 +1487,7 @@ checks stalled/resumed invalidation completion, delayed EDU DMA contents, and a
 late callback denied after bus-master removal. Guest tests set these properties
 through QMP only after the target grant is active; every run retains readback.
 The guest cannot enable the fixtures through its MMIO or descriptor ABI.
+
 The posted-write fixture holds one doorbell and its payload for five seconds
 while RUN still reads idle. Cleanup's identity read flushes that command; the
 runner requires a real flush counter increment, drained DMA and subsequent safe
@@ -1589,7 +1587,9 @@ manager views, fixed grant-owned arenas, local
 status/ARM, independent device/fault workers, queued completion ownership and
 backpressure, EDU posted-write retirement, healthy-unit overflow containment and
 segment/group refusal closure
-are implemented. The full host suite, BIOS/OVMF group and DMA/IRQ profiles,
+are implemented.
+
+The full host suite, BIOS/OVMF group and DMA/IRQ profiles,
 adversarial retirement/readback/overflow/timeout profiles, and pinned service
 WAITPKG/AUTO/masked-fallback profiles pass. Required WAITPKG records qualified
 worker hardware attempts with zero PAUSE fallback; a one-vCPU AUTO check parks
@@ -1601,7 +1601,9 @@ acceptance gates. Queue-pressure backpressure, reserved retirement and retry now
 have live BIOS/OVMF coverage, as do successful multifunction group exclusion and
 alternate-function reuse. Active one- and two-unit execution has VM coverage;
 two-segment DMA/IRQ, queue and overflow fixtures also run on both vendors
-with BIOS/OVMF, as described below. EDU's deliberately delayed
+with BIOS/OVMF, as described below.
+
+EDU's deliberately delayed
 emulated DMA is not an actual-driver throughput/latency qualification. Pinned
 real-driver cost and latency measurements remain with the reviewed hardware
 provider/driver work. Additional provider profiles and independent manager delegation
@@ -1645,19 +1647,11 @@ the PCI-only unit.
 The following targets run sequential two-vCPU KVM tests; each has a `-uefi`
 variant using OVMF. `IOMMU_TEST_VENDOR=amd` selects AMD-Vi; Intel is the default:
 
-- `test-device-multi-unit`: ordinary one-unit regression followed by two-unit
-  discovery, DMA/MSI isolation, completion ownership and userspace execution.
-- `test-device-multi-queue`: three rounds of actual queue pressure on the secondary
-  engine. The prepared grant receives retryable EAGAIN with no IRQ activation.
-  The primary engine continues DMA/IRQ and completes retirement while the host
-  verifies the secondary queue still holds exactly 238 descriptors. Only then
-  does the host resume it; the same prepared grant activates, performs DMA/IRQ
-  and retires. Repeated leases finish with zero retained grants/arena bytes.
-- `test-device-multi-overflow`: two active userspace drivers, then secondary fault
-  overflow. Only its grant is revoked/quarantined, retaining one 8-KiB arena and
-  one record after all owners exit. The primary grant stays active and performs
-  DMA/IRQ, retires, and accepts a fresh grant. New leases on the failed engine
-  are rejected while the manager and OS remain usable.
+| Test target | Coverage |
+| --- | --- |
+| `test-device-multi-unit` | Ordinary one-unit regression followed by two-unit discovery, DMA/MSI isolation, completion ownership and userspace execution. |
+| `test-device-multi-queue` | Three rounds of actual queue pressure on the secondary engine. The prepared grant receives retryable EAGAIN with no IRQ activation. The primary engine continues DMA/IRQ and completes retirement while the host verifies the secondary queue still holds exactly 238 descriptors. Only then does the host resume it; the same prepared grant activates, performs DMA/IRQ and retires. Repeated leases finish with zero retained grants/arena bytes. |
+| `test-device-multi-overflow` | Two active userspace drivers, then secondary fault overflow. Only its grant is revoked/quarantined, retaining one 8-KiB arena and one record after all owners exit. The primary grant stays active and performs DMA/IRQ, retires, and accepts a fresh grant. New leases on the failed engine are rejected while the manager and OS remain usable. |
 
 The queue host runner retains both engines' hardware head/tail observations and rejects
 missing peer progress, incomplete rounds or inconsistent occupancy. It changes

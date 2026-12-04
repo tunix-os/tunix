@@ -45,7 +45,9 @@ Interactive sdiff editing requires a separately ported editor.
 can fail explicitly. The general VFS and statvfs interfaces do not fabricate a
 Linux mount table. gzip's gzexe/znew/zforce/zmore and xz's pager wrapper scripts
 are excluded from this reviewed profile. The existing BusyBox `less` remains
-available directly. Scripts for compressed search/comparison use native shell,
+available directly.
+
+Scripts for compressed search/comparison use native shell,
 exec, pipes and GNU command dependencies. Scripts target `/bin/sh`; their build
 configuration must not record the development host's Bash path. Executable scripts can use native shebang dispatch through execve, execv and
 posix_spawn. Plain executable shell text uses the execvp/execlp ENOEXEC fallback.

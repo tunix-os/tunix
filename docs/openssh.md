@@ -11,7 +11,9 @@ unknown-host and incorrect-key refusal, public-key authentication, agent operati
 transfer against a foreground Linux OpenSSH peer. The peer listens on loopback,
 has throwaway keys and serves a fixed payload. The fixture checks its SHA-256.
 The same guest starts the packaged daemon through runit, creates a disposable
-account and accepts password and public-key logins from Linux. The Linux client
+account and accepts password and public-key logins from Linux.
+
+The Linux client
 checks a 4 MiB download from Tunix. A native client also logs in with a public key. The fixture checks the UID, supplementary group, home, PTY,
 key-file permissions, profile revocation, root-login refusal and a two-way SCP transfer
 through internal SFTP. The client also exercises the standalone SFTP helper and
@@ -68,22 +70,26 @@ on the server.
 
 The packaged server accepts passwords and public keys for nonroot accounts with a
 current, nonempty password. Create one with `useradd -m NAME` and `passwd NAME`.
-The listener binds port 22 through `network-srv`. Its connection monitor sends
-passwords to `user-srv` over a private capability-scoped connection. The pre-auth
-packet parser enters capability mode. A successful session receives the account's
-credentials, supports a Tunix PTY and can run the built-in SFTP subsystem.
-The approved monitor verifies the SSH signature and its connection binding.
-An administrator who approves this monitor trusts it to attest proof of key
-possession. A compromised monitor could falsely attest possession of an
-otherwise authorized key.
-`user-srv` checks account status and reads the account's own
-`~/.ssh/authorized_keys` before the key offer and again before session admission.
-Use a bare public key with an optional trailing comment. Directories and the
-regular key file must be root- or account-owned, without group/other write
-permission or symlink traversal. Option-bearing keys and certificates are
-unsupported and cannot authorize login. The shipped configuration supports
-single-factor password or key login. The grant-free pre-auth parser runs as
-UID 10. The listener owns the mode-0600 host key. To require keys on all
+
+### Who authorizes a login?
+
+| Participant | Responsibility |
+| --- | --- |
+| Listener | Owns the mode-0600 host key and binds port 22 through `network-srv`. |
+| Pre-auth packet parser | Runs in capability mode as UID 10 with no profile grant. |
+| Approved connection monitor | Sends passwords to `user-srv` over a private capability-scoped connection. For public-key login it verifies the signature and binds it to this SSH connection. |
+| `user-srv` | Checks account status and reads that account's `~/.ssh/authorized_keys` before the key offer and again before admitting the session. |
+| Authenticated session | Receives the account credentials and can use a Tunix PTY or the built-in SFTP subsystem. |
+
+Approving the monitor trusts it to attest possession of the private key. A
+compromised monitor could falsely attest possession of an otherwise authorized key.
+
+The configuration accepts a single password or a single key. For key login, use
+a bare public key with an optional trailing comment. The directories and regular
+key file must be owned by root or the account, with no group/other write access
+or symlink traversal. Keys with options and certificates cannot authorize login.
+
+To require keys on all
 connections, set `PasswordAuthentication no` and `AuthenticationMethods publickey`
 in `/etc/ssh/sshd_config` and restart the daemon with `sv restart sshd`.
 The packaged configuration disables forwarding. See [capability profiles](capability-profiles.md).
@@ -99,27 +105,28 @@ directions, reverses client/server roles, and serves the same guest file over
 plain TCP through a second QEMU host forward. Guest SSH client timings come
 from OpenSSH's transfer report. Host client timings include connection setup.
 
-Before bulk TCP send windows and stream-read batching, the 9950X with two same-LLC vCPUs and e1000e delivered
-41 MiB/s with AES-128-GCM and 36–41 MiB/s with ChaCha20-Poly1305. Reversing
-the flow on the same host-forwarded port gave 80 MiB/s into the Tunix server
-with AES-GCM, including hashing in the guest. The raw TCP control
-reached 51 MiB/s, or 45–56 MiB/s with TCP_NODELAY. Adding a signal-mask
-change and readiness poll before each nonblocking write yielded 45–53 MiB/s.
-The Tunix client received at 85–92 MiB/s with AES-GCM and sent at 43–50 MiB/s.
-These measurements describe the QEMU user-network path. Guest OpenSSL processed
-16 KiB AES-GCM blocks at 26.8 GB/s in isolation. With virtio-net, AES-GCM
-server output also reached 41 MiB/s, while the plain TCP_NODELAY control
-reached 60 MiB/s.
+### 256 MiB transfer results
 
-On the same e1000e and guest CPU placement, four consecutive 256 MiB Tunix
-server sends with AES-128-GCM measured 111.3, 137.2, 115.4 and 131.9 MiB/s
-(median 123.6). The Linux guest reached 139.9–141.8 MiB/s warm over two
-boots and 67–68 MiB/s with TSO/GSO disabled. Both guests served a sparse file
-to a Linux host client through QEMU user networking with compression disabled.
-Each sample includes a fresh session and client-side SHA-256 verification.
-The sparse file isolates the SSH transmit path from physical storage throughput.
-TCP and NIC owners can share a worker or hand off a
-batch across workers. Connection placement contributes to run-to-run variation.
+The Ryzen 9950X fixture used two same-LLC vCPUs and QEMU user networking. Rates below are MiB/s. The sparse input isolates network and SSH send costs from physical storage throughput.
+
+| Before bulk send windows and stream-read batching | Measured rate |
+| --- | ---: |
+| Tunix e1000e server send, AES-128-GCM / ChaCha20-Poly1305 | 41 / 36–41 |
+| Reverse flow into the Tunix server, AES-GCM including guest hashing | 80 |
+| Plain TCP / plain `TCP_NODELAY` | 51 / 45–56 |
+| Nonblocking writes with a signal-mask change and readiness poll per write | 45–53 |
+| Tunix client AES-GCM receive / send | 85–92 / 43–50 |
+| virtio-net server AES-GCM / plain `TCP_NODELAY` | 41 / 60 |
+
+Guest OpenSSL measured 26.8 GB/s on isolated 16-KiB AES-GCM blocks.
+
+| Same e1000e placement, server sending to Linux host | AES-128-GCM throughput |
+| --- | --- |
+| Tunix after batching, four consecutive samples | 111.3, 137.2, 115.4 and 131.9 MiB/s (median 123.6) |
+| Linux guest with offloads, warm over two boots | 139.9–141.8 MiB/s |
+| Linux guest with TSO/GSO disabled | 67–68 MiB/s |
+
+Each sample uses a fresh SSH session, disables compression and verifies SHA-256 on the client. Run-to-run placement can put TCP and NIC work on the same worker or require an inter-worker handoff.
 
 The OpenSSH session worker reads child stdout from a local stream socketpair.
 Allowing one read to drain the queued prefix reduced direct completion wakes

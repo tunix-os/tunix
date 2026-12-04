@@ -62,20 +62,16 @@ bounded ready work does not change scheduler eligibility, debt or accounting.
 
 ## Cancellation, uncertainty and retirement
 
-Queued upstream requests remain cancellable without effects. Once submitted,
-cancellation does not undo execution; ordinary wait timeouts retain tokens and
-leases. Start deadlines retain their absolute value when forwarded. A known
-successful provider result is copied before RELEASE and published once. Provider
-rejection/failure/expiry maps to FAILED, which promises no rollback; only unclaimed
-upstream requests can become CANCELLED/EXPIRED.
+| Request state | Cancellation, timeout or provider loss |
+| --- | --- |
+| Queued and unclaimed | May become CANCELLED or EXPIRED without effects. Unsubmitted work against a lost provider can fail locally. |
+| Submitted downstream | Cancellation cannot undo execution. An ordinary wait timeout retains the token and lease. Forward the original absolute start deadline. |
+| Known successful result | Copy before RELEASE and publish once. An already delivered result stays known. |
+| Provider rejected, failed or expired the request | Publish FAILED. This status makes no rollback promise. |
+| Ambiguous downstream outcome | Close the affected upstream connection. Unresolved tokens become UNKNOWN. Do not replay or report that nothing happened. |
 
-An ambiguous downstream operation closes the affected upstream connection so
-unresolved caller tokens become UNKNOWN. The runtime never fabricates a no-effect
-result or automatically replays a request. An already delivered result stays
-known. A known downstream result that cannot reach a closed upstream connection
-may still be unknown to that caller; connection-wide loss is deliberately
-conservative. Unsubmitted work against a lost provider can fail locally without
-creating a replacement connection.
+Outcome is relative to the observer. If the provider completed a request but
+the upstream connection closed before delivery, the caller can still see UNKNOWN.
 
 On shutdown, upstream endpoints close first. The runtime abandons its downstream
 connection, releases local tokens and retires continuations, then joins local

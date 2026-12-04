@@ -41,25 +41,14 @@ SMP, ACPI, PCI, IOMMU admission and userspace startup. The transcript begins wit
 a Git build label and compilation time. These are diagnostic labels, not an
 authenticated source manifest; retain the actual image hash with captures.
 
-A boot-owned circular transcript captures plain kernel and terminal text,
-including messages emitted before the display exists. It starts with 64 KiB
-of bootstrap storage and expands before SMP according to discovered CPUs.
-`DIAGNOSTIC_LOG_BUF_LEN=4M` sets a larger floor in diagnostic and survey images
-through the `diagnostic_log_buf_len` boot argument. The request rounds up to a
-power of two, up to 2 GiB. Allocation failure retries with the automatic size
-before falling back to the bootstrap window.
-Capture allocates nothing,
-uses no GS/clock state and never waits on an interrupted writer. It keeps at most
-4,096 bytes per write. Window metadata reports overwritten bytes, dropped spans
-on contention, and writes reaching that limit; the last category includes a
-string ending exactly at the limit. Reads copy at most 512 bytes and explicitly
-report busy or overwritten data. The buffer is not a persistent log. Ten seconds after init launch, a dedicated
-ordinary kernel thread copies a fixed snapshot and replays sixteen body rows per page, with
-three-second dwell times and repeating numbered cycles. Header counters identify
-overwritten, contended and limited writes; a failed snapshot copy is labeled
-PARTIAL. Later events remain in the live ring but are not added to this snapshot.
-Replay writes directly to the display without recapturing itself, sleeps outside
-all log/display locks, and yields to the reserved fatal band.
+### Capturing and replaying the transcript
+
+| Phase | Bounds and observable behavior |
+| --- | --- |
+| Before SMP | The boot-owned ring captures plain kernel and terminal text, including pre-display output. Start at 64 KiB and expand for discovered CPUs. `DIAGNOSTIC_LOG_BUF_LEN=4M` sets a diagnostic/survey floor via `diagnostic_log_buf_len`. Round up to a power of two through 2 GiB. On allocation failure retry automatic size, then retain bootstrap storage. |
+| Write and read | Capture allocates nothing, needs neither GS nor a clock, and never waits on an interrupted writer. Record up to 4,096 bytes per write. Reads return up to 512 bytes and explicitly report busy or overwritten data. |
+| Interpret counters | Count overwritten bytes, spans dropped on contention and writes reaching the per-write limit. The last count includes strings exactly 4,096 bytes long. The ring lives only in RAM. |
+| Replay on screen | Ten seconds after init launch a kernel thread takes one snapshot. It displays 16 body rows for three seconds per numbered page and repeats. A failed copy is marked PARTIAL. Later events remain in the live ring. Replay avoids recapture, sleeps outside log/display locks and yields to the fatal band. |
 
 After permanent paging maps GOP, the diagnostic profile initializes the display
 before expanding the allocator to all RAM, then replays up to 4 KiB of early
@@ -115,7 +104,9 @@ standalone `.efi` is an alternative chainload payload, not a prerequisite for
 direct Multiboot2 loading. Prefer it when deploying the handoff notice: use
 `chainloader ($tunix_root)/tunix/diagnostic/tunix-diagnostic.efi` instead of the
 `multiboot2` command. Its notice/font configuration is embedded; the minimal
-direct-ELF entry above does not supply it. Verify GRUB supports the selected path
+direct-ELF entry above does not supply it.
+
+Verify GRUB supports the selected path
 and its writable environment supports one-time selection before using
 `grub-reboot tunix-diagnostic`. No deployment or reboot is performed by either
 Make target. A one-time selection does not reset a hung machine; recovery must
@@ -177,7 +168,9 @@ Each replay cycle starts with a five-second overview built from published boot
 data: firmware type, CPU vendor/count, BSP CET and PCID state, INVPCID, advertised
 WAITPKG/MWAITX, common-TSC qualification/frequency, RAM address ceiling, framebuffer
 geometry/address, ACPI root/IOAPICs, ECAM windows, DMAR/IVRS presence, PCI discovery
-state/counts and actual DMA/IRQ remapping activation. This is a fixed snapshot,
+state/counts and actual DMA/IRQ remapping activation.
+
+This is a fixed snapshot,
 not a live monitor. CPU feature advertisement is explicitly distinct from CPL3
 wait-helper qualification. Physical handoff is qualified only for the reviewed
 N100 provider described in [the hardware report](n100-hardware.md). No new
@@ -200,7 +193,9 @@ using `Linkr_IP` and `Linkr_TOKEN` from the environment. Put the command on one
 line. Each invocation creates a distinct `build/linkr/recording-*` directory.
 Original JPEGs are retained when their hash changes; every successful request
 still has its own timestamp, latency, hash and file reference in `frames.jsonl`.
-Failures are explicit journal entries. `summary.json` records achieved cadence,
+Failures are explicit journal entries.
+
+`summary.json` records achieved cadence,
 stop reason and optional payload hash. Ctrl-C preserves the journal and summary.
 The saved-JPEG budget excludes the journal and summary, whose growth is bounded
 by the one-hour/10-fps invocation limits. Responses are limited to 8 MiB;
@@ -244,7 +239,9 @@ hardware runtime initialization, then stopped with a stable fatal band:
 `acpi: initialization failed; firmware state retained`.
 Frames 223 and 236 show the high-address framebuffer working at 800x600,
 ACPI PM reference / 806400000-Hz TSC, four CPUs online, PCID enabled and
-validated common TSC. These observations do not qualify userspace WAITPKG.
+validated common TSC.
+
+These observations do not qualify userspace WAITPKG.
 Frames 246, 250 and 256 capture SystemMemory operation-region mapping failures,
 including BGNV, ITNV and CNVW.CWAR, followed by AML table-load failures.
 The namespace reports adapter-failure=1 and roots=0. No userspace completion,
@@ -362,7 +359,9 @@ early clock calibration (after the RTC line), before ACPI runtime initialization
 retain `readonly-acpi-regression.log`, `readonly-acpi-remainder.log` and
 `readonly-acpi-final.log` under `build/linkr`. The remaining Q35 OSC-control and
 all six i440FX cases passed with explicit `-machine hpet=off`, retained in
-`build/acpi-hardware/readonly-nohpet` with actual command JSON. This qualifies the
+`build/acpi-hardware/readonly-nohpet` with actual command JSON.
+
+This qualifies the
 ACPI cases with the PM reference; it does not resolve the HPET/startup stalls.
 Explicit MWAITX service execution passed on the AMD host with 1621 worker and
 177 dispatcher hardware attempts and zero PAUSE fallback.

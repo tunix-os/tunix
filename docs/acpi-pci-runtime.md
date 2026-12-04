@@ -15,16 +15,15 @@ never spins with interrupts masked. A timeout, failed I/O or stale output
 latches uncertainty: later calls cannot replay commands or discard bytes to
 pretend the controller recovered.
 
-Each discovered controller owns its port pair, GPE handler and query work item. An ECDT handler is installed
-before AML namespace loading, permitting early module-level accesses; namespace
-PNP0C09 discovery then reconciles its identity, ports, GPE and UID. Without ECDT,
-the scoped handler is installed before `_INI`. `_CRS` must describe the data
-port followed by the one-byte command/status port. An integer `_GPE` selects a
-FADT event. A two-element package selects the referenced GPE block and bit for
-handler installation, enable and completion. The block must already be
-registered with uACPI. Namespace-only controllers can have string UIDs.
-Overlapping port claims and MMIO ECs are refused. Controller, port and work
-storage has boot lifetime.
+Each EC owns its ports, GPE handler and query work item for the boot lifetime.
+
+| Firmware description | How Tunix binds the controller |
+| --- | --- |
+| ECDT present | Install a handler before AML namespace loading, then reconcile identity, ports, GPE and UID against the namespace PNP0C09 device. |
+| Namespace-only EC | Install the scoped handler before `_INI`. String UIDs are supported. |
+| `_CRS` | Require the data port followed by the one-byte command/status port. Refuse overlapping claims and MMIO controllers. |
+| Integer `_GPE` | Select the FADT event. |
+| Two-element `_GPE` package | Use the referenced block and bit for handler installation, enable and completion. The block must already be registered with uACPI. |
 
 Transactions serialize through a sleeping mutex and acquire the firmware global
 lock when `_GLK` requires it. Early ECDT traffic conservatively takes that lock.
@@ -86,7 +85,9 @@ provider supplies a complete quiescent, unassigned subtree, available apertures,
 exclusions and a free bus interval. The pure planner sizes its workspace from the discovered nodes in
 depth-first order, nested bridge windows and IO/nonprefetch/prefetch BARs. It
 checks power-of-two alignment, BAR slot occupancy, forwarding granularity,
-address-width limits, interval exhaustion and arithmetic overflow. Memory and
+address-width limits, interval exhaustion and arithmetic overflow.
+
+Memory and
 prefetch allocations conflict in the same physical address space. IO forwarding
 is initially limited to 16 bits, nonprefetch forwarding to 32 bits, and prefetch
 forwarding supports 64-bit BARs. Bridge-owned BARs are left unassigned and their consumers must remain idle;
@@ -94,13 +95,12 @@ placing those BARs is not supported.
 The allocator can conservatively fail if one contiguous block per resource class
 cannot fit; it does not search every possible packing permutation.
 
-The programming phase requires retained ownership claims and provider-established
-quiescence. It checks identities and initially disabled/unassigned configuration,
-programs bus routing and BARs with readback, then forwarding windows and decoding.
-BME remains clear. No destructive sizing of unknown hardware occurs. The first
-write marks publication; a later mismatch retains claims and reports uncertainty,
-never attempts a speculative rollback. The immutable catalog/resource tree is
-created only after successful programming and independently observes the result.
+### Programming a planned subtree
+
+1. Retain ownership claims and establish quiescence. Check device identities and verify the initial disabled, unassigned configuration. Unknown hardware is never sized destructively.
+2. Program bus routing and BARs, checking readback. Then program forwarding windows and decoding. Keep BME clear.
+3. Treat the first write as publication. A later mismatch retains the claims and reports uncertainty. Speculative rollback could overwrite unknown device state.
+4. Build the immutable catalog/resource tree only after success. It observes the programmed state independently.
 
 `PCI_BOOT_ALLOCATE=1` opts into the first reviewed provider. It requires the
 explicit KVM/fw_cfg assertion `opt/tunix/pci-allocation=segment1-edu-v1`, the

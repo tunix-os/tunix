@@ -7,21 +7,28 @@ embedded `/bin` and newly created ext2 roots. Existing disk images are preserved
 use `/recovery/bin/reboot` or `/recovery/bin/shutdown` there, or copy the new tools
 from `/recovery/bin` into the disk root.
 
-The libc `tunix_power()` interface in `include/tunix/power.h` exposes these two
-operations through `TU_POWER_CONTROL`. Reserved syscall arguments must be zero.
-Invalid operations return `EINVAL`; unauthorized callers receive `EPERM`.
-Without the hardware ACPI runtime, commands report `ENOTSUP` and leave the system
-running. There is no timer, cancellation, init runlevel protocol, or service-stop
-manager in this initial implementation. Applications are not sent termination
-signals before power-off; save application-owned buffers first.
+### Power request admission
+
+Libc exposes `tunix_power()` through `TU_POWER_CONTROL` in
+`<tunix/power.h>`. Reserved syscall arguments must be zero.
+
+| Condition | Outcome |
+| --- | --- |
+| Invalid operation | `EINVAL` |
+| Caller lacks power-control authority | `EPERM` |
+| Hardware ACPI runtime unavailable | `ENOTSUP`; the system keeps running. |
+| Writable filesystem under construction or retaining unlinked inodes | `EBUSY`; retry after construction finishes or the retained files close. |
+
+The commands act immediately. Save application-owned buffers before invoking
+them. They do not send termination signals, run a service-stop phase or
+provide scheduled shutdown and cancellation.
 
 ## Transition and storage lifetime
 
 A sleepable control mutex serializes power transitions and writable filesystem
 registration/retirement. Each writable FAT32/ext2 instance enrolls before any
 on-disk mutation. Controller and filesystem registration tables grow on demand and
-reuse vacated entries. Incomplete construction or retained unlinked inodes causes
-`EBUSY`; callers can close the affected files and retry. A power request acquires
+reuse vacated entries. A power request acquires
 each filesystem's exclusive I/O lease, flushes through the normal block path,
 and retains all leases. Final filesystem destruction serializes its last writes
 with the same control mutex, so a disappearing mount cannot evade the flush.
@@ -66,6 +73,7 @@ The runner types each command into BusyBox and requires a QMP reset/shutdown eve
 whose origin is the guest, plus the ACPI transition marker. The opt-in PID 1 probes
 reject invalid/reserved arguments, non-root callers and capability-confined root.
 The unsupported profile verifies that commands fail without stopping the guest.
+
 Disk-root profiles exercise retained-orphan refusal, then verify written bytes,
 the ext2 clean flag and `e2fsck -fn` after actual reboot and shutdown. They use fresh
 temporary disk images and reviewed ACS storage fixtures, never host block devices.

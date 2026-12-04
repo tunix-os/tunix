@@ -2,15 +2,13 @@
 
 The physical console and [PTY endpoints](pty.md) use the common libc read/write
 dispatcher with a built-in terminal adapter to reach the signed terminal service.
-This extends job-control.md and checked-copy.md; raw syscalls
-retain the mediated route to the same service and line discipline.
+Raw syscalls reach the same service and line discipline through the mediated path. See [job control](job-control.md) for foreground ownership and [checked copies](checked-copy.md) for application-buffer faults.
 
-Each bounded connection has three pages: a client-writable request page,
-a service-writable response page (read-only to the client), and a kernel-written
-control page (read-only to both). Only the control page carries live authority,
-connection identity and client mapping addresses. Never trust a service-writable
-address as a pointer into the client's application memory. Service request identity
-comes from the kernel attachment, not request fields.
+| Connection page | Writer | What a peer can use it for |
+| --- | --- | --- |
+| Request | Client | Submit a bounded request. The service derives client identity from the kernel attachment. |
+| Response | Service | Read results. The client validates lengths and sequences before use and never treats a service-supplied address as an application pointer. |
+| Control | Kernel | Both peers read the live authority and connection identity. The client takes mapping addresses from this page. |
 
 Enrollment is process/image/descriptor bound, with exclusive process ownership
 of the address space and FD table. Console and PTY slave enrollment additionally
@@ -34,7 +32,9 @@ Withdrawal closes the kernel control word first, asks the owning service worker
 to drain/remove the attachment, then replaces client mappings with closed pages
 and retires service aliases before reusing live frames. A confirmed detach
 permits server VA reuse; without confirmation the server addresses also remain
-mapped to inert storage. Prepare closed backing at
+mapped to inert storage.
+
+Prepare closed backing at
 enrollment: reclamation must not depend on allocations after authority closes.
 Inherited and retired client addresses remain harmless and unavailable for reuse
 until VM teardown. Bound both active connections and retained reservations, with
@@ -43,14 +43,19 @@ uncertain mappings remain retained until all aliases have been retired.
 
 ## Read transactions and uncertainty
 
-Reads publish a bounded response and retain the input snapshot until ACK or
-cancellation. A confirmed failed checked copy cancels the delivery and returns
-EFAULT, preserving input. An exposed reservation expires after five seconds:
-expiry consumes the snapshot because its delivery is uncertain. This bounds both
-malicious credit retention and a signal handler reentering read while its caller
-holds that credit. A late cancellation cannot restore expired bytes. Already
-copied bytes are returned even if ACK is lost; a failed copy whose cancellation
-cannot be confirmed returns EIO. Flush and withdrawal invalidate old tokens.
+The service retains a bounded input snapshot while libc copies it to the
+caller. Publication alone does not settle whether the caller received it.
+
+| Read outcome | Result and disposition |
+| --- | --- |
+| Checked copy succeeds | Return the copied bytes, even if the ACK is lost. |
+| Copy fails and cancellation is confirmed | Return `EFAULT`. The input remains available. |
+| Copy fails and cancellation cannot be confirmed | Return `EIO`. Delivery is uncertain. |
+| Exposed reservation expires after five seconds | Consume the snapshot. A late cancellation cannot restore it. |
+| Flush or withdrawal | Invalidate old tokens. |
+
+Expiry bounds credit retention by a stalled client or a signal handler that
+reenters read while the interrupted caller holds the credit.
 
 Empty/busy reads fall back to the mediated interruptible input wait; a shared
 request never waits indefinitely for new keyboard input. Reentrant/contending

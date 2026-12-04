@@ -101,7 +101,9 @@ offers and zeroes the range before publication. Attachment checks the recipient
 process and executable image. Fork inherits inert pages. Explicit driver
 withdrawal and device retirement replace live aliases before backing reuse.
 A cooperative renderer can relinquish its mapping after draining local pointers
-to release its VA and reservation charge immediately. A relinquished identity
+to release its VA and reservation charge immediately.
+
+A relinquished identity
 cannot reattach. The fixture exercises each of these paths. The production driver enrolls an enabled connector at its advertised dimensions.
 An idle discovery connection consumes a descriptor and a poll record. An
 admitted output owns one scheduler-managed worker. The first full presentation

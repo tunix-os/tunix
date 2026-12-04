@@ -91,6 +91,8 @@ SuperSpeed in Linux. Linux placed that controller and upstream bridge
 `0000:03:0c.0` together in group 23 and used MSI-X. This is the port path
 to check during future whole-group xHCI handoff work.
 
+### Linux APIC routing comparisons
+
 With x2APIC forced in firmware, Linux booted after adding `intremap=off`.
 The installed kernel already used `CONFIG_IOMMU_DEFAULT_PASSTHROUGH=y`, so
 `iommu=pt` repeated its default DMA policy. Firmware entered x2APIC and
@@ -114,9 +116,13 @@ initialization. At checkpoint 09 it reported an I/O APIC mapping refusal at
 `0xfec00000` with `RAM-alias=0 firmware-policy=1 firmware-WB=1`. The
 Linux EFI runtime map identifies the containing descriptor as type 11 (MMIO),
 base `0xf7000000`, length `0x7e00` pages, attributes `0x800000000000100d`.
-It offers both UC and WB. Tunix now prefers UC for such MMIO descriptors,
+It offers both UC and WB.
+
+Tunix now prefers UC for such MMIO descriptors,
 including for firmware accesses to the same pages. The memory-policy regression
-covers both board I/O APIC pages. The third physical run passed checkpoint 09
+covers both board I/O APIC pages.
+
+The third physical run passed checkpoint 09
 and reached checkpoint 14 (SMP startup). CPU 7 (APIC ID 14) came online and
 CPU 8 printed its XSAVE configuration before the BSP timed out. The exact AP
 operation and cause are unresolved. The survey now names the target CPU, firmware
@@ -127,13 +133,17 @@ the full framebuffer with five rows reserved for fatal output (240 columns and
 The fourth physical run reported `CPU=8 APIC-ID=16 stage=clock calibration`.
 Linux places this ID in the second L3 domain. CPUs 0–7 had accepted their
 local TSC measurements; CPU 8 passed local APIC initialization before the
-timeout. HPET was the active reference at 14,318,180 Hz. The next survey
+timeout. HPET was the active reference at 14,318,180 Hz.
+
+The next survey
 uses the BSP's qualified local TSC to time its one-second wait for each AP,
 avoiding continuous BSP reads of the reference counter during AP calibration.
 The AP still measures against the hardware reference. Without a qualified
 BSP TSC the watchdog retains the reference-clock path. A timeout now names
 the calibration substage. Reference contention remains a hypothesis until
 tested on the physical board.
+
+### PCI and ACPI discovery on physical boots
 
 The fifth physical run brought all 32 CPUs online and reached checkpoint 17.
 Namespace load failed when the interpreter first accessed `\_SB.SMIC`.
@@ -218,6 +228,7 @@ calls `\_SB.DSPI`, which samples the byte-wide i8042 status register at port
 0x64 twice between chipset routing writes. Tunix denied the first read.
 The SystemIO adapter now permits that exact read. Port 0x60 still belongs to
 the keyboard data path and writes to 0x64 still belong to the command path.
+
 Replaying the board tables with `acpiexec -vr -b 'evaluate \_PIC 1;evaluate \PICM'`
 in the offline procedure above completes the method and leaves PICM equal to 1
 with simulated registers. With that model selected, the board's PCI0 _OSC
@@ -236,14 +247,19 @@ still require accounting.
 The seventh physical boot completed PCI enumeration through ECAM (one root,
 47 functions). Both IVHD records decoded, and the survey resolved the USB
 controller at 0d:00.0 to AMD-Vi unit 2 with DMA source 0x0d00. Tunix reported
-DMA and interrupt remapping inactive. The kernel completed interrupt and
+DMA and interrupt remapping inactive.
+
+The kernel completed interrupt and
 thread bring-up, verified the init image, activated its role and started PID 1.
 The screen remained at the kernel's `userspace: init PID=1 ring 3 ready`.
 That build sent survey PID 1's console writes only to COM1. In particular,
 if USB root admission failed, PID 1 printed the reason there and parked
 indefinitely. The physical run cannot distinguish that path from an earlier
-stall. Survey builds now mirror bootstrap console writes to the framebuffer.
+stall.
+
+Survey builds now mirror bootstrap console writes to the framebuffer.
 The QEMU refusal test reads the stop message back from the framebuffer pixels.
+
 PS/2 initialization also reported failure. The operator observed no visible
 response to USB keystrokes. This survey init starts no input service and
 reads no keystrokes; qualify USB input separately after physical xHCI handoff.
@@ -254,6 +270,7 @@ The early F34 trial targeted the observed controller at 0d:00.0. Current
 survey images discover all xHCs. Controller retirement runs in a BSP worker with AML delivery
 paused. Admission rechecks the PCI identity, upstream route, power state,
 PCI capability identities, assigned BAR and resource claims and the AMD-Vi control/status registers.
+
 A halted xHC with both firmware semaphores clear and SMIs disabled can
 transfer ownership without a bridge reset. Tunix sets the OS semaphore,
 masks endpoint interrupt sources, clears bus mastering and waits for PCIe
@@ -266,6 +283,8 @@ captured PCI0 resource windows and live bridge decoders admit the 32-KiB
 USB BAR in a resource-plan replay before boot-specific exclusions. Linux
 group 23 is useful topology evidence; Tunix retains its own grouping.
 Dormant endpoint retirement confers no group delegation or DMA authority.
+
+#### Controller handoff evidence
 
 The eighth physical boot reached survey init and displayed the root admission
 failure. Endpoint retirement stopped at the AMD-Vi idle check, before the first
@@ -333,6 +352,8 @@ reads by the protective MBR's image length and validates the primary and backup
 GPT there, including both entry arrays. This accommodates raw copies to larger
 flash drives without relocating a GPT or using the extra space.
 
+#### IOMMU admission checkpoints
+
 Photo 12 reached checkpoint 19 with the AMD-Vi unit idle and ACPI callbacks
 paused. The handoff refused RID `00a3` with scope error zero. Linux identifies
 this as the AMD FCH LPC bridge (`00:14.3`, `1022:790e`, revision 51), with
@@ -352,6 +373,7 @@ firmware exception to the function-zero scan rule.
 The handoff selects xHCI from the standard PCI class interface and
 revalidates their catalog paths. The transport enrolls controllers with a usable
 64-bit MSI capability, regardless of enumeration order.
+
 AHCI and NVMe retirement select standard PCI class interfaces and assigned
 BARs. AHCI claims port registers according to PI; NVMe retirement uses the
 controller registers through CSTS. MADT IDs and ACPI HPET block numbers select
@@ -400,7 +422,9 @@ remapping active. It reported `Cannot allocate memory` during results-volume
 admission, before the fsck announcement. Appending one 512-byte sector to the
 virtual survey medium reproduced the error with the same image. The physical
 cache had rejected media ending inside a 4-KiB page and the root selector
-reported that rejection as ENOMEM. The host Linux journal confirmed that the
+reported that rejection as ENOMEM.
+
+The host Linux journal confirmed that the
 stick reports 250,626,566 logical sectors of 512 bytes, with six sectors in the
 final cache page. Cache I/O now uses the exact sector count. On refusal, the
 survey also replays USB media geometry and root-stage diagnostics.
@@ -415,7 +439,9 @@ The sector-tail image completed on the 9950X. Linux read report
 all seven SHA-256 checks passing. The manifest marked all five inventory and
 log probes complete. Tunix brought all 32 logical CPUs online in x2APIC mode,
 enumerated 47 PCI functions, and activated one default-deny AMD-Vi unit
-with interrupt remapping. All four xHCI controllers completed a command and
+with interrupt remapping.
+
+All four xHCI controllers completed a command and
 delivered a remapped interrupt. Tunix enumerated seven USB devices and
 published eight HID interfaces. The survey exercised HID enumeration and
 publication. Interactive USB input remains to be tested in a normal shell
@@ -432,7 +458,9 @@ then-uncommitted sector-tail fix.
 On the Ryzen host, the UEFI/KVM survey booted with 36 and 64 logical CPUs.
 The November 28 rerun brought all 72 virtual CPUs online with the CPU-local
 scheduler. The fixture used nine xHCI controllers, with the results disk and
-eight hub-attached keyboards on one controller. Tunix saved the report, Linux
+eight hub-attached keyboards on one controller.
+
+Tunix saved the report, Linux
 verified it on ext2, and the refusal cases left the results filesystem intact.
 These are virtual results. The same 72-CPU boot and write-refusal matrix passed again after
 the AMD-Vi and xHCI ring changes. QEMU advertises one xHCI event segment.

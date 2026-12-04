@@ -73,7 +73,9 @@ Lease admission consumes the same epoch's catalog group, all members/aliases,
 resource claims, firmware handoff, qualified unit and reviewed device policy.
 Members kept blocked still belong to the exclusive lease; a conflicting kernel or
 firmware owner prevents it. A reset requires ownership of its independently
-defined affected set. The EDU laboratory now consumes the common group gate;
+defined affected set.
+
+The EDU laboratory now consumes the common group gate;
 its manager still exposes only the fixed reviewed EDU profile.
 Refusal can be narrowed to an independent unit/group only with complete dependency
 closure; missing topology/resources remain unresolved, not permission to proceed.
@@ -153,11 +155,23 @@ already-issued hardware action still needs completion/containment. Revoke itself
 does not wait for DMA retirement. Waiting for terminal status uses poll and can be
 interrupted without cancelling cleanup. No automatic replay across generations.
 
-General operations retain these error categories: EBADF missing handle; EPERM wrong
-authority; EINVAL malformed arguments; ENOTSUP unsupported hardware/policy;
-EBUSY incompatible ownership/state; ENOMEM allocation; ENOSPC bounded metadata or
-IOVA capacity; quota exhaustion reported distinctly where the native ABI permits;
-EFAULT checked copy; EIO terminal hardware failure. Include a stable diagnostic
+### Device operation errors
+
+| Error | What failed |
+| --- | --- |
+| `EBADF` | Handle lookup |
+| `EPERM` | Authority check |
+| `EINVAL` | Argument validation |
+| `ENOTSUP` | Hardware or policy support |
+| `EBUSY` | Ownership or device state conflicts with the request |
+| `ENOMEM` | Memory allocation |
+| `ENOSPC` | Metadata or IOVA capacity |
+| `EFAULT` | Checked copy |
+| `EIO` | Terminal hardware failure |
+
+Where the native ABI distinguishes quota exhaustion, preserve that distinction.
+
+Include a stable diagnostic
 reason in status for incomplete topology, missing translation/IRQ protection,
 firmware ownership, failed drain/reset and quarantine. A busy command queue is
 backpressure, not proof of containment failure. Its bounded deadline can escalate.
@@ -223,7 +237,9 @@ Every asynchronous result carries `(grant generation, transition serial)`, owns 
 reference and identifies a specific issued operation. Backend queue tickets also
 carry engine epoch and command sequence: a recycled queue slot is not an identity.
 Retain each `Pending` object's storage until all callbacks using it are resolved;
-do not reuse it merely because a waiting syscall returned. A fresh activation, revoke
+do not reuse it merely because a waiting syscall returned.
+
+A fresh activation, revoke
 or recovery transaction gets a fresh serial. Late completion of an old command
 cannot activate a revoked grant, clear a newer failure or release newer backing.
 Serial exhaustion fails closed. Retired grants never return to PREPARING; regrant
@@ -238,6 +254,8 @@ new retirement work clears earlier certificates; the adapter gathers final facts
 after its complete cleanup batch. A publication permission check is not a lock
 lease across hardware/VM work; the enrolled operation closes that lifetime gap.
 
+### Hardware publication and activation
+
 Before **any** device-visible preparation write, mark hardware publication.
 Timeout after a write may mean it took effect. Preparing blocked tables in private
 RAM is reversible; publishing a context, programming a route or changing device
@@ -249,12 +267,16 @@ exclusive ownership, reserved resources, preallocated cleanup, known firmware
 takeover state, safe initial device quiescence, fixed DMA mappings with visible
 translations, protected interrupts and enrolled CPU regions. Set ACTIVATING only
 after setup operations drain. No new setup is admitted. Device faults never
-populate mappings. Eager PTE publication occurs only after protection and hardware
+populate mappings.
+
+Eager PTE publication occurs only after protection and hardware
 activation are complete, under the publication/revoke interlock. Once any user
 PTE is visible, assume hostile device access even if the activation syscall has
 not returned. Requests cannot race ahead via a pre-activation BAR mapping. The
 grant cannot transfer authority to a new process during activation. Trusted
 preparation that uses DMA itself has separate protection and retirement ownership.
+
+### Revocation and proof of retirement
 
 Revoke closes admission synchronously, then cleanup establishes independent facts:
 
@@ -275,7 +297,9 @@ certificates, not driver-reported completion or a generic queue-empty observatio
 After CPU alias retirement, the trusted provider must establish device-submission
 retirement through its reviewed flush/readback, stop and drain sequence. It must
 cover writes issued by all former CPUs, choose safe readback targets and preserve
-the necessary trusted kernel mappings/claims. CPU fences, shootdowns, BME clear
+the necessary trusted kernel mappings/claims.
+
+CPU fences, shootdowns, BME clear
 and arbitrary register reads do not universally drain posted PCI writes. A failed
 readback or removal leaves evidence missing. Final DMA-drained/reuse certificates
 must not rely on an idle observation that an old doorbell can invalidate.
@@ -405,27 +429,26 @@ hardware publication; ordinary mapping work cannot consume them. Wake submitters
 completion. Poll briefly where justified, then use ordinary bounded waits.
 Completion timeout closes affected transition/unit admission until containment or
 recovery establishes safety. Reserved slots cannot repair a stalled engine;
-deadline expiry requires escalation. Timeouts never release DMA memory speculatively.
+deadline expiry requires escalation.
+
+Timeouts never release DMA memory speculatively.
 Do not hide an outstanding hardware command by finishing its enrollment merely
 because a caller stopped waiting. If the engine cannot cancel/drain it, retain
 the ownership and escalate containment; a timeout is not a completion callback.
 Unit takeover includes all firmware/kernel-owned requesters and IOAPIC sources.
 Unresolved active firmware use leaves that unit unavailable for assignment.
 
-Fault handling follows the narrowest proven scope: an attributed fault with
-working containment revokes its grant; lost attribution/overflow or unit
-uncertainty closes all affected grants and requires unit-wide containment. Missing
-records are not evidence that other requesters are innocent. Include kernel and
-firmware users in the affected set; disabling translation must not permit bypass
-DMA. Use a qualified upstream containment path when needed and stop the platform
-only if reliable containment cannot be established. Retain backing and command
-ownership throughout uncertainty. Bound storage, work and logging independently
-of driver behavior; service fault intake while slow grant cleanup waits.
-The laboratory checks normal batch capacity before mutation and reserves cleanup
-slots. Runtime primary-log overflow closes its whole unit, retains translation,
-quarantines every affected grant and preserves OS progress. Other fault errors,
-unknown source ownership and uncertain completion still fail-stop. Unit recovery,
-broader providers and physical containment qualification remain gates.
+| Fault evidence | Containment and recovery |
+| --- | --- |
+| Fault attributed to a grant, containment working | Revoke the affected grant. |
+| Lost attribution, overflow or uncertain unit state | Close all affected grants, including kernel and firmware users where applicable. Use unit-wide or qualified upstream containment. Keep translation effective against bypass DMA and retain backing and command ownership while retirement is uncertain. |
+| Runtime primary-log overflow | Close the whole unit, keep translation active and quarantine its grants. The OS can continue. |
+| Reliable containment unavailable | Stop the platform. Other fault errors, unknown source ownership and uncertain completion still fail-stop. |
+
+Bound storage, work and logging independently of driver behavior. Continue
+fault intake while slow grant cleanup waits. The laboratory checks batch
+capacity before mutation and reserves cleanup slots. Unit recovery, broader
+providers and physical containment still need qualification.
 
 ## Event protocol and scaling
 
@@ -476,10 +499,48 @@ adapter have separate host/VM coverage described in [device protection](device-p
 whole-group ownership. `make test-device-admission` tests admission/revalidation
 against the production catalog builder with synthetic trusted evidence. The EDU
 adapter connects its lease path to the general group index using real acquisition,
-resource, requester and live configuration evidence. Manager catalog queries and
+resource, requester and live configuration evidence.
+
+Manager catalog queries and
 immutable single-record views consume exact epoch/record/policy selectors;
 independent manager-process delegation and additional physical providers remain gates.
 Passing this pure model cannot substitute for VFS/VM/IRQ integration or hardware
 retirement evidence. General grant policy, physical qualification and AMD-Vi
 completion remain explicit gates. Selected past validation is consolidated in
 [historical notes](historical_notes.md#device-protection-and-emulator-qualification).
+
+## Userspace driver IRQ API
+
+```cpp
+long handle = irq_bind(TU_DEVICE_PIT, 0);
+tunix_irq_event event;
+irq_wait(handle, &event);
+// Drain device work and clear a level-triggered interrupt condition here.
+irq_ack(handle, event.sequence);
+irq_unbind(handle);
+```
+
+Init receives the bootstrap PIT capability; descendants inherit the grant.
+Binding grants exclusive process ownership of its firmware-resolved IRQ0 source,
+not an arbitrary IDT vector. Mediated device_write8/device_read8 allow only ports
+0x40..0x43 and only to the current owner. This provides a concrete driver without
+granting IOPL or privileged controller ports. General hardware delegation remains gated.
+Firmware-driven PCI discovery and
+the separate opt-in VT-d/EDU grant runtime are described in
+[device protection](device-protection.md); this PIT ABI does not confer their
+authority. The delivered IPC subset is documented in [IPC](ipc.md).
+
+The hard IRQ masks the source before APIC EOI and publishes an allocation-free
+sequence notification. A normal preemptible userspace thread services the device.
+Events coalesce; the sequence identifies notifications, not individual device
+requests. Repeated waits may observe the same outstanding sequence until ack.
+The driver must drain work before ack, particularly for edge-triggered devices.
+An acknowledgement must match the currently delivered sequence; stale handles
+and acknowledgements are rejected. A binding uses stable kernel storage with a
+generation and owner PID. Fork never copies active binding ownership.
+
+Unbind/owner exit masks and drains the route before discarding callback ownership.
+Route/vector reservations survive as safe late-delivery tombstones and can be
+reused for the same source after retirement. The existing BSP-only routing control
+plane is preserved by temporary thread affinity; IRQ delivery itself does not
+allocate, block or perform synchronous RPCs.

@@ -20,18 +20,19 @@ make -j32 port-test PORT=bash
 make demo PORTS="bash"
 ```
 
-Select parallelism appropriate for the host. `BUILD_DIR` isolates profiles;
-`SDK_DIR` overrides the SDK output. Demo recreates its selected ext2 image,
-including GNU coreutils, the [archive/text utility profile](archive-tools.md), and
-[terminal libraries/bc/zsh](terminal-userland.md) and [Vim](vim-port.md), plus [OpenSSL and HTTPS clients](https-ports.md), and the
-[Wave 7 pager/editor/disk utilities](wave7-tools.md) and [tpkg](tpkg.md). Demo also includes native GCC/G++, CMake, htop, dosfstools, e2fsprogs and GRUB.
-Autoconf, Automake, Bison, Flex, Libtool, M4, Patch, Perl, pkgconf and Texinfo
-are installed with the GMP, MPFR, MPC, Libarchive, Libsolv and SQLite packages. The build and installation tests are listed in [Wave 9](userland-waves.md). Disk startup prefers
-zsh; BusyBox remains `/bin/sh` and the embedded recovery shell. An explicit `PORTS=`
-selects the bootstrap-only demo. `PORTS` adds packages under `/usr`, without embedding them
-in the kernel. Normal shell PATH prefers `/usr/bin` and retains `/bin` fallback.
-Existing persistent roots are not modified by these commands; use an explicit
-image refresh for installation/layout changes.
+Select parallelism for the build host. Use `BUILD_DIR` to isolate a build
+profile and `SDK_DIR` to override the SDK output. Demo recreates its selected
+ext2 image. Refresh an existing persistent root explicitly to install a new layout.
+
+| Demo disk contents | Packages and behavior |
+| --- | --- |
+| Shell and utilities | GNU coreutils, [archive and text tools](archive-tools.md), [terminal libraries, bc and zsh](terminal-userland.md), [Vim](vim-port.md), [OpenSSL and HTTPS clients](https-ports.md), [pager, editor and disk tools](wave7-tools.md), and [tpkg](tpkg.md). Disk startup prefers zsh. BusyBox provides `/bin/sh` and the embedded recovery shell. |
+| Build tools | Native GCC/G++, CMake, Autoconf, Automake, Bison, Flex, Libtool, M4, Patch, Perl, pkgconf and Texinfo. |
+| Build libraries | GMP, MPFR, MPC, Libarchive, Libsolv and SQLite. |
+| System tools | htop, dosfstools, e2fsprogs and GRUB. See [build and installation tests](userland-waves.md). |
+
+`PORTS` puts packages under `/usr` on disk. Explicit `PORTS=` selects a
+bootstrap-only demo. The normal shell searches `/usr/bin` before `/bin`.
 
 For a previously installed disk, copy the new service/driver paths from the
 matching staged build while the filesystem is mounted offline in Linux. Preserve
@@ -76,7 +77,9 @@ Libc startup, loader bootstrap and IFUNC primitives retain their non-LTO
 boundaries. SDK export resolves static libc's internal LTO into a native partial object
 before archiving it. This preserves the public ABI when hosted application LTO
 later creates calls such as puts/fwrite; it does not expose runtime IR to that
-application's dead-code pass. Internal runtime and client LTO remain enabled,
+application's dead-code pass.
+
+Internal runtime and client LTO remain enabled,
 and section GC still removes unused code. CRT entry remains a separate native
 object, not an archive member. Static executables can retain more runtime code
 than cross-program libc LTO; normal shared-library ports are unaffected. Development defaults to non-LTO; demo inherits production LTO.
@@ -145,6 +148,8 @@ Other recipe fields:
 | `package_name`, `subpackages` | Primary binary name and named additional outputs from the same build |
 | `source_date_epoch` | Reproducible-build timestamp, default zero |
 
+### Cross-compilation environment
+
 Make recipes with `"cxx": true` receive Tunix-targeting `CC` and `CXX`
 commands pointed at the isolated SDK dependency view.
 
@@ -158,20 +163,26 @@ answers that need a target header path. Host generators such as `tic` may
 produce data through `install_commands`; target executables must never be used
 as build-host generators. Their outputs still pass the normal payload audit.
 
+### Binary package splits and ownership
+
 Each split output gets an independent manifest and archive. The base build
 produces the outputs together. Package selection controls which outputs enter
 an image. Debug packages depend on a capability identifying the exact stripped
 binary and use `/usr/lib/debug` paths. Run `make -j32 port-build PORT=sqlite3-dbgsym`
 to build the SQLite symbol package explicitly.
 
-The source port name selects the recipe. Set `package_name` when the primary
-binary package has a different name, and key `subpackages` by the full name of
-each additional output. Output `paths` move exact paths, `globs` move matching
-files, and `debug` extracts detached symbols. Output runtime dependencies can
-reference siblings from the same source build. Lockfiles and image ownership
-record the resulting binary names. A saved native product can carry its
-packaging-only revision and splits in `package-outputs.json` so these changes
-reuse the compiled product.
+The source port name selects the build recipe. Its outputs are named and staged separately:
+
+| Recipe field | Packaging effect |
+| --- | --- |
+| `package_name` | Name the primary binary package when it differs from the source port. |
+| `subpackages` | Define additional outputs by full binary package name. Outputs can depend on siblings from the same build. |
+| `paths` / `globs` | Move exact paths or matching files into that output. |
+| `debug` | Extract detached symbols. |
+
+Lockfiles and the image ownership database use binary package names. A saved
+native product can carry split rules and its packaging revision in
+`package-outputs.json`, allowing repackaging without recompilation.
 
 Use Debian's binary name for the corresponding library ABI or application,
 using trixie amd64 for the initial inventory. Check the matching Debian
@@ -183,6 +194,8 @@ The demo selects development packages and leaves detached symbols separately
 installable. The [package inventory](tpkg.md#native-libraries) lists the current
 outputs and explains the static zstd exception.
 See [Debian's shared-library policy](https://www.debian.org/doc/debian-policy/ch-sharedlibs.html).
+
+### Reusing native builds
 
 Native-product recipes can reuse a saved guest build from `GNU_NATIVE_BUILD`
 (default `build`) when its recorded source, build recipe, SDK and output hashes

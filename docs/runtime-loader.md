@@ -19,31 +19,42 @@ Plugins must not bundle an independent libc runtime.
 
 ## Lookup and admission
 
-`RTLD_NOW` is required. `RTLD_LOCAL` is the default; `RTLD_GLOBAL` publishes the
-object and its declared dependency closure. `dlopen(NULL, RTLD_NOW)` returns a
-handle for the main/global scope. `dlsym(RTLD_DEFAULT, name)` searches that scope;
-an ordinary handle searches its object and declared dependencies. Relocation
-provider pins preserve lifetime without exposing extra names in handle lookup.
-Handle lookup uses breadth-first declared dependency order with its root first.
-Default lookup preserves global load order across slot reuse. This is not a claim
-of complete ELF interposition compatibility. Exported pointers do not themselves create a lifetime reference.
+| Call or flag | Lookup and visibility |
+| --- | --- |
+| `RTLD_NOW` | Required for runtime loading. |
+| `RTLD_LOCAL` | Default visibility. The object does not gain global visibility from this flag. |
+| `RTLD_GLOBAL` | Publish the object and its declared dependency closure. |
+| `dlopen(NULL, RTLD_NOW)` | Return a handle for the main/global scope. |
+| `dlsym(RTLD_DEFAULT, name)` | Search the global scope in load order, even when registry slots have been reused. |
+| `dlsym(handle, name)` for an ordinary object | Search the object first, then its declared dependencies breadth-first. |
+
+Relocation provider pins preserve lifetime without adding names to ordinary
+handle lookup. An exported pointer holds no lifetime reference of its own.
+This lookup contract covers a subset of ELF interposition.
 
 `DT_NEEDED` uses basenames searched in `/lib`, then `/usr/lib`. Only ENOENT on
 the first path permits fallback; admission and permission failures are retained.
 Runtime dlopen also accepts explicit absolute module paths in the caller's
 filesystem view. No environment paths or arbitrary directories are searched
-automatically. Image sources use
+automatically.
+
+Image sources use
 `O_TUNIX_IMAGE_SOURCE`, preserving filesystem permission checks and a stable
 inode lease. The older `O_TUNIX_IMAGE` copied-snapshot interface remains available.
+
 The libc loader refuses runtime loads for active authenticated service roles.
 This is a supported-loader policy, not kernel-enforced executable-code sealing:
 anonymous executable mappings and transitions from writable to executable memory
 remain possible through native VM calls, subject to W^X. A compromised role still
 has only its kernel-enforced grants and ceilings; image authentication does not
-attest every instruction subsequently executed by that process. Confined callers cannot
+attest every instruction subsequently executed by that process.
+
+Confined callers cannot
 open new pathname sources; loading does not create filesystem authority. The
 existing secure-exec search and credential rules also apply to runtime loads.
 Cross-process `CLONE_VM` peers cannot operate another process's loader registry.
+
+### Interpreter search and symbol publication
 
 The interpreter searches each object's SysV hash bucket in startup scope order.
 It checks the table extent, symbol indexes and chain length before following links.
@@ -54,7 +65,9 @@ The interpreter publishes a read-only startup graph through native auxv tag
 `0x54550003`, separate from startup TLS and checked-copy tags. Startup objects
 remain permanent. Runtime staging reuses checked ELF metadata, relocation and
 protection helpers. Preparation/syscall failures return errors and release
-provisional mappings. Demand I/O faults follow the VM signal policy, including
+provisional mappings.
+
+Demand I/O faults follow the VM signal policy, including
 SIGBUS on unavailable image backing; they cannot always be converted to dlerror. Constructors execute only after the whole new graph
 has relocated, passed callback checks and received final W^X/RELRO permissions.
 RELRO may include final-page padding and span alignment gaps between readable
@@ -63,19 +76,27 @@ load segments. Sealing changes only the covered mapped pages.
 The interpreter grows its startup graph from discovered dependencies and walks
 constructor order on a mapped work stack. Small graphs and TLS layouts use the
 legacy handoff for installed programs. Larger graphs and TLS layouts publish
-size-checked v2 records. The runtime registry allocates stable module records
+size-checked v2 records.
+
+The runtime registry allocates stable module records
 and sparse dependency edges as it discovers objects. It reuses empty slots
 under fresh identities and releases the live handle index when empty.
 Library names may span 255 bytes and explicit absolute plugin paths 4095 bytes.
-Names exceeding the handoff's inline storage share the read-only program-header mapping. Source file length and virtual image extent are
+Names exceeding the handoff's inline storage share the read-only program-header mapping.
+
+Source file length and virtual image extent are
 independent of resident memory. Program-header storage follows the validated
 table size up to [Linux's 64 KiB executable-loader limit](https://github.com/torvalds/linux/blob/v6.12/fs/binfmt_elf.c).
 `PT_INTERP` storage follows its validated length up to `PATH_MAX` including NUL.
-Each mapped ELF table must fit its readable load segment. The dynamic table
+Each mapped ELF table must fit its readable load segment.
+
+The dynamic table
 must contain a `DT_NULL` entry within its file-backed extent. Startup callback
 arrays use their declared size, with each target checked against executable
 segments. TLS storage follows the checked segments, zero-fill sizes and
-declared power-of-two alignment. Module
+declared power-of-two alignment.
+
+Module
 and handle identities never wrap or reuse; exhaustion returns an error. Runtime
 TLS caches only modules the current thread touches. Cache hits check the shared
 unload generation, and the next lookup after an unload reclaims stale blocks.
@@ -93,7 +114,9 @@ read-only `mmap` of an admitted source supplies ELF headers/notes without readin
 the whole file. `TU_IMAGE_MAP(fd, 0, 0, 0, 0, 0)` independently validates ELF64
 ET_DYN geometry and SHSTK properties, prepares every segment and gap, then
 publishes the complete randomized VA reservation under one topology writer.
-Load bias satisfies the largest validated `PT_LOAD` alignment. A segment's
+Load bias satisfies the largest validated `PT_LOAD` alignment.
+
+A segment's
 virtual address and file offset must agree modulo its declared alignment.
 It returns the load bias directly, with no fallible copyout after publication.
 Only image descriptors with READ and MAP_READ rights qualify. Metadata views
@@ -115,7 +138,9 @@ backing raises SIGBUS on a userspace fault (checked kernel copies return failure
 The inode lease excludes content/authorization mutation while a mapped image is
 in use (`ETXTBSY`). Closing its source FD does not release mapped backing. Region
 splits, fork and namespace detach retain the exact source incarnation; final
-unmap/exec/exit queues lease retirement outside VM locks. New opens are always
+unmap/exec/exit queues lease retirement outside VM locks.
+
+New opens are always
 reauthorized. Concurrent leased opens of the same inode/UID/attachment/nosuid
 policy share one charged source. Attachment identity keeps independent namespace views from
 retaining each other solely through accounting reuse; their canonical physical
@@ -146,7 +171,9 @@ Revocation closes new-space admission and increments the cache publication epoch
 It then takes each space's topology writer, removes reconstructible PTEs and
 completes SMP TLB shootdowns before dropping frame pins. A nonpresent marker owns
 no frame and records subsequent image refaults; fork preserves markers and unmap
-clears them before VA reuse. An image fault prepares backing outside VM locks and
+clears them before VA reuse.
+
+An image fault prepares backing outside VM locks and
 must revalidate both the virtual mapping and cache epoch before publishing.
 Prepared loans or active kernel consumers can postpone physical eviction; they
 never permit stale backing to be reused. The ordinary filesystem domain protects
@@ -228,7 +255,9 @@ remove callbacks and stop using its exported code/data/TLS pointers. The loader
 cannot discover arbitrary application pointers or active instruction streams.
 Handles, dependencies, relocation providers and registered TLS destructors retain
 objects. Each thread allocates destructor records as they are registered and
-releases them in reverse order. Final close finds the unreachable group, runs finalizers in reverse
+releases them in reverse order.
+
+Final close finds the unreachable group, runs finalizers in reverse
 initialization order, then unmaps the entire group. Keeping every group member
 mapped through all finalizers also handles relocation-provider cycles. Stale
 handles fail even after a slot is reused. `dlclose` never unmaps startup modules;
@@ -238,6 +267,7 @@ Each libc thread lazily allocates runtime TLS blocks. A cached lookup checks an
 atomic module incarnation and uses thread-local storage without a syscall or
 registry gate; a cache miss allocates under the gate. Reloading a reused slot gets
 fresh initialized/zeroed TLS. Existing and future pthreads use the same mechanism.
+
 The bounded `__cxa_thread_atexit_impl` hook supports 128 pending destructors per
 thread and pins their module. The destructor and DSO marker must belong to that
 same module. Normal thread exit invokes callbacks before dropping their pins;

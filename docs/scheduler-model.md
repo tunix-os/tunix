@@ -1,18 +1,15 @@
 # EEVDF accounting models and CPU-local policy core
 
-The [scheduler plan](scheduler-plan.md) describes current policy and open work.
-`tools/scheduler_model.py` contains executable exact-rational specifications for
-the H1 CPU-local and H2 shared-domain candidates. `kernel/proc/fair_queue.cpp`
-provides the allocation-free intrusive AVL eligibility index, and
-`kernel/proc/fair_account.cpp` implements bounded integer CPU-local accounting.
-`kernel/proc/fair_policy.cpp` joins that ledger and the ready queue index into a
-CPU-local policy with tested state transitions and an explicit ownership-lease
-contract. The default `SCHED_POLICY=eevdf` runtime adapter now connects these
-components to real threads; `SCHED_POLICY=fifo` retains the comparison policy.
-An opt-in `SCHED_POLICY=eevdf-shared` kernel adapter is described in the H2 section below. See the runtime section
-below for ownership, clock attribution and validation limits. The [comparison workflow](scheduler-comparison.md)
-and [historical measurements](historical_notes.md#final-amd-scheduler-comparisons) distinguish hardware evidence; these model results are correctness experiments, not performance
-measurements or a reason to select an H1/H2 default.
+Tunix runs CPU-local EEVDF by default (`SCHED_POLICY=eevdf`). `eevdf-shared` selects the experimental shared-domain adapter and `fifo` selects the comparison scheduler. See the [scheduler plan](scheduler-plan.md) for current placement policy.
+
+| Where to look | Question it answers |
+| --- | --- |
+| `tools/scheduler_model.py` | What should CPU-local (H1) and shared-domain (H2) accounting produce under exact rational arithmetic? |
+| `kernel/proc/fair_account.cpp` | How does the kernel implement bounded integer CPU-local accounting? |
+| `kernel/proc/fair_queue.cpp` | How does the allocation-free intrusive AVL index find an eligible runnable entity? |
+| `kernel/proc/fair_policy.cpp` | Which owner can update the ledger and ready queue during each state transition? |
+
+Use the model to check correctness. For timing, use the [comparison workflow](scheduler-comparison.md) or consult the [recorded AMD runs](historical_notes.md#final-amd-scheduler-comparisons).
 
 ## CPU-local reference
 
@@ -56,7 +53,9 @@ system-wide conserved entitlement ledger.
 one-member weighted average always equals that member's runtime and cannot
 represent nonzero imported lag. The current reference explicitly normalizes lag
 to zero there while retaining the request. The integer candidate adopts that rule
-and also retains unconverted fractional service. A 1,000-cycle migration test
+and also retains unconverted fractional service.
+
+A 1,000-cycle migration test
 verifies that moving through an empty queue does not renew the request or discard
 that remainder. This is local fairness, not proof that arbitrary affinity changes
 preserve a global entitlement. A future globally conserved debt or quota policy
@@ -103,7 +102,9 @@ changes and combine it with request completion and external events.
 A sole accounting member has no relative runtime to preserve. Charging it resets
 the common origin to zero while retaining modular request and service remainders;
 even a `UINT64_MAX`-ns elapsed interval is representable. There is no requirement
-for a fairness tick merely to prevent that case from overflowing. With multiple
+for a fairness tick merely to prevent that case from overflowing.
+
+With multiple
 members, `rebase()` checks aggregate extrema and advances an epoch in constant
 time, preserving lag and ordering. The runnable index epoch changes in the same
 owning critical section. Lazy aggregate pruning removes eligible debt prefixes
@@ -288,7 +289,9 @@ Separate differential tests now execute the production integer ledger through
 1,500 service snapshots with mixed weights, request changes and rebasing, checked
 against the exact rational model. The maximum observed physical lag discrepancy
 is below 0.501 ns; this is an observed value, not a general bound for arbitrary
-membership histories. Another 400 snapshots cover randomized reweights and imported
+membership histories.
+
+Another 400 snapshots cover randomized reweights and imported
 lag against the rational contracts. Every predicted eligibility event is checked
 against all possible current members' integer advances. Sanitizer tests include
 100,003 single-ns charges versus one combined charge, the full unsigned elapsed
@@ -300,6 +303,7 @@ two-thread snapshots whose coordinates are exactly representable. A separate
 30,000-step seeded test mixes dispatch, park/wake, retirement/reinitialization,
 weight/request changes, rebasing and migration between two domains; it checks
 ownership/accounting counts and selection against a linear ready-set oracle.
+
 Five hundred allocate/retire/free cycles exercise delayed and neutral sleepers
 under ASan before continuing to use the ledger and queues. Targeted tests cover
 failed admission after charging current execution, backwards time, active-task
@@ -332,7 +336,9 @@ The timestamp is floored at the last queue observation to absorb qualified
 cross-CPU clock skew. Charges include interrupt time, switch preparation/tail and
 VM descheduling; they represent elapsed dispatch time, not host CPU residency.
 An O(log n) AVL selects local work. An auxiliary intrusive ready list retains the
-original affinity-filtered idle stealing. With assistance disabled, donor scans
+original affinity-filtered idle stealing.
+
+With assistance disabled, donor scans
 and initial load-based placement are unbounded in CPU/task count. Assistance
 bounds donor scans; initial placement still uses the original load scan.
 Owned wakeups and yields preserve their CPU when affinity/pins permit, avoiding
@@ -516,7 +522,9 @@ Thread lock. Desired assignments can request a remote handoff, but cannot clear
 another CPU's slot or make that stack claimable. Charges continue until the owner
 acknowledges on the idle stack. A ready stop enters `pending`, which stays in
 accounting but is not selectable; `publish()` joins policy-ready and Thread-ready
-publication in one lock scope. Blocked and pending tasks retain lifetime leases.
+publication in one lock scope.
+
+Blocked and pending tasks retain lifetime leases.
 Detached cross-domain moves retain the same lease and recheck affinity/pins under
 Thread ownership. Retirement removes policy membership before releasing the lease
 and publishing final Thread retirement. Lock order remains Thread -> one domain;
@@ -537,7 +545,11 @@ slots remain fixed during matching unless affinity excludes the CPU. A separate
 sequence; it remains 50 us even if dispatch protection is configured to zero.
 H2 with zero dispatch protection is therefore not the zero-floor exact model.
 Signals/control requests and required bootstrap callback handoffs retain their
-forced scheduling path. A domain whose entire active set fits its matching has
+forced scheduling path.
+
+#### Domain activity and idle CPUs
+
+A domain whose entire active set fits its matching has
 no periodic fairness event. Contending domains use one-shot request, useful
 eligibility and balance events. Protection expiry alone does not arm a timer:
 an earlier-deadline competitor must justify reevaluation. A balance deadline may
@@ -549,7 +561,9 @@ mask and sending coalesced owner IPIs. Rate changes notify affected running CPUs
 the selected task stays the same, so a newly competing task can install a finite
 timer on a previously tickless CPU. Affinity changes also refresh running CPUs
 in the old/new masks: unchanged fluid rates do not imply unchanged eligibility
-events. Idle CPUs monitor their own published work
+events.
+
+Idle CPUs monitor their own published work
 hint and retain the monitor/recheck/STI-wait sequence. Immutable topology is
 installed after boot scheduler tests retire and before persistent workers start.
 Early boot and unknown topology use singleton domains. Switching each boot map
