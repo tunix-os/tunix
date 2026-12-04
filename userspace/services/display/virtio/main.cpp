@@ -46,10 +46,14 @@ class Driver {
     volatile uint16_t* doorbell_{};
     int irq_{-1};
     bool pending_{};
+    int command_error_ = EINVAL;
     bool refused_{};
     uint64_t fence_{};
     SurfaceArena arena_;
-    uint64_t cpu_base_{}, iova_{};
+#if TUNIX_SELF_TESTS
+    SurfaceArena fixture_arena_;
+#endif
+    uint64_t iova_{};
     pthread_mutex_t queue_lock_ = PTHREAD_MUTEX_INITIALIZER;
     bool occupied_[sizeof(DisplayInfo::outputs) / sizeof(Scanout)]{};
 
@@ -135,6 +139,7 @@ class Driver {
 
 public:
     bool definite_refusal() const { return refused_; }
+    int command_error() const { return command_error_; }
 
     // A batch contains independent transfers. Fence every transfer before
     // flushing the output; a virtio backend may complete them out of order.
@@ -165,15 +170,17 @@ public:
     template<class Command>
     bool execute(const Command& cmd) {
         Header reply{};
-        return query(cmd, 0x1100, reply) && ok(reply, sizeof(reply), command_fence(cmd));
+        const auto completed = query(cmd, 0x1100, reply) && ok(reply, sizeof(reply), command_fence(cmd));
+        command_error_ = reply.type == 0x1201 ? ENOMEM : EINVAL; // VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY
+        return completed;
     }
 
 #if TUNIX_SELF_TESTS
     bool exercise_scanout(const tunix_device_request& grant, unsigned output) {
         // Use an odd stride and edge damage to expose rounding and offset errors.
         SurfaceArena::Extent initial;
-        if (!arena_.reserve(65, 64, 1, initial) ||
-            !arena_.reserve(80, 48, 1, replacement_extent_))
+        if (!fixture_arena_.reserve(65, 64, 1, initial) ||
+            !fixture_arena_.reserve(80, 48, 1, replacement_extent_))
             return false;
         auto* pixels = reinterpret_cast<uint32_t*>(grant.mapping[1] + initial.offset);
         Resource2D front;
@@ -193,7 +200,7 @@ public:
         replacement_pixels_ = reinterpret_cast<uint8_t*>(pixels);
         return replacement_.prepare(*this, {2,80,48}, replacement_extent_.resource,
                                     grant.argument + replacement_extent_.offset, replacement_extent_.pixel_bytes) &&
-               replacement_.present(*this, output, {0,0,80,48}, true) && front.retire(*this) && arena_.release(initial);
+               replacement_.present(*this, output, {0,0,80,48}, true) && front.retire(*this) && fixture_arena_.release(initial);
     }
 #endif
 
@@ -205,7 +212,6 @@ public:
         if (r.argument > UINT16_MAX || r.sequence > 4094 || (r.sequence & 1) ||
             !r.bytes || r.bytes > 16 || (r.flags & ~1u))
             return false;
-        cpu_base_ = grant.mapping[1];
         iova_ = grant.argument;
         irq_ = grant.descriptors[0];
         doorbell_ = reinterpret_cast<volatile uint16_t*>(grant.mapping[0] + r.sequence);
@@ -213,8 +219,12 @@ public:
         const unsigned outputs = r.bytes;
         const bool edid = r.flags & 1;
         inventory_.header = {1, outputs, instance};
-        if (!arena_.initialize(tunix::virtio::align(ControlQueue::arena_bytes(depth), 4096),
-                               grant.bytes) || !queue_.initialize(reinterpret_cast<void*>(grant.mapping[1]), grant.argument,
+#if TUNIX_SELF_TESTS
+        if (!fixture_arena_.initialize(tunix::virtio::align(ControlQueue::arena_bytes(depth), 4096),
+                                       grant.bytes))
+            return false;
+#endif
+        if (!arena_.initialize(grant.bytes, r.mapping[0]) || !queue_.initialize(reinterpret_cast<void*>(grant.mapping[1]), grant.argument,
                                grant.bytes, depth) || !operation(0, TUNIX_DEVICE_START_IO, r))
             return false;
         DisplayInfo info;
@@ -360,6 +370,7 @@ public:
         Driver* driver;
         int fd;
         tunix_display_open open;
+        bool may_modeset;
     };
 
     static void* session_thread(void* argument) {
@@ -367,6 +378,7 @@ public:
         Driver& driver = *connection->driver;
         const int fd = connection->fd;
         const auto open = connection->open;
+        const bool may_modeset = connection->may_modeset;
         free(connection);
 #if TUNIX_SELF_TESTS
         if (!open.version) {
@@ -375,7 +387,7 @@ public:
         } else
 #endif
             run_session(driver, fd, open, driver.arena_, driver.queue_lock_,
-                        driver.occupied_[open.connector], driver.cpu_base_, driver.iova_);
+                        driver.occupied_[open.connector], driver.iova_, may_modeset);
         close(fd);
         return nullptr;
     }
@@ -386,8 +398,14 @@ public:
         tunix_display_open open{};
         if (recv(fd, &open, sizeof(open), MSG_TRUNC) != sizeof(open))
             return false;
+        tunix_service_peer peer{};
+        socklen_t length = sizeof(peer);
+        if (getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &peer, &length) || length != sizeof(peer))
+            return false;
+        const bool may_modeset = peer.role == TU_ROLE_TERMINAL && peer.flags == TUNIX_SERVICE_PEER_DELEGATED;
 #if TUNIX_SELF_TESTS
-        const bool fixture = !open.version;
+        const bool fixture = !open.version && peer.role == TU_ROLE_INIT &&
+                             peer.flags == TUNIX_SERVICE_PEER_SUPERVISOR;
 #else
         constexpr bool fixture = false;
 #endif
@@ -406,7 +424,7 @@ public:
             refuse_open(fd, ENOMEM);
             return false;
         }
-        *connection = {this, fd, open};
+        *connection = {this, fd, open, may_modeset};
         // One worker per admitted output, including competing open attempts
         // which arrive before the first worker gets scheduled.
         {
@@ -418,7 +436,7 @@ public:
             }
             occupied_[open.connector] = true;
         }
-        pthread_t worker;
+        pthread_t worker{};
         const int error = pthread_create(&worker, nullptr, session_thread, connection);
         if (error) {
             QueueLock lock(queue_lock_);
@@ -477,8 +495,9 @@ public:
             tunix_service_peer peer{};
             socklen_t length = sizeof(peer);
             if (!getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &peer, &length) &&
-                length == sizeof(peer) && peer.role == TU_ROLE_INIT && peer.incarnation &&
-                peer.image && peer.flags == TUNIX_SERVICE_PEER_SUPERVISOR &&
+                length == sizeof(peer) && peer.incarnation && peer.image &&
+                ((peer.role == TU_ROLE_INIT && peer.flags == TUNIX_SERVICE_PEER_SUPERVISOR) ||
+                 (peer.role == TU_ROLE_TERMINAL && peer.flags == TUNIX_SERVICE_PEER_DELEGATED)) &&
                 peer.provider == inventory_.header.provider && sockets.reserve(count + 1)) {
                 const size_t bytes = sizeof(inventory_.header) +
                     inventory_.header.count * sizeof(tunix_display_connector);

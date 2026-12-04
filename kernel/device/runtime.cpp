@@ -68,6 +68,14 @@ struct Device {
     thread::WaitQueue cleanup_queue;
 };
 
+struct DisplayBacking {
+    OwnedArray<uint64_t> frames;
+    service_instance::Charge charge;
+    DisplayBacking* next{};
+    uint64_t identity{}, offset{}, bytes{};
+    uintptr_t address{};
+};
+
 struct Grant {
     explicit Grant(uint64_t generation, unsigned index)
         : lifecycle({generation, 1}), device(index), generation(generation) {}
@@ -90,6 +98,7 @@ struct Grant {
     uint64_t physical = 0;
     OwnedArray<uint64_t> dma_frames; ///< Scatter backing for IOMMU-addressed virtio arenas.
     display_surface::Offer* surfaces{};
+    DisplayBacking* display_backing{};
     uintptr_t mmio = 0, arena = 0;
     SpinLock event_lock;
     // Published control snapshot; lifecycle/backing mutations remain under control.
@@ -450,7 +459,141 @@ bool allocate_dma(Grant& g, const Device& d) {
     return true;
 }
 
+void free_display_backing(DisplayBacking& backing) {
+    for (auto frame : backing.frames)
+        if (frame && !memory::pages.release(frame))
+            debug::panic("display", "surface frame release failed");
+    user::service_release_charge(backing.charge);
+    backing.~DisplayBacking();
+    memory::deallocate(&backing);
+}
+
+void charge_display(Grant& g, uint64_t bytes, bool charge) {
+    LockedIrq guard(g.event_lock);
+    if (charge) {
+        g.status_bytes += bytes;
+        __atomic_add_fetch(&arena_bytes, bytes, __ATOMIC_RELEASE);
+    } else {
+        g.status_bytes -= bytes;
+        __atomic_sub_fetch(&arena_bytes, bytes, __ATOMIC_RELEASE);
+    }
+}
+
+bool translate_display(Device& d, const DisplayBacking& backing, bool map) {
+    auto& engine = *d.controller->engine;
+    iommu::Engine::Completion done;
+    const auto deadline = clock::now() + 1000000000;
+    for (;;) {
+        {
+            Lock unit(engine.submission_mutex());
+            // Surface changes issue one invalidation for the whole extent.
+            const auto capacity = engine.admission(3, !map);
+            if (capacity == iommu::QueueSpace::invalid)
+                uncertain();
+            if (capacity == iommu::QueueSpace::ready) {
+                if (!engine.update_pages(*d.domain, d.limits.iova.begin + backing.offset,
+                                         map ? backing.frames.data : nullptr, backing.frames.size, done)) {
+                    if (!map || !engine.healthy())
+                        uncertain();
+                    return false; // No leaf changed on failed map preflight.
+                }
+                break;
+            }
+        }
+        if (clock::now() >= deadline) {
+            if (!map)
+                uncertain();
+            return false;
+        }
+        thread::sleep_until(clock::now() + 1000000);
+    }
+    if (!engine.wait(done))
+        uncertain();
+    return true;
+}
+
+long allocate_display(Grant& g, Device& d, user::Process& p,
+                      vfs::Transfer& transfer, tunix_display_surface& r) {
+    const auto aperture = gpu::arena_ceiling;
+    if (r.identity || r.address || r.peer < 0 || !r.bytes || ((r.offset | r.bytes) & 4095) ||
+        r.offset < driver_bytes(d) || r.offset >= aperture || r.bytes > aperture - r.offset)
+        return -TU_EINVAL;
+    for (auto* b = g.display_backing; b; b = b->next)
+        if (r.offset < b->offset + b->bytes && b->offset < r.offset + r.bytes)
+            return -TU_EBUSY;
+
+    auto* storage = memory::allocate(sizeof(DisplayBacking), alignof(DisplayBacking));
+    if (!storage)
+        return -TU_ENOMEM;
+    auto* backing = new (storage) DisplayBacking{};
+    backing->offset = r.offset;
+    backing->bytes = r.bytes;
+    const size_t pages = r.bytes / 4096;
+    if (!user::service_display_charge(p, r.bytes, backing->charge) ||
+        !backing->frames.allocate(pages)) {
+        free_display_backing(*backing);
+        return -TU_ENOMEM;
+    }
+    for (auto& frame : backing->frames) {
+        frame = memory::pages.allocate(1, 1, 0, iommu::Engine::dma_physical_end);
+        if (!frame) {
+            free_display_backing(*backing);
+            return -TU_ENOMEM;
+        }
+        __builtin_memset(memory::physical_pointer({frame}), 0, 4096);
+    }
+    backing->address = user::reserve_device_pages(*g.space, backing->frames.data, pages, backing);
+    if (!backing->address || !translate_display(d, *backing, true)) {
+        if (backing->address && !user::revoke_device(*g.space, backing->address, backing))
+            debug::panic("display", "lost prepared driver mapping");
+        free_display_backing(*backing);
+        return -TU_ENOMEM;
+    }
+    // The offer's copyout precedes activation of the prepared driver PTEs.
+    const auto error = display_surface::offer(g.surfaces, p, backing->frames.data, pages,
+                                              driver_bytes(d), transfer, r,
+                                              r.offset, backing->address);
+    if (error) {
+        if (!user::revoke_device(*g.space, backing->address, backing))
+            debug::panic("display", "lost unpublished driver mapping");
+        translate_display(d, *backing, false);
+        free_display_backing(*backing);
+        return error;
+    }
+    if (!user::activate_device(*g.space, backing->address, backing))
+        debug::panic("display", "prepared driver mapping activation failed");
+    backing->identity = r.identity;
+    backing->next = g.display_backing;
+    g.display_backing = backing;
+    charge_display(g, r.bytes, true);
+    return 0;
+}
+
+long withdraw_display(Grant& g, Device& d, uint64_t identity) {
+    const auto error = display_surface::withdraw(g.surfaces, identity);
+    auto** link = &g.display_backing;
+    while (*link && (*link)->identity != identity)
+        link = &(*link)->next;
+    if (!*link)
+        return error;
+    // The signed driver calls this after fenced host-resource retirement.
+    // Renderer exit may already have removed its alias from the registry.
+    auto* backing = *link;
+    if (!user::revoke_device(*g.space, backing->address, backing))
+        debug::panic("display", "lost active driver mapping");
+    translate_display(d, *backing, false);
+    *link = backing->next;
+    charge_display(g, backing->bytes, false);
+    free_display_backing(*backing);
+    return 0;
+}
+
 void release_dma(Grant& g, const Device& d) {
+    while (auto* b = g.display_backing) {
+        g.display_backing = b->next;
+        charge_display(g, b->bytes, false);
+        free_display_backing(*b);
+    }
     if (!g.dma_frames.size && !g.physical)
         return;
     release_dma_frames(g, arena_pages(d));
@@ -489,6 +632,9 @@ void detach_cpu(Grant& g) { // g.control held, never catalog or unit lock
     if (devices[g.device].provider->policy == &gpu::virtio_policy)
         display_surface::retire(g.surfaces);
     if (g.space) {
+        for (auto* b = g.display_backing; b; b = b->next)
+            if (!user::revoke_device(*g.space, b->address, b))
+                debug::panic("display", "lost driver mapping on grant retirement");
         if ((g.mmio && !user::revoke_device(*g.space, g.mmio, &g)) ||
             (g.arena && !user::revoke_device(*g.space, g.arena, &g))) {
             debug::panic("device", "CPU mapping retirement failed");
@@ -1493,7 +1639,9 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
         if (surface.version != 1 || surface.size != sizeof(surface)) return -TU_EINVAL;
         if (surface.operation == TU_DISPLAY_WITHDRAW && surface.peer == -1 &&
             surface.identity && !surface.offset && !surface.bytes && !surface.address)
-            return display_surface::withdraw(g.surfaces, surface.identity);
+            return withdraw_display(g, d, surface.identity);
+        if (surface.operation == TU_DISPLAY_ALLOCATE)
+            return allocate_display(g, d, p, transfer, surface);
         if (surface.operation != TU_DISPLAY_OFFER) return -TU_EINVAL;
         const auto queue = tunix::virtio::align(tunix::virtio_gpu::queue_bytes(d.queues.display.depth), 4096);
         return display_surface::offer(g.surfaces, p, g.dma_frames.data,
@@ -1571,6 +1719,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 request.sequence = display.doorbell;
                 request.bytes = display.scanouts;
                 request.flags = display.edid;
+                request.mapping[0] = gpu::arena_ceiling;
                 return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0 : -TU_EFAULT;
             }
             if (h.kind == Kind::operating && request.operation == TUNIX_DEVICE_NIC_INFO) {

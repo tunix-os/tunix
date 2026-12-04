@@ -36,6 +36,12 @@ bounded dispatch protection and bounded LLC peer assistance.
 `SCHED_POLICY=fifo` retains the simple FIFO policy for experiments; see [the scheduler comparison](docs/scheduler-comparison.md)
 for validation, benchmark results and remaining LLC policy work. A kernel VFS
 provides an immutable embedded root and devfs; PS/2 keyboard input feeds a signed userspace canonical/noncanonical terminal service.
+In the QEMU demo, terminal-srv draws antialiased Fira Code into a protected
+virtio GPU surface. The default 1080p console fits 240 columns by 67 rows. Use `make demo TERMINAL_FONT_SIZE=20` to change the font
+size or `make demo QEMU_GPU=0` for firmware rendering. Building the font
+requires Python with Pillow (select the interpreter with `FONT_PYTHON`).
+See the [native console](docs/terminal-screen.md#native-virtio-console).
+
 Opt-in [USB support](docs/usb.md) adds protected kernel xHCI transport, userspace HID
 interpretation and a private shared link to that terminal service. The kernel
 also supports USB Bulk-Only storage and ext2 root on an admitted controller.
@@ -137,7 +143,11 @@ Use [`make benchmark-apps`](docs/app-benchmarks.md) for OpenSSL, C-Ray, CoreMark
 
 For a normal user session, run `make demo`. GRUB requests 1920×1080 over UEFI,
 with 1280×720, 800×600 and firmware-selected fallbacks. Use e.g.
-`make demo UEFI_GFXPAYLOAD=800x600x32,auto` to select another mode. It builds a production profile under
+`make demo UEFI_GFXPAYLOAD=800x600x32,auto` to change the firmware boot mode. The subsequent native console uses the size
+advertised by the virtual monitor (`QEMU_GPU_WIDTH` and `QEMU_GPU_HEIGHT`).
+Run `displayctl list` in the guest to see the current mode. As root, run
+`displayctl set 1280x720` to switch modes live and resize the GTK window.
+Demo builds a production profile under
 `build/demo`, recreates `build/demo/data/root.img` on every launch, and boots zsh
 on that fresh 16 GiB ext2 root (`ROOT_SIZE_MB=16384`, overridable). The formatted disk is checked against the shared recovery
 inventory, including every native program, BusyBox alias and library. ACPI/PCIe discovery, IOMMU protection, kernel AHCI,

@@ -17,8 +17,10 @@ class PresentationLane {
     bool uncertain_{};
 public:
     PresentationLane(const Lease& lane, const Lease& renderer, Mode mode,
-                     Resource2D& resource, LinearPixels pixels)
-        : authority_(lane), surface_(lane, renderer, mode), resource_(resource), pixels_(pixels) {}
+                     Resource2D& resource, LinearPixels pixels, uint64_t accepted = 0,
+                     uint64_t initial_content = 0)
+        : authority_(lane), surface_(lane, renderer, mode, initial_content), resource_(resource), pixels_(pixels),
+          accepted_(accepted) {}
 
     enum class Outcome { completed, refused, device_uncertain };
     template<class Owner>
@@ -53,6 +55,8 @@ public:
         release = token;
         return Outcome::completed;
     }
+
+    void discard_modeset(uint64_t sequence) { accepted_ = sequence; }
 
     bool collected(uint64_t token) { return surface_.collect(authority_, token); }
 };

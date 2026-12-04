@@ -57,6 +57,19 @@ int main() {
            (tunix_terminal_cell_attribute(window.cells[83])) == 4);
     feed(window, "\033[999999L\033[999999P\033[999999X\033[r");
     assert(window.top == 0 && window.bottom == 24);
+    // Resize within the alternate screen while a UTF-8 sequence is pending.
+    // Both the primary text and the in-progress parser must survive.
+    Screen resized;
+    feed(resized, "primary\033[?1049hSECOND\xc3");
+    tunix_terminal_cell small[4 * 3 * 2];
+    bool small_dirty[3]{};
+    resized.resize(4, 3, small, small_dirty);
+    assert(resized.column < 4 && resized.row < 3 && resized.bottom == 2);
+    assert(small_dirty[0] && small_dirty[1] && small_dirty[2]);
+    feed(resized, "\xa9");
+    assert(tunix_terminal_cell_scalar(small[3]) == 0xe9);
+    feed(resized, "\033[?1049l");
+    assert(tunix_terminal_cell_scalar(small[0]) == 'p' && tunix_terminal_cell_scalar(small[3]) == 'm');
     Screen cursor;
     terminal_service::CursorBlink blink;
     assert(cursor.cursor_shape == TU_CURSOR_UNDERLINE && cursor.cursor_blink);

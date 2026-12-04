@@ -79,6 +79,10 @@ public:
     bool map(Domain&, uint64_t iova, uint64_t physical, bool read, bool write,
              Completion* = nullptr);
     bool unmap(Domain&, uint64_t iova, Completion* = nullptr);
+    /// Update one contiguous IOVA extent with a single draining invalidation.
+    /// A null frame vector removes the extent. Failed preflight edits no leaves.
+    bool update_pages(Domain&, uint64_t iova, const uint64_t* frames, size_t count,
+                      Completion&);
     bool block(Domain&, Completion* = nullptr);
     // Submission/table mutation remains externally serialized. Wait owns no
     // submission lock and can overlap unrelated domains and fault intake.

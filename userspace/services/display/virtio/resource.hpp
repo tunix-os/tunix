@@ -57,6 +57,28 @@ public:
         return true;
     }
 
+    enum class Switch { committed, refused, unknown };
+
+    /** The previous resource stays attached until this switch is confirmed.
+     * A fenced refusal before selection leaves it visible. After selection,
+     * a failed flush cannot establish the state of the new output. */
+    template<class Owner>
+    Switch switch_to(Owner& owner, unsigned output) {
+        const Damage whole{0, 0, mode_.width, mode_.height};
+        Transfer upload;
+        const auto token = owner.fence();
+        if (state_ != State::attached || !token ||
+            !transfer(mode_, stride_, bytes_, id_, whole, token, upload))
+            return Switch::refused;
+        if (!owner.execute(upload))
+            return owner.definite_refusal() ? Switch::refused : Switch::unknown;
+        const auto select = owner.fence();
+        if (!select || !owner.execute(set_scanout(output, mode_, id_, select)))
+            return select && owner.definite_refusal() ? Switch::refused : Switch::unknown;
+        const auto refresh = owner.fence();
+        return refresh && owner.execute(flush(id_, whole, refresh)) ? Switch::committed : Switch::unknown;
+    }
+
     /** Upload initial pixels before switching the output. Following a
      * successful switch, refreshes transfer only the requested rectangle. */
     template<class Owner>

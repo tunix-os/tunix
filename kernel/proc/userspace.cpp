@@ -2382,6 +2382,13 @@ service_instance::DeviceIdentity service_device_identity(Process& p) {
     return service_ledger.device(p.service);
 }
 
+bool service_display_charge(Process& p, uint64_t bytes, service_instance::Charge& charge) {
+    LockedIrq guard(service_lock);
+    const auto image = __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
+    return service_ledger.role(p.service, p.incarnation, image) == service_image::Role::gpu_driver &&
+           service_ledger.charge(p.service, p.incarnation, image, {.dma_bytes = bytes}, charge);
+}
+
 bool may_administer_machine(Process& p) {
     LockedIrq guard(p.authority_lock);
     if (p.capability_mode || p.credentials.user.effective != 0)
@@ -2536,6 +2543,13 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         ImageGuard image(process);
         return image ? ipc::network_delegate(output) : -TU_EAGAIN;
     }
+    if (operation == TU_SERVICE_REBIND_DISPLAY_TERMINAL) {
+        if (scope >= vfs::max_descriptors || output || target != TU_ROLE_TERMINAL) return -TU_EINVAL;
+        auto& caller = *current_task()->process;
+        if (service_role(caller) != Role::init || capability_mode(caller)) return -TU_EPERM;
+        ImageGuard image(caller);
+        return image ? terminal::service::rebind_display(int(scope)) : -TU_EAGAIN;
+    }
     if (operation == TU_SERVICE_DISPLAY_ATTACH) {
         if (scope || target)
             return -TU_EINVAL;
@@ -2603,6 +2617,9 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         return terminal::service::control(target, output);
     }
     auto& parent = *current_task()->process;
+    const bool display_terminal = operation == TU_SERVICE_START_DISPLAY_TERMINAL;
+    if (display_terminal && (target != TU_ROLE_TERMINAL || scope >= vfs::max_descriptors))
+        return -TU_EINVAL;
     const bool storage_start = operation == TU_SERVICE_START_STORAGE;
     tunix_storage_launch storage{};
     if (storage_start) {
@@ -2623,7 +2640,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     const bool hardware =
         operation == TU_SERVICE_START_DEVICE || operation == TU_SERVICE_RESTART_DEVICE;
     const bool endpoint = hardware || provider;
-    if ((!restart && !network_start && !storage_start && scope) ||
+    if ((!restart && !network_start && !storage_start && !display_terminal && scope) ||
         (restart && (restart_scope < 0 || unsigned(restart_scope) >= vfs::max_descriptors))) {
         return -TU_EINVAL;
     }
@@ -2636,7 +2653,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     if (operation == TU_SERVICE_SELF) {
         return target ? -TU_EINVAL : long(service_role(parent));
     }
-    if ((operation != TU_SERVICE_START && !endpoint) || target > UINT32_MAX ||
+    if ((operation != TU_SERVICE_START && !display_terminal && !endpoint) || target > UINT32_MAX ||
         (endpoint && !valid_range(output, sizeof(tunix_service_launch)))) {
         return -TU_EINVAL;
     }
@@ -2743,7 +2760,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             value /= 10;
         } while (value);
     }
-    const char* words[]{entry->executable, endpoint ? entry->device_entry : entry->bootstrap,
+    const char* words[]{entry->executable, endpoint ? entry->device_entry : display_terminal ? "--service-display" : entry->bootstrap,
                         endpoint ? number : nullptr};
     for (auto* word : words) {
         if (word) {
@@ -2782,6 +2799,27 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         discard_task(*task);
         remove_process(*child);
         return -TU_EAGAIN;
+    }
+    if (display_terminal) {
+        // Fresh service images start with slot zero vacant. Install only
+        // lookup on the selected incarnation before publishing the first task.
+        vfs::File* delegation = nullptr;
+        auto error = ipc::create_gpu_delegation(*child, int(scope), delegation);
+        if (!error) {
+            const vfs::Descriptor descriptor{delegation, TU_RIGHT_LOOKUP | TU_RIGHT_STAT, true};
+            vfs::Reservation slot;
+            error = vfs::reserve_descriptors(*child->files, 1, slot);
+            if (!error && (slot.slots()[0] != 0 ||
+                !vfs::commit_descriptors(*child->files, slot, &descriptor))) error = -TU_EIO;
+            vfs::cancel_descriptors(*child->files, slot);
+            vfs::put(delegation);
+        }
+        if (error) {
+            revoke_service(*child);
+            discard_task(*task);
+            remove_process(*child);
+            return error;
+        }
     }
     if (endpoint) {
         auto error =

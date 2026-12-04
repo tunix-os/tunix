@@ -391,6 +391,7 @@ bool service_device_charge(Process&, uint64_t policy, service_instance::DeviceId
                            service_instance::Charge&);
 void service_release_charge(service_instance::Charge&);
 /** Ambient authority for machine-wide control or minting grants. Existing FDs have their own ceilings. */
+bool service_display_charge(Process&, uint64_t bytes, service_instance::Charge&);
 bool may_administer_machine(Process&);
 service_image::Role active_service_role(Process&);
 service_instance::DeviceIdentity service_device_identity(Process&);

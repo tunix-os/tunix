@@ -1,5 +1,6 @@
 """Check the signed Tunix GPU driver's final scanout through QMP."""
 import argparse
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,10 +9,11 @@ import time
 
 from iommu_test import qmp_commands
 from pci_group_fixture import configure
+from qemu_affinity import Qmp, host_topology, plan, pin_vcpus, pin_helpers, verify_affinity
 from qemu_platform import GUEST_MEMORY_MIB, iommu_flags, native_wait_args, native_wait_profile
 
 
-def qualify(args, work):
+def qualify(args, work, console_check=None):
     variables = work / 'vars.fd'
     shutil.copyfile(args.vars, variables)
     serial, control, qtest = (work / name for name in ('serial', 'qmp', 'qtest'))
@@ -21,18 +23,59 @@ def qualify(args, work):
                '-drive', f'file={args.image},format=raw,if=ide,index=0', '-snapshot',
                '-drive', f'if=pflash,format=raw,unit=0,readonly=on,file={args.code}',
                '-drive', f'if=pflash,format=raw,unit=1,file={variables}',
-               '-vga', 'none', '-display', 'none', '-nic', 'none', '-monitor', 'none',
+               '-vga', 'none', '-display', getattr(args, 'display', 'none'), '-nic', 'none', '-monitor', 'none',
                '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                '-device', 'virtio-vga,bus=gpurp,iommu_platform=on,max_outputs=1',
                *iommu_flags(args.vendor), '-serial', f'file:{serial}',
                '-qmp', f'unix:{control},server=on,wait=off',
                '-qtest', f'unix:{qtest},server=on,wait=off', '-qtest-log', '/dev/null', '-S']
+    if getattr(args, 'root', None):
+        command += ['-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5',
+                    '-device', 'ich9-ahci,id=storage,bus=storageport,addr=0',
+                    '-drive', f'file={args.root},format=raw,if=none,id=rootdata,snapshot=on',
+                    '-device', 'ide-hd,drive=rootdata,bus=storage.0']
+        command += ['-device', 'pcie-root-port,id=rp2,bus=pcie.0,addr=3,chassis=2',
+                    '-device', 'e1000e,id=nic0,bus=rp2,romfile=,netdev=wire',
+                    '-netdev', 'user,id=wire']
+    if console_check:
+        idx = command.index('virtio-vga,bus=gpurp,iommu_platform=on,max_outputs=1')
+        width, height = getattr(args, 'boot_size', (1920, 1080))
+        command[idx] += f',xres={width},yres={height}'
+        if getattr(args, 'modeset', False):
+            # A valid 4K request must exhaust backend resources while the
+            # overlapping 720p and 1080p fronts still fit.
+            command[idx] += ',max_hostmem=32M'
+    if getattr(args, 'check_gtk_window', False):
+        command += ['-name', work.name]
     trace = work / 'flush.log'
     command += ['-trace', f'enable=virtio_gpu_cmd_res_flush,file={trace}']
+    placement = plan(host_topology(), 2, 1) if getattr(args, 'affinity_report', None) else None
+    if placement:
+        command = ['taskset', '-c', ','.join(map(str, placement['helper_cpus'])), *command]
     process = subprocess.Popen(command)
     try:
-        configure(qtest, True, ports=(2,))
+        configure(qtest, True, ports=(2, 3, 5) if getattr(args, "root", None) else (2,))
+        record = None
+        if placement:
+            monitor = Qmp(control, process)
+            try:
+                record = pin_vcpus(monitor, process, placement['vcpu_cpus'], placement['helper_cpus'])
+                record['placement'] = placement
+            finally:
+                monitor.close()
+
+        def checkpoint():
+            if record:
+                record['moved_helpers'] = pin_helpers(process, record)
+                record['checkpoint'] = verify_affinity(process, record)
+
         qmp_commands(control, [('cont', {})])
+        if console_check:
+            console_check(serial, control, trace, work, checkpoint)
+            if record:
+                record['after'] = verify_affinity(process, record)
+                args.affinity_report.write_text(json.dumps(record, indent=2) + '\n')
+            return
         deadline = time.monotonic() + 120
         live_pixels = False
         while time.monotonic() < deadline and process.poll() is None:

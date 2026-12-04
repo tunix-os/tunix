@@ -1,0 +1,56 @@
+#include <tunix/display_console.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+namespace {
+bool dimension(const char*& text, uint32_t& value) {
+    for (; *text >= '0' && *text <= '9'; ++text) {
+        const auto digit = unsigned(*text - '0');
+        if (value > (UINT32_MAX - digit) / 10)
+            return false;
+        value = value * 10 + digit;
+    }
+    return value != 0;
+}
+}
+
+int displayctl_main(int argc, char** argv) {
+    tunix_display_console request{1, TU_DISPLAY_CONSOLE_QUERY, 0, 0, 0, 0, 0, 0};
+    if (argc == 3 && !strcmp(argv[1], "set")) {
+        const char* size = argv[2];
+        if (!dimension(size, request.width) || *size++ != 'x' ||
+            !dimension(size, request.height) || *size) {
+            fprintf(stderr, "displayctl: expected WIDTHxHEIGHT\n");
+            return 2;
+        }
+        request.operation = TU_DISPLAY_CONSOLE_SET;
+    } else if (argc != 1 && (argc != 2 || strcmp(argv[1], "list"))) {
+        fprintf(stderr, "usage: displayctl [list | set WIDTHxHEIGHT]\n");
+        return 2;
+    }
+
+    const int fd = open("/dev/tty0", O_RDONLY | O_CLOEXEC | O_NOCTTY);
+    if (fd < 0) {
+        perror("displayctl: /dev/tty0");
+        return 1;
+    }
+    const int status = ioctl(fd, TU_DISPLAY_CONSOLE_IOCTL, &request);
+    const int error = errno;
+    close(fd);
+    if (status < 0) {
+        errno = error;
+        perror("displayctl");
+        return 1;
+    }
+    if (request.operation == TU_DISPLAY_CONSOLE_QUERY) {
+        printf("scanout %u: %ux%u (%u columns x %u rows)\n",
+               request.connector, request.width, request.height, request.column, request.row);
+        if (request.flexible)
+            puts("Pixel dimensions are validated by the driver when requested.");
+    }
+    return 0;
+}

@@ -3128,3 +3128,47 @@ test-virtio-gpu-production: check-qemu
 	$(MAKE) kernel BUILD_DIR="$(BUILD_DIR)/gpu-production" SELF_TESTS=0 SCHED_DEBUG=0 GPU_SESSION_TEST=1
 	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/gpu-production/kernel/tunix.elf" --output "$(BUILD_DIR)/gpu-production/images/virtio-gpu.img" --virtio-gpu
 	$(PYTHON) tools/virtio_gpu_guest.py --production --qemu "$(QEMU)" --image "$(BUILD_DIR)/gpu-production/images/virtio-gpu.img" --code "$(OVMF_CODE)" --vars "$(OVMF_VARS)" --vendor "$(IOMMU_TEST_VENDOR)"
+
+# Build the strike on the host; the renderer needs only the coverage masks.
+FONT_PYTHON ?= /usr/bin/python3
+$(BUILD_DIR)/fonts/fira-%.strike: third_party/fira-code/FiraCode-Regular.ttf tools/terminal_font.py
+	@mkdir -p "$(@D)"
+	$(FONT_PYTHON) tools/terminal_font.py "$<" "$*" "$@"
+
+.PHONY: test-terminal-raster
+test-terminal-raster: $(BUILD_DIR)/tests/terminal_raster_test $(BUILD_DIR)/fonts/fira-$(TERMINAL_FONT_SIZE).strike $(BUILD_DIR)/fonts/fira-24.strike
+	$(foreach strike,$(filter %.strike,$^),"$<" "$(strike)" &&) true
+
+$(BUILD_DIR)/tests/terminal_raster_test: tests/terminal_raster_test.cpp userspace/services/terminal/raster.hpp include/tunix/terminal_cell.h include/tunix/terminal_cursor.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -I. -Iinclude "$<" -o "$@"
+
+.PHONY: test-terminal-gpu
+test-terminal-gpu: check-qemu
+	+$(MAKE) kernel BUILD_DIR="$(BUILD_DIR)/gpu-console" SELF_TESTS=0 SCHED_DEBUG=0 GPU_CONSOLE_TEST=1
+	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/gpu-console/kernel/tunix.elf" --output "$(BUILD_DIR)/gpu-console/images/console.img" --virtio-gpu
+	$(PYTHON) tools/terminal_gpu_test.py --qemu "$(QEMU)" --code "$(OVMF_CODE)" --vars "$(OVMF_VARS)" --image "$(BUILD_DIR)/gpu-console/images/console.img" --vendor "$(IOMMU_TEST_VENDOR)" --strike "$(BUILD_DIR)/gpu-console/fonts/fira-$(TERMINAL_FONT_SIZE).strike"
+
+# Use a snapshot of an already populated demo root for the full-screen ports.
+.PHONY: test-terminal-gpu-apps
+test-terminal-gpu-apps: check-qemu
+	+$(MAKE) kernel BUILD_DIR="$(DEMO_BUILD_DIR)" $(DEMO_BUILD_OPTIONS) GPU_CONSOLE_TEST=1
+	$(PYTHON) tools/make_uefi.py --kernel "$(DEMO_BUILD_DIR)/kernel/tunix.elf" --output "$(DEMO_BUILD_DIR)/images/console-test.img" --virtio-gpu
+	$(PYTHON) tools/terminal_gpu_test.py --qemu "$(QEMU)" --code "$(OVMF_CODE)" --vars "$(OVMF_VARS)" --image "$(DEMO_BUILD_DIR)/images/console-test.img" --vendor "$(IOMMU_TEST_VENDOR)" --strike "$(DEMO_BUILD_DIR)/fonts/fira-$(TERMINAL_FONT_SIZE).strike" --root "$(DEMO_ROOT_IMAGE)" --affinity-report "$(DEMO_BUILD_DIR)/console-$(IOMMU_TEST_VENDOR)-affinity.json"
+
+# GTK feeds its window dimensions back to virtio, which headless QEMU cannot test.
+DEMO_GPU_TEST = $(PYTHON) tools/terminal_gpu_test.py --production --display "$(QEMU_GPU_DISPLAY)" \
+	  --qemu "$(QEMU)" --code "$(OVMF_CODE)" --vars "$(OVMF_VARS)" --root "$(DEMO_ROOT_IMAGE)" \
+	  --vendor "$(QEMU_IOMMU_PROFILE)" --strike "$(DEMO_BUILD_DIR)/fonts/fira-$(TERMINAL_FONT_SIZE).strike"
+
+.PHONY: test-demo-gpu-window test-demo-gpu-modes
+test-demo-gpu-window: check-qemu
+	$(DEMO_GPU_TEST) --image "$(DEMO_BUILD_DIR)/images/tunix-uefi.img"
+
+test-demo-gpu-modes: check-qemu
+	$(PYTHON) tools/make_uefi.py --kernel "$(DEMO_BUILD_DIR)/kernel/tunix.elf" \
+	  --output "$(DEMO_BUILD_DIR)/images/console-720p.img" --virtio-gpu --gfxpayload 1280x720x32
+	GDK_BACKEND=x11 $(DEMO_GPU_TEST) --modeset --check-gtk-window \
+	  --image "$(DEMO_BUILD_DIR)/images/tunix-uefi.img"
+	GDK_BACKEND=x11 $(DEMO_GPU_TEST) --modeset --check-gtk-window \
+	  --image "$(DEMO_BUILD_DIR)/images/console-720p.img" --boot-size 1280x720

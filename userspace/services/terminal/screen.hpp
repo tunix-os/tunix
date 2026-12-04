@@ -50,6 +50,37 @@ struct Screen {
         clear(0, width * height);
     }
 
+    /** Move both grids into caller-owned storage, retaining the visible
+     * intersection, saved cursor and parser state across a viewport change. */
+    void resize(unsigned w, unsigned h, tunix_terminal_cell* grid, bool* damage) {
+        const auto area = size_t(w) * h;
+        for (unsigned y = 0; y < h; ++y) {
+            damage[y] = true;
+            for (unsigned x = 0; x < w; ++x) {
+                const auto to = size_t(y) * w + x;
+                const auto from = size_t(y) * width + x;
+                const auto blank = tunix_make_terminal_cell(' ', cell_attribute());
+                grid[to] = y < height && x < width ? cells[from] : blank;
+                grid[area + to] = alternate && y < height && x < width ? saved[from] : blank;
+            }
+        }
+        auto clamp = [](unsigned& n, unsigned limit) { if (n >= limit) n = limit - 1; };
+        clamp(row, h); clamp(saved_row, h); clamp(cursor_row, h);
+        clamp(column, w); clamp(saved_column, w); clamp(cursor_column, w);
+        if (bottom == height - 1) bottom = h - 1;
+        if (saved_bottom == height - 1) saved_bottom = h - 1;
+        clamp(bottom, h); clamp(saved_bottom, h);
+        if (top >= bottom) top = 0;
+        if (saved_top >= saved_bottom) saved_top = 0;
+        wrap = saved_wrap = false;
+        width = w;
+        height = h;
+        cells = grid;
+        saved = grid + area;
+        dirty = damage;
+        ++activity;
+    }
+
     constexpr void clear(unsigned begin, unsigned end) {
         for (unsigned i = begin; i < end; ++i) {
             cells[i] = tunix_make_terminal_cell(' ', cell_attribute());

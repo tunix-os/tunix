@@ -18,13 +18,14 @@ def main():
     uefi.arguments(parser)
     parser.add_argument('--storage', type=Path, help='exclusive persistent root data image')
     parser.add_argument('--usb-storage', action='store_true', help='root disk is on xHCI')
+    parser.add_argument('--gpu', action='store_true')
     parser.add_argument('--nic', action='store_true')
     parser.add_argument('--hold', action='store_true', help='leave vCPUs stopped for GDB')
     parser.add_argument('--report', type=Path, default=Path('build/normal-nic/acs.json'))
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ['--'] else args.command
-    configure = args.nic or (args.storage and not args.usb_storage)
+    configure = args.gpu or args.nic or (args.storage and not args.usb_storage)
     if not command:
         parser.error('provide the QEMU command after --')
     with ExitStack() as stack, tempfile.TemporaryDirectory(prefix='tunix-run-') as work:
@@ -43,7 +44,7 @@ def main():
             if configure:
                 with_qmp = Qmp(qmp, process)
                 try:
-                    evidence = pci_group_fixture.configure(qtest, True, ports=tuple(([3] if args.nic else []) + ([5] if args.storage and not args.usb_storage else [])))
+                    evidence = pci_group_fixture.configure(qtest, True, ports=tuple(([2] if args.gpu else []) + ([3] if args.nic else []) + ([5] if args.storage and not args.usb_storage else [])))
                     args.report.parent.mkdir(parents=True, exist_ok=True)
                     args.report.write_text(json.dumps(evidence, indent=2) + '\n')
                     if not args.hold:

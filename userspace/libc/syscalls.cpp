@@ -1810,6 +1810,14 @@ extern "C" int tunix_service_start(uint32_t role) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START, role));
 }
 
+extern "C" int tunix_rebind_display_terminal(int scope) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_REBIND_DISPLAY_TERMINAL, TU_ROLE_TERMINAL, 0, scope));
+}
+
+extern "C" int tunix_start_display_terminal(int scope) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_DISPLAY_TERMINAL, TU_ROLE_TERMINAL, 0, scope));
+}
+
 extern "C" int tunix_service_device_count(uint32_t role) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_DEVICE_COUNT, role, 0, 0));
 }

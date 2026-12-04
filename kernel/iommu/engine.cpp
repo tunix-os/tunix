@@ -591,6 +591,27 @@ bool Engine::unmap(Domain& domain, uint64_t iova, Completion* completion) {
     return invalidate(domain, completion);
 }
 
+bool Engine::update_pages(Domain& domain, uint64_t iova, const uint64_t* frames, size_t count,
+                          Completion& completion) {
+    if (!healthy() || !domain.attached || !iova || (iova & 4095) ||
+        iova >= domain.arena_bytes() || !count || count > (domain.arena_bytes() - iova) / 4096)
+        return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (frames && (!frames[i] || frames[i] >= dma_physical_end || (frames[i] & 4095)))
+            return false;
+        auto* entry = translation_entry(domain, iova + i * 4096, frames != nullptr);
+        if (!entry || bool(*entry) == bool(frames))
+            return false;
+    }
+    const auto read = scope_.vendor == Vendor::intel ? 1ull : (1ull << 61) | 1;
+    for (size_t i = 0; i < count; ++i) {
+        auto* entry = translation_entry(domain, iova + i * 4096, false);
+        *entry = frames ? frames[i] | read : 0;
+        publish(entry, 8);
+    }
+    return invalidate(domain, &completion) || fail();
+}
+
 bool Engine::block(Domain& domain, Completion* completion) {
     if (!healthy() || !domain.attached) {
         return false;

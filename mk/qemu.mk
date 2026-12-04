@@ -68,6 +68,14 @@ else
 QEMU_MACHINE_FLAGS := $(QEMU_MACHINE)
 endif
 
+QEMU_GPU ?= $(if $(and $(filter demo,$(MAKECMDGOALS)),$(filter-out none,$(QEMU_IOMMU_PROFILE))),1,0)
+QEMU_GPU_DISPLAY ?= gtk,zoom-to-fit=off
+ifeq ($(QEMU_GPU),1)
+QEMU_GPU_WIDTH ?= 1920
+QEMU_GPU_HEIGHT ?= 1080
+QEMU_GPU_FLAGS := -vga none -device pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1,hotplug=off -device virtio-vga,bus=gpurp,iommu_platform=on,max_outputs=1,xres=$(QEMU_GPU_WIDTH),yres=$(QEMU_GPU_HEIGHT)
+endif
+
 # One reviewed NIC; the wrapper enables and reads back port ACS before boot.
 # Demo defaults to NAT; ordinary run targets retain the isolated backend.
 # Pass the selected value explicitly through demo's recursive make.
@@ -150,9 +158,9 @@ OVMF_VARS ?= /usr/share/OVMF/OVMF_VARS_4M.fd
 run-uefi run-uefi-headless debug-uefi: check-qemu disk-uefi
 
 run-uefi run-uefi-headless debug-uefi:
-	$(PYTHON) tools/run_qemu.py --uefi $(QEMU_NIC_SETUP) $(if $(filter debug-uefi,$@),--hold) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" -- \
-	  "$(QEMU)" $(QEMU_COMMON) -drive file=$(UEFI_IMAGE),format=raw,if=ide,index=0 -boot c \
-	  -serial mon:stdio $(if $(filter run-uefi-headless debug-uefi,$@),-display none) \
+	$(PYTHON) tools/run_qemu.py --uefi $(if $(filter 1,$(QEMU_GPU)),--gpu) $(QEMU_NIC_SETUP) $(if $(filter debug-uefi,$@),--hold) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" -- \
+	  "$(QEMU)" $(QEMU_COMMON) $(QEMU_GPU_FLAGS) -drive file=$(UEFI_IMAGE),format=raw,if=ide,index=0 -boot c \
+	  -serial mon:stdio $(if $(filter run-uefi-headless debug-uefi,$@),-display none,$(if $(filter 1,$(QEMU_GPU)),-display $(QEMU_GPU_DISPLAY))) \
 	  $(if $(filter debug-uefi,$@),-S -gdb tcp:127.0.0.1:$(GDB_PORT)) $(QEMU_FLAGS)
 
 .PHONY: smoke-uefi test-uefi
@@ -187,7 +195,7 @@ DEMO_BUILD_OPTIONS = LTO_DEFAULT=1 ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0
 demo:
 	$(MAKE) run-uefi BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)" \
 	  PORTS="$(PORTS)" TPKG_LOCK="$(TPKG_LOCK)" GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" \
-	  QEMU_SSH_PORT="$(DEMO_SSH_PORT)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" ROOT_IMAGE_ACTION=reset ROOT_LOGIN_POLICY=demo $(DEMO_BUILD_OPTIONS)
+	  QEMU_GPU="$(QEMU_GPU)" QEMU_SSH_PORT="$(DEMO_SSH_PORT)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" ROOT_IMAGE_ACTION=reset ROOT_LOGIN_POLICY=demo $(DEMO_BUILD_OPTIONS)
 
 # Match demo's image selection, rather than the separate ROOT_IMAGE default.
 .PHONY: demo-check demo-repair

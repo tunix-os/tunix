@@ -115,6 +115,7 @@ long create_service_scope(user::Process& publisher, vfs::File*& publication,
 // Trusted launch only: snapshot an original supervisor's NIC scope for one
 // unpublished network recipient. No authority to publish, restart or redelegate.
 bool snapshot_service_peer(const vfs::File&, tunix_login_peer&, tunix_service_peer&);
+long create_gpu_delegation(user::Process&, int source, vfs::File*& result);
 long create_user_delegation(user::Process&, int source, vfs::File*& result);
 long create_nic_delegation(user::Process& recipient, int source, vfs::File*& result,
                            service_instance::DeviceIdentity& device);

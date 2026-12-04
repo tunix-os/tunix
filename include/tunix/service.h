@@ -38,7 +38,9 @@ enum tunix_service_operation {
     TU_SERVICE_NETWORK_SOCKET = 14,
     TU_SERVICE_START_STORAGE = 15,
     TU_SERVICE_DEVICE_COUNT = 16,
-    TU_SERVICE_DISPLAY_ATTACH = 17
+    TU_SERVICE_DISPLAY_ATTACH = 17,
+    TU_SERVICE_START_DISPLAY_TERMINAL = 18,
+    TU_SERVICE_REBIND_DISPLAY_TERMINAL = 19
 };
 
 /** Output only. Descriptor numbers are tentative until successful return. The
@@ -66,6 +68,9 @@ extern "C" {
 int tunix_service_role(void);
 /** Launch an authorized compiled entry; success returns the child PID. */
 int tunix_service_start(uint32_t role);
+/** Start the signed terminal with lookup authority on this GPU incarnation. */
+int tunix_start_display_terminal(int gpu_scope);
+int tunix_rebind_display_terminal(int gpu_scope);
 /** Count boot-admitted bindings for a role the caller is authorized to launch. */
 int tunix_service_device_count(uint32_t role);
 int tunix_service_start_device(uint32_t role, struct tunix_service_launch* result);

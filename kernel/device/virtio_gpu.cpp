@@ -45,18 +45,17 @@ bool discover(volatile uint32_t* bar, QueueGeometry& geometry) {
     if (!drain(bar) || !virtio::gpu::prepare(r, transport(), tunix::virtio::split_maximum_depth, control))
         return false;
     const auto scanouts = bar[0x2008 / 4];
-    const auto& fb = memory::boot_information().framebuffer();
-    const auto queue = tunix::virtio::align(tunix::virtio_gpu::queue_bytes(control.depth), 4096);
-    const uint64_t stride = uint64_t(fb.width) * 4;
-    // Each of the initial two fronts has at least one CPU command page
-    // beyond its pixel extent. QEMU only attaches the packed pixel bytes.
-    constexpr uint64_t command_page = memory::page_size;
-    const uint64_t half = (gpu::arena_ceiling - queue) / 2 & ~4095ull;
-    if (!scanouts || scanouts > 16 || !stride || !fb.height ||
-        half <= command_page || fb.height > (half - command_page) / stride)
+    if (!scanouts || scanouts > 16)
         return false;
-    const auto surface = tunix::virtio::align(stride * fb.height, 4096);
-    geometry.display = {control.depth, control.doorbell, scanouts, control.has_edid, queue + 2 * (surface + command_page)};
+    const auto queue = tunix::virtio::align(tunix::virtio_gpu::queue_bytes(control.depth), 4096);
+#if TUNIX_SELF_TESTS
+    // G2's private fixed-size test fronts share the initial DMA mapping.
+    const auto fixtures = tunix::virtio::align(65 * 64 * 4, 4096) +
+                          tunix::virtio::align(80 * 48 * 4, 4096) + 2 * 4096;
+#else
+    constexpr uint64_t fixtures = 0;
+#endif
+    geometry.display = {control.depth, control.doorbell, scanouts, control.has_edid, queue + fixtures};
     return drain(bar);
 }
 

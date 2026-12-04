@@ -4,11 +4,13 @@
 #include "pty.hpp"
 #include "screen.hpp"
 #include "cursor.hpp"
+#include "gpu_console.hpp"
 #include "../input/link.hpp"
 #include <tunix/terminal_service.h>
 #include <tunix/terminal_direct.h>
 #include <tunix/terminal_settings.hpp>
 #include <tunix/service.h>
+#include <tunix/display_console.h>
 #include <errno.h>
 #include <new>
 #include <unistd.h>
@@ -17,6 +19,9 @@
 #include <stdlib.h>
 
 namespace {
+terminal_service::GpuConsole graphics;
+// Once a native scanout was committed, the firmware framebuffer may be stale.
+bool native_console = false;
 uint64_t now() {
     timespec time{};
     if (clock_gettime(CLOCK_MONOTONIC, &time))
@@ -54,6 +59,17 @@ struct Console {
             return true;
         const auto cursor =
             blink.position(screen, screen.visible && screen.cursor_blink ? now() : 0);
+        if (native_console) {
+            if (graphics.active() && !graphics.draw(screen, cursor, screen.cursor_shape)) {
+                // A lost display must not kill the PTY server or disconnect
+                // applications. Keep the cells for a subsequent full repaint.
+                graphics.close_session();
+            }
+            cursor_retry = UINT64_MAX;
+            last_cursor = cursor;
+            last_shape = screen.cursor_shape;
+            return true;
+        }
         bool painted = false;
         for (unsigned row = 0; row < screen.height; ++row) {
             if (!screen.dirty[row])
@@ -371,6 +387,72 @@ bool input_work(bool& progress) {
     return true;
 }
 
+int change_mode(const tunix_display_console& request) {
+    if (request.width == graphics.width() && request.height == graphics.height())
+        return 0;
+    unsigned width, height;
+    if (!graphics.geometry(request.width, request.height, width, height))
+        return EINVAL;
+
+    struct Prepared {
+        Prepared* next;
+        Console* console;
+        terminal_service::Screen screen;
+        bool changed;
+    };
+    Prepared* prepared = nullptr;
+    Prepared* visible = nullptr;
+    int error = 0;
+    // Allocate all VT grids before asking the driver to change the output.
+    for (auto* console = allocated; console; console = console->next) {
+        auto* entry = static_cast<Prepared*>(malloc(sizeof(Prepared)));
+        auto* cells = static_cast<tunix_terminal_cell*>(malloc(size_t(width) * height * 2 * sizeof(tunix_terminal_cell)));
+        auto* dirty = static_cast<bool*>(malloc(height * sizeof(bool)));
+        if (!entry || !cells || !dirty) {
+            free(entry);
+            free(cells);
+            free(dirty);
+            error = ENOMEM;
+            break;
+        }
+        const bool changed = width != console->screen.width || height != console->screen.height;
+        *entry = {prepared, console, console->screen, changed};
+        entry->screen.resize(width, height, cells, dirty);
+        prepared = entry;
+        if (console == selected)
+            visible = entry;
+    }
+
+    if (!error) {
+        auto& screen = visible->screen;
+        const auto cursor = screen.visible ? screen.row * width + screen.column : width * height;
+        error = graphics.modeset(request.width, request.height, screen, cursor);
+        if (!error) {
+            columns = width;
+            rows = height;
+            for (auto* entry = prepared; entry; entry = entry->next) {
+                const auto previous = entry->console->screen;
+                entry->console->screen = entry->screen;
+                entry->screen = previous;
+                if (entry->changed) {
+                    tunix_terminal_message signal{};
+                    signal.terminal = tunix_terminal_vt_wire(entry->console->index);
+                    signal.argument = TU_SIGWINCH;
+                    tunix_terminal_service(TU_TERMINAL_SIGNAL, &signal);
+                }
+            }
+        }
+    }
+    while (prepared) {
+        auto* entry = prepared;
+        prepared = entry->next;
+        free(entry->screen.cells);
+        free(entry->screen.dirty);
+        free(entry);
+    }
+    return error;
+}
+
 long fetch_work(bool progress, tunix_terminal_message& m) {
     if (progress)
         return tunix_terminal_service(TU_TERMINAL_NEXT_NOWAIT, &m);
@@ -412,7 +494,8 @@ long fetch_work(bool progress, tunix_terminal_message& m) {
 }
 
 int run(int argc, char** argv) {
-    if (argc != 2 || strcmp(argv[1], "--service-bootstrap") ||
+    const bool use_gpu = argc == 2 && !strcmp(argv[1], "--service-display");
+    if (argc != 2 || (!use_gpu && strcmp(argv[1], "--service-bootstrap")) ||
         tunix_service_role() != TU_ROLE_TERMINAL)
         return 77;
     if (setsid() < 0)
@@ -424,6 +507,17 @@ int run(int argc, char** argv) {
         return 1;
     columns = geometry.argument;
     rows = geometry.size;
+    if (use_gpu) {
+        if (graphics.enroll(0)) {
+            native_console = true;
+            columns = graphics.columns();
+            rows = graphics.rows();
+        } else {
+            graphics.close_session();
+            dprintf(2, "terminal-srv: GPU enrollment failed; using firmware console\n");
+        }
+        close(0);
+    }
     if (!columns || !rows || size_t(columns) * rows > SIZE_MAX / (2 * sizeof(tunix_terminal_cell)))
         return 1;
     selected = open_console(0);
@@ -486,6 +580,7 @@ int run(int argc, char** argv) {
         }
         auto& console = *opened;
         auto& terminal = console.line.terminal;
+        const auto admission = m.result;
         m.result = 0;
         switch (m.operation) {
         case TU_TERMINAL_ATTACH:
@@ -529,7 +624,82 @@ int run(int argc, char** argv) {
         case TU_TERMINAL_WRITE:
             m.result = terminal.write(m.data, m.size);
             break;
+        case TU_TERMINAL_NEW_DISPLAY: {
+            if (m.argument == UINT32_MAX) { m.result = admission; break; }
+            const int scope = int(m.argument);
+            if (graphics.peer_connected()) {
+                close(scope);
+                m.result = -TU_EBUSY;
+                break;
+            }
+            graphics.close_session();
+            if (!graphics.enroll(scope) || graphics.columns() < columns || graphics.rows() < rows) {
+                graphics.close_session();
+                m.result = -TU_ENODEV;
+            } else {
+                native_console = true;
+                if (!selected->drain()) m.result = -TU_EIO;
+                if (!graphics.active()) m.result = -TU_EIO;
+            }
+            close(scope);
+            break;
+        }
+        case TU_TERMINAL_MODE: {
+            if (!graphics.active()) { m.result = -TU_ENOTSUP; break; }
+            tunix_display_console request{};
+            if (m.size != sizeof(request)) { m.result = -TU_EINVAL; break; }
+            memcpy(&request, m.data, sizeof(request));
+            if (request.operation == TU_DISPLAY_CONSOLE_SET) {
+                m.result = -change_mode(request);
+            } else {
+                request.width = graphics.width();
+                request.height = graphics.height();
+                request.connector = graphics.connector();
+                request.column = columns;
+                request.row = rows;
+                request.flexible = 1;
+                memcpy(m.data, &request, sizeof(request));
+            }
+            break;
+        }
+        case TU_TERMINAL_RESIZE: {
+            m.argument = 0;
+            if (!native_console) { m.result = -TU_ENOTSUP; break; }
+            tunix_winsize requested{};
+            memcpy(&requested, m.data, sizeof(requested));
+            const unsigned w = requested.ws_col, h = requested.ws_row;
+            if (m.size != sizeof(requested) || !w || !h || w > columns || h > rows) {
+                m.result = -TU_EINVAL;
+                break;
+            }
+            if (w == console.screen.width && h == console.screen.height) break;
+            auto* grid = static_cast<tunix_terminal_cell*>(calloc(size_t(w) * h, 2 * sizeof(tunix_terminal_cell)));
+            auto* damage = static_cast<bool*>(calloc(h, sizeof(bool)));
+            if (!grid || !damage) {
+                free(grid);
+                free(damage);
+                m.result = -TU_ENOMEM;
+                break;
+            }
+            auto* previous = console.screen.cells;
+            auto* previous_damage = console.screen.dirty;
+            console.screen.resize(w, h, grid, damage);
+            free(previous);
+            free(previous_damage);
+            m.argument = 1; // Kernel signals the foreground group after the committed reply.
+            break;
+        }
         case TU_TERMINAL_SIZE: {
+#if TUNIX_GPU_CONSOLE_TEST
+            if (console.index == 0) {
+                tunix_terminal_message sample{};
+                sample.size = snprintf(reinterpret_cast<char*>(sample.data), sizeof(sample.data),
+                    "console-metrics: batches=%llu damage-bytes=%llu\n",
+                    static_cast<unsigned long long>(graphics.presented_batches),
+                    static_cast<unsigned long long>(graphics.damaged_bytes));
+                tunix_terminal_service(TU_TERMINAL_EMIT, &sample);
+            }
+#endif
             // Report the service's logical viewport, not GOP pixel dimensions.
             const tunix_winsize size{uint16_t(console.screen.height),
                                      uint16_t(console.screen.width), 0, 0};

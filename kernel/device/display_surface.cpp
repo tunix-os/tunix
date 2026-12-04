@@ -49,17 +49,21 @@ void remove(Offer& o) {
 }
 
 long offer(Offer*& first, user::Process& driver, const uint64_t* frames, size_t count,
-           size_t pixel_offset, vfs::Transfer& transfer, tunix_display_surface& r) {
+           size_t pixel_offset, vfs::Transfer& transfer, tunix_display_surface& r,
+           size_t frame_offset, uintptr_t driver_address) {
+    const auto first_page = (r.offset - frame_offset) / 4096;
     if (!frames || r.peer < 0 || r.identity || r.address || !r.bytes ||
         ((r.offset | r.bytes) & 4095) || r.offset < pixel_offset ||
-        r.offset / 4096 > count || r.bytes / 4096 > count - r.offset / 4096)
+        r.offset < frame_offset || first_page > count || r.bytes / 4096 > count - first_page)
         return -TU_EINVAL;
     if (user::active_service_role(driver) != service_image::Role::gpu_driver)
         return -TU_EPERM;
     tunix_service_peer peer{};
     if (auto error = ipc::service_peer(r.peer, peer))
         return error;
-    if (peer.role != TU_ROLE_INIT || peer.flags != TUNIX_SERVICE_PEER_SUPERVISOR ||
+    const bool supervisor = peer.role == TU_ROLE_INIT && peer.flags == TUNIX_SERVICE_PEER_SUPERVISOR;
+    const bool terminal = peer.role == TU_ROLE_TERMINAL && peer.flags == TUNIX_SERVICE_PEER_DELEGATED;
+    if ((!supervisor && !terminal) ||
         !peer.incarnation || !peer.image || peer.provider != driver.incarnation)
         return -TU_EPERM;
     {
@@ -71,8 +75,8 @@ long offer(Offer*& first, user::Process& driver, const uint64_t* frames, size_t 
     // The caller holds the grant mutex. No other offer can claim these
     // pages while we erase the previous renderer's pixels. Other GPUs
     // can enroll concurrently with this bulk memory operation.
-    for (size_t i = 0; i < r.bytes / 4096; ++i) {
-        auto* words = reinterpret_cast<uint64_t*>(memory::direct_base + frames[r.offset / 4096 + i]);
+    for (size_t i = 0; !driver_address && i < r.bytes / 4096; ++i) {
+        auto* words = reinterpret_cast<uint64_t*>(memory::direct_base + frames[first_page + i]);
         for (size_t j = 0; j < 4096 / sizeof(*words); ++j)
             words[j] = 0;
     }
@@ -88,7 +92,8 @@ long offer(Offer*& first, user::Process& driver, const uint64_t* frames, size_t 
     o->image = peer.image;
     o->offset = r.offset;
     o->bytes = r.bytes;
-    o->frames = frames + r.offset / 4096;
+    o->frames = frames + first_page;
+    r.address = driver_address;
     if (!transfer.out(transfer.context, 0, &r, sizeof(r))) {
         o->~Offer();
         memory::deallocate(o);
@@ -110,7 +115,8 @@ long attach(user::Process& p, uintptr_t request) {
     if (r.version != 1 || r.size != sizeof(r) || (r.operation != TU_DISPLAY_ATTACH && r.operation != TU_DISPLAY_DETACH) ||
         r.peer != -1 || !r.identity || r.offset || r.bytes || r.address)
         return -TU_EINVAL;
-    if (user::active_service_role(p) != service_image::Role::init) return -TU_EPERM;
+    const auto role = user::active_service_role(p);
+    if (role != service_image::Role::init && role != service_image::Role::terminal) return -TU_EPERM;
     Guard lock;
     auto* node = identities.find(r.identity);
     if (!node) return -TU_ENOENT;

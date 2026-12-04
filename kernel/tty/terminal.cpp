@@ -1,4 +1,6 @@
 #include <tunix/login.h>
+#include <tunix/display_console.h>
+#include "../proc/user_internal.hpp"
 #include <kernel/heap.hpp>
 #include <new>
 #include <kernel/terminal_direct.hpp>
@@ -377,6 +379,34 @@ long ioctl(Instance& target, uint64_t command, vfs::Transfer& transfer, uint64_t
             message.terminal = wire(target);
         return physical ? service::call(message) : pty::call(target, message);
     };
+    if (command == TU_DISPLAY_CONSOLE_IOCTL) {
+        if (!physical || master)
+            return -TU_ENOTTY;
+        tunix_display_console mode{};
+        if (!transfer.in(transfer.context, 0, &mode, sizeof(mode)))
+            return -TU_EFAULT;
+        if (mode.version != 1 || mode.connector || mode.column || mode.row || mode.flexible ||
+            (mode.operation != TU_DISPLAY_CONSOLE_QUERY && mode.operation != TU_DISPLAY_CONSOLE_SET))
+            return -TU_EINVAL;
+        const bool setting = mode.operation == TU_DISPLAY_CONSOLE_SET;
+        if (setting && !user::may_administer_machine(*user::current_task()->process))
+            return -TU_EPERM;
+        if (!setting && (mode.width || mode.height))
+            return -TU_EINVAL;
+        Admission admission(target);
+        if (!live())
+            return -TU_EIO;
+        tunix_terminal_message message{};
+        message.operation = TU_TERMINAL_MODE;
+        message.size = sizeof(mode);
+        __builtin_memcpy(message.data, &mode, sizeof(mode));
+        const auto result = call(message);
+        if (result < 0 || setting)
+            return result;
+        if (message.size != sizeof(mode))
+            return -TU_EIO;
+        return transfer.out(transfer.context, 0, message.data, sizeof(mode)) ? 0 : -TU_EFAULT;
+    }
     if (command == TU_TIOCSCTTY) {
         if (master)
             return -TU_ENOTTY;
@@ -421,10 +451,8 @@ long ioctl(Instance& target, uint64_t command, vfs::Transfer& transfer, uint64_t
         return transfer.out(transfer.context, 0, &group, sizeof(group)) ? 0 : -TU_EFAULT;
     }
     tunix_terminal_message message{};
-    if (command == TU_TCXONC || (physical && command == TU_TIOCSWINSZ)) {
-        // The fixed keyboard/display console has no flow-controlled serial
-        // peer or resizable viewport. Recognize requests without claiming a
-        // successful state change; tty authority still precedes control work.
+    if (command == TU_TCXONC) {
+        // The keyboard/display console has no flow-controlled serial peer.
         Admission admission(target);
         if (!live())
             return -TU_EIO;

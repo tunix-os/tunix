@@ -101,7 +101,7 @@ endif
 userspace: $(USER_ELFS)
 $(BUILD_DIR)/userspace/flags: force-user-flags
 	@mkdir -p "$(@D)"
-	@printf '%s\n' '$(USER_FLAGS) GPU_SESSION_TEST=$(GPU_SESSION_TEST) SCHED_WAKE_PROFILE=$(SCHED_WAKE_PROFILE) USER_TEST=$(USER_TEST) SHARED_RESIZE_TEST=$(SHARED_RESIZE_TEST) STREAM_TEST=$(STREAM_TEST) DIAGNOSTIC_BOOT=$(DIAGNOSTIC_BOOT) COMPAT_TEST=$(COMPAT_TEST) LOG_TEST=$(LOG_TEST) LOG_DISK=$(LOG_DISK) USB_BOOT=$(USB_BOOT) USB_RUNTIME_TEST=$(USB_RUNTIME_TEST) PROCESS_INFO_TEST=$(PROCESS_INFO_TEST) POWER_TEST=$(POWER_TEST) ROOT_DISK=$(ROOT_DISK) ROOT_BOOT_TEST=$(ROOT_BOOT_TEST) FAT32_WRITE_TEST=$(FAT32_WRITE_TEST) PRIV_EXEC_TEST=$(PRIV_EXEC_TEST) EXT2_WRITE_TEST=$(EXT2_WRITE_TEST) DISK_EXEC_TEST=$(DISK_EXEC_TEST) EXT2_TEST=$(EXT2_TEST) FAT32_TEST=$(FAT32_TEST) N100_NIC_TEST=$(N100_NIC_TEST) NIC_BOOT_TEST=$(NIC_BOOT_TEST) NIC_MULTI_TEST=$(NIC_MULTI_TEST) NETWORK_OWNERS=$(NETWORK_OWNERS) NETWORK_BENCHMARK=$(NETWORK_BENCHMARK) NETWORK_DIRECT_SPINS=$(NETWORK_DIRECT_SPINS) NIC_QUEUE_ENTRIES=$(NIC_QUEUE_ENTRIES) NIC_BATCH=$(NIC_BATCH) NIC_SHARED_EVENTS=$(NIC_SHARED_EVENTS) NETWORK_CHECKSUM_AVX2=$(NETWORK_CHECKSUM_AVX2) NETWORK_BENCH_WAIT=$(NETWORK_BENCH_WAIT) NETWORK_BENCH_FAMILY=$(NETWORK_BENCH_FAMILY) NIC_LAB=$(NIC_LAB) IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) IOMMU_USER_LAB=$(IOMMU_USER_LAB) BASH=$(BASH) BUSYBOX=$(BUSYBOX) SERVICE_DEMO=$(SERVICE_DEMO) SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) SELF_TESTS=$(SELF_TESTS) PERF_TESTS=$(PERF_TESTS) IPC_BENCHMARK=$(IPC_BENCHMARK) TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS)' > "$@.tmp"
+	@printf '%s\n' '$(USER_FLAGS) GPU_SESSION_TEST=$(GPU_SESSION_TEST) GPU_CONSOLE_TEST=$(GPU_CONSOLE_TEST) SCHED_WAKE_PROFILE=$(SCHED_WAKE_PROFILE) USER_TEST=$(USER_TEST) SHARED_RESIZE_TEST=$(SHARED_RESIZE_TEST) STREAM_TEST=$(STREAM_TEST) DIAGNOSTIC_BOOT=$(DIAGNOSTIC_BOOT) COMPAT_TEST=$(COMPAT_TEST) LOG_TEST=$(LOG_TEST) LOG_DISK=$(LOG_DISK) USB_BOOT=$(USB_BOOT) USB_RUNTIME_TEST=$(USB_RUNTIME_TEST) PROCESS_INFO_TEST=$(PROCESS_INFO_TEST) POWER_TEST=$(POWER_TEST) ROOT_DISK=$(ROOT_DISK) ROOT_BOOT_TEST=$(ROOT_BOOT_TEST) FAT32_WRITE_TEST=$(FAT32_WRITE_TEST) PRIV_EXEC_TEST=$(PRIV_EXEC_TEST) EXT2_WRITE_TEST=$(EXT2_WRITE_TEST) DISK_EXEC_TEST=$(DISK_EXEC_TEST) EXT2_TEST=$(EXT2_TEST) FAT32_TEST=$(FAT32_TEST) N100_NIC_TEST=$(N100_NIC_TEST) NIC_BOOT_TEST=$(NIC_BOOT_TEST) NIC_MULTI_TEST=$(NIC_MULTI_TEST) NETWORK_OWNERS=$(NETWORK_OWNERS) NETWORK_BENCHMARK=$(NETWORK_BENCHMARK) NETWORK_DIRECT_SPINS=$(NETWORK_DIRECT_SPINS) NIC_QUEUE_ENTRIES=$(NIC_QUEUE_ENTRIES) NIC_BATCH=$(NIC_BATCH) NIC_SHARED_EVENTS=$(NIC_SHARED_EVENTS) NETWORK_CHECKSUM_AVX2=$(NETWORK_CHECKSUM_AVX2) NETWORK_BENCH_WAIT=$(NETWORK_BENCH_WAIT) NETWORK_BENCH_FAMILY=$(NETWORK_BENCH_FAMILY) NIC_LAB=$(NIC_LAB) IOMMU_QUEUE_TEST=$(IOMMU_QUEUE_TEST) IOMMU_RETIRE_TEST=$(IOMMU_RETIRE_TEST) IOMMU_USER_LAB=$(IOMMU_USER_LAB) BASH=$(BASH) BUSYBOX=$(BUSYBOX) SERVICE_DEMO=$(SERVICE_DEMO) SERVICE_BENCHMARK=$(SERVICE_BENCHMARK) SELF_TESTS=$(SELF_TESTS) PERF_TESTS=$(PERF_TESTS) IPC_BENCHMARK=$(IPC_BENCHMARK) TASK_SCALE_COUNT=$(TASK_SCALE_COUNT) TASK_SCALE_ROUNDS=$(TASK_SCALE_ROUNDS)' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
 $(BUILD_DIR)/userspace/%.o: userspace/%.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk userspace/include/stdint.h
 	@mkdir -p "$(@D)"
@@ -376,7 +376,7 @@ $(BUILD_DIR)/userspace/power.elf: $(BUILD_DIR)/userspace/tools/power.o $(USER_CO
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/power.d
 
-$(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/user_admin.o $(BUILD_DIR)/userspace/services/user/client.o $(BUILD_DIR)/userspace/services/user/prompt.o
+$(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/displayctl.o $(BUILD_DIR)/userspace/tools/user_admin.o $(BUILD_DIR)/userspace/services/user/client.o $(BUILD_DIR)/userspace/services/user/prompt.o
 $(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/mount.o $(BUILD_DIR)/userspace/tools/ptyrun.o $(BUILD_DIR)/userspace/tools/sysctl.o $(BUILD_DIR)/userspace/tools/fsbench.o $(BUILD_DIR)/userspace/tools/httpget.o $(BUILD_DIR)/userspace/tools/netcat.o $(BUILD_DIR)/userspace/tools/network_admin.o $(BUILD_DIR)/userspace/tools/network_dns.o $(BUILD_DIR)/userspace/tools/network_config.o $(BUILD_DIR)/userspace/tools/hardware.o $(BUILD_DIR)/userspace/tools/pci.o $(BUILD_DIR)/userspace/tools/kernel_log.o $(BUILD_DIR)/userspace/tools/sntp.o $(BUILD_DIR)/userspace/tools/ps.o $(BUILD_DIR)/userspace/tools/process.o $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/hardware.d $(BUILD_DIR)/userspace/tools/kernel_log.d $(BUILD_DIR)/userspace/tools/process.d $(BUILD_DIR)/userspace/tools/ps.d
@@ -568,6 +568,7 @@ $(BUILD_DIR)/userspace/tests/network_dhcp6.o: tests/network_dhcp6_test.cpp $(wil
 
 -include $(BUILD_DIR)/userspace/tests/libc_itimer.d
 
+-include $(BUILD_DIR)/userspace/tools/displayctl.d
 -include $(BUILD_DIR)/userspace/tools/mount.d
 
 -include $(BUILD_DIR)/userspace/tests/mount_control.d
@@ -638,4 +639,16 @@ $(BUILD_DIR)/userspace/virtio-gpu-drv.elf: $(BUILD_DIR)/userspace/services/displ
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/display/virtio/main.d
 
-$(BUILD_DIR)/userspace/init/main.o: USER_EXTRA_CPPFLAGS += -DTUNIX_GPU_SESSION_TEST=$(if $(filter 1,$(GPU_SESSION_TEST)),1,0)
+$(BUILD_DIR)/userspace/init/main.o: USER_EXTRA_CPPFLAGS += -DTUNIX_GPU_CONSOLE_TEST=$(if $(filter 1,$(GPU_CONSOLE_TEST)),1,0) -DTUNIX_GPU_SESSION_TEST=$(if $(filter 1,$(GPU_SESSION_TEST)),1,0)
+
+TERMINAL_FONT_SIZE ?= 13
+$(BUILD_DIR)/userspace/terminal-srv.elf: $(BUILD_DIR)/userspace/services/terminal/font.o
+$(BUILD_DIR)/fonts/selected-size: FORCE
+	@mkdir -p "$(@D)"
+	@echo "$(TERMINAL_FONT_SIZE)" | cmp -s - "$@" || echo "$(TERMINAL_FONT_SIZE)" > "$@"
+
+$(BUILD_DIR)/userspace/services/terminal/font.o: userspace/services/terminal/font.S $(BUILD_DIR)/fonts/fira-$(TERMINAL_FONT_SIZE).strike $(BUILD_DIR)/fonts/selected-size third_party/fira-code/LICENSE
+	@mkdir -p "$(@D)"
+	$(CC) -c -DTUNIX_FONT_STRIKE='"$(abspath $(word 2,$^))"' "$<" -o "$@"
+
+$(BUILD_DIR)/userspace/services/terminal/main.o: USER_EXTRA_CPPFLAGS += -DTUNIX_GPU_CONSOLE_TEST=$(if $(filter 1,$(GPU_CONSOLE_TEST)),1,0)

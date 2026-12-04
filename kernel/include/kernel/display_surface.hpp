@@ -8,7 +8,8 @@ struct Offer;
 // Grant control serializes offer creation and final DMA retirement. The
 // registry serializes receiver image retirement and attachment with both.
 long offer(Offer*&, user::Process&, const uint64_t* frames, size_t count,
-           size_t pixel_offset, vfs::Transfer&, tunix_display_surface&);
+           size_t pixel_offset, vfs::Transfer&, tunix_display_surface&,
+           size_t frame_offset = 0, uintptr_t driver_address = 0);
 long withdraw(Offer*&, uint64_t identity);
 void retire(Offer*&);
 void retire_process(user::Process&);

@@ -170,8 +170,9 @@ class Surface {
     const Mode mode_;
     uint64_t issued_{}, pending_{}, completed_{}, content_{};
 public:
-    Surface(const Lease& lease, const Lease& renderer, Mode mode)
-        : lease_(lease), renderer_(renderer), generation_(lease.output.generation()), mode_(mode) {}
+    Surface(const Lease& lease, const Lease& renderer, Mode mode, uint64_t initial_content = 0)
+        : lease_(lease), renderer_(renderer), generation_(lease.output.generation()), mode_(mode),
+          content_(initial_content) {}
     Surface(const Surface&) = delete;
 
     uint64_t content_generation() const { return content_; }

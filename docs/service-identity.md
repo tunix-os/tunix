@@ -41,6 +41,7 @@ conventionally end in `d` (for example, `sshd`); that convention is advisory.
 | `edu-drv` | EDU device qualification driver | 2 |
 | `nic-drv` | Reviewed Intel/virtio NIC driver | 3 |
 | `rtl8169-drv` | Reviewed Realtek NIC driver | 3 |
+| `virtio-gpu-drv` | Protected virtio display control queue and scanout | 11 |
 
 Services live in `/sbin`, device drivers in `/usr/libexec/drivers`; the embedded
 root and fresh ext2 root share these paths. These names also apply to ELF build artifacts and controlled launch
@@ -116,7 +117,7 @@ metadata and nonloaded sections; stripping or changing the ELF requires re-signi
 | 16 | 4 | Record format version: 1 |
 | 20 | 4 | Signed payload length: 160 |
 | 24 | 4 | Algorithm suite: 1 = PureEd25519 + ELF SHA-512 |
-| 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service, 5 = input service, 6 = compatibility service, 7 = stream fixture, 8 = network service, 9 = account service, 10 = storage broker |
+| 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service, 5 = input service, 6 = compatibility service, 7 = stream fixture, 8 = network service, 9 = account service, 10 = storage broker, 11 = GPU driver |
 | 32 | 4 | Required image ABI: 1 |
 | 36 | 4 | Required role-policy ABI: 1 (compiled ceilings described below) |
 | 40 | 8 | Exact nonzero ELF byte length across the embedded linker extent |
@@ -533,7 +534,12 @@ mutable role profiles or a global service namespace.
 ## Terminal software role
 
 The terminal entry uses UID/GID 3, umask 0077, `/sbin/terminal-srv` and a fixed
-bootstrap argument. Init launches it before ordinary applications. It receives
+bootstrap argument. Init launches it before ordinary applications. For a native
+GPU console, the display launch entry supplies one lookup descriptor on FD 0.
+The kernel binds it to the terminal incarnation, image and selected GPU. After
+GPU retirement, signed init may explicitly offer a new lookup descriptor to
+the current terminal owner; a live presentation session rejects replacement.
+See the [native console contract](terminal-screen.md#native-virtio-console). It receives
 fresh attenuated diagnostics, not inherited terminal-input authority. Its private
 terminal service operation authenticates the active role and registered process
 owner. It can fetch bounded terminal requests/input, emit bounded display output,

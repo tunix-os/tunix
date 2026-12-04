@@ -337,7 +337,7 @@ static long create_delegation(user::Process& recipient, int descriptor, vfs::Fil
     auto& original = *static_cast<Directory*>(source->context);
     if (original.supervisor != caller.pid || original.incarnation != caller.incarnation ||
         original.image != caller.image_epoch ||
-        (provider_role == service_image::Role::nic_driver ? !original.device.valid() : !original.device.empty())) {
+        ((provider_role == service_image::Role::nic_driver || provider_role == service_image::Role::gpu_driver) ? !original.device.valid() : !original.device.empty())) {
         vfs::put(source);
         return -TU_EPERM;
     }
@@ -371,6 +371,11 @@ long create_nic_delegation(user::Process& recipient, int descriptor, vfs::File*&
                            service_instance::DeviceIdentity& device) {
     return create_delegation(recipient, descriptor, result, service_image::Role::network,
                              service_image::Role::nic_driver, &device);
+}
+
+long create_gpu_delegation(user::Process& recipient, int descriptor, vfs::File*& result) {
+    return create_delegation(recipient, descriptor, result, service_image::Role::terminal,
+                             service_image::Role::gpu_driver, nullptr);
 }
 
 long create_user_delegation(user::Process& recipient, int descriptor, vfs::File*& result) {

@@ -31,6 +31,9 @@ extern "C" void user_service_tests();
 #include <string.h>
 #include "../services/supervisor.hpp"
 #include "login.hpp"
+#if TUNIX_GPU_CONSOLE_TEST
+#include "console_qualification.hpp"
+#endif
 extern "C" void pthread_tests();
 extern "C" void mount_namespace_tests();
 extern "C" void mount_capability_tests();
@@ -187,7 +190,7 @@ void check(bool condition, const char* test) {
 }
 
 void delay(long nanoseconds) {
-    const timespec duration{0, nanoseconds};
+    const timespec duration{nanoseconds / 1000000000, nanoseconds % 1000000000};
     nanosleep(&duration, nullptr);
 }
 
@@ -1511,6 +1514,7 @@ class DriverSupervision {
     service::Supervisor* drivers_ = nullptr;
     int32_t* scopes_ = nullptr;
     unsigned count_ = 0;
+    bool primary_restarted_ = false;
 
 public:
     DriverSupervision(unsigned role, const char* name) : role_(role), name_(name) {}
@@ -1553,6 +1557,20 @@ public:
             dprintf(1, "init: signed %s service ready; drivers=%u\n", name_, count_);
     }
 
+    bool recover_primary_display() {
+        if (role_ != TU_ROLE_GPU || !count_ || primary_restarted_) return false;
+        primary_restarted_ = true; // One supervised recovery; repeated crashes require intervention.
+        return !drivers_[0].start(5000) && !tunix_rebind_display_terminal(drivers_[0].scope());
+    }
+
+#if TUNIX_GPU_CONSOLE_TEST
+    bool qualify_display_restart() {
+        if (!count_ || drivers_[0].stop() || !recover_primary_display()) return false;
+        primary_restarted_ = false;
+        return true;
+    }
+#endif
+
     int primary_scope() const {
         return count_ ? scopes_[0] : -1;
     }
@@ -1561,6 +1579,8 @@ public:
         return {TUNIX_NETWORK_LAUNCH_VECTOR_VERSION, sizeof(tunix_network_launch_vector),
                 count_, 0, count_ ? uintptr_t(scopes_) : 0, 0};
     }
+
+    bool primary_exited(int pid) const { return count_ && drivers_[0].pid() == pid; }
 
     bool collected(int pid, int status) {
         for (unsigned i = 0; i < count_; ++i)
@@ -1771,7 +1791,11 @@ extern "C" int main(int argc, char** argv, char**) {
     const bool embedded_console = disk_root_active && !filesystems_ready;
     if (!filesystems_ready)
         print("init: required fstab mounts failed; optional services skipped, using recovery console\n");
-    auto terminal_pid = tunix_service_start(TU_ROLE_TERMINAL);
+    const int gpu_scope = graphics.primary_scope();
+    auto terminal_pid = gpu_scope >= 0 ? tunix_start_display_terminal(gpu_scope) :
+                                        tunix_service_start(TU_ROLE_TERMINAL);
+    if (terminal_pid < 0 && gpu_scope >= 0)
+        terminal_pid = tunix_service_start(TU_ROLE_TERMINAL);
     check(terminal_pid > 0, "terminal service launch");
     unsigned terminal_wait = 0;
     while (tunix_terminal_service(TU_TERMINAL_STATUS, nullptr) == 0 && terminal_wait++ < 500)
@@ -1782,6 +1806,16 @@ extern "C" int main(int argc, char** argv, char**) {
     // use line buffering; test/service diagnostics must not wait for exit.
     check(!setvbuf(stdout, nullptr, _IOLBF, BUFSIZ), "init console buffering");
     print("init: signed terminal service ready\n");
+#if TUNIX_GPU_CONSOLE_TEST
+    check(tunix_rebind_display_terminal(gpu_scope) < 0 && errno == EBUSY, "GPU live session retained");
+    check(paint_restart_signature(), "GPU retained text");
+    check(graphics.qualify_display_restart(), "GPU terminal restart and repaint");
+    print("console-test: replacement GPU repainted terminal\n");
+    delay(2000000000); // Qualification host captures the retained pixels through QMP.
+    check(qualify_console_scroll(terminal_pid), "GPU scroll CPU sample");
+    check(qualify_console_resize(), "GPU VT resize and PTY independence");
+    print("console-test: VT resize, foreground SIGWINCH and independent PTY passed\n");
+#endif
     check(tunix_input_service(TU_INPUT_BIND, nullptr) == -1 && errno == EPERM, "init cannot consume raw input");
     auto input_pid = tunix_service_start(TU_ROLE_INPUT);
     check(input_pid > 0, "input service launch");
@@ -2239,8 +2273,12 @@ extern "C" int main(int argc, char** argv, char**) {
                 network.scope = network.stop = -1;
                 print("init: network service exited; existing contexts stay retired, no automatic restart\n");
             }
-            if (graphics.collected(child, status))
-                print("init: GPU service exited\n");
+            const bool primary = graphics.primary_exited(child);
+            if (graphics.collected(child, status)) {
+                if (primary && graphics.recover_primary_display())
+                    print("init: terminal attached to replacement GPU\n");
+                else print("init: GPU service exited\n");
+            }
             if (nics.collected(child, status)) {
                 print("init: NIC service exited; no automatic restart\n");
             }

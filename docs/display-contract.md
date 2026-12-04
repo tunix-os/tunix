@@ -40,7 +40,7 @@ front's range occupied until the device retires it. See the
 
 ## Enrollment and owner ordering
 
-Display-srv authorizes setup. The kernel attests the process, executable image
+Signed init authorizes the physical console at launch and explicitly delegates each replacement GPU incarnation. Multi-client display-srv policy is a future extension. The kernel attests the process, executable image
 and provider incarnation, enforces mapping ceilings, and owns final device
 retirement. Bind each lane to its exact output, rights and admitted surfaces.
 A child or replacement image enrolls afresh; inherited or revoked mappings

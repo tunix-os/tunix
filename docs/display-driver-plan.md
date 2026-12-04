@@ -22,7 +22,7 @@ Discover assignments and connectors at runtime. The firmware graphics
 reservation established on the N100 is evidence for preserving scanout, not a
 general-purpose DMA grant.
 
-Display-srv owns output policy and grants scoped presentation leases.
+The display policy is responsible for granting scoped presentation leases. The single-console implementation uses signed init for this bootstrap decision. A separate display-srv is intended for multi-client policy.
 Terminal-srv retains the canonical VT state and draws into a shared pixel
 surface. Its enrolled presentation queue reaches the driver directly. Separate
 rights to inspect, render, present and modeset. A presentation identifies its
@@ -40,8 +40,7 @@ require queue progress for transfer and flush; test host-visible pixels with
 userspace stopped before promising post-takeover fatal output. Until qualified,
 preserve the firmware-only diagnostic boot as a separate recovery choice.
 
-G3 will pin the upstream Fira Code release and ship its SIL Open Font License
-and attribution. Use ordinary monospaced glyphs for the cell grid; programming
+The terminal embeds the pinned Fira Code 6.2 regular strike and its SIL Open Font License. Use ordinary monospaced glyphs for the cell grid; programming
 ligatures would require a separate shaping and cursor policy.
 [Upstream Fira Code](https://github.com/tonsky/FiraCode)
 
@@ -103,11 +102,11 @@ process and executable image. Fork inherits inert pages. Explicit driver
 withdrawal and device retirement replace live aliases before backing reuse.
 A cooperative renderer can relinquish its mapping after draining local pointers
 to release its VA and reservation charge immediately. A relinquished identity
-cannot reattach. The fixture exercises each of these paths. The production driver accepts an enabled connector and its advertised dimensions.
+cannot reattach. The fixture exercises each of these paths. The production driver enrolls an enabled connector at its advertised dimensions.
 An idle discovery connection consumes a descriptor and a poll record. An
 admitted output owns one scheduler-managed worker. The first full presentation
 selects the scanout; discovery and resource preparation preserve the firmware
-image. G3 will supply the terminal renderer.
+image. Terminal-srv is the renderer for the QEMU demo.
 
 Run `test-virtio-gpu-production` for a pixel comparison using the production
 driver and a qualification init. Run `test-virtio-gpu-guest` for additional
@@ -116,8 +115,8 @@ resize, sparse damage, interrupted submission and restart coverage. Select
 
 The GPU publishes a private `display` discovery endpoint. Init uses its
 supervision scope and a nonblocking connect to read the startup inventory.
-The driver checks the kernel's supervisor attestation and exact provider
-incarnation on each accepted connection. The guest test checks the inventory
+The driver checks the kernel's supervisor or delegated-terminal attestation
+and exact provider incarnation on each accepted connection. The guest test checks the inventory
 and also tries the lookup from a fork child.
 
 A refresh validates all damage before submitting any transfer. It groups
@@ -126,3 +125,30 @@ batch, and drains all transfer fences before flushing. It combines flushes when 
 bounding rectangle costs no additional pixels, and batches separate flushes for
 sparse damage.
 A ready batch drains without reading the clock or parking.
+
+## G3 console qualification
+
+`make demo` selects protected virtio-vga scanout on Q35 with an IOMMU.
+`make demo QEMU_GPU=0` keeps the firmware console. Terminal-srv keeps its
+canonical cells across driver restart. Init explicitly delegates the new
+driver incarnation and the first fenced presentation redraws the active VT.
+The single-console bootstrap selects the first supervised GPU and an enabled
+connector. `displayctl` supports live pixel modes on that output. See
+[console modesetting](terminal-screen.md) for the CLI and graphical qualification.
+
+Run `test-terminal-gpu-apps` with a populated AHCI demo root. It boots a
+snapshot, checks retained Fira Code pixels across restart, exercises logical
+VT resize and foreground SIGWINCH alongside an independently sized PTY, and
+uses the keyboard to edit in Vim and enter htop Setup. The scroll fixture
+uses an ordinary child to avoid init's diagnostic output bypass. It samples
+terminal process CPU time and counts presentations and damaged pixel bytes
+around 128 lines. Key-to-visible timing includes QMP injection and pixel capture.
+
+At 1920×1080 with a 16-pixel strike, the two-vCPU Ryzen 9950X KVM fixture
+used host CPUs 1 and 2 on one LLC, with QEMU helpers on 0, 8, 16 and 24.
+It presented 24 batches comprising 10,670,400 damaged bytes during that workload.
+Terminal-srv consumed 15.46 ms with virtual AMD-Vi and 15.37 ms with virtual
+VT-d. Submission rates were 1,378/s and 1,382/s respectively. The VT-switch
+key-to-screendump upper bounds were 14.98 ms and 15.15 ms. These single-run
+measurements include emulation and host scheduling; the fences do not measure
+monitor refresh or physical scanout latency.

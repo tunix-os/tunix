@@ -25,6 +25,7 @@ constexpr unsigned lanes = TU_TERMINAL_PTY_LANES + 1;
 // or retirement. The terminal service sees only a copied message.
 struct Request {
     tunix_terminal_message& message;
+    vfs::File* delegation{}; // Borrowed until call returns after retirement.
     ObjectNode index{};
     thread::WaitQueue completion{};
     Request *queue_next{}, *previous{}, *next{};
@@ -246,13 +247,13 @@ void kick_direct_for(uint64_t terminal) {
     events[lane].wake_one();
 }
 
-long call(tunix_terminal_message& message, uint64_t expected_incarnation) {
+static long call_with_file(tunix_terminal_message& message, uint64_t expected_incarnation, vfs::File* delegation) {
     if (!preempt::can_block())
         return -TU_EINVAL;
     const auto lane = !tunix_terminal_is_vt(message.terminal)
                           ? 1 + unsigned((message.terminal - 2) % TU_TERMINAL_PTY_LANES)
                           : 0;
-    Request request{message};
+    Request request{message, delegation};
     {
         LockedIrq guard(lock);
         if (!connected || !next_id ||
@@ -283,6 +284,34 @@ long call(tunix_terminal_message& message, uint64_t expected_incarnation) {
     if (!request.done)
         debug::panic("terminal", "copied request escaped retirement");
     return message.result;
+}
+
+long call(tunix_terminal_message& message, uint64_t expected_incarnation) {
+    return call_with_file(message, expected_incarnation, nullptr);
+}
+
+long rebind_display(int scope) {
+    user::Process* recipient;
+    uint64_t generation;
+    {
+        LockedIrq guard(lock);
+        if (!connected || !owner) return -TU_ENOTCONN;
+        recipient = owner;
+        user::retain(*recipient);
+        generation = incarnation;
+    }
+    recipient->image_lock.lock();
+    vfs::File* file = nullptr;
+    auto error = ipc::create_gpu_delegation(*recipient, scope, file);
+    recipient->image_lock.unlock();
+    user::put(*recipient);
+    if (!error) {
+        tunix_terminal_message message{};
+        message.operation = TU_TERMINAL_NEW_DISPLAY;
+        error = call_with_file(message, generation, file);
+    }
+    vfs::put(file);
+    return error;
 }
 
 void retire(user::Process& process) {
@@ -384,6 +413,7 @@ long control(uint64_t operation, uintptr_t buffer) {
     }
     for (;;) {
         bool found = false;
+        vfs::File* delivery = nullptr;
         {
             LockedIrq guard(lock);
             if (owner != &process || !connected ||
@@ -424,6 +454,8 @@ long control(uint64_t operation, uintptr_t buffer) {
                 if (auto* request = first_pending[lane]) {
                     message = request->message;
                     request->fetched = true;
+                    delivery = request->delegation;
+                    if (delivery) __atomic_add_fetch(&delivery->references, 1u, __ATOMIC_RELAXED);
                     first_pending[lane] = request->queue_next;
                     if (!first_pending[lane]) {
                         last_pending[lane] = nullptr;
@@ -449,13 +481,35 @@ long control(uint64_t operation, uintptr_t buffer) {
         if (found) {
             if (next) {
                 // A failed worker copy cannot silently lose a fetched operation.
-                if (!user::copy_to(*process.space, buffer, &message, sizeof(message))) {
+                bool copied;
+                if (delivery) {
+                    struct Output { user::Space& space; uintptr_t address; tunix_terminal_message& message; };
+                    Output destination{*process.space, buffer, message};
+                    const vfs::Descriptor entry{delivery, TU_RIGHT_LOOKUP | TU_RIGHT_STAT, true};
+                    const auto installed = vfs::install_received(*process.files, &entry, 1, true,
+                        [](void* context, const int* slots, unsigned count) {
+                            auto& out = *static_cast<Output*>(context);
+                            if (count != 1) return false;
+                            out.message.argument = slots[0];
+                            return user::copy_to(out.space, out.address, &out.message, sizeof(out.message));
+                        }, &destination);
+                    copied = installed == 1;
+                    if (!copied && installed != -TU_EFAULT) {
+                        // Descriptor pressure rejects this reconnect only.
+                        message.argument = UINT32_MAX;
+                        message.result = installed < 0 ? installed : -TU_EMFILE;
+                        copied = user::copy_to(*process.space, buffer, &message, sizeof(message));
+                    }
+                    vfs::put(delivery);
+                } else copied = user::copy_to(*process.space, buffer, &message, sizeof(message));
+                if (!copied) {
                     retire(process);
                     return -TU_EFAULT;
                 }
             } else if (operation == TU_TERMINAL_SIGNAL) {
                 if (message.argument != TU_SIGINT && message.argument != TU_SIGQUIT &&
-                    message.argument != TU_SIGTSTP)
+                    message.argument != TU_SIGTSTP &&
+                    !(message.argument == TU_SIGWINCH && tunix_terminal_is_vt(message.terminal)))
                     return -TU_EINVAL;
                 if (!tunix_terminal_is_vt(message.terminal))
                     pty::signal(message.terminal, int(message.argument));

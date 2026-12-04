@@ -8,6 +8,7 @@ struct Space;
 }
 
 namespace kernel::terminal::service {
+long rebind_display(int scope);
 void lost_input();
 bool online();
 bool readable(unsigned vt = 0);

@@ -6,7 +6,7 @@ still use terminal descriptors and existing direct/mediated transports. Line
 processing precedes screen parsing. Output packets may split escape sequences;
 parser state survives packets. Parameters (eight), numeric values and escape
 length (64 bytes) are bounded. Unsupported commands are ignored. This is not a
-complete VT100/xterm emulator. Resize, scrollback, OSC commands and terminal
+complete VT100/xterm emulator. Scrollback, OSC commands and terminal
 query responses remain outside the supported command set.
 
 Physical virtual terminals decode UTF-8 by default. Each VT keeps its own
@@ -148,3 +148,65 @@ and SIGWINCH independently of this fixed display.
 
 See the [native display driver plan](display-driver-plan.md) for firmware
 handoff, GPU ownership and the QEMU pixel baseline.
+
+## Native virtio console
+
+When init selects an available GPU, it launches the signed terminal service
+with a lookup descriptor bound to its process, executable image and the
+selected driver incarnation. The service reads connector geometry and enrolls
+its own pixel surface. Ordinary terminal clients retain their existing FDs.
+The driver sees one presentation per changed batch. Terminal-srv compares cells
+on dirty rows, merges vertically adjacent damage with matching horizontal
+extent, and repaints the former and current cursor positions. Unchanged cells
+produce no transfers. Each visible batch waits for fenced completion before
+reusing the pixel surface.
+
+The host build uses Pillow to bake the bundled Fira Code 6.2 regular face into
+grayscale coverage masks. Select a pixel size with `TERMINAL_FONT_SIZE`
+(default 13, yielding 8×16 cells and 240 columns by 67 rows at 1920×1080). Color ramps are computed on first use and shared across VTs.
+Run `make test-terminal-raster` for mask and pitched-write coverage and
+`make test-terminal-gpu` for physical pixel checks of typed shell output and
+VT switching under QEMU. Choose the virtual IOMMU with `IOMMU_TEST_VENDOR`.
+
+In graphical `make demo`, GTK sizes its content area to the guest scanout.
+Allowing GTK to scale the guest into its initial 640×480 window also feeds
+that smaller size back to the virtio device during console takeover. Run
+`make test-demo-gpu-window` after building a demo image to check the graphical
+handoff and Vim's reported dimensions using a disposable root snapshot.
+
+Use `displayctl list` to show the console scanout and its full cell grid.
+A machine administrator can run `displayctl set 1280x720` to change the
+pixel mode of the running console. With GTK's zoom-to-fit disabled, the VM
+window follows the guest scanout in both directions. The virtio backend
+accepts guest-sized resources subject to the screen cell geometry, image
+size, and available guest and host backing. The scanout starts at the
+connector's boot size on each boot.
+
+The console owner allocates replacement cell grids and renders the selected
+VT into a prepared DMA surface. It installs the grids after the driver
+confirms the switch and sends SIGWINCH to foreground groups whose grid
+dimensions changed. Independent PTYs retain their dimensions. Mode refusal
+leaves the previous scanout and grids usable. The display driver retains
+both fronts through the switch, then releases the unused renderer mapping,
+host resource and IOMMU backing in order.
+
+`make test-demo-gpu-modes` uses the production demo image and a writable
+snapshot of its root. It checks X11 GTK window sizes and the actual QMP
+scanout during a live Vim session. It also boots at 720p and grows to
+1080p, and forces a valid 4K request to exhaust the virtual GPU's host
+resource budget.
+
+Each GPU-backed VT accepts a logical viewport up to the dimensions of its
+enrolled scanout in cells. Changing the viewport preserves the intersecting
+rectangle of both the primary and alternate screens and signals the foreground
+process group with SIGWINCH. Repeating the same dimensions leaves the signal
+count unchanged. Other VTs and PTYs retain their own geometry. The firmware
+console retains its fixed viewport.
+
+
+On primary driver exit, init attempts one supervised restart and explicitly
+offers a fresh lookup descriptor to the running terminal. Active sessions
+reject replacement. Closed sessions accept a fresh buffer and publish a full
+frame from the retained VT grid. Repeated driver failures leave the PTYs and
+line discipline running. The current recovery path needs an output large enough
+for the existing viewport.

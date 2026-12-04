@@ -289,6 +289,10 @@ scanout ownership. Run test-virtio-gpu-production and test-virtio-gpu-guest
 sequentially with each virtual IOMMU vendor. The production-driver test checks
 the advertised mode on screen. The self-test adds resize and restart coverage.
 Keep firmware output visible through discovery and resource preparation.
+For the native text console, run test-terminal-raster, test-terminal-screen
+and test-terminal-gpu. With a populated AHCI demo root, test-terminal-gpu-apps
+uses a disposable snapshot for Vim and htop. See docs/terminal-screen.md for
+the launch and resize contracts. QEMU_GPU=0 selects firmware output in demo.
 
 ## USB input and storage
 
@@ -467,7 +471,7 @@ handoff. Run test-openssh and test-openssh-uefi after changes to that handoff.
 Use benchmark-openssh for 256 MiB SSH and plain TCP comparisons on pinned QEMU vCPUs.
 
 Signed roles are init=1, EDU=2, NIC=3, terminal=4, input=5, compatibility=6
-stream=7, network=8, users=9 and storage=10. The network bootstrap receives process/image-bound NIC
+stream=7, network=8, users=9, storage=10 and GPU=11. The network bootstrap receives process/image-bound NIC
 scopes through START_NETWORK, never device grants. Read docs/nic.md and docs/nic-notifications.md before changing
 its delegated-peer attestation, mandatory CLOEXEC or fork refusal. Queue CREATE/
 ATTACH binds six disjoint components in two kernel-created objects with immutable per-peer mapping ceilings;

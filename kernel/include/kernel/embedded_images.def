@@ -93,3 +93,4 @@ DATA(92, 149, 66, "pci.ids", tunix_pci_ids, "data/pci/pci.ids")
 
 IMAGE(93, 150, 1, "sntp", tunix_process, "process.elf")
 IMAGE(94, 151, 68, "virtio-gpu-drv", tunix_gpu, "virtio-gpu-drv.elf")
+IMAGE(95, 152, 1, "displayctl", tunix_process, "process.elf")

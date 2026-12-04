@@ -10,7 +10,8 @@ namespace tunix::display {
  * private expected sequence and surface token govern actual admission. */
 class LaneEvent : public service::DirectionalEvent {
 public:
-    bool await(uint64_t sequence, int peer_fd, uint64_t deadline) {
+    bool await(uint64_t sequence, int peer_fd, uint64_t deadline, bool* control = nullptr) {
+        if (control) *control = false;
         for (;;) {
             capture();
             const auto observed = predicate();
@@ -37,6 +38,10 @@ public:
             if (__atomic_load_n(reinterpret_cast<const uint64_t*>(word), __ATOMIC_ACQUIRE) ==
                 sequence)
                 return true;
+            if (result > 0 && control && (peer.revents & POLLIN)) {
+                *control = true;
+                return false;
+            }
             if (result != 0 || !request.event_ready)
                 return false;
             timespec now{};
