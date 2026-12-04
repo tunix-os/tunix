@@ -370,7 +370,7 @@ cache::Object* Image::page_cache() const {
 }
 
 long snapshot(const Path& source, uint32_t uid, Image& output,
-              const security::Credentials* authority, unsigned access, bool leased) {
+              const security::Credentials* authority, unsigned access, bool leased, bool force_copy) {
     if (!images_ready || !source || !source->node->mount->filesystem->image_read)
         return -TU_EACCES;
     if ((access & 1) && (mount_restrictions(source) & mount_noexec))
@@ -409,7 +409,7 @@ long snapshot(const Path& source, uint32_t uid, Image& output,
     const size_t size = metadata.bytes;
     if (!size)
         return -TU_ENOEXEC;
-    const bool lazy = ((access & 1) || leased) && lease.held;
+    const bool lazy = !force_copy && ((access & 1) || leased) && lease.held;
     const size_t copied = lazy ? 0 : size;
     if (size > INT64_MAX || copied > SIZE_MAX - sizeof(ImageStorage))
         return -TU_EFBIG;

@@ -13,7 +13,8 @@ import subprocess
 import tempfile
 import uuid
 
-MIB = 1 << 20
+from usb_image import MIB, write_disk
+
 LINUX_SCRIPTS = Path(__file__).resolve().parent
 MODULES = ('xhci_pci', 'ehci_pci', 'ohci_pci', 'uhci_hcd', 'sd_mod', 'usb_storage', 'uas',
            'ext4', '8250')
@@ -178,24 +179,6 @@ def make_root(work, partuuid, size):
                 partition, capture_output=True)
     run('e2fsck', '-fn', partition, stdout=subprocess.DEVNULL)
     return partition
-
-
-def write_disk(work, output, esp, ext2, partuuid):
-    first = MIB
-    root = first + esp.stat().st_size
-    end = root + ext2.stat().st_size
-    image = work / 'survey.img'
-    with image.open('wb') as stream:
-        stream.truncate(end + MIB)
-    run('sgdisk', '-o', '-n', f'1:{first // 512}:{root // 512 - 1}', '-t', '1:ef00',
-        '-n', f'2:{root // 512}:{end // 512 - 1}', '-t', '2:8300',
-        '-u', f'2:{partuuid}', image, stdout=subprocess.DEVNULL)
-    for volume, offset in ((esp, first), (ext2, root)):
-        run('dd', f'if={volume}', f'of={image}', 'bs=1M', 'oflag=seek_bytes', f'seek={offset}',
-            'conv=notrunc,sparse,fsync', 'status=none')
-    if output.is_symlink() or (output.exists() and not output.is_file()):
-        raise ValueError('output must be a regular file')
-    os.replace(image, output)
 
 
 def main():

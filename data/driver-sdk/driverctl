@@ -66,6 +66,27 @@ enroll)
         rm -f "$stage"; exit 1
     fi
     ;;
+select|selected)
+    case "${2-}" in
+        [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:[0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+        *) die "expected one lowercase vendor:device pair";;
+    esac
+    dir=/etc/tunix/drivers
+    if [ "$1" = selected ]; then
+        [ "$#" -eq 2 ] || die "selected PCI_ID"
+        if [ -f "$dir/$2" ]; then cat "$dir/$2"; else echo default; fi
+    else
+        [ "$#" -eq 3 ] && [ "$(id -u)" = 0 ] || die "select PCI_ID DRIVER requires root"
+        case "$3" in default) rm -f "$dir/$2"; exit 0;; embedded) ;;
+            ''|*[!a-z0-9-]*) die "invalid driver identity";; *-drv) ;;
+            *) die "expected a -drv identity";; esac
+        [ "${#3}" -le 42 ] || die "driver identity exceeds controlled launch path"
+        mkdir -p "$dir"
+        stage=$(mktemp "$dir/.select.XXXXXX")
+        if printf '%s\n' "$3" > "$stage" && mv -f "$stage" "$dir/$2"; then :;
+        else rm -f "$stage"; exit 1; fi
+    fi
+    ;;
 sign|verify)
     [ "$#" -eq 7 ] || die "$1 KEY ELF ID CLASS PCI_MATCHES RECORD"
     message "$3" "$4" "$5" "$6"
@@ -84,5 +105,5 @@ sign|verify)
         openssl pkeyutl -verify -rawin -pubin -inkey "$2" -sigfile "$tmp/signature" -in "$tmp/message"
     fi
     ;;
-*) die "expected keygen, enroll, sign or verify";;
+*) die "expected keygen, enroll, select, selected, sign or verify";;
 esac

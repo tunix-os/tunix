@@ -54,7 +54,7 @@ def make_stick(esp, root, stick, sector):
     return root_offset, root_bytes
 
 
-def boot(args, work, stick, number, check, peer=None):
+def boot(args, work, stick, number, check, peer=None, *, wait_for_fixture=True):
     serial = args.output / f'boot-{number}.serial'
     serial.unlink(missing_ok=True)
     socket = work / 'qmp'
@@ -116,8 +116,11 @@ def boot(args, work, stick, number, check, peer=None):
                     time.sleep(.01)
                 raise RuntimeError(f'Boot {number} did not reach {marker!r}. See {serial} and {log_path}.')
 
-            wait_for('disk-root: disk executable, devfs, recovery and persistent write passed')
-            wait_for('tunix$ ')
+            if wait_for_fixture:
+                wait_for('disk-root: disk executable, devfs, recovery and persistent write passed')
+                wait_for('tunix$ ')
+            else:
+                wait_for('root: ext2 root active')
             speed = 3 if args.high_speed else 4
             if f'sector-bytes={args.root_sector} writable=1 speed={speed}' not in transcript():
                 raise RuntimeError(f'Unexpected USB speed or write protection. See {serial}.')
@@ -129,7 +132,7 @@ def boot(args, work, stick, number, check, peer=None):
                         json.dumps(affinity, indent=2) + '\n')
 
             def send(line):
-                keys = {' ': 'spc', '/': 'slash', '-': 'minus', '>': 'shift-dot',
+                keys = {' ': 'spc', '/': 'slash', '-': 'minus', '>': 'shift-dot', '$': 'shift-4',
                         ';': 'semicolon', '.': 'dot', '_': 'shift-minus', '&': 'shift-7'}
                 for char in line:
                     qmp.command('human-monitor-command',

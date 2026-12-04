@@ -59,7 +59,7 @@ static int verify_path(struct transaction *tx, const char *path, const char *kin
 
 int image_managed_package(const char *name)
 {
-    return !strcmp(name, "tunix-core") || !strcmp(name, "tunix-drivers-base");
+    return !strcmp(name, "tunix-core");
 }
 
 static void check_seed(sqlite3 *db, const char *seed)

@@ -13,21 +13,20 @@ Approved 2026-11-03. This working note stays outside Doxygen.
 5. Host malformed/interoperability/failure tests, AHCI/NVMe VM regressions,
    then a read-only N100 probe. Physical writes remain outside authorization.
 
-Completed steps 0-5. Full host tests, old mutation/ACL regressions, 72 hash
-oracle vectors, collision traversal, and nine geometry/hash profiles passed.
-Every mutated indexed image passed external e2fsck and reindexing. Eight indexed
-AHCI/NVMe x AMD/Intel IOMMU x BIOS/UEFI mutation runs passed, as did mixed-disk
-root reboot/shutdown in both firmware modes. Doxygen builds without warnings.
+## Qualification at completion
 
-The native read-only N100 probe accepted partition 3 and enumerated its ext2
-root; the root is linear (inode flags 0), so physical HTree traversal is not
-claimed. Both VT-d units remained active and USB reached BusyBox. Common-TSC
-qualification failed this boot and ACPI-PM was used; no new timing qualification
-is claimed. Native writes and online filesystem resizing remain out of scope.
-Tunix reboot returned to Linux; the one-time GRUB entry was consumed. Captures
-and transfer staging were removed after verification.
-Normal contracts are consolidated in docs/ext2.md, and native evidence in
-docs/n100-hardware.md. This note is only the implementation checkpoint.
+| Environment | Result |
+| --- | --- |
+| Host | Full suite, previous mutation/ACL regressions, 72 hash oracle vectors, collision traversal and nine geometry/hash profiles passed. Every mutated indexed image passed external e2fsck and reindexing. Doxygen built without warnings at this checkpoint. |
+| VM | All eight indexed mutation combinations passed across AHCI/NVMe, AMD/Intel IOMMU and BIOS/UEFI. Mixed-disk root reboot and shutdown passed in both firmware modes. |
+| Native N100, read-only | Tunix enumerated partition 3's linear ext2 root (inode flags 0), kept both VT-d units active and reached BusyBox over USB. It fell back to ACPI-PM after common-TSC qualification failed. |
+
+The N100 run covered neither physical HTree traversal nor native writes. Tunix
+rebooted into Linux and consumed the one-time GRUB entry. Captures and transfer
+staging were removed after verification. Online resize was outside this work.
+
+See the [ext2 contract](../docs/ext2.md) and [N100 qualification](../docs/n100-hardware.md)
+for the maintained documentation.
 
 Native payload SHA256: 4e16c1dbea7e8c7b19f35126323c068b6462d2e2ba6eb32587bff3351d3e299b.
 Build/test evidence: build/ext2-index-*.log; generated fixtures under

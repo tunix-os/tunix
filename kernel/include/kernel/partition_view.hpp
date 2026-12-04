@@ -11,7 +11,9 @@ namespace kernel::partition {
 struct VolumeLease;
 
 inline GeometryPolicy volume_geometry(const block::Device& device) {
-#if TUNIX_HARDWARE_SURVEY
+#if TUNIX_ROOT_DISK && TUNIX_ROOT_USB
+    // A removable root image can occupy a prefix of the destination stick.
+    // The parser still validates both copies within that declared prefix.
     if (device.metadata.transport == block::Transport::usb)
         return GeometryPolicy::raw_image;
 #else

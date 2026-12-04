@@ -129,3 +129,5 @@ $(DRIVER_CONTRACT_DIR)/catalog.inc: driver-contract
 	@test -f "$@"
 $(BUILD_DIR)/kernel/security/service_image.o: $(DRIVER_CONTRACT_DIR)/catalog.inc
 $(BUILD_DIR)/kernel/security/service_image.o: private CPPFLAGS += -I$(DRIVER_CONTRACT_DIR)
+$(BUILD_DIR)/kernel/security/disk_driver.o: $(DRIVER_CONTRACT_DIR)/catalog.inc
+$(BUILD_DIR)/kernel/security/disk_driver.o: private CPPFLAGS += -I$(DRIVER_CONTRACT_DIR) -Ithird_party/monocypher

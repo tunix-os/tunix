@@ -261,6 +261,7 @@ long resolve(const Path& base, const char* path, Path& result,
              bool follow_final = true, MountNamespace* space = nullptr);
 bool permitted(const Node& node, const security::Credentials& credentials, unsigned access);
 /// Snapshot an already resolved executable under its retained attachment policy.
+long trusted_snapshot(const Path&, MountNamespace*, const char* name, Image&, bool executable);
 long executable_image(const Path&, Image&, const security::Credentials*);
 long executable_image(const File&, Image&, const security::Credentials*);
 long path(const Path& node, char* output, size_t capacity, MountNamespace* space = nullptr);

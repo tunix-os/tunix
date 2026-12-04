@@ -1,4 +1,9 @@
 #include <string.h>
+#include <fcntl.h>
+#include <dirent.h>
+#include <sys/mman.h>
+#include <stdlib.h>
+#include <tunix/driver_contract.hpp>
 #include <sys/stat.h>
 #include <tunix/elf_properties.hpp>
 #include <unistd.h>
@@ -53,6 +58,8 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
         return false;
     // objcopy retains the program layout in separate debug files. Admit
     // these as non-executable data only under the debugger's data directory.
+    const bool driver = !strncmp(path, "usr/libexec/drivers/", 20) &&
+                        length >= 4 && !strcmp(path + length - 4, "-drv");
     const bool debug = !dependency && !(mode & 07111) &&
                        !strncmp(path, "usr/lib/debug/", 14) &&
                        length > 6 && !strcmp(path + length - 6, ".debug");
@@ -85,7 +92,7 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
         if (p.type == 3) {
             static constexpr char interp[] = "/lib/ld-tunix.so";
             char name[sizeof(interp)];
-            if (p.size != sizeof(name) || !read(p.offset, name, sizeof(name)) ||
+            if (driver || p.size != sizeof(name) || !read(p.offset, name, sizeof(name)) ||
                 memcmp(name, interp, sizeof(name)))
                 return false;
             if (dependency)
@@ -109,7 +116,7 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
             break;
         switch (tag) {
         case 1: // DT_NEEDED
-            if (nneeded == 256)
+            if (driver || nneeded == 256)
                 return false;
             needed[nneeded++] = value;
             break;
@@ -148,7 +155,44 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
     return false;
 }
 
+// Compare with the installed core, which can differ from the booted core
+// during an upgrade. Controlled launch independently checks the running ABI.
+static bool installed_contract(int fd)
+{
+    struct stat st{};
+    if (fstat(fd, &st) || st.st_size < 64) return false;
+    const size_t bytes = st.st_size;
+    auto* image = static_cast<uint8_t*>(mmap(nullptr, bytes, PROT_READ, MAP_PRIVATE, fd, 0));
+    if (image == MAP_FAILED) return false;
+    DIR* profiles = opendir("/usr/share/tunix/driver-abi");
+    bool found = false;
+    while (profiles && !found) {
+        auto* entry = readdir(profiles);
+        if (!entry) break;
+        const char* name = entry->d_name;
+        size_t length = strlen(name);
+        if (length <= 5 || strcmp(name + length - 5, ".json")) continue;
+        int catalog = openat(dirfd(profiles), name, O_RDONLY | O_NOFOLLOW);
+        if (catalog < 0) continue;
+        if (!fstat(catalog, &st) && st.st_size > 1) {
+            size_t size = st.st_size;
+            char* data = static_cast<char*>(malloc(size));
+            found = data && pread(catalog, data, size, 0) == ssize_t(size) && data[size-1] == '\n' &&
+                    tunix::driver::matches_contract(image, bytes, data, size-1);
+            free(data);
+        }
+        close(catalog);
+    }
+    if (profiles) closedir(profiles);
+    munmap(image, bytes);
+    return found;
+}
+
 extern "C" int tpkg_elf_compatible(int fd, const char* path, mode_t mode)
 {
-    return tpkg_inspect_image(fd, path, mode, nullptr, nullptr);
+    if (!tpkg_inspect_image(fd, path, mode, nullptr, nullptr)) return false;
+    const size_t n = strlen(path);
+    if (!strncmp(path, "usr/libexec/drivers/", 20) && n >= 4 && !strcmp(path+n-4, "-drv"))
+        return (mode & 0111) && installed_contract(fd);
+    return true;
 }

@@ -69,6 +69,22 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
         elif source != 'busybox.elf':
             shutil.copyfile(programs / source, target)
             target.chmod(0o755)
+    contracts = programs.parent / 'generated/driver-contract'
+    if contracts.is_dir():
+        catalog = tree / 'usr/share/tunix/driver-abi'
+        catalog.mkdir(parents=True, mode=0o755)
+        catalog.parent.chmod(0o755)
+        for profile in contracts.glob('*.json'):
+            shutil.copyfile(profile, catalog / profile.name)
+            (catalog / profile.name).chmod(0o644)
+    signing = programs.parent / 'driver-signing'
+    for destination in inventory:
+        if destination.startswith('usr/libexec/drivers/') and destination.endswith('-drv'):
+            record = signing / (Path(destination).name + '.record')
+            if record.is_file():
+                target = tree / (destination + '.record')
+                shutil.copyfile(record, target)
+                target.chmod(0o644)
     if shell == 'busybox':
         busybox_manifest.install(programs / 'busybox.elf', tree / 'bin')
     # Provide the conventional interpreter path for packages installed now or

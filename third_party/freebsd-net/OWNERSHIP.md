@@ -50,7 +50,9 @@ ambiguous duplicate local IPv4 address configuration initially. Accept unicast
 local delivery only for an address assigned to the ingress interface (loopback is
 separate); document this strong-host policy in configuration. Choose the longest
 prefix route, then metric, then immutable interface identity for a deterministic
-tie. An explicitly bound source must remain valid for the selected egress; otherwise
+tie.
+
+An explicitly bound source must remain valid for the selected egress; otherwise
 return an error rather than silently substituting an address. Neighbor and fragment
 state remains interface-scoped. Forwarding is disabled. These are native policy
 choices, not implied FreeBSD defaults, and require N3 tests before live exposure.
@@ -62,7 +64,9 @@ connection/SYN-cache tables and per-connection byte/bitmap windows. It therefore
 has no fallible mbuf, reassembly-node or SACK-hole allocation on packet input.
 SACK hints never release bytes and are discarded on RTO; NewReno remains the
 congestion/recovery policy. Inline owner deadlines replace queued callbacks for
-TCP, so table retirement cannot race a timer reference. Full connection backing
+TCP, so table retirement cannot race a timer reference.
+
+Full connection backing
 remains charged through TIME_WAIT instead of using a compact timewait allocation.
 SYN-cache pressure drops new SYNs; SYN cookies are not enabled. These are concrete
 native substitutions for the earlier allocation ledger, not removed quota or

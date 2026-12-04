@@ -6,6 +6,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import hashlib
 import json
+import os
 import shutil
 import ssl
 import sqlite3
@@ -27,11 +28,47 @@ DATABASE = '/home/tpkg-test.db'
 WAL_DB = '/var/lib/tpkg/installed.db'
 
 
-def registration_seeds(seed, destination, system_packages):
+def registration_seeds(seed, destination, system_packages, vm):
     record = json.loads(seed.read_bytes())
     (destination / 'registration.json').write_bytes(seed.read_bytes())
     archive, = system_packages.glob('tunix-drivers-base-*.tpkg')
     shutil.copyfile(archive, destination / 'tunix-drivers-base.tpkg')
+    # Exercise an independently packaged executable across a real PID 1 reboot.
+    with tempfile.TemporaryDirectory(dir=system_packages) as temporary:
+        work = Path(temporary)
+        root = work / 'payload'
+        drivers = root / 'usr/libexec/drivers'
+        drivers.mkdir(parents=True)
+        for directory in root.rglob('*'):
+            directory.chmod(0o755)
+        name = 'local-e1000e-drv'
+        image = drivers / name
+        subprocess.run(['strip', '-g', '-o', image, vm / 'userspace/e1000e-drv.elf'], check=True)
+        image.chmod(0o755)
+        cli = Path('data/driver-sdk/driverctl').resolve()
+        subprocess.run([cli, 'keygen', work / 'key'], check=True)
+        key = subprocess.check_output(['openssl', 'pkey', '-pubin', '-in', work / 'key/public.pem',
+                                       '-pubout', '-outform', 'DER'])
+        (destination / (hashlib.sha256(key).hexdigest() + '.der')).write_bytes(key)
+        subprocess.run([cli, 'sign', work / 'key/private.pem', image, name, 'nic', '8086:10d3',
+                        drivers / (name + '.record')], check=True,
+                       env=dict(os.environ, TUNIX_DRIVER_SDK=str(vm / 'generated/driver-contract')))
+        base = next(x['manifest'] for x in record['packages'] if x['manifest']['name'] == 'tunix-drivers-base')
+        manifest = dict(version=tpkg.FORMAT, format='tpkg', name='local-ethernet',
+                        package_version='1', package_revision=0, package_epoch=0,
+                        target=base['target'], runtime_dependencies=base['runtime_dependencies'],
+                        files=ports.inventory(root))
+        tpkg.pack(destination / 'local-ethernet.tpkg', manifest, root)
+        from driver_sdk import generate
+        catalog = vm / 'generated/driver-contract'
+        api = json.loads((catalog / 'e1000e.json').read_text())['api']
+        for variant in ('previous', 'next'):
+            alternate = work / variant
+            generate(alternate, api + '-' + variant)
+            subprocess.run(['objcopy', '--update-section',
+                            f'.note.tunix.driver={alternate / "e1000e.note"}', image], check=True)
+            manifest['files'] = ports.inventory(root)
+            tpkg.pack(destination / f'local-ethernet-{variant}.tpkg', manifest, root)
     archive, = system_packages.glob('tunix-tools-*.tpkg')
     with tempfile.TemporaryDirectory(dir=system_packages) as temporary:
         workspace = Path(temporary)
@@ -178,6 +215,8 @@ capctl disable local-bind | grep 'active=0 candidate=0'
 [ "$(tpkg owner /bin/ip)" = tunix-tools ]
 [ "$(tpkg owner /usr/bin/tpkg)" = tpkg ]
 tpkg unhold tunix-core && exit 9
+tpkg remove local-ethernet
+rm /etc/tunix/drivers/8086:10d3
 tpkg remove tunix-drivers-base && exit 10
 tpkg register registration.json && exit 11
 /usr/bin/tpkg-smoke forget-image-inventory
@@ -191,7 +230,7 @@ tpkg migrate-base registration.json && exit 44
 [ "$(tpkg owner /usr/libexec/drivers/e1000e-drv)" = tunix-drivers-base ]
 [ "$(tpkg owner /bin/ip)" = tunix-tools ]
 ip link | grep 'lo'
-tpkg add --replace tunix-drivers-base.tpkg && exit 45
+tpkg add --replace tunix-drivers-base.tpkg || exit 45
 tpkg add tools-api-mismatch-1.tpkg && exit 46
 tpkg add --replace tunix-tools.tpkg
 [ "$(cat /usr/share/tunix-tools-updated)" = 'updated tools' ]
@@ -372,6 +411,13 @@ echo 'tpkg: local and signed repository transactions passed'
 """)
 
     (fixtures / 'cap-setup.sh').write_text("""set -eu
+cd /usr/share/tpkg-test
+tpkg add local-ethernet-previous.tpkg && exit 47
+tpkg add local-ethernet-next.tpkg && exit 48
+tpkg add local-ethernet.tpkg
+mkdir -p /etc/tunix/driver-keys/nic /etc/tunix/drivers
+cp *.der /etc/tunix/driver-keys/nic/
+echo local-e1000e-drv > /etc/tunix/drivers/8086:10d3
 cap-bind | grep "ordinary non-root bind denied"
 capctl create local-bind /usr/bin/cap-bind
 capctl stage local-bind 0 1001 1001 4 22 | grep 'candidate=1'
@@ -519,6 +565,7 @@ def reboot(command, qmp, qtest, serial, nic):
             configure(qtest, True, ports=(3, 5) if nic else (5,))
             qmp_commands(qmp, [('cont', {})])
             wait_for_output(serial, 0, has_shell_prompt, process)
+            assert "authenticated disk image /usr/libexec/drivers/local-e1000e-drv" in serial.read_text()
             guest_command(qmp, serial, '/usr/bin/tpkg-smoke wal-recover',
                           'tpkg: recovered WAL after abrupt VM stop')
             guest_command(qmp, serial, '/bin/sh /usr/share/tpkg-test/install-test.sh',

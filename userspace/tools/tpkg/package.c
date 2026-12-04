@@ -164,6 +164,14 @@ void transaction_add(struct transaction *tx, int fd, int manual, int upgrade, co
         const char *hash = column(entries, 3), *target = column(entries, 4);
         const char *hardlink = column(entries, 5);
         int mode = sqlite3_column_int(entries, 2), directory = !strcmp(kind, "directory");
+        const char *reserved[] = {"etc/tunix/driver-keys", "etc/tunix/drivers", "usr/share/tunix/driver-abi"};
+        for (unsigned i = 0; i < sizeof(reserved)/sizeof(*reserved); ++i) {
+            size_t n = strlen(reserved[i]);
+            if ((!strncmp(path, reserved[i], n) && (!path[n] || path[n] == '/')) ||
+                (!directory && strlen(path) < n && !strncmp(path, reserved[i], strlen(path)) &&
+                 reserved[i][strlen(path)] == '/'))
+                fail("driver trust and selection are administrator-managed");
+        }
         if (!valid_path(path) || !strncmp(path, "var/lib/tpkg/", 13) ||
             (!directory && !strcmp(path, "var/lib/tpkg")) ||
             !strcmp(path, "usr/share/info/dir") ||
@@ -253,6 +261,13 @@ void transaction_add(struct transaction *tx, int fd, int manual, int upgrade, co
     archive_check(reader, archive_read_free(reader) == ARCHIVE_OK);
     finish(insert);
     finish(entries);
+    sqlite3_stmt *unsigned_driver = statement(db,
+        "SELECT 1 FROM planned p WHERE p.name=? AND p.path GLOB 'usr/libexec/drivers/*-drv'"
+        " AND (p.kind!='file' OR NOT EXISTS (SELECT 1 FROM planned s WHERE s.name=p.name"
+        " AND s.path=p.path||'.record' AND s.kind='file')) LIMIT 1");
+    bind_text(unsigned_driver, 1, name);
+    if (row(unsigned_driver)) fail("driver package requires a regular executable and signed record");
+    finish(unsigned_driver);
     finish(meta);
     free(manifest);
 }

@@ -208,7 +208,7 @@ def main():
                 root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                                   packages=overlay, network='user', size_mb=512, package_seed=seed,
                                   system_packages=system_packages)
-                tpkg_fixture.registration_seeds(seed, overlay / 'usr/share/tpkg-test', system_packages)
+                tpkg_fixture.registration_seeds(seed, overlay / 'usr/share/tpkg-test', system_packages, vm)
                 root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                                   packages=overlay, network='user', size_mb=512)
                 subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',

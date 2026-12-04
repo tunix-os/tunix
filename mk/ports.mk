@@ -356,3 +356,10 @@ test-driver-contract: driver-sign
 	@set -e; for spec in 'edu-drv edu' 'virtio-net-drv virtio-net' 'e1000e-drv e1000e' 'rtl8169-drv rtl8169' 'virtio-gpu-drv gpu'; do \
 	  set -- $$spec; "$(DRIVER_SIGN_DIR)/contract-test" "$(BUILD_DIR)/userspace/$$1.elf" "$(DRIVER_CONTRACT_DIR)/$$2.json"; \
 	done
+root-programs: driver-sign
+
+.PHONY: test-disk-drivers
+test-disk-drivers:
+	+$(MAKE) disk root-programs BUILD_DIR="$(BUILD_DIR)/disk-driver" ROOT_DISK=1 ROOT_TRANSPORT=ahci \
+	  ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(PYTHON) tools/disk_driver_fixture.py "$(abspath $(BUILD_DIR)/disk-driver)" "$(abspath $(BUILD_DIR)/disk-driver-results)"

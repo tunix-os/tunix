@@ -13,6 +13,7 @@ Two host-KVM vCPUs on cores 1/2 of one LLC, helpers on 0/8/16/24, verified
 affinities before and after measurement. Same BIOS BusyBox/ext2 image profile,
 non-LTO, no guest task pinning. A foreground session slept for 10 ms, timestamped
 its return, then wrote a byte to a raw PTY master and read it from the slave.
+
 Each of three runs per kernel used 8 warmups and 240 measured samples per load,
 with 0, 2 or 6 ordinary CPU-bound child processes. The second kernel changed
 the initial EEVDF request length to 1 ms; weight, protection and the 5 ms

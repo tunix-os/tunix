@@ -28,6 +28,7 @@ help:
 	  'make port-build PORT=bash  Build/stage a package and its dependencies' \
 	  'make port-test PORT=bash   Execute its declared Tunix guest qualification' \
 	  'make demo PORTS="bash"    Add selected packages to the fresh ext2 root' \
+	  'make live-usb         Build a standalone UEFI USB image with the demo userland' \
 	  'make test-sdk[-uefi]   Test SDK programs, shared libc and plugins in Tunix' \
 	  'make test-userland-tools[-uefi]  Test native archive/compression/text tools' \
 	  'make benchmark-userland        Time codecs/timers with verified VM placement' \

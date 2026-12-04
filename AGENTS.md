@@ -69,7 +69,9 @@ immutable embedded root, devfs and real open-file descriptions; PS/2 input feeds
 userspace typing demo. Copied channels, pipes, poll/select, socket pairs,
 ext2 pathname Unix sockets and FIFOs, descriptor transfer, scoped services,
 shared backing/rings and bounded POSIX/SysV IPC subsets are implemented.
-Read docs/ipc.md for Unix socket lifetime and transfer contracts. Run
+Read docs/ipc.md for Unix socket lifetime and transfer contracts.
+
+Run
 `test-unix-sockets` and `test-unix-sockets-uefi` after pathname IPC changes.
 Native BusyBox sh and its reviewed applets run by default with `make run`;
 `BASH=1` selects Bash, and `BUSYBOX=0` or legacy `BASH=0` selects keytest. Read `docs/vfs.md` for backend/keyboard contracts. Read `docs/observation-compatibility.md`
@@ -90,7 +92,9 @@ on. Storage/shared-resize benchmarks also opt in without the general PERF_TESTS
 payload. Explicit switches permit LTO qualification under self-tests and retain a
 non-LTO comparison. Keep -g for symbols in either mode.
 Kernel GPR C/C++ IR is resolved by GCC into kernel/lto.o with
--flinker-output=nolto-rel before raw final placement. Audit this native object,
+-flinker-output=nolto-rel before raw final placement.
+
+Audit this native object,
 not source IR; check_gpr.py deliberately rejects unresolved LTO sections.
 Keep generic cpu_policy.cpp, assembly and explicit SIMD/state test objects
 outside that optimization domain. Userspace bootstrap, loader entry and IFUNC
@@ -225,7 +229,9 @@ current-thread reads mask interrupts. Final child usage transfers exactly once
 with successful registry removal under the relationship lock. Preserve failed
 copyout, automatic-collection and reparenting semantics. test-libc-usage covers
 production libc conversion/error boundaries; test-process-info covers live POSIX
-accounting. Scheduler self-tests force the sampling RPC on every online CPU.
+accounting.
+
+Scheduler self-tests force the sampling RPC on every online CPU.
 CPU-clock lookup uses a demand-allocated process-bound weak-reference index,
 copied on fork and retained by exec. Tokens never wrap/reuse; task references include
 the kernel thread incarnation, not only TID slot generation. Permissions are
@@ -282,6 +288,12 @@ Preserve read-only refusal and result-volume identity checks. A native 9950X
 survey report persisted to USB ext2 and passed all checksums when read from Linux.
 See docs/hardware-survey-usb.md for this result and its input coverage.
 
+The production `live-usb` target is separate from the survey. It boots normal
+init with the demo userland on a writable ext2 partition and selects that
+partition by GPT PARTUUID. Keep the EFI partition and root identities stable
+when growing the root offline. Run `test-live-usb` to check a resize before
+first boot, USB login, persistence and clean power-off with no internal disk.
+
 ## Display drivers
 
 Read docs/display-contract.md and docs/display-driver-plan.md before changing
@@ -312,6 +324,7 @@ Realtek NIC alongside kernel USB/NVMe owners. Kernel xHCI workers retain DMA/IRQ
 and wakes. Unknown completion or uncertain retirement retains controller backing.
 The signed input role (ID 5) receives copied reports and bounded Output requests,
 with no MMIO/DMA grants. It implements HID decoding, US layout, repeat and USB LEDs.
+
 PS/2 snapshots join the same path when enabled. The private three-page input/terminal
 ring has process-bound mappings, inert fork inheritance and coordinated peer closure;
 ordinary apps still use terminal descriptors and cannot subscribe to raw input.
@@ -356,6 +369,7 @@ The internal SharedEvent helper requires one consumer and cooperating producers;
 it is not an aggregate trusted across hostile providers. Run test-userspace and
 required/AUTO/masked service profiles after wait changes; require the event marker
 and actual helper hardware attempts for required profiles.
+
 The reference dispatcher defaults to a private shared completion event (one
 page/object charged to existing quotas); Config::shared_completion_event=false
 explicitly selects the pipe backend. Capture before scanning, join all producers
@@ -454,6 +468,7 @@ Pin/classify the immutable file before taking the provider gate; a worker's
 unrelated I/O must not wait for its own attachment RPC. Detach must report whether
 the worker dropped pointers: uncertain server VAs stay inert and never recycle.
 The generic enrollment API and legacy terminal API use the same binding.
+
 The bootstrap binding matrix sweeps production enrollment allocation failures,
 checks exact reference/page recovery and retires with allocation disabled. Keep
 its failpoints under SELF_TESTS and before any userspace task starts; test-userspace
@@ -551,7 +566,9 @@ continuations after callbacks return and never cache under an unexpanded alias.
 Route publication advances DNS cache views; scoped servers bind sources from
 their exact admitted attachment. Coupled A/AAAA shares one candidate and scope;
 advance only on two negative answers and reject conflicting positive canonical
-names. Require the live scope and coupled markers in the NIC matrix.
+names.
+
+Require the live scope and coupled markers in the NIC matrix.
 IPv6 contracts live in docs/network-ipv6.md. One link control owner handles
 DAD/RA/SLAAC/DHCPv6/MLD; each negotiated queue owns private neighbor, reassembly,
 PMTU and output state, refreshed from value-only configuration snapshots. IPv6
@@ -675,6 +692,7 @@ GRUB modules are installed somewhere other than `/usr/lib/grub/i386-pc`.
 Interactive and benchmark targets default to `QEMU_WAIT=auto`, which selects
 native AMD MWAITX with `cpu-pm=on` or WAITPKG with `cpu-pm=off`. Explicit
 `mwaitx` and `waitpkg` profiles require the selected feature at QEMU startup.
+
 Init reports its qualified libc backend and benchmarks reject unavailable
 execution. Dedicated regression fixtures retain explicit CPU masking. Interactive
 QEMU defaults to four CPUs
@@ -744,7 +762,9 @@ helpers to 0/3; `SERVICE_BENCH_VCPU_CPUS`, `SERVICE_BENCH_HELPER_CPUS` and
 `SERVICE_BENCH_OUTPUT` override placement/output. Runs must remain sequential
 without concurrent builds or stress. The runner requires common-TSC/CPL3
 qualification, verified affinity and actual worker hardware attempts in each
-required-backend sample. WAITPKG is the N100 default and MWAITX is the 9950X
+required-backend sample.
+
+WAITPKG is the N100 default and MWAITX is the 9950X
 default. AUTO and the required backend are interleaved in one run. Preserve raw
 serial, JSON, source/image hashes and affinity reports under BUILD_DIR. Read
 docs/service-benchmark.md before interpreting latency, guest scheduled time,
@@ -756,8 +776,7 @@ rejects incomplete/unqualified evidence and is part of `make test`.
 Core userspace subsystem executables end in `-srv`; device-specific driver
 executables end in `-drv`. Central input handling is a subsystem service; a
 future Xbox controller driver would be device-specific. Ordinary userland daemons
-conventionally end in `d`, without strict enforcement. The current inventory is
-terminal-srv, input-srv, compat-srv, stream-srv, edu-drv and e1000e-drv. Keep build artifacts,
+conventionally end in `d`, without strict enforcement. The executable and role inventory is in docs/service-identity.md. Keep build artifacts,
 signed launch argv, recovery/root inventories and test expectations consistent.
 Role IDs and IPC API names are independent of executable names. See the naming
 section in docs/service-identity.md for persistent-root upgrade notes.
@@ -1008,6 +1027,7 @@ Test production (`SELF_TESTS=0 SCHED_DEBUG=0`) and high RAM where relevant.
 Keep GRUB's protected-mode Multiboot2 handoff and require exited boot services.
 The bootstrap identity map spans 4 GiB; the initial allocator stays below 1 GiB.
 Never assume EFI places the boot block below 1 GiB or that page 0x8000 is free.
+
 Select AP trampoline storage from usable low RAM. Preserve explicit protected
 kernel aliases for EFI-reserved ELF backing. Validate framebuffer tag arithmetic,
 exclude its pages from allocation/WB aliases, and use supervisor NX/UC mappings.
@@ -1194,6 +1214,7 @@ Native monitor waits need `-overcommit cpu-pm=on` (`--cpu-pm` in the smoke tool)
 which disables selected KVM instruction exits and is an explicit test opt-in.
 `--require` enforces additional serial coverage markers at boot completion;
 successful fallback boot alone must not count as fast-path validation.
+
 Serial logs contain ANSI color codes; the smoke runner strips SGR for marker
 matching. `console::printf(Color, format, ...)` colors a whole formatted span;
 debug logs color their severity tag. The kernel formatter's `%u/%x` arguments
@@ -1273,6 +1294,7 @@ The hard handler only drains into preallocated storage and wakes the permanent
 scheduler-managed keyboard worker. Decoding runs there; the signed userspace terminal service
 handles editing and echo. Preserve GPR-only
 IRQ chains, ACPI source overrides, bounded controller polling and IRQ-core EOI.
+
 Terminal waits hold no file/terminal mutex while sleeping; signals/termination
 wake readers, and checked EFAULT copies must not consume queued input.
 Noncanonical scope is VMIN 0/1 with VTIME 0. Sessions/job control and ISIG are
@@ -1356,6 +1378,7 @@ bounded PAUSE/futex.
 When returning to the MWAITX host, follow the open benchmarking checklist in
 `docs/synchronization.md#follow-up-rebenchmark-auto-on-the-mwaitx-system` before
 extending the WAITPKG mutex/RW exception to MWAITX.
+
 WAITPKG is the normal AUTO backend on the N100; explicit diagnostic modes remain
 available. Qualification establishes legal execution, not a universal speedup.
 The maintained fork now exposes native MWAITX under guarded cpu-pm/migration
@@ -1531,8 +1554,9 @@ Fork/clone inherit limits and exec retains them. Libc samples the startup soft
 limit for pthread defaults (2 MiB when unlimited); explicit attributes override it.
 Preserve demand paging, guard collision checks and compiler stack probes. Run
 `test-userspace` for large frames, copyout growth, overflow and fork/exec coverage;
-see docs/userspace.md#userspace-stack-policy.
+see docs/process-address-space.md#userspace-stack-policy.
 VM allocation arenas remain 16; do not equate arena count with CPU count.
+
 `SCHED_TOPOLOGY=1` prefers idle physical cores before idle SMT siblings and uses
 bounded LLC locality preference. Prepared AP threads may be queued before online
 publication: placement must honor their validated affinity. `SCHED_GROUP_LLC=1`
@@ -1626,6 +1650,9 @@ source checkouts. Target dependencies use private SDK views; native binaries
 must not execute as build-host probes/tests. Preserve package manifests, staging
 collision checks, safe parent handling, links and complete recovery coverage.
 Services install in /sbin, drivers in /usr/libexec/drivers, ordinary ports in /usr.
+For controlled disk driver launch and independent updates, read docs/tpkg.md
+and docs/service-identity.md. Run test-disk-drivers and test-tpkg-tools[-uefi]
+after changing admission, endorsement records or the installed ABI catalogue.
 Persistent root images require explicit refresh; normal builds do not rewrite
 them. BusyBox remains the default bootstrap/fallback shell. Run test-ports,
 test-sdk-tools, test-sdk[-uefi], existing Bash/BusyBox regressions, loader tests
@@ -1660,15 +1687,15 @@ fresh roots from the assembled runtime manifests. Existing roots require
 an explicit seed and verification. Shared image metadata such as the Info
 menu stays base-owned. Test host source features, exact lockfile replay,
 and signed publication with test-ports. Native packages still use the host SDK.
+The demo installs SQLite and sqlite-dev. The matching sqlite-dbg archive stays
+in the package cache for explicit installation. See docs/ports.md for
+subpackages and reuse of saved Perl and Libtool guest builds.
 Run test-tpkg-tools[-uefi] on disposable images. The fixture verifies actual
 SQLite rollback, WAL reader snapshots and checkpoints, writer exclusion, process
 and VM crash recovery, archive decoding, solver decisions and record-lock
 lifecycle. Tpkg initializes its local ext2 database in WAL mode with FULL
 synchronization. Preserve SQLite's real POSIX locking, file-backed shared
 mappings and fsync. Files::lock precedes the record-lock registry. Release both locks before
-The demo installs SQLite and sqlite-dev. The matching sqlite-dbg archive stays
-in the package cache for explicit installation. See docs/ports.md for
-subpackages and reuse of saved Perl and Libtool guest builds.
 waking a waiter or using any file backend. Keep lock ownership bound to the
 process incarnation and canonical inode when descriptors alias or exec changes
 the table.
@@ -1680,6 +1707,7 @@ prepares hash-pinned upstream sources under BUILD_DIR without replacing an exist
 prepared checkout. Selected libc imports live in `userspace/libc/upstream/musl/`,
 with original-file hashes and COPYRIGHT; preserve their upstream formatting. Native
 C compilation excludes host libc headers and shares the userspace ISA/state policy.
+
 Keep the `userspace: libc string boundaries passed` and
 `userspace: libc allocation/fork passed` and `userspace: libc stdio/fork passed`
 guest regression markers. The allocator
@@ -1752,7 +1780,7 @@ Calendar conversion and strftime support UTC/C locale only; unsupported TZ fails
 ENOTSUP. Preserve the native calendar marker and make test-libc-time comparisons.
 CLOCK_REALTIME and libc time use the validated boot RTC plus monotonic elapsed
 time. Timezone databases and clock setting remain unsupported. Process alarms
-and ITIMER_REAL are implemented; see docs/userspace.md#process-interval-timers. Bash, zsh and BusyBox use the native
+and ITIMER_REAL are implemented; see docs/process-limits.md#process-interval-timers. Bash, zsh and BusyBox use the native
 sessions/foreground/signals and userspace terminal service.
 
 ## D5/D6 userspace device laboratory
@@ -1899,7 +1927,9 @@ retain dirty backing and forbid replay. Eight metadata slots are reserved. AHCI
 has 32 ordinary request slots plus two writeback slots with boot-allocated 4-KiB
 staging; both classes retain one FIFO. Block-cache reads/writes/flush use reserved
 submission without runtime staging allocation. Prepare the shared per-device
-metadata identity before memory pressure. Exhausted reserves return EAGAIN;
+metadata identity before memory pressure.
+
+Exhausted reserves return EAGAIN;
 there is no background retry. Raw userspace IO uses the separately admitted
 scoped storage descriptors described below.
 `test-vfs-path` is a sanitizer host test in `make test`. SELF_TESTS covers dynamic
@@ -2096,7 +2126,7 @@ root-repair operate offline under the launcher's exclusive sidecar lock. No moun
 loop devices or host-disk writes. The disk supplies /, devfs /dev, embedded
 /recovery; initial authenticated init remains embedded. Refused root uses recovery.
 
-`make demo` recursively selects the normal run path with BusyBox, ext2 root and
+`make demo` recursively selects the normal run path with embedded BusyBox recovery, disk-root zsh and
 AHCI, full ACPI/PCI discovery and IOMMU boot, while SELF_TESTS/SCHED_DEBUG/PERF_TESTS,
 service demos, benchmark modes and task-scale runs are disabled. Defaults use
 build/demo and build/demo/data/root.img, overridable with DEMO_BUILD_DIR and
@@ -2227,6 +2257,7 @@ The leaf uses REP MOVSB, with recovery only for data-access page faults at that
 exact instruction, after normal demand/COW resolution. PKU is enforced; CET,
 reserved-bit, instruction-fetch and unrelated faults retain normal handling.
 No process-wide signal handler or per-call syscall/registration is installed.
+
 The helper is preserved across fork, replaced on exec and cannot be unmapped,
 made writable or re-keyed. Keep the native tests' observed interrupted-REP check,
 nested handler fault, partial residuals, PKU denial and concurrent VM mutation.
@@ -2471,6 +2502,9 @@ lookup rechecks the tuple in that order before listener fallback. N7 is complete
 within the bounded virtual profiles; read `docs/network-benchmark.md` for final
 measurements, bottlenecks and qualification. Read docs/network-configuration.md
 before changing N8 management, init startup or retained IPv4 ID history.
+
+### Configuration authority
+
 Management descriptors retain exact provider incarnations and independent inspect/configure
 rights. Ambient configure admission requires eUID 0; retained descriptors may be
 attenuated/delegated into confinement. Configuration replacements require exact
@@ -2482,6 +2516,9 @@ Production startup/restart waits 120 seconds after proven exclusive queue admiss
 only the isolated NIC_MULTI_TEST fixture uses zero startup delay. Run
 `test-network-configuration-root` for real recovery timing and installed ext2 tools,
 plus host configuration/history tests and protected multi-NIC/owner profiles.
+
+### Direct socket bindings
+
 Network bindings use one process/provider group with per-owner lanes and append-only
 membership controls. Never reuse a closed member control or reset an unknown lane
 credit. Grouped direct wire uses interface ID 4; retired ID 3 returns ENOTSUP
@@ -2489,16 +2526,25 @@ before publication so older libc can fall back. Never reuse a wire ID for an
 incompatible layout. Kernel FD storage is sparse under RLIMIT_NOFILE; broker record backing
 also grows in bounded segments. Run test-segmented-slots, test-network-direct,
 test-userspace and test-nic-mq[-uefi] after these lifetime/capacity changes.
+
+### Multiqueue fixtures
+
 NIC_QUEUE_PAIRS selects reviewed modern virtio capacity (1/2/4/8/16); the test's
 NIC_TEST_QUEUES selects actual TAP pairs. NIC_MQ_MODEL=mixed exercises e1000e plus
 virtio asymmetry. A temporary unprivileged network namespace supplies TAP FDs;
 no host routes/interfaces change. Each pair has a pinned driver worker; one
 remapped MSI-X route currently wakes all workers. No RSS offload claim.
+
+### Owner handoff and notifications
+
 Distributed SYN owners retain children through transactional remote accept. Close
 must adopt committed cookies before retiring unaccepted tickets. Worker events
 cover cross-owner publications, packet credit returns and timer/FD readiness;
 provider capture precedes direct-binding scan requests and parking. Run multi-NIC
 coverage with 1 and 16 owners after changing this capture ordering.
+
+### Shared queue lifetimes
+
 NIC lanes use two backing objects grouped by writer, with six component mappings.
 Never consolidate opposite-writer pages into the same growable shared object.
 Only the SharedEvent consumer clears armed; a delayed producer must not consume
@@ -2506,6 +2552,9 @@ another wait's arm. Kernel combined waits recheck the retained durable predicate
 at the final park boundary. Signal delivery rechecks group stop/exit under the
 task lock before clearing interrupt_requested. The native event tests include
 sixteen-consumer fanout; NIC tests require repeated complete provider stops.
+
+### Benchmark selection
+
 `make benchmark-network NETWORK_OWNERS=2` runs the qualified two-vCPU harness.
 Keep 1/2/4/8/16 owner comparisons sequential, with verified same/split LLC and SMT
 placement and no builds during sampling. Default direct spin budget is one brief
@@ -2779,7 +2828,9 @@ Read `docs/vm-cache.md` before changing canonical fills or speculative I/O.
 Logical jobs pin their source, carry a mapping generation and try backend/domain
 admission without waiting. Active requests retain those leases through retirement;
 queue cancellation is not DMA cancellation. Never evict while holding range
-contents locks. Demand warming trims beforehand; predicted windows can reclaim
+contents locks.
+
+Demand warming trims beforehand; predicted windows can reclaim
 clean unmapped pages before enqueueing, but workers refuse residency pressure.
 The block scattered-read helper drains every accepted ticket after partial
 failure and retains uncertain ownership. Run `test-block-read`, full host tests,
@@ -2864,6 +2915,7 @@ Startup dependencies/dlopen use a read-only metadata view and atomic TU_IMAGE_MA
 reservation; never restore full-file/segment copying or replace mappings through
 an unchecked fixed-address window. Complete canonical pages share cache frames,
 writes use COW, and segment boundaries/BSS must hide unrelated file bytes.
+
 Reauthorize each open before coalescing source charges by inode/UID/attachment/nosuid policy.
 Retain cache/frame/source ownership through shootdown and release leases outside
 VM locks. Run test-image-layout, test-sdk[-uefi], disk-exec/ext2 and required/AUTO/
@@ -2904,7 +2956,9 @@ Pressure compression defaults enabled with a 25%-of-managed-RAM pool ceiling.
 Ordinary POSIX/SysV backing opts into paging; native service/driver transport stays
 wired. Read docs/vm-pages.md before changing shared slots or resize: retain stable
 Page references, validate extent generations, and pin partial boundaries before
-space closure. Whole removed tokens need no decode. V4 process paged_bytes counts
+space closure. Whole removed tokens need no decode.
+
+V4 process paged_bytes counts
 logical nonpresent aliases, not unique physical pool storage. Run host codec/store
 sanitizers, test-compression-pressure, native userspace/SDK, ext2 truncate, USB,
 shared-resize, required/AUTO/masked waits and LTO/UEFI profiles after changes. Keep ordinary kernel code GPR-only and workers migratable. Never
@@ -2915,7 +2969,7 @@ COW preparation must revalidate the exact leaf identity, not only VMA generation
 
 ## Process interval timers
 
-Read docs/userspace.md#process-interval-timers before changing timer delivery.
+Read docs/process-limits.md#process-interval-timers before changing timer delivery.
 One embedded timer per process backs alarm/setitimer/getitimer, shares the
 CPU-local deadline/deferred machinery and retains Process until tree, queued and
 executing ownership are quiescent. Final-task reaping cancels before resources
@@ -2945,7 +2999,7 @@ objects must not pin a retiring Task or delay exec quiescence.
 claimed signal delivery, publish finite limit changes under clock membership,
 and keep unrestricted processes on the existing unwatched scheduler path.
 Fork inherits configured seconds against a fresh clock. Exec keeps the limit
-and consumed time. Read docs/userspace.md#process-cpu-limits for enforcement.
+and consumed time. Read docs/process-limits.md#process-cpu-limits for enforcement.
 
 
 Wave 3 uses checksum-pinned zlib/libbz2/liblzma and GNU archive/text packages.
@@ -3081,7 +3135,9 @@ canonical-sector masks across inode domains. Raw whole-disk claims still exclude
 selected volumes. Compatible attachments share one filesystem instance. Normal
 unmount checks each propagated view; final backing checks include inode/VM pins.
 Retained foreign directory views must keep lookup working after namespace exit;
-collect managed owners only after retained_views reaches zero. Final reclamation
+collect managed owners only after retained_views reaches zero.
+
+Final reclamation
 and disk IO run outside topology exclusion on migratable work. Keep cache/media
 claims on uncertain cleanup, but do not poison media for parser/OOM/transient
 admission failures. Init and mount -a use the same fully preflighted six-field
@@ -3125,7 +3181,9 @@ provider or login-worker authority. Ordinary name lookup reads caller-namespace
 files; authentication uses the provider's private canonical snapshot.
 Account and storage conversations allocate with admission. Cancel queued work
 under the queue lock, and retain executing records and their proofs through
-completion even after disconnect. Keep UID rate windows tied to the stamped
+completion even after disconnect.
+
+Keep UID rate windows tied to the stamped
 invoker and expire them independently of conversation lifetime. The roster is
 indexed by exact login incarnation.
 Fresh normal images provision a regular admin and locked direct root login;

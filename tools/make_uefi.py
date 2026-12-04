@@ -14,8 +14,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--kernel', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--esp-only', action='store_true', help='emit the FAT32 volume for GPT assembly')
     parser.add_argument('--efi-output', type=Path,
                         help='also retain the standalone loader for an existing GRUB/ESP')
+    parser.add_argument('--virtio-gpu', action='store_true', help='request native Q35 virtio display handoff')
     parser.add_argument('--root-source', default='', help='optional Tunix root= selector')
     parser.add_argument('--log-buf-len', help='kernel log storage in bytes, optionally with K/M/G suffix')
     parser.add_argument('--diagnostic-log-buf-len', help='diagnostic transcript size with optional K/M/G')
@@ -25,7 +27,6 @@ def main():
     parser.add_argument('--grub-dir', default='/usr/lib/grub/x86_64-efi')
     parser.add_argument('--grub-mkstandalone', default='grub-mkstandalone')
     parser.add_argument('--gfxpayload', default='1920x1080x32,1280x720x32,800x600x32,auto')
-    parser.add_argument('--virtio-gpu', action='store_true', help='request native Q35 virtio display handoff')
     args = parser.parse_args()
     if not all(re.fullmatch(r'auto|[1-9][0-9]*x[1-9][0-9]*(?:x(?:24|32))?', mode)
                for mode in args.gfxpayload.split(',')):
@@ -95,18 +96,19 @@ def main():
         subprocess.run(['mmd', '-i', str(partition), '::/EFI', '::/EFI/BOOT'], check=True)
         subprocess.run(['mcopy', '-i', str(partition), str(loader),
                         '::/EFI/BOOT/BOOTX64.EFI'], check=True)
-        # An MBR EFI System Partition is sufficient; no legacy boot code or
-        # host grub-install invocation is involved. The BIOS image is separate.
-        first_lba = 2048
-        mbr = bytearray(512)
-        struct.pack_into('<B3sB3sII', mbr, 446, 0, b'\xfe\xff\xff', 0xef,
-                         b'\xfe\xff\xff', first_lba, partition_bytes // 512)
-        mbr[510:] = b'\x55\xaa'
-        image = work / 'uefi.img'
-        with image.open('wb') as disk, partition.open('rb') as source:
-            disk.write(mbr)
-            disk.seek(first_lba * 512)
-            shutil.copyfileobj(source, disk)
+        image = partition
+        if not args.esp_only:
+            # The separate UEFI boot disk needs only an MBR ESP.
+            first_lba = 2048
+            mbr = bytearray(512)
+            struct.pack_into('<B3sB3sII', mbr, 446, 0, b'\xfe\xff\xff', 0xef,
+                             b'\xfe\xff\xff', first_lba, partition_bytes // 512)
+            mbr[510:] = b'\x55\xaa'
+            image = work / 'uefi.img'
+            with image.open('wb') as disk, partition.open('rb') as source:
+                disk.write(mbr)
+                disk.seek(first_lba * 512)
+                shutil.copyfileobj(source, disk)
         os.replace(image, args.output)
         if args.efi_output:
             # Publish a complete loader even when its destination is on another

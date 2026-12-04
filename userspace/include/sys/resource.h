@@ -28,7 +28,7 @@ typedef uint64_t rlim_t;
 /** Process-wide, inherited soft/hard limits. RLIM_INFINITY means unlimited.
  * RLIMIT_STACK bounds future main-stack VMA growth, not resident RAM. Libc
  * samples its startup soft value for pthread defaults; attributes override it.
- * @see [Stack policy](userspace.md#userspace-stack-policy)
+ * @see [Stack policy](process-address-space.md#userspace-stack-policy)
  */
 struct rlimit {
     rlim_t rlim_cur; ///< Enforced soft ceiling; lowering it does not unmap storage.

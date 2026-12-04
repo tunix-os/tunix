@@ -71,7 +71,7 @@ public:
 
 private:
     friend long snapshot(const Path&, uint32_t, Image&, const security::Credentials*, unsigned,
-                         bool);
+                         bool, bool);
     const uint8_t* data_ = nullptr;
     size_t bytes_ = 0;
     ImageStorage* storage_ = nullptr;
@@ -88,7 +88,7 @@ private:
  * budget. Errors preserve output.
  */
 long snapshot(const Path&, uint32_t charging_uid, Image&, const security::Credentials* = nullptr,
-              unsigned access = 0, bool leased = false);
+              unsigned access = 0, bool leased = false, bool force_copy = false);
 bool initialize_images();
 
 struct ImageStatistics {

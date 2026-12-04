@@ -40,6 +40,7 @@ resolution and numeric arithmetic. Tunix handles stream locks and buffering.
 Wide output to a byte-backed stream writes numeric ASCII directly. Wide buffer
 output widens those fragments in bounded chunks.
 The hex-digit table includes its unused terminating NUL for GCC 15 diagnostics.
+
 The exponent cursor starts at its empty end position to avoid a GCC LTO
 maybe-uninitialized diagnostic; exponent-producing branches still set it normally.
 The sink carries a snapshot of LC_CTYPE for `%lc` and `%ls`, which use the native
@@ -109,6 +110,7 @@ replaces musl's generated types with native stddef.h and x86-64 regoff_t.
 The algorithms are retained, including upstream TRE license notices.
 Private fnmatch_compat.h replaces wide/locale headers with C/POSIX single-byte
 decoding and ASCII classes/case folding; it does not publish wide-character APIs.
+
 UTF-8 bytes are preserved but wildcards operate on bytes, not Unicode characters.
 The private matcher decoder has its own symbol name; the public C-locale wide
 conversion API rejects non-ASCII sequences independently of this byte matcher.

@@ -434,7 +434,7 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
         assert db.execute('PRAGMA journal_mode').fetchone() == ('wal',)
         assert db.execute('SELECT name,manual,held FROM packages ORDER BY name').fetchall() == [
             ('a', 0, 0), ('feature', 1, 0), ('tunix-base', 1, 0),
-            ('tunix-core', 0, 1), ('tunix-drivers-base', 0, 1), ('tunix-tools', 0, 0)]
+            ('tunix-core', 0, 1), ('tunix-drivers-base', 0, 0), ('tunix-tools', 0, 0)]
         assert db.execute("SELECT name FROM owned WHERE path='usr/share/a/data'").fetchone() == (
             'tunix-core',)
     key = base / 'key.pem'

@@ -1,3 +1,4 @@
+#include <kernel/disk_driver.hpp>
 #include <kernel/display_surface.hpp>
 #include <kernel/cap_profile.hpp>
 #include <kernel/random.hpp>
@@ -841,12 +842,13 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             long* load_error = nullptr, bool secure = false,
             vfs::MountNamespace* filesystem = nullptr,
             uint64_t stack_limit = ResourceLimits::default_stack, bool confined = false,
-            cap_profile::Generation* generation = nullptr) {
+            cap_profile::Generation* generation = nullptr, const disk_driver::Candidate* driver = nullptr) {
     if (load_error)
         *load_error = -TU_ENOEXEC;
     service_image::Role identity;
     if (!service_image::identify(image.data(), image.size(), identity) ||
-        (required_role != service_image::Role::none && identity != required_role)) {
+        (required_role != service_image::Role::none && identity != required_role &&
+         !(driver && driver->authenticates(image, required_role)))) {
         return nullptr;
     }
     auto* space = create_space();
@@ -2747,6 +2749,20 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     if (!service_image::backing(role, data, bytes, policy)) {
         return -TU_ENOEXEC;
     }
+    disk_driver::Candidate candidate;
+    if (hardware) {
+        const auto* ceiling = service_policy::lookup(role);
+        const device::DevicePolicy* device = nullptr;
+        for (size_t i = 0; i < ceiling->device_count; ++i)
+            if (ceiling->devices[i].policy->id == policy) device = ceiling->devices[i].policy;
+        if (!device) return -TU_ENODEV;
+        if (auto error = candidate.select(parent.filesystem->root, parent.filesystem->mounts,
+                                          *device, selected)) {
+            KLOG(error, "driver", "disk admission refused policy=%u errno=%u", policy, uint64_t(-error));
+            return error;
+        }
+        entry = &selected;
+    }
     task_resource::Error creation_error;
     auto* child = prepare_process(&parent, 0, &creation_error, entry);
     if (!child) {
@@ -2784,8 +2800,12 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     }
     x86::InterruptFrame frame;
     uintptr_t tls;
-    child->space = load({data, data + bytes}, frame, tls, &child->credentials, role,
-                        nullptr, false, nullptr, child->resource_limits.stack.current);
+    Image embedded{data, data + bytes};
+    child->space = load(candidate.image().size() ? candidate.image() : embedded, frame, tls,
+                        &child->credentials, role, nullptr, false, nullptr,
+                        child->resource_limits.stack.current, false, nullptr, &candidate);
+    if (child->space && candidate.image().size())
+        KLOG(info, "driver", "authenticated disk image %s policy=%u", entry->executable, policy);
     const bool loaded =
         child->space && !initial_stack(*child->space, frame, args, child->credentials);
     child->observed_args_flags = observe_arguments(child->observed_args, args);

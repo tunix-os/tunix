@@ -21,6 +21,7 @@ control and the creation of raw storage and mount grants. Inventory network
 management handle creation and other effective-root checks alongside these.
 Keep operation-specific requirements (such as PID 1 for taking the power
 button), ordinary inspection and possession of a narrowed FD explicit.
+
 Test ordinary root, init, nonroot, confined root and the actual signed account
 writer. For destructive calls test the admission predicate or a fixture that
 stops before effects. Verify that a refused exec preserves the service and
@@ -43,7 +44,9 @@ by exact login/process incarnation. A small pending slot per physical VT
 suffices if init waits for its close acknowledgement before reusing that VT
 for another login. Other VTs progress independently. Retry a bounded amount
 of work from the existing maintenance tick with a deadline/backoff. A missing
-entry completes a close. Treat provider replacement explicitly: its new roster
+entry completes a close.
+
+Treat provider replacement explicitly: its new roster
 starts empty, and init reconciles surviving sessions using exact process,
 terminal and generation evidence. Preserve the distinction between login
 identity assignment and successful session admission. A repair concurrent
@@ -78,6 +81,7 @@ load for an already-attempted negative cache entry. Keep the atomic claim on
 the first enrollment so a signal handler can safely reenter. Share the socket
 adapter row between scalar, vectored and message I/O. Preserve FD invalidation,
 live-control checks, raw-fork/CLONE_VM behavior and unknown-completion handling.
+
 Verify the warm regular-file negative path in the generated LTO and non-LTO
 code. The audited x86-64 layout gives a concrete first target: removing one
 duplicate row saves 8,320 bytes of TLS extent per thread. Compare small reads
@@ -106,7 +110,9 @@ and roster reads before constructing a database snapshot. Maintain setup and
 degraded state from the authoritative store lifecycle, including repair and
 restart. For password verification, copy the required account, target,
 credential groups and revision under a short lock. Perform hashing and
-secret wiping outside it and revalidate before admitting a result. Keep a
+secret wiping outside it and revalidate before admitting a result.
+
+Keep a
 full candidate database for edits. Serialize filesystem publication with
 one writer gate, allowing readers to see a complete published revision.
 Define the point at which canonical replacement becomes visible and how

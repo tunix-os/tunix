@@ -27,11 +27,12 @@ Initial review boundaries:
 | netisr | Flow ordering and placement reference for native workers, not a kernel dispatch implementation to copy wholesale |
 | NewReno | Preserve congestion-control behavior behind an internal native interface |
 
-N0 design closure is recorded in PORTING.md, DEPENDENCIES.md, OWNERSHIP.md and
-UPSTREAM-REVIEW.md. `make test-network-contracts` also validates the internal wire
-record drafts. No-op lock/epoch/timer adapters are forbidden. N1 runtime and N2
-NIC transport are implemented; N3 qualification covers the Internet layer.
-The N4 UDP/socket integration is documented in `docs/network-udp.md`; TCP remains N5.
+## Port documentation
 
-DNS nameser/resolver references and native wire adaptations are recorded in
-[DNS-PORT.md](DNS-PORT.md). Live resolver integration is still pending.
+| Topic | Where to look |
+| --- | --- |
+| Source review, dependency closure and ownership | `PORTING.md`, `DEPENDENCIES.md`, `OWNERSHIP.md`, `UPSTREAM-REVIEW.md`. No-op lock, epoch or timer adapters are forbidden. |
+| Internal wire records | `make test-network-contracts` checks the records used by the native adapters. |
+| Native runtime, NIC transport and Internet layer | [Runtime](../../docs/network-runtime.md), [NIC contract](../../userspace/services/network/nic-contract.md), [Internet layer](../../docs/network-internet.md) |
+| Socket integration | [UDP broker](../../docs/network-udp.md), [TCP](../../docs/network-tcp.md) |
+| Resolver | [FreeBSD references and wire adaptations](DNS-PORT.md), [native DNS service](../../docs/network-dns.md) |

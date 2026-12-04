@@ -33,6 +33,7 @@ def native_owners(recovery):
     for path, (_, source) in recovery.items():
         if path.startswith('usr/libexec/drivers/') and path.endswith('-drv'):
             owners[path] = DRIVERS
+            owners[path + '.record'] = DRIVERS
         elif source in tools or path in ('bin/poweroff', 'usr/share/pci.ids'):
             owners[path] = TOOLS
     for name in ('getfacl', 'setfacl'):
@@ -60,7 +61,7 @@ def seed(tree, assembly, base_paths, inventory, *, version, api, native):
     standard = [name for name in ('e2fsprogs', 'dosfstools')
                 if any(record['name'] == name for record in manifests)]
     system[BASE] = system_manifest(BASE, version, target, [*system, *standard])
-    packages = [dict(manifest=manifest, manual=name == BASE, held=name in (CORE, DRIVERS))
+    packages = [dict(manifest=manifest, manual=name == BASE, held=name == CORE)
                 for name, manifest in system.items()]
     for manifest in manifests:
         if manifest['name'] in SYSTEM_PACKAGES or manifest['target'] != target:

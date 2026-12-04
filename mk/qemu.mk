@@ -199,6 +199,29 @@ demo:
 	  PORTS="$(PORTS)" TPKG_LOCK="$(TPKG_LOCK)" GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" \
 	  QEMU_GPU="$(QEMU_GPU)" QEMU_SSH_PORT="$(DEMO_SSH_PORT)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" ROOT_IMAGE_ACTION=reset ROOT_LOGIN_POLICY=demo $(DEMO_BUILD_OPTIONS)
 
+LIVE_USB_BUILD_DIR ?= $(BUILD_DIR)/live-usb
+LIVE_USB_IMAGE ?= $(LIVE_USB_BUILD_DIR)/images/tunix-live-usb.img
+LIVE_USB_LOGIN ?= demo
+.PHONY: live-usb live-usb-components test-live-usb
+live-usb:
+	+$(MAKE) live-usb-components BUILD_DIR="$(LIVE_USB_BUILD_DIR)" \
+	  PORTS="$(PORTS)" TPKG_LOCK="$(TPKG_LOCK)" GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" \
+	  $(filter-out ROOT_TRANSPORT=% AHCI_BOOT=% NVME_BOOT=% USB_BOOT=%,$(DEMO_BUILD_OPTIONS)) \
+	  ROOT_TRANSPORT=usb ROOT_PARTITION=2 USB_BOOT=1 AHCI_BOOT=0 NVME_BOOT=0 \
+	  HARDWARE_SURVEY=0 DIAGNOSTIC_BOOT=0 N100_HANDOFF=0 N100_NIC=0
+	$(PYTHON) tools/make_live_usb.py --kernel "$(LIVE_USB_BUILD_DIR)/kernel/tunix.elf" \
+	  --programs "$(LIVE_USB_BUILD_DIR)/userspace" $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(LIVE_USB_BUILD_DIR)/ports-root") \
+	  --output "$(LIVE_USB_IMAGE)" --size-mb "$(ROOT_SIZE_MB)" --login "$(LIVE_USB_LOGIN)" \
+	  --grub-dir "$(GRUB_EFI_DIR)" --gfxpayload "$(UEFI_GFXPAYLOAD)"
+
+live-usb-components: kernel root-programs check-gpr
+	+$(if $(strip $(PORTS) $(TPKG_LOCK)),$(MAKE) ports-stage)
+
+test-live-usb: check-qemu
+	$(PYTHON) tools/live_usb_test.py --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --qemu "$(QEMU)" --image "$(LIVE_USB_IMAGE)" --output "$(LIVE_USB_BUILD_DIR)/test-$(IOMMU_TEST_VENDOR)" \
+	  --vendor "$(IOMMU_TEST_VENDOR)"
+
 # Match demo's image selection, rather than the separate ROOT_IMAGE default.
 .PHONY: demo-check demo-repair
 demo-check demo-repair:

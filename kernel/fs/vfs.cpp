@@ -1081,6 +1081,22 @@ long image(const Path& base, const char* name, Image& output,
     return executable_image(entry, output, credentials);
 }
 
+// Resolve every component in the supervisor's own namespace using the secure
+// exec walk (root ownership, no writable group/other or symbolic links).
+long trusted_snapshot(const Path& root, MountNamespace* space, const char* name, Image& result,
+                      bool executable) {
+    Path entry;
+    {
+        NamespaceRead topology(space, root);
+        if (auto error = resolve_locked(root, name, entry, nullptr, false, true, nullptr, nullptr,
+                                        true, space))
+            return error;
+    }
+    if (mount_restrictions(entry) & (mount_nosuid | (executable ? unsigned(mount_noexec) : 0u)))
+        return -TU_EACCES;
+    return snapshot(entry, 0, result, nullptr, executable ? 1 : 4, false, true);
+}
+
 long executable_image(const Path& entry, Image& output,
                       const security::Credentials* credentials) {
     if (!entry || (mount_restrictions(entry) & mount_noexec))

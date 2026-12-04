@@ -574,6 +574,12 @@ def run(args):
                         if args.profile == 'group-denied' and 'ahci: initialization refused' in text:
                             break
                         raise RuntimeError('guest panic; see serial')
+                    if args.driver_refusal and has_shell_prompt(text):
+                        expected = f'disk admission refused policy=2 errno={args.driver_refusal}'
+                        if expected not in text or 'nic: backend=' in text:
+                            raise RuntimeError('unexpected disk driver admission result')
+                        print('PASS: NIC refusal before activation, shell available: ' + expected)
+                        return
                     if args.profile == 'root' and 'root: disk refused' in text:
                         raise RuntimeError(next(line for line in text.splitlines() if 'root: disk refused' in line))
                     if process.poll() is not None:
@@ -1136,6 +1142,7 @@ if __name__ == '__main__':
     parser.add_argument('--compatibility', action='store_true', help='require signed compatibility/provider and shared-ext2 tests')
     parser.add_argument('--ext2-block-bytes', type=int, choices=[1024, 2048, 4096], default=1024)
     parser.add_argument('--ext2-indexed', action='store_true', help='exercise dir_index and resize_inode fixtures')
+    parser.add_argument('--driver-refusal', type=int, help='expected disk NIC admission errno')
     parser.add_argument('--nic', action='store_true')
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
