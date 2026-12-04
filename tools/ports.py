@@ -818,7 +818,7 @@ class Ports:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('list', 'fetch', 'build', 'test', 'stage'))
+    parser.add_argument('action', choices=('list', 'fetch', 'build', 'resolve', 'test', 'stage'))
     parser.add_argument('--port', action='append', default=[])
     parser.add_argument('--build-dir', type=Path, default=Path('build'))
     parser.add_argument('--sdk', type=Path)

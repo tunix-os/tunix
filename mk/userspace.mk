@@ -579,7 +579,7 @@ $(BUILD_DIR)/userspace/tests/network_dhcp6.o: tests/network_dhcp6_test.cpp $(wil
 USER_CRYPT_ARCHIVE := $(BUILD_DIR)/packages/libxcrypt/root/usr/lib/libcrypt.a
 USER_CRYPT_HEADER := $(BUILD_DIR)/packages/libxcrypt/root/usr/include/crypt.h
 $(USER_CRYPT_ARCHIVE) $(USER_CRYPT_HEADER) &: sdk ports/libxcrypt/package.json $(wildcard ports/libxcrypt/patches/*)
-	+$(PYTHON) tools/ports.py build --port libxcrypt --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py resolve --port libxcrypt --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 
 $(BUILD_DIR)/userspace/services/user/password.o: $(USER_CRYPT_HEADER)
 $(BUILD_DIR)/userspace/services/user/password.o: private USER_FLAGS += -isystem $(BUILD_DIR)/packages/libxcrypt/root/usr/include
