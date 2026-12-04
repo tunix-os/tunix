@@ -20,6 +20,8 @@ def _export(build, output, cc, ar, ranlib):
         headers = stage / 'sysroot/usr/include'
         shutil.copytree(root / 'userspace/include', headers)
         shutil.copytree(root / 'include/tunix', headers / 'tunix', dirs_exist_ok=True)
+        from driver_sdk import install as install_driver_sdk
+        install_driver_sdk(stage / 'sysroot', build / 'generated/driver-contract')
         library = stage / 'sysroot/usr/lib'
         library.mkdir(parents=True)
         shutil.copyfile(build / 'userspace/libc.a', library / 'libc.a')
@@ -79,7 +81,7 @@ def _export(build, output, cc, ar, ranlib):
             if directory.is_dir() and not directory.is_symlink():
                 directory.chmod(0o755)
             elif directory.is_file() and not directory.is_symlink():
-                executable = directory.parent == commands or directory.parent == runtime
+                executable = directory.parent in (commands, runtime, stage / 'sysroot/usr/bin')
                 directory.chmod(0o755 if executable else 0o644)
         # Replacing an SDK is explicit host staging, never a live target install.
         old = output.with_name(output.name + '.previous')

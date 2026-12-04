@@ -13,6 +13,7 @@ bootstrap/recovery shell. These are source ports, not Linux binaries.
 | tar | 1.35 | GNU tar, with POSIX ACL support |
 | grep | 3.12 | Basic/extended/fixed pattern matching; no PCRE dependency |
 | sed | 4.10 | GNU sed, including inplace editing |
+| gawk | 5.3.2 | GNU awk, installed as `gawk` and `awk` in the default demo |
 | diffutils | 3.12 | cmp, diff, diff3 and sdiff |
 | findutils | 4.11.0 | find and xargs; no locate database |
 | which | 2.25 | PATH command lookup |
@@ -35,6 +36,9 @@ and locale databases are excluded. GNU tar supports local
 files, pipelines, permissions, links and the native POSIX.1e ACL API.
 SELinux and arbitrary extended attributes are excluded. Remote tape/rsh access
 fails with EOPNOTSUPP. Checkpoint `wait=SIGNAL` uses libc's synchronous signal wait.
+
+The gawk package uses native libm. Its profile omits loadable extensions,
+MPFR arithmetic, persistent memory and translations.
 
 Interactive sdiff editing requires a separately ported editor.
 `find` has no mounted-filesystem table; predicates depending on that observation

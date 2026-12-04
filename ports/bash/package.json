@@ -16,9 +16,6 @@
   "host_cflags": [
     "-std=gnu11"
   ],
-  "dependencies": [
-    "readline"
-  ],
   "configure_args": [
     "--with-installed-readline",
     "--with-curses",
@@ -58,7 +55,7 @@
     "{build}",
     "--bash-tools"
   ],
-  "package_revision": 2,
+  "package_revision": 4,
   "make_args": [
     "bash"
   ],
@@ -81,5 +78,11 @@
       "{output}/examples/loadables/basename",
       "{destdir}/usr/lib/bash/basename"
     ]
+  ],
+  "build_dependencies": [
+    "libreadline-dev"
+  ],
+  "runtime_dependencies": [
+    "readline"
   ]
 }

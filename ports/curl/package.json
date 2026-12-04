@@ -13,10 +13,6 @@
     "gcc",
     "install"
   ],
-  "dependencies": [
-    "openssl",
-    "zlib"
-  ],
   "configure_args": [
     "--with-openssl",
     "--with-zlib",
@@ -54,5 +50,53 @@
       "{source}/COPYING",
       "{destdir}/usr/share/licenses/curl/COPYING"
     ]
-  ]
+  ],
+  "subpackages": {
+    "libcurl4t64": {
+      "globs": [
+        "usr/lib/libcurl.so.*"
+      ],
+      "runtime_dependencies": [
+        "libssl3t64",
+        "zlib1g",
+        "ca-certificates"
+      ],
+      "breaks": [
+        "curl<0:8.23.0-1"
+      ],
+      "replaces_files": [
+        "curl<0:8.23.0-1"
+      ]
+    },
+    "libcurl4-openssl-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig/libcurl.pc",
+        "usr/bin/curl-config",
+        "usr/lib/libcurl.so",
+        "usr/lib/libcurl.a",
+        "usr/lib/libcurl.la",
+        "usr/share/man/man3"
+      ],
+      "runtime_dependencies": [
+        "libcurl4t64",
+        "libssl-dev",
+        "zlib1g-dev"
+      ],
+      "breaks": [
+        "curl<0:8.23.0-1"
+      ],
+      "replaces_files": [
+        "curl<0:8.23.0-1"
+      ]
+    }
+  },
+  "build_dependencies": [
+    "libssl-dev",
+    "zlib1g-dev"
+  ],
+  "runtime_dependencies": [
+    "libcurl4t64"
+  ],
+  "package_revision": 1
 }

@@ -12,9 +12,6 @@
     "make",
     "patch"
   ],
-  "dependencies": [
-    "libm"
-  ],
   "configure_args": [
     "--disable-nls",
     "--disable-pma",
@@ -40,5 +37,12 @@
       "gawk",
       "{destdir}/usr/bin/awk"
     ]
-  ]
+  ],
+  "build_dependencies": [
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libm"
+  ],
+  "package_revision": 1
 }

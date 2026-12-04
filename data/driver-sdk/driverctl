@@ -1,0 +1,88 @@
+#!/bin/sh
+# Driver build and trust operations. Activation belongs to controlled launch.
+set -eu
+umask 077
+die() { echo "driverctl: $*" >&2; exit 1; }
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+
+public() {
+    openssl pkey -pubin -in "$1" -pubout -outform DER -out "$tmp/key.der"
+    [ "$(wc -c < "$tmp/key.der")" -eq 44 ] &&
+        [ "$(od -An -tx1 -N12 "$tmp/key.der" | tr -d ' \n')" = 302a300506032b6570032100 ] ||
+        die "expected an Ed25519 public key"
+    keyid=$(sha256sum "$tmp/key.der")
+    keyid=${keyid%% *}
+}
+
+message() {
+    # Sign the final executable digest together with the candidate identity and
+    # PCI match. Reconstructing the message also detects swapped sidecars.
+    case "$2" in ''|*[!a-z0-9-]*) die "invalid driver identity";; *-drv) ;; *) die "expected a -drv identity";; esac
+    case "$3" in nic|gpu|edu) ;; *) die "unknown driver class";; esac
+    case "$4" in ''|*[!0-9a-f,:]*) die "invalid PCI match";; esac
+    printf '%s\n' "$4" | LC_ALL=C grep -Eq '^[0-9a-f]{4}:[0-9a-f]{4}(,[0-9a-f]{4}:[0-9a-f]{4})*$' || die "expected vendor:device PCI matches"
+    cp -- "$1" "$tmp/image"
+    objcopy --dump-section ".note.tunix.driver=$tmp/contract" "$tmp/image" "$tmp/inspected"
+    [ -s "$tmp/contract" ] || die "missing SDK driver contract"
+    readelf -lW "$tmp/image" > "$tmp/segments"
+    grep -qw INTERP "$tmp/segments" && die "driver must use static linking"
+    readelf -dW "$tmp/image" > "$tmp/dynamic"
+    grep -q '(NEEDED)' "$tmp/dynamic" && die "unexpected shared library dependency"
+    # Verify the note against the selected SDK before endorsing the ELF.
+    profiles=$3
+    [ "$3" != nic ] || profiles="nic e1000e virtio-net rtl8169"
+    matched=false
+    for profile in $profiles; do
+        if cmp -s "$tmp/contract" "${TUNIX_DRIVER_SDK:-/usr/share/tunix/driver-sdk}/$profile.note"; then
+            matched=true
+            break
+        fi
+    done
+    "$matched" || die "driver contract differs from SDK class $3"
+    digest=$(sha512sum "$tmp/image")
+    printf 'TUNIX-DRIVER-1\n%s\n%s\n%s\n%s\n' "$2" "$3" "$4" "${digest%% *}" > "$tmp/message"
+}
+
+case "${1-}" in
+keygen)
+    [ "$#" -eq 2 ] || die "keygen DIRECTORY"
+    mkdir -m 700 -- "$2"
+    openssl genpkey -algorithm ED25519 -out "$2/private.pem"
+    openssl pkey -in "$2/private.pem" -pubout -out "$2/public.pem"
+    ;;
+enroll)
+    [ "$#" -eq 3 ] || die "enroll PUBLIC_KEY CLASS"
+    [ "$(id -u)" = 0 ] || die "machine administrator required"
+    case "$3" in nic|gpu|edu) ;; *) die "unknown driver class";; esac
+    public "$2"
+    dir=/etc/tunix/driver-keys/"$3"
+    mkdir -p "$dir"
+    stage=$(mktemp "$dir/.enroll.XXXXXX")
+    if install -m 644 "$tmp/key.der" "$stage" && mv -f "$stage" "$dir/$keyid.der"; then
+        echo "$keyid"
+    else
+        rm -f "$stage"; exit 1
+    fi
+    ;;
+sign|verify)
+    [ "$#" -eq 7 ] || die "$1 KEY ELF ID CLASS PCI_MATCHES RECORD"
+    message "$3" "$4" "$5" "$6"
+    if [ "$1" = sign ]; then
+        openssl pkey -in "$2" -pubout -out "$tmp/public"
+        public "$tmp/public"
+        openssl pkeyutl -sign -rawin -inkey "$2" -in "$tmp/message" -out "$tmp/signature"
+        stage=$(mktemp "$7.XXXXXX")
+        if cat "$tmp/message" "$tmp/key.der" "$tmp/signature" > "$stage" &&
+            chmod 644 "$stage" && mv -f "$stage" "$7"; then :; else rm -f "$stage"; exit 1; fi
+    else
+        public "$2"
+        tail -c 64 "$7" > "$tmp/signature"
+        cat "$tmp/message" "$tmp/key.der" "$tmp/signature" > "$tmp/record"
+        cmp "$tmp/record" "$7" || die "invalid signed record"
+        openssl pkeyutl -verify -rawin -pubin -inkey "$2" -sigfile "$tmp/signature" -in "$tmp/message"
+    fi
+    ;;
+*) die "expected keygen, enroll, sign or verify";;
+esac

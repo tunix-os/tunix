@@ -22,5 +22,27 @@
   "install_args": [
     "-f",
     "Makefile.tunix"
-  ]
+  ],
+  "package_name": "zlib1g",
+  "provides": [
+    "zlib"
+  ],
+  "replaces": [
+    "zlib<0:1.4-1"
+  ],
+  "subpackages": {
+    "zlib1g-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig/zlib.pc",
+        "usr/lib/libz.a",
+        "usr/lib/libz.so",
+        "usr/share/man/man3/zlib.3"
+      ],
+      "runtime_dependencies": [
+        "zlib1g"
+      ]
+    }
+  },
+  "package_revision": 1
 }

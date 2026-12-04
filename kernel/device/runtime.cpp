@@ -2006,6 +2006,26 @@ long service_device_count(const service_policy::Profile& profile) {
     return count <= INT32_MAX ? long(count) : -TU_EOVERFLOW;
 }
 
+// Snapshot a candidate for image selection. Grant installation rechecks this
+// exact identity under the same lock if another launch wins the race.
+long select_nic(const service_policy::Profile& profile, service_instance::DeviceIdentity& exact,
+                uint64_t& policy) {
+    if (!initialized) return -TU_ENODEV;
+    const auto epoch = pci::platform_catalog().epoch;
+    LockedIrq guard(catalog_lock);
+    if (!exact.empty() && exact.epoch != epoch) return -TU_ENODEV;
+    bool eligible = false;
+    for (const auto& d : devices) {
+        if (!eligible_for_service(d, profile) || (!exact.empty() && exact.record != d.record)) continue;
+        eligible = true;
+        if (d.grant || __atomic_load_n(&d.controller->failed, __ATOMIC_ACQUIRE)) continue;
+        exact = {epoch, d.record};
+        policy = d.provider->policy->id;
+        return 0;
+    }
+    return eligible ? -TU_EAGAIN : -TU_ENODEV;
+}
+
 long service_grant(user::Process& p, const service_policy::Profile& profile,
                    service_instance::DeviceIdentity exact) {
     if (!exact.empty() && !exact.valid())

@@ -14,9 +14,6 @@
     "gcc",
     "install"
   ],
-  "dependencies": [
-    "ncurses"
-  ],
   "configure_args": [
     "--with-features=normal",
     "--enable-gui=no",
@@ -61,5 +58,12 @@
       "{recipe}/vimrc",
       "{destdir}/etc/vim/vimrc"
     ]
-  ]
+  ],
+  "build_dependencies": [
+    "libncurses-dev"
+  ],
+  "runtime_dependencies": [
+    "ncurses"
+  ],
+  "package_revision": 1
 }

@@ -15,7 +15,6 @@
     "awk",
     "install"
   ],
-  "dependencies": [],
   "configure_args": [
     "--with-shared",
     "--with-normal",
@@ -34,6 +33,12 @@
     "--with-pkg-config-libdir=/usr/lib/pkgconfig"
   ],
   "install_commands": [
+    [
+      "sh",
+      "{recipe}/install-wide.sh",
+      "{source}",
+      "{destdir}"
+    ],
     [
       "tic",
       "-x",
@@ -63,5 +68,66 @@
       "{recipe}/tunix.ti",
       "{destdir}/usr/share/terminfo/tunix.ti"
     ]
-  ]
+  ],
+  "package_name": "libncurses6",
+  "provides": [
+    "ncurses"
+  ],
+  "replaces": [
+    "ncurses<0:6.6-1"
+  ],
+  "subpackages": {
+    "libtinfo6": {
+      "globs": [
+        "usr/lib/libtinfo.so.*"
+      ]
+    },
+    "ncurses-base": {
+      "paths": [
+        "usr/share/terminfo"
+      ]
+    },
+    "libncursesw6": {
+      "globs": [
+        "usr/lib/libncursesw.so.*",
+        "usr/lib/libmenuw.so.*",
+        "usr/lib/libpanelw.so.*",
+        "usr/lib/libformw.so.*",
+        "usr/lib/libtinfow.so.*"
+      ],
+      "runtime_dependencies": [
+        "ncurses-base"
+      ],
+      "provides": [
+        "ncursesw"
+      ],
+      "replaces": [
+        "ncursesw<0:6.6-1"
+      ]
+    },
+    "libncurses-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/bin/ncurses6-config",
+        "usr/bin/ncursesw6-config",
+        "usr/share/man/man3"
+      ],
+      "globs": [
+        "usr/lib/*.a",
+        "usr/lib/*.so"
+      ],
+      "runtime_dependencies": [
+        "libncurses6",
+        "libncursesw6",
+        "libtinfo6"
+      ]
+    }
+  },
+  "build_dependencies": [],
+  "runtime_dependencies": [
+    "libtinfo6",
+    "ncurses-base"
+  ],
+  "package_revision": 1
 }

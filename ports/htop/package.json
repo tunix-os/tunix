@@ -13,10 +13,6 @@
     "gcc",
     "install"
   ],
-  "dependencies": [
-    "ncursesw",
-    "libm"
-  ],
   "configure_args": [
     "--enable-unicode",
     "--with-curses=ncursesw",
@@ -29,5 +25,14 @@
       "{source}/COPYING",
       "{destdir}/usr/share/licenses/htop/COPYING"
     ]
-  ]
+  ],
+  "build_dependencies": [
+    "libncurses-dev",
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libncursesw6",
+    "libm"
+  ],
+  "package_revision": 1
 }

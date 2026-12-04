@@ -9,7 +9,7 @@ export TPKG_CACHE_DIR
 # Demo's ordinary disk userland prefers GNU tools; boot/recovery stays BusyBox.
 # An explicit PORTS= (including empty) retains the caller's selection.
 include mk/demo-ports.mk
-PORTS ?= $(if $(filter demo,$(MAKECMDGOALS)),$(DEMO_PORTS))
+PORTS ?= $(if $(filter demo live-usb,$(MAKECMDGOALS)),$(DEMO_PORTS))
 .PHONY: sdk ports-list port-fetch port-build port-test ports-stage test-ports
 sdk: native-libc $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libc.so.1
 	$(PYTHON) tools/sdk.py --build-dir "$(BUILD_DIR)" --output "$(SDK_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
@@ -179,10 +179,11 @@ $(GNU_CROSS_DIR)/binutils.installed: $(GNU_CROSS_DIR)/binutils.source mk/ports.m
 
 .PHONY: gnu-cross
 gnu-cross: $(GNU_CROSS_DIR)/binutils.installed $(GNU_CROSS_DIR)/gcc.source sdk
-	+$(PYTHON) tools/ports.py build --port libm --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py build --port libm --port libm-dev --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	@mkdir -p "$(GNU_PREFIX)/sysroot" "$(GNU_CC_OBJ)"
 	cp -a "$(SDK_DIR)/sysroot/." "$(GNU_PREFIX)/sysroot/"
 	cp -a "$(BUILD_DIR)/packages/libm/root/." "$(GNU_PREFIX)/sysroot/"
+	cp -a "$(BUILD_DIR)/packages/libm-dev/root/." "$(GNU_PREFIX)/sysroot/"
 	cd "$(GNU_CC_OBJ)" && "$$(cat "$(GNU_CROSS_DIR)/gcc.source")/configure" \
 	  $(GNU_CONFIG) $(GNU_CC_CONFIG)
 	+PATH="$(GNU_CROSS_PATH)" $(MAKE) -C "$(GNU_CC_OBJ)" all-gcc
@@ -197,9 +198,10 @@ $(GNU_CROSS_DIR)/gcc-native.source: tools/toolchain_source.py toolchain/patches/
 	$(PYTHON) tools/toolchain_source.py gcc-native "$(@D)" "$@"
 
 .PHONY: gnu-seed gnu-packages
+GNU_SEED_INPUTS := libgmp-dev libmpfr-dev libmpc-dev zlib1g zlib1g-dev zstd
 gnu-seed: gnu-cross $(GNU_CROSS_DIR)/gcc-native.source
-	+$(PYTHON) tools/ports.py build $(foreach dep,gmp mpfr mpc zlib zstd,--port $(dep)) --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	@for dep in gmp mpfr mpc zlib zstd; do cp -a "$(BUILD_DIR)/packages/$$dep/root/usr/." "$(GNU_PREFIX)/sysroot/usr/" || exit; done
+	+$(PYTHON) tools/ports.py build $(foreach dep,$(GNU_SEED_INPUTS),--port $(dep)) --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	@for dep in $(GNU_SEED_INPUTS); do cp -a "$(BUILD_DIR)/packages/$$dep/root/usr/." "$(GNU_PREFIX)/sysroot/usr/" || exit; done
 	@mkdir -p "$(GNU_SEED_OBJ)"
 	cd "$(GNU_SEED_OBJ)" && PATH="$(GNU_CROSS_PATH)" CC="$(GNU_TARGET)-gcc" CXX="$(GNU_TARGET)-g++" \
 	  AR="$(GNU_TARGET)-ar" RANLIB="$(GNU_TARGET)-ranlib" CC_FOR_BUILD="$(HOST_CC)" CXX_FOR_BUILD="$(HOST_CXX)" \
@@ -217,7 +219,7 @@ gnu-packages: gnu-seed
 # Replay the package lock in a separate image tree so qualification never
 # changes the package selection used by make demo.
 GNU_DEV_DIR := $(abspath $(BUILD_DIR)/gnu-development)
-GNU_DEV_PORTS := gcc make gawk m4 patch pkgconf bison flex bash coreutils grep sed ed findutils diffutils tar xz
+GNU_DEV_PORTS := gcc make gawk m4 patch pkgconf bison libbison-dev flex libfl-dev bash coreutils grep sed ed findutils diffutils tar xz
 .PHONY: gnu-development-root test-gnu-seed test-gnu-target
 gnu-development-root: sdk
 	@mkdir -p "$(GNU_DEV_DIR)"
@@ -243,7 +245,7 @@ gnu-bootstrap-sources:
 
 gnu-maintainer-root: gnu-libtool
 	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(PYTHON) tools/tpkg.py lock create --build-dir "$(BUILD_DIR)" \
-	  --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/maintainer.lock" $(GNU_DEV_PORTS) autoconf automake libtool texinfo
+	  --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/maintainer.lock" $(GNU_DEV_PORTS) autoconf automake libtool libltdl-dev texinfo
 	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(GNU_DEV_DIR)/maintainer" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/maintainer.lock"
 
 .PHONY: test-gnu-maintainers
@@ -315,3 +317,42 @@ benchmark-apps:
 	+GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" $(MAKE) ports-stage BUILD_DIR="$(APP_BENCH_DIR)" LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0 PORTS="$(APP_BENCH_PORTS)"
 	+$(PYTHON) tools/app_benchmark.py --build-dir "$(APP_BENCH_DIR)" --samples "$(APP_BENCH_SAMPLES)" --workers "$(APP_BENCH_WORKERS)" $(foreach port,$(APP_BENCH_PORTS),--package $(port)) \
 	  --vendor "$(IOMMU_TEST_VENDOR)" $(if $(APP_BENCH_SMT_VCPUS),--smt-vcpus "$(APP_BENCH_SMT_VCPUS)",--vcpu-pins "$(USERLAND_BENCH_VCPUS)" --helper-cpus "$(USERLAND_BENCH_HELPERS)")
+
+sdk: driver-contract
+.PHONY: driver-sdk-package
+driver-sdk-package:
+	$(PYTHON) tools/driver_sdk.py --api "$(TUNIX_BASE_VERSION)" --output "$(DRIVER_CONTRACT_DIR)" --packages "$(BUILD_DIR)/driver-packages"
+
+# Release keys are independent of the per-build embedded service signing key.
+# Keep private keys outside the image and pass their location explicitly.
+DRIVER_SIGN_DIR := $(BUILD_DIR)/driver-signing
+.PHONY: driver-sign
+DRIVER_SIGN_KEY ?= $(if $(DRIVER_RELEASE_PUBLIC_KEY),,$(DRIVER_TRUST_DIR)/development.pem)
+driver-sign: $(DRIVER_TRUST_DIR)/release.der $(addprefix $(BUILD_DIR)/userspace/,edu-drv.elf virtio-net-drv.elf e1000e-drv.elf rtl8169-drv.elf virtio-gpu-drv.elf)
+	@test -n "$(DRIVER_SIGN_KEY)" || { echo "set DRIVER_SIGN_KEY to an Ed25519 private key" >&2; exit 1; }
+	@mkdir -p "$(DRIVER_SIGN_DIR)"
+	@set -e; export TUNIX_DRIVER_SDK="$(DRIVER_CONTRACT_DIR)"; \
+	trusted=$$(mktemp); trap 'rm -f "$$trusted"' EXIT; \
+	openssl pkey -in "$(DRIVER_SIGN_KEY)" -pubout -outform DER -out "$$trusted"; \
+	cmp "$$trusted" "$(DRIVER_TRUST_DIR)/release.der"; \
+	for spec in 'edu-drv edu 1234:11e8' 'e1000e-drv nic 8086:10d3' 'virtio-net-drv nic 1af4:1041' \
+	            'rtl8169-drv nic 10ec:8168' 'virtio-gpu-drv gpu 1af4:1050'; do \
+	  set -- $$spec; data/driver-sdk/driverctl sign "$(DRIVER_SIGN_KEY)" \
+	    "$(BUILD_DIR)/userspace/$$1.elf" "$$1" "$$2" "$$3" "$(DRIVER_SIGN_DIR)/$$1.record"; \
+	done
+
+# Reuse a populated native toolchain root; never bootstrap GCC for this test.
+DRIVER_TEST_ROOT ?= $(DEMO_BUILD_DIR)
+.PHONY: test-driver-sdk
+test-driver-sdk: driver-sdk-package
+	+$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/driver-test" ROOT_DISK=1 ROOT_TRANSPORT=ahci \
+	  ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+	$(PYTHON) tools/driver_sdk_fixture.py "$(DRIVER_TEST_ROOT)" "$(BUILD_DIR)/driver-test" \
+	  "$(BUILD_DIR)/driver-packages/tunix-driver-dev-$(TUNIX_BASE_VERSION).tpkg"
+
+.PHONY: test-driver-contract
+test-driver-contract: driver-sign
+	$(HOST_CXX) -std=c++20 -Iinclude -Ikernel/include tests/driver-sdk/contract.cpp -o "$(DRIVER_SIGN_DIR)/contract-test"
+	@set -e; for spec in 'edu-drv edu' 'virtio-net-drv virtio-net' 'e1000e-drv e1000e' 'rtl8169-drv rtl8169' 'virtio-gpu-drv gpu'; do \
+	  set -- $$spec; "$(DRIVER_SIGN_DIR)/contract-test" "$(BUILD_DIR)/userspace/$$1.elf" "$(DRIVER_CONTRACT_DIR)/$$2.json"; \
+	done

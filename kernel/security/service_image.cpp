@@ -1,5 +1,10 @@
 #include <kernel/service_image.hpp>
+extern "C" const uint8_t tunix_rtl8169_elf_start[], tunix_rtl8169_elf_end[], tunix_rtl8169_record_start[], tunix_rtl8169_record_end[];
+
+extern "C" const uint8_t tunix_virtio_net_elf_start[], tunix_virtio_net_elf_end[], tunix_virtio_net_record_start[], tunix_virtio_net_record_end[];
+
 #include <kernel/console.hpp>
+#include <kernel/driver_contract.hpp>
 #include <kernel/service_policy.hpp>
 
 extern "C" {
@@ -38,6 +43,8 @@ struct Entry {
 const Entry entries[] = {
     {tunix_gpu_start, tunix_gpu_end, tunix_service_gpu_record_start,
      tunix_service_gpu_record_end, Role::gpu_driver},
+    {tunix_virtio_net_elf_start, tunix_virtio_net_elf_end, tunix_virtio_net_record_start, tunix_virtio_net_record_end, Role::nic_driver},
+    {tunix_rtl8169_elf_start, tunix_rtl8169_elf_end, tunix_rtl8169_record_start, tunix_rtl8169_record_end, Role::nic_driver},
     {tunix_storage_start, tunix_storage_end, tunix_service_storage_record_start,
      tunix_service_storage_record_end, Role::storage},
     {tunix_user_start, tunix_user_end, tunix_service_user_record_start,
@@ -59,6 +66,23 @@ const Entry entries[] = {
     {tunix_nic_driver_start, tunix_nic_driver_end, tunix_service_nic_record_start,
      tunix_service_nic_record_end, Role::nic_driver},
 };
+#include "catalog.inc"
+
+bool compatible(const Entry& entry) {
+    const size_t bytes = entry.end - entry.image;
+    switch (entry.role) {
+    case Role::edu_driver: return matches_contract(entry.image, bytes, edu, sizeof(edu) - 1);
+    case Role::nic_driver:
+        if (entry.image == tunix_rtl8169_elf_start)
+            return matches_contract(entry.image, bytes, rtl8169, sizeof(rtl8169) - 1);
+        if (entry.image == tunix_virtio_net_elf_start)
+            return matches_contract(entry.image, bytes, virtio_net, sizeof(virtio_net) - 1);
+        return matches_contract(entry.image, bytes, e1000e, sizeof(e1000e) - 1);
+    case Role::gpu_driver: return matches_contract(entry.image, bytes, gpu, sizeof(gpu) - 1);
+    default: return true;
+    }
+}
+
 bool ready = false;
 }
 
@@ -85,11 +109,15 @@ bool initialize() {
                             uint64_t(error));
             return false;
         }
+        if (!compatible(entry)) {
+            console::printf("driver: incompatible embedded contract role=%u\n", uint64_t(entry.role));
+            return false;
+        }
     }
     console::write("service-policy: compiled ceilings validated\n");
     __atomic_store_n(&ready, true, __ATOMIC_RELEASE);
     console::write("service-image: Ed25519/SHA-512 verified init and edu-drv; identity only\n");
-    console::write("service-image: Ed25519/SHA-512 verified nic-drv; identity only\n");
+    console::write("service-image: Ed25519/SHA-512 verified NIC drivers; identity only\n");
     console::write("service-image: Ed25519/SHA-512 verified terminal-srv; identity only\n");
     console::write("service-image: Ed25519/SHA-512 verified input-srv; identity only\n");
     console::write("service-image: Ed25519/SHA-512 verified compatibility and stream services; identity only\n");
@@ -114,7 +142,7 @@ bool identify(const uint8_t* image, size_t bytes, Role& role) {
     return true; // Unsigned application, not an authenticated service image.
 }
 
-bool backing(Role role, const uint8_t*& image, size_t& bytes) {
+bool backing(Role role, const uint8_t*& image, size_t& bytes, uint64_t policy) {
     image = nullptr;
     bytes = 0;
     if (!__atomic_load_n(&ready, __ATOMIC_ACQUIRE)) {
@@ -122,6 +150,10 @@ bool backing(Role role, const uint8_t*& image, size_t& bytes) {
     }
     for (const auto& entry : entries) {
         if (entry.role == role) {
+            if (role == Role::nic_driver &&
+                entry.image != (policy == 4 ? tunix_rtl8169_elf_start :
+                                policy == 3 ? tunix_virtio_net_elf_start :
+                                policy == 2 ? tunix_nic_driver_start : nullptr)) continue;
             image = entry.image;
             bytes = entry.end - entry.image;
             return true;

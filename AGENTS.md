@@ -757,7 +757,7 @@ Core userspace subsystem executables end in `-srv`; device-specific driver
 executables end in `-drv`. Central input handling is a subsystem service; a
 future Xbox controller driver would be device-specific. Ordinary userland daemons
 conventionally end in `d`, without strict enforcement. The current inventory is
-terminal-srv, input-srv, compat-srv, stream-srv, edu-drv and nic-drv. Keep build artifacts,
+terminal-srv, input-srv, compat-srv, stream-srv, edu-drv and e1000e-drv. Keep build artifacts,
 signed launch argv, recovery/root inventories and test expectations consistent.
 Role IDs and IPC API names are independent of executable names. See the naming
 section in docs/service-identity.md for persistent-root upgrade notes.
@@ -1666,6 +1666,9 @@ and VM crash recovery, archive decoding, solver decisions and record-lock
 lifecycle. Tpkg initializes its local ext2 database in WAL mode with FULL
 synchronization. Preserve SQLite's real POSIX locking, file-backed shared
 mappings and fsync. Files::lock precedes the record-lock registry. Release both locks before
+The demo installs SQLite and sqlite-dev. The matching sqlite-dbg archive stays
+in the package cache for explicit installation. See docs/ports.md for
+subpackages and reuse of saved Perl and Libtool guest builds.
 waking a waiter or using any file backend. Keep lock ownership bound to the
 process incarnation and canonical inode when descriptors alias or exec changes
 the table.

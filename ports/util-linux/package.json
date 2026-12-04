@@ -14,9 +14,6 @@
     "patch",
     "cp"
   ],
-  "dependencies": [
-    "ncurses"
-  ],
   "configure_args": [
     "--disable-all-programs",
     "--enable-libuuid",
@@ -54,5 +51,74 @@
       "{source}/Documentation/licenses/.",
       "{destdir}/usr/share/licenses/util-linux/"
     ]
-  ]
+  ],
+  "subpackages": {
+    "libblkid-dev": {
+      "paths": [
+        "usr/include/blkid",
+        "usr/lib/libblkid.a",
+        "usr/lib/libblkid.la",
+        "usr/lib/pkgconfig/blkid.pc",
+        "usr/share/man/man3/libblkid.3"
+      ],
+      "breaks": [
+        "util-linux<0:2.42.4-1"
+      ],
+      "replaces_files": [
+        "util-linux<0:2.42.4-1"
+      ]
+    },
+    "libfdisk-dev": {
+      "paths": [
+        "usr/include/libfdisk",
+        "usr/lib/libfdisk.a",
+        "usr/lib/libfdisk.la",
+        "usr/lib/pkgconfig/fdisk.pc"
+      ],
+      "breaks": [
+        "util-linux<0:2.42.4-1"
+      ],
+      "replaces_files": [
+        "util-linux<0:2.42.4-1"
+      ]
+    },
+    "libsmartcols-dev": {
+      "paths": [
+        "usr/include/libsmartcols",
+        "usr/lib/libsmartcols.a",
+        "usr/lib/libsmartcols.la",
+        "usr/lib/pkgconfig/smartcols.pc"
+      ],
+      "breaks": [
+        "util-linux<0:2.42.4-1"
+      ],
+      "replaces_files": [
+        "util-linux<0:2.42.4-1"
+      ]
+    },
+    "uuid-dev": {
+      "paths": [
+        "usr/include/uuid",
+        "usr/lib/libuuid.a",
+        "usr/lib/libuuid.la",
+        "usr/lib/pkgconfig/uuid.pc"
+      ],
+      "globs": [
+        "usr/share/man/man3/uuid*.3"
+      ],
+      "breaks": [
+        "util-linux<0:2.42.4-1"
+      ],
+      "replaces_files": [
+        "util-linux<0:2.42.4-1"
+      ]
+    }
+  },
+  "build_dependencies": [
+    "libncurses-dev"
+  ],
+  "runtime_dependencies": [
+    "ncurses"
+  ],
+  "package_revision": 1
 }

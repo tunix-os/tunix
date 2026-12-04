@@ -55,5 +55,24 @@
       "libm.so.1",
       "{destdir}/usr/lib/libm.so"
     ]
-  ]
+  ],
+  "subpackages": {
+    "libm-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/libm.a",
+        "usr/lib/libm.so"
+      ],
+      "runtime_dependencies": [
+        "libm"
+      ],
+      "breaks": [
+        "libm<0:1.2.6-1"
+      ],
+      "replaces_files": [
+        "libm<0:1.2.6-1"
+      ]
+    }
+  },
+  "package_revision": 1
 }

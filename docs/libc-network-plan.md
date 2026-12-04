@@ -75,7 +75,7 @@ Doxygen builds without warnings. This is not protocol or native NIC qualificatio
 ## Subsequent stage
 
 6. Service-backed Internet sockets and hostname resolution through network-srv.
-   nic-drv retains device transport; network-srv owns protocol/routing state.
+   NIC driver retains device transport; network-srv owns protocol/routing state.
    Kernel owns FD authority, readiness, lifetime and mediated fallback. Explicit
    scoped delegation replaces the NIC endpoint's current UID-0 client restriction.
 

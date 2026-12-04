@@ -1,9 +1,29 @@
 {
   "version": 1,
   "name": "tpkg",
-  "source": {"kind": "local", "path": "userspace/tools/tpkg"},
+  "source": {
+    "kind": "local",
+    "path": "userspace/tools/tpkg"
+  },
   "build_system": "make",
-  "host_tools": ["make", "install"],
-  "build_dependencies": ["sqlite", "libarchive", "libsolv"],
-  "runtime_dependencies": ["curl", "ca-certificates", "openssl"]
+  "host_tools": [
+    "make",
+    "install"
+  ],
+  "build_dependencies": [
+    "libsqlite3-dev",
+    "libarchive-dev",
+    "libsolv-dev",
+    "libssl-dev",
+    "zlib1g-dev",
+    "zstd",
+    "libcurl4-openssl-dev"
+  ],
+  "runtime_dependencies": [
+    "libssl3t64",
+    "zlib1g",
+    "libcurl4t64",
+    "ca-certificates"
+  ],
+  "package_revision": 1
 }

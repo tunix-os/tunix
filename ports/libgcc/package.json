@@ -9,5 +9,24 @@
   },
   "build_system": "gcc-product",
   "runtime_dependencies": [],
-  "host_tools": []
+  "host_tools": [],
+  "package_name": "libgcc-s1",
+  "provides": [
+    "libgcc"
+  ],
+  "replaces": [
+    "libgcc<0:15.2.0-1"
+  ],
+  "subpackages": {
+    "libgcc-15-dev": {
+      "paths": [
+        "usr/lib/gcc",
+        "usr/lib/libgcc_s.so"
+      ],
+      "runtime_dependencies": [
+        "libgcc-s1"
+      ]
+    }
+  },
+  "package_revision": 1
 }

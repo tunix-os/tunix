@@ -3,53 +3,118 @@
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
+import tempfile
 
 import tpkg
 
 ASSEMBLY = '.tpkg-assembly.json'
 BASE = 'tunix-base'
+CORE = 'tunix-core'
+DRIVERS = 'tunix-drivers-base'
+TOOLS = 'tunix-tools'
+SYSTEM_PACKAGES = {BASE, CORE, DRIVERS, TOOLS}
 STATE = 'var/lib/tpkg'
 SCHEMA = Path(__file__).resolve().parents[1] / 'userspace/tools/tpkg/schema.sql'
 TARGET = Path(__file__).with_name('tpkg-target.json')
 
 
-def seed(tree, assembly, base_paths, inventory):
+def system_versions(programs):
+    header = programs.parent / 'generated/tunix_build_version.h'
+    values = dict(re.findall(r'^#define (TUNIX_\w+_VERSION) "([^"]+)"$', header.read_text(), re.M))
+    version = values['TUNIX_BUILD_VERSION']
+    return version, values.get('TUNIX_BASE_VERSION', version.partition('-')[0])
+
+
+def native_owners(recovery):
+    tools = {'process.elf', 'power.elf', 'httpget.elf', 'nic-info.elf', 'compat-run.elf'}
+    owners = {}
+    for path, (_, source) in recovery.items():
+        if path.startswith('usr/libexec/drivers/') and path.endswith('-drv'):
+            owners[path] = DRIVERS
+        elif source in tools or path in ('bin/poweroff', 'usr/share/pci.ids'):
+            owners[path] = TOOLS
+    for name in ('getfacl', 'setfacl'):
+        owners['bin/' + name] = TOOLS
+    return owners
+
+
+def system_manifest(name, version, target, dependencies=(), **metadata):
+    return dict(format='tpkg', version=tpkg.FORMAT,
+                **tpkg.identity(dict(name=name, package_version=version)),
+                target=target, runtime_dependencies=list(dependencies), files={}, **metadata)
+
+
+def seed(tree, assembly, base_paths, inventory, *, version, api, native):
     """Bind reviewed assembly metadata to final image paths and bytes."""
     target = json.loads(TARGET.read_bytes())
     manifests = assembly['packages']
     if len({record['name'] for record in manifests}) != len(manifests):
         raise ValueError('duplicate image package')
-    packages = [{'manifest': dict(format='tpkg', version=1, name=BASE, package_version='1',
-                                 package_epoch=0, package_revision=0, files={},
-                                 runtime_dependencies=[], target=target),
-                 'manual': True, 'held': True}]
+    system = {
+        CORE: system_manifest(CORE, version, target, provides=['tunix-system-api=' + api]),
+        DRIVERS: system_manifest(DRIVERS, version, target, ['tunix-system-api=' + api]),
+        TOOLS: system_manifest(TOOLS, version, target, ['tunix-system-api=' + api]),
+    }
+    standard = [name for name in ('e2fsprogs', 'dosfstools')
+                if any(record['name'] == name for record in manifests)]
+    system[BASE] = system_manifest(BASE, version, target, [*system, *standard])
+    packages = [dict(manifest=manifest, manual=name == BASE, held=name in (CORE, DRIVERS))
+                for name, manifest in system.items()]
     for manifest in manifests:
-        if manifest['name'] == BASE or manifest['target'] != target:
+        if manifest['name'] in SYSTEM_PACKAGES or manifest['target'] != target:
             raise ValueError('invalid image package identity or target')
         packages.append(dict(manifest=manifest, manual=manifest['name'] in assembly['requested'],
                              held=False))
     owned = []
     by_name = {record['name']: record for record in manifests}
-    for path, entry in inventory(tree).items():
+    entries = inventory(tree)
+    for path, entry in entries.items():
         if (entry['kind'] == 'directory' or path == STATE or path.startswith(STATE + '/')):
             continue
         candidates = assembly['owners'].get(path, [])
-        owner = candidates[0] if len(candidates) == 1 and candidates[0] in by_name else BASE
+        owner = candidates[0] if len(candidates) == 1 and candidates[0] in by_name else CORE
         if path in base_paths:
-            owner = BASE
+            owner = native.get(path, CORE)
         config = entry['kind'] == 'file' and (path.startswith('etc/') or
                  path in by_name.get(owner, {}).get('config_files', []))
         vendor = entry
-        if owner != BASE:
+        if owner in by_name:
             vendor = by_name[owner]['files'].get(path)
             if not vendor or any(vendor.get(k) != v for k, v in entry.items()
                                  if k != 'hardlink' and (k != 'sha256' or not config)):
                 raise ValueError(f'image path differs from {owner} manifest: /{path}')
+        elif owner in (TOOLS, DRIVERS):
+            files = system[owner]['files']
+            # Archive links only within an owner's payload. Independent copies
+            # of a shared inode are sufficient when ownership differs.
+            files[path] = {key: value for key, value in entry.items()
+                           if key != 'hardlink' or value in files}
+            for parent in Path(path).parents:
+                if parent != Path('.'):
+                    files.setdefault(str(parent), entries[str(parent)])
         owned.append(dict(path=path, name=owner, kind=entry['kind'],
                           hash=vendor.get('sha256', ''), target=entry.get('target', ''),
                           mode=entry['mode'], config=config))
     return dict(version=1, packages=packages, owned=owned)
+
+
+def archive_system_packages(tree, record, directory):
+    """Export portable system payloads. Core itself ships in the boot image."""
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='system-packages-', dir=directory) as staging:
+        outputs = []
+        for entry in record['packages']:
+            manifest = entry['manifest']
+            name = manifest['name']
+            if name not in (BASE, TOOLS, DRIVERS):
+                continue
+            archive = Path(staging) / f"{name}-{manifest['package_version']}.tpkg"
+            tpkg.pack(archive, manifest, tree)
+            outputs.append(archive)
+        for archive in outputs:
+            archive.replace(directory / archive.name)
 
 
 def write_database(tree, record):

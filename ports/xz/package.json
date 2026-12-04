@@ -13,17 +13,51 @@
     "gcc",
     "install"
   ],
-  "dependencies": [
-    "coreutils",
-    "diffutils",
-    "grep",
-    "sed"
-  ],
   "configure_args": [
     "--disable-nls",
     "--disable-symbol-versions",
     "--enable-threads=posix",
     "--enable-shared",
     "--enable-static"
-  ]
+  ],
+  "package_name": "xz-utils",
+  "provides": [
+    "xz"
+  ],
+  "replaces": [
+    "xz<0:5.8.4-1"
+  ],
+  "subpackages": {
+    "liblzma5": {
+      "globs": [
+        "usr/lib/liblzma.so.*"
+      ]
+    },
+    "liblzma-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig/liblzma.pc",
+        "usr/lib/liblzma.a",
+        "usr/lib/liblzma.so",
+        "usr/lib/liblzma.la"
+      ],
+      "runtime_dependencies": [
+        "liblzma5"
+      ]
+    }
+  },
+  "build_dependencies": [
+    "coreutils",
+    "diffutils",
+    "grep",
+    "sed"
+  ],
+  "runtime_dependencies": [
+    "coreutils",
+    "diffutils",
+    "grep",
+    "sed",
+    "liblzma5"
+  ],
+  "package_revision": 1
 }

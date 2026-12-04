@@ -122,11 +122,13 @@ ROOT_NETWORK_DHCP ?= 0
 ROOT_NETWORK_PROFILE = $(if $(and $(filter user,$(QEMU_NETWORK)),$(filter 1,$(QEMU_NIC))),$(if $(filter 1,$(ROOT_NETWORK_DHCP)),user-dhcp,user),isolated)
 ROOT_SSH_OPTION = $(if $(and $(filter demo,$(ROOT_LOGIN_POLICY)),$(filter user user-dhcp,$(ROOT_NETWORK_PROFILE)),$(strip $(QEMU_SSH_PORT))),--demo-sshd)
 ROOT_SIZE_MB ?= 16384
+ROOT_SYSTEM_PACKAGES ?=
+ROOT_SYSTEM_EXPORT = $(if $(strip $(ROOT_SYSTEM_PACKAGES)),--system-packages "$(ROOT_SYSTEM_PACKAGES)")
 .PHONY: root-image root-reset root-check root-repair
 root-image: root-programs
-	$(PYTHON) tools/root_image.py $(ROOT_IMAGE_ACTION) --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" $(ROOT_SSH_OPTION) --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root")
+	$(PYTHON) tools/root_image.py $(ROOT_IMAGE_ACTION) --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" $(ROOT_SSH_OPTION) --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root") $(ROOT_SYSTEM_EXPORT)
 root-reset: root-programs
-	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" $(ROOT_SSH_OPTION) --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root")
+	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" $(ROOT_SSH_OPTION) --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root") $(ROOT_SYSTEM_EXPORT)
 root-check root-repair:
 	$(PYTHON) tools/root_image.py $(if $(filter root-repair,$@),repair,check) --image "$(ROOT_IMAGE)"
 

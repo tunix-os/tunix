@@ -20,7 +20,8 @@ def build_native(name, build, overlay, lock):
     source = json.loads((recipe / 'package.json').read_text())['source']
     archive = build / 'distfiles' / (source['sha256'] + '.tar')
     fetch_file(source['url'], archive, source['sha256'])
-    inputs = dict(recipe=digest(recipe), source=source['sha256'], compiler_lock=tpkg.file_hash(lock),
+    inputs = dict(recipe=digest(recipe, skip=recipe / 'package-outputs.json'),
+                  source=source['sha256'], compiler_lock=tpkg.file_hash(lock),
                   sdk=tpkg.file_hash(build / 'sdk/sdk.json'),
                   script=tpkg.file_hash(Path('tests/toolchain') / ('native-' + name + '.sh')),
                   extraction=tpkg.file_hash(Path(__file__).with_name('native_package_extract.py')))

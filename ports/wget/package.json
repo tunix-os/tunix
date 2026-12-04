@@ -13,11 +13,6 @@
     "gcc",
     "install"
   ],
-  "dependencies": [
-    "openssl",
-    "zlib",
-    "ca-certificates"
-  ],
   "configure_args": [
     "--with-ssl=openssl",
     "--without-libpsl",
@@ -44,5 +39,15 @@
       "{source}/COPYING",
       "{destdir}/usr/share/licenses/wget/COPYING"
     ]
-  ]
+  ],
+  "build_dependencies": [
+    "libssl-dev",
+    "zlib1g-dev"
+  ],
+  "runtime_dependencies": [
+    "libssl3t64",
+    "zlib1g",
+    "ca-certificates"
+  ],
+  "package_revision": 1
 }

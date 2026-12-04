@@ -44,6 +44,16 @@ void check_manifest(sqlite3 *db, const char *json)
             != strlen(version))
         fail("invalid package version");
     finish(test);
+    sqlite3_stmt *transfers = statement(db,
+        "SELECT (json_type(?1,'$.replaces_files') IS NULL OR"
+        " json_type(?1,'$.replaces_files')='array') AND NOT EXISTS("
+        " SELECT 1 FROM json_each(?1,'$.replaces_files')"
+        " WHERE type!='text' OR instr(value,'<')<=1 OR instr(value,'<')=length(value))"
+        " AND (json_type(?1,'$.breaks') IS NULL OR json_type(?1,'$.breaks')='array')");
+    bind_text(transfers, 1, json);
+    if (!row(transfers) || !sqlite3_column_int(transfers, 0))
+        fail("invalid package transition metadata");
+    finish(transfers);
 }
 
 static int entry_name(const char *actual, const char *path, int directory)
@@ -120,8 +130,8 @@ void transaction_add(struct transaction *tx, int fd, int manual, int upgrade, co
     bind_text(meta, 1, manifest);
     row(meta);
     const char *name = column(meta, 0);
-    if (!strcmp(name, "tunix-base"))
-        fail("the base package is managed by the boot image");
+    if (image_managed_package(name))
+        fail("the package is managed by the boot image");
 
     sqlite3_stmt *previous = statement(db, "SELECT manual FROM packages WHERE name=?");
     bind_text(previous, 1, name);
@@ -148,6 +158,8 @@ void transaction_add(struct transaction *tx, int fd, int manual, int upgrade, co
     bind_text(entries, 1, manifest);
     sqlite3_stmt *insert = statement(db, "INSERT INTO planned VALUES(?,?,?,?,?,?,?,?)");
     while (row(entries)) {
+        if (!strcmp(name, "tunix-base"))
+            fail("the base metapackage cannot install files");
         const char *path = column(entries, 0), *kind = column(entries, 1);
         const char *hash = column(entries, 3), *target = column(entries, 4);
         const char *hardlink = column(entries, 5);

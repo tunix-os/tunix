@@ -1,7 +1,7 @@
 {
   "version": 1,
   "package_version": "5.9.2",
-  "package_revision": 2,
+  "package_revision": 3,
   "name": "zsh",
   "source": {
     "kind": "archive",
@@ -13,9 +13,6 @@
     "patch",
     "gcc",
     "install"
-  ],
-  "dependencies": [
-    "ncurses"
   ],
   "configure_args": [
     "--enable-etcdir=/etc/zsh",
@@ -47,5 +44,12 @@
       "{recipe}/aliases",
       "{destdir}/etc/zsh/aliases"
     ]
+  ],
+  "build_dependencies": [
+    "libncurses-dev"
+  ],
+  "runtime_dependencies": [
+    "libncursesw6",
+    "libtinfo6"
   ]
 }

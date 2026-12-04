@@ -51,7 +51,7 @@ def entries(shell, include_bash=False, disk_boot=False):
             if not isinstance(source, str) or '\0' in source:
                 raise ValueError(f'invalid recovery text: {line}')
         else:
-            source = re.fullmatch(r'tunix_[a-z_]+, "([a-z0-9./-]+)"', tail) if kind in ('IMAGE', 'DATA') else re.fullmatch(r'"(/[a-z0-9/.-]+)"', tail)
+            source = re.fullmatch(r'tunix_[a-z0-9_]+, "([a-z0-9./-]+)"', tail) if kind in ('IMAGE', 'DATA') else re.fullmatch(r'"(/[a-z0-9/.-]+)"', tail)
             if not source:
                 raise ValueError(f'invalid recovery source: {line}')
         if enabled:

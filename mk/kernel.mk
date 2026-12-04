@@ -124,3 +124,8 @@ $(BUILD_DIR)/kernel/%.o: kernel/%.S mk/config.mk mk/kernel.mk $(BUILD_DIR)/kerne
 	$(CC) $(CPPFLAGS) $(ASFLAGS) -MMD -MP $(kernel_dep_target) -c "$<" -o "$@"
 
 -include $(KERNEL_OBJS:.o=.d)
+
+$(DRIVER_CONTRACT_DIR)/catalog.inc: driver-contract
+	@test -f "$@"
+$(BUILD_DIR)/kernel/security/service_image.o: $(DRIVER_CONTRACT_DIR)/catalog.inc
+$(BUILD_DIR)/kernel/security/service_image.o: private CPPFLAGS += -I$(DRIVER_CONTRACT_DIR)

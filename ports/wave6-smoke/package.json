@@ -5,16 +5,20 @@
     "kind": "local",
     "path": "tests/ports/wave6-smoke"
   },
-  "dependencies": [
+  "build_system": "make",
+  "host_tools": [
+    "make",
+    "install"
+  ],
+  "runtime_dependencies": [
     "curl",
     "wget",
     "ca-certificates",
     "coreutils",
     "diffutils"
   ],
-  "build_system": "make",
-  "host_tools": [
-    "make",
-    "install"
+  "build_dependencies": [
+    "libssl-dev",
+    "libcurl4-openssl-dev"
   ]
 }

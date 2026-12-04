@@ -17,6 +17,7 @@ bool bootstrap(user::Process&);
 // Trusted controlled-launch adapter. Publishes only an operating FD into an
 // unpublished authorized process; no manager or transferable claim ticket.
 long service_device_count(const service_policy::Profile&);
+long select_nic(const service_policy::Profile&, service_instance::DeviceIdentity&, uint64_t& policy);
 long service_grant(user::Process&, const service_policy::Profile&, service_instance::DeviceIdentity exact = {});
 void owner_lost(user::Process&);  // Nonblocking latch; call before destroying files/space.
 void exec_detach(user::Process&); // Retire CPU aliases before committing a new image.

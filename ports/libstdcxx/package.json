@@ -12,5 +12,28 @@
     "libgcc",
     "libm"
   ],
-  "host_tools": []
+  "host_tools": [],
+  "package_name": "libstdc++6",
+  "provides": [
+    "libstdcxx"
+  ],
+  "replaces": [
+    "libstdcxx<0:15.2.0-1"
+  ],
+  "subpackages": {
+    "libstdc++-15-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/libstdc++.so",
+        "usr/lib/libstdc++.a",
+        "usr/lib/libstdc++exp.a",
+        "usr/lib/libsupc++.a"
+      ],
+      "runtime_dependencies": [
+        "libstdc++6",
+        "libgcc-15-dev"
+      ]
+    }
+  },
+  "package_revision": 1
 }

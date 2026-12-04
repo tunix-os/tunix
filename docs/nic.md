@@ -1,23 +1,24 @@
 # Userspace NIC drivers
 
-The signed `nic-drv` implements reviewed Intel 82574L (`e1000e`) and modern
-virtio-net queue backends. It owns private DMA descriptors, packet copies,
-doorbells and completion processing; the kernel retains device configuration,
-IOMMU/IRQ authority and whole-device retirement. ARP/IPv4/ICMP/UDP/TCP belong to
-[network-srv](network-runtime.md), not the raw driver. Multiple independent
-NIC service instances can serve one network service. The opt-in N100
-`rtl8169-drv` uses the same signed image/framework with a separate whole-controller
-policy; its hardware authority, firmware and pending native qualification are in
-[Realtek bring-up](rtl8169.md).
+Tunix launches a separately signed executable for each supported NIC family:
+`e1000e-drv` for Intel 82574L, `virtio-net-drv` for modern virtio-net, and
+`rtl8169-drv` for supported Realtek controllers. Each process owns its device's
+DMA descriptors, doorbells and completions. They share the queue transport to
+`network-srv`, which owns the network protocols. The kernel retains IOMMU,
+interrupt and grant-retirement authority. See [Realtek bring-up](rtl8169.md).
 
 Shared queue peers use [directional shared notifications](nic-notifications.md)
 for data/credit hints; copied control RPCs retain setup and retirement authority.
 The default needs no copied byte while its peer is unarmed. `NIC_SHARED_EVENTS=0`
 retains the copied-hint comparison path.
 
+The [NIC driver SDK guide](../data/driver-sdk/nic-transport.md) describes the
+optional header-only queue transport used by all three drivers. The native
+package installs the guide under `/usr/share/tunix/driver-sdk/`.
+
 ## Ownership and authority
 
-The signed `/usr/libexec/drivers/nic-drv` image has compiled role `TU_ROLE_NIC`, UID/GID 2,
+Each NIC driver has compiled role `TU_ROLE_NIC`, UID/GID 2,
 endpoint `ethernet`, and the same controlled launch/directory replacement protocol
 as EDU. Only init's active role can launch it. Ordinary exec does not grant the
 role. The controlled launch inherits no ambient descriptors or environment; the
@@ -178,9 +179,9 @@ private arena. Without an admitted NIC the network service provides loopback.
 TX and RX SQ/CQ depth is negotiated separately. Drivers and clients allocate
 private ledgers to the enrolled geometry. The network owner funds packet storage
 in banks as demand grows; hardware descriptor depth is device-specific. Ring and cancellation
-records are defined in `userspace/services/network/nic_contract.hpp`; the reusable
+records are defined in `tunix/driver/nic_contract.hpp`; the reusable
 client, mappings and owner ledger live beside it. Driver control/packet dispatch
-is in `userspace/services/nic/shared.hpp`. No per-packet allocation or central
+is in `tunix/driver/nic_transport.hpp`. No per-packet allocation or central
 cross-interface packet lock is used. Registration and enrollment are fallible,
 bounded setup operations, outside the packet loop.
 
@@ -311,7 +312,7 @@ These are functional KVM results, not physical NIC or throughput qualification.
 The reviewed Q35 provider admits the exact modern PCI capability/BAR layout,
 VERSION_1, ACCESS_PLATFORM and MAC. MQ also requires CTRL_VQ. Configuration,
 queue addresses, the control queue and MSI-X programming stay kernel-owned;
-only notify pages and the private data arena are CPU-mapped to `nic-drv`.
+only notify pages and the private data arena are CPU-mapped to the driver.
 The control page remains within that driver's DMA domain: its acknowledgements
 never prove retirement. Reset plus the existing IOMMU/IRQ retirement protocol
 must finish before backing reuse; unknown completion retains the full grant.

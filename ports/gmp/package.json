@@ -48,5 +48,13 @@
       "source": true,
       "to": "usr/share/licenses/gmp/COPYINGv3"
     }
-  ]
+  ],
+  "package_name": "libgmp-dev",
+  "provides": [
+    "gmp"
+  ],
+  "replaces": [
+    "gmp<0:6.2.1-1"
+  ],
+  "package_revision": 1
 }

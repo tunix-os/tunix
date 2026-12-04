@@ -4,3 +4,4 @@
 0004-minimal-config.patch
 0006-native-runtime-profile.patch
 0007-private-getopt-header.patch
+0008-guard-virtual-memory-limit.patch

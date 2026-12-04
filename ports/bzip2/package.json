@@ -13,7 +13,6 @@
     "gcc",
     "install"
   ],
-  "dependencies": [],
   "build_system": "make",
   "make_args": [
     "-f",
@@ -22,5 +21,39 @@
   "install_args": [
     "-f",
     "Makefile.tunix"
-  ]
+  ],
+  "subpackages": {
+    "libbz2-1.0": {
+      "globs": [
+        "usr/lib/libbz2.so.*"
+      ],
+      "breaks": [
+        "bzip2<0:1.0.8-1"
+      ],
+      "replaces_files": [
+        "bzip2<0:1.0.8-1"
+      ]
+    },
+    "libbz2-dev": {
+      "paths": [
+        "usr/include/bzlib.h",
+        "usr/lib/libbz2.a",
+        "usr/lib/libbz2.so"
+      ],
+      "runtime_dependencies": [
+        "libbz2-1.0"
+      ],
+      "breaks": [
+        "bzip2<0:1.0.8-1"
+      ],
+      "replaces_files": [
+        "bzip2<0:1.0.8-1"
+      ]
+    }
+  },
+  "build_dependencies": [],
+  "runtime_dependencies": [
+    "libbz2-1.0"
+  ],
+  "package_revision": 1
 }

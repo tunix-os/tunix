@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_revision": 2,
+  "package_revision": 3,
   "package_version": "9.12",
   "name": "coreutils",
   "source": {
@@ -13,7 +13,6 @@
     "patch",
     "gcc"
   ],
-  "dependencies": ["libm"],
   "configure_args": [
     "--disable-nls",
     "--without-libgmp",
@@ -34,186 +33,916 @@
     "--coreutils"
   ],
   "install_files": [
-    {"from": "src/[", "to": "usr/bin/[", "mode": "755"},
-    {"from": "src/b2sum", "to": "usr/bin/b2sum", "mode": "755"},
-    {"from": "man/b2sum.1", "source": true, "to": "usr/share/man/man1/b2sum.1"},
-    {"from": "src/base64", "to": "usr/bin/base64", "mode": "755"},
-    {"from": "man/base64.1", "source": true, "to": "usr/share/man/man1/base64.1"},
-    {"from": "src/base32", "to": "usr/bin/base32", "mode": "755"},
-    {"from": "man/base32.1", "source": true, "to": "usr/share/man/man1/base32.1"},
-    {"from": "src/basenc", "to": "usr/bin/basenc", "mode": "755"},
-    {"from": "man/basenc.1", "source": true, "to": "usr/share/man/man1/basenc.1"},
-    {"from": "src/basename", "to": "usr/bin/basename", "mode": "755"},
-    {"from": "man/basename.1", "source": true, "to": "usr/share/man/man1/basename.1"},
-    {"from": "src/cat", "to": "usr/bin/cat", "mode": "755"},
-    {"from": "man/cat.1", "source": true, "to": "usr/share/man/man1/cat.1"},
-    {"from": "src/chgrp", "to": "usr/bin/chgrp", "mode": "755"},
-    {"from": "man/chgrp.1", "source": true, "to": "usr/share/man/man1/chgrp.1"},
-    {"from": "src/chmod", "to": "usr/bin/chmod", "mode": "755"},
-    {"from": "man/chmod.1", "source": true, "to": "usr/share/man/man1/chmod.1"},
-    {"from": "src/chown", "to": "usr/bin/chown", "mode": "755"},
-    {"from": "man/chown.1", "source": true, "to": "usr/share/man/man1/chown.1"},
-    {"from": "src/cksum", "to": "usr/bin/cksum", "mode": "755"},
-    {"from": "man/cksum.1", "source": true, "to": "usr/share/man/man1/cksum.1"},
-    {"from": "src/comm", "to": "usr/bin/comm", "mode": "755"},
-    {"from": "man/comm.1", "source": true, "to": "usr/share/man/man1/comm.1"},
-    {"from": "src/cp", "to": "usr/bin/cp", "mode": "755"},
-    {"from": "man/cp.1", "source": true, "to": "usr/share/man/man1/cp.1"},
-    {"from": "src/csplit", "to": "usr/bin/csplit", "mode": "755"},
-    {"from": "man/csplit.1", "source": true, "to": "usr/share/man/man1/csplit.1"},
-    {"from": "src/cut", "to": "usr/bin/cut", "mode": "755"},
-    {"from": "man/cut.1", "source": true, "to": "usr/share/man/man1/cut.1"},
-    {"from": "src/date", "to": "usr/bin/date", "mode": "755"},
-    {"from": "man/date.1", "source": true, "to": "usr/share/man/man1/date.1"},
-    {"from": "src/dd", "to": "usr/bin/dd", "mode": "755"},
-    {"from": "man/dd.1", "source": true, "to": "usr/share/man/man1/dd.1"},
-    {"from": "src/dir", "to": "usr/bin/dir", "mode": "755"},
-    {"from": "man/dir.1", "source": true, "to": "usr/share/man/man1/dir.1"},
-    {"from": "src/dircolors", "to": "usr/bin/dircolors", "mode": "755"},
-    {"from": "man/dircolors.1", "source": true, "to": "usr/share/man/man1/dircolors.1"},
-    {"from": "src/dirname", "to": "usr/bin/dirname", "mode": "755"},
-    {"from": "man/dirname.1", "source": true, "to": "usr/share/man/man1/dirname.1"},
-    {"from": "src/du", "to": "usr/bin/du", "mode": "755"},
-    {"from": "man/du.1", "source": true, "to": "usr/share/man/man1/du.1"},
-    {"from": "src/echo", "to": "usr/bin/echo", "mode": "755"},
-    {"from": "man/echo.1", "source": true, "to": "usr/share/man/man1/echo.1"},
-    {"from": "src/env", "to": "usr/bin/env", "mode": "755"},
-    {"from": "man/env.1", "source": true, "to": "usr/share/man/man1/env.1"},
-    {"from": "src/expand", "to": "usr/bin/expand", "mode": "755"},
-    {"from": "man/expand.1", "source": true, "to": "usr/share/man/man1/expand.1"},
-    {"from": "src/expr", "to": "usr/bin/expr", "mode": "755"},
-    {"from": "man/expr.1", "source": true, "to": "usr/share/man/man1/expr.1"},
-    {"from": "src/factor", "to": "usr/bin/factor", "mode": "755"},
-    {"from": "man/factor.1", "source": true, "to": "usr/share/man/man1/factor.1"},
-    {"from": "src/false", "to": "usr/bin/false", "mode": "755"},
-    {"from": "man/false.1", "source": true, "to": "usr/share/man/man1/false.1"},
-    {"from": "src/fmt", "to": "usr/bin/fmt", "mode": "755"},
-    {"from": "man/fmt.1", "source": true, "to": "usr/share/man/man1/fmt.1"},
-    {"from": "src/fold", "to": "usr/bin/fold", "mode": "755"},
-    {"from": "man/fold.1", "source": true, "to": "usr/share/man/man1/fold.1"},
-    {"from": "src/ginstall", "to": "usr/bin/install", "mode": "755"},
-    {"from": "man/install.1", "source": true, "to": "usr/share/man/man1/install.1"},
-    {"from": "src/groups", "to": "usr/bin/groups", "mode": "755"},
-    {"from": "man/groups.1", "source": true, "to": "usr/share/man/man1/groups.1"},
-    {"from": "src/head", "to": "usr/bin/head", "mode": "755"},
-    {"from": "man/head.1", "source": true, "to": "usr/share/man/man1/head.1"},
-    {"from": "src/id", "to": "usr/bin/id", "mode": "755"},
-    {"from": "man/id.1", "source": true, "to": "usr/share/man/man1/id.1"},
-    {"from": "src/join", "to": "usr/bin/join", "mode": "755"},
-    {"from": "man/join.1", "source": true, "to": "usr/share/man/man1/join.1"},
-    {"from": "src/link", "to": "usr/bin/link", "mode": "755"},
-    {"from": "man/link.1", "source": true, "to": "usr/share/man/man1/link.1"},
-    {"from": "src/ln", "to": "usr/bin/ln", "mode": "755"},
-    {"from": "man/ln.1", "source": true, "to": "usr/share/man/man1/ln.1"},
-    {"from": "src/ls", "to": "usr/bin/ls", "mode": "755"},
-    {"from": "man/ls.1", "source": true, "to": "usr/share/man/man1/ls.1"},
-    {"from": "src/md5sum", "to": "usr/bin/md5sum", "mode": "755"},
-    {"from": "man/md5sum.1", "source": true, "to": "usr/share/man/man1/md5sum.1"},
-    {"from": "src/mkdir", "to": "usr/bin/mkdir", "mode": "755"},
-    {"from": "man/mkdir.1", "source": true, "to": "usr/share/man/man1/mkdir.1"},
-    {"from": "src/mkfifo", "to": "usr/bin/mkfifo", "mode": "755"},
-    {"from": "man/mkfifo.1", "source": true, "to": "usr/share/man/man1/mkfifo.1"},
-    {"from": "src/mktemp", "to": "usr/bin/mktemp", "mode": "755"},
-    {"from": "man/mktemp.1", "source": true, "to": "usr/share/man/man1/mktemp.1"},
-    {"from": "src/mv", "to": "usr/bin/mv", "mode": "755"},
-    {"from": "man/mv.1", "source": true, "to": "usr/share/man/man1/mv.1"},
-    {"from": "src/nl", "to": "usr/bin/nl", "mode": "755"},
-    {"from": "man/nl.1", "source": true, "to": "usr/share/man/man1/nl.1"},
-    {"from": "src/nproc", "to": "usr/bin/nproc", "mode": "755"},
-    {"from": "man/nproc.1", "source": true, "to": "usr/share/man/man1/nproc.1"},
-    {"from": "src/nohup", "to": "usr/bin/nohup", "mode": "755"},
-    {"from": "man/nohup.1", "source": true, "to": "usr/share/man/man1/nohup.1"},
-    {"from": "src/numfmt", "to": "usr/bin/numfmt", "mode": "755"},
-    {"from": "man/numfmt.1", "source": true, "to": "usr/share/man/man1/numfmt.1"},
-    {"from": "src/od", "to": "usr/bin/od", "mode": "755"},
-    {"from": "man/od.1", "source": true, "to": "usr/share/man/man1/od.1"},
-    {"from": "src/paste", "to": "usr/bin/paste", "mode": "755"},
-    {"from": "man/paste.1", "source": true, "to": "usr/share/man/man1/paste.1"},
-    {"from": "src/pathchk", "to": "usr/bin/pathchk", "mode": "755"},
-    {"from": "man/pathchk.1", "source": true, "to": "usr/share/man/man1/pathchk.1"},
-    {"from": "src/pr", "to": "usr/bin/pr", "mode": "755"},
-    {"from": "man/pr.1", "source": true, "to": "usr/share/man/man1/pr.1"},
-    {"from": "src/printenv", "to": "usr/bin/printenv", "mode": "755"},
-    {"from": "man/printenv.1", "source": true, "to": "usr/share/man/man1/printenv.1"},
-    {"from": "src/printf", "to": "usr/bin/printf", "mode": "755"},
-    {"from": "man/printf.1", "source": true, "to": "usr/share/man/man1/printf.1"},
-    {"from": "src/ptx", "to": "usr/bin/ptx", "mode": "755"},
-    {"from": "man/ptx.1", "source": true, "to": "usr/share/man/man1/ptx.1"},
-    {"from": "src/pwd", "to": "usr/bin/pwd", "mode": "755"},
-    {"from": "man/pwd.1", "source": true, "to": "usr/share/man/man1/pwd.1"},
-    {"from": "src/readlink", "to": "usr/bin/readlink", "mode": "755"},
-    {"from": "man/readlink.1", "source": true, "to": "usr/share/man/man1/readlink.1"},
-    {"from": "src/realpath", "to": "usr/bin/realpath", "mode": "755"},
-    {"from": "man/realpath.1", "source": true, "to": "usr/share/man/man1/realpath.1"},
-    {"from": "src/rm", "to": "usr/bin/rm", "mode": "755"},
-    {"from": "man/rm.1", "source": true, "to": "usr/share/man/man1/rm.1"},
-    {"from": "src/rmdir", "to": "usr/bin/rmdir", "mode": "755"},
-    {"from": "man/rmdir.1", "source": true, "to": "usr/share/man/man1/rmdir.1"},
-    {"from": "src/seq", "to": "usr/bin/seq", "mode": "755"},
-    {"from": "man/seq.1", "source": true, "to": "usr/share/man/man1/seq.1"},
-    {"from": "src/sha1sum", "to": "usr/bin/sha1sum", "mode": "755"},
-    {"from": "man/sha1sum.1", "source": true, "to": "usr/share/man/man1/sha1sum.1"},
-    {"from": "src/sha224sum", "to": "usr/bin/sha224sum", "mode": "755"},
-    {"from": "man/sha224sum.1", "source": true, "to": "usr/share/man/man1/sha224sum.1"},
-    {"from": "src/sha256sum", "to": "usr/bin/sha256sum", "mode": "755"},
-    {"from": "man/sha256sum.1", "source": true, "to": "usr/share/man/man1/sha256sum.1"},
-    {"from": "src/sha384sum", "to": "usr/bin/sha384sum", "mode": "755"},
-    {"from": "man/sha384sum.1", "source": true, "to": "usr/share/man/man1/sha384sum.1"},
-    {"from": "src/sha512sum", "to": "usr/bin/sha512sum", "mode": "755"},
-    {"from": "man/sha512sum.1", "source": true, "to": "usr/share/man/man1/sha512sum.1"},
-    {"from": "src/shred", "to": "usr/bin/shred", "mode": "755"},
-    {"from": "man/shred.1", "source": true, "to": "usr/share/man/man1/shred.1"},
-    {"from": "src/shuf", "to": "usr/bin/shuf", "mode": "755"},
-    {"from": "man/shuf.1", "source": true, "to": "usr/share/man/man1/shuf.1"},
-    {"from": "src/sleep", "to": "usr/bin/sleep", "mode": "755"},
-    {"from": "man/sleep.1", "source": true, "to": "usr/share/man/man1/sleep.1"},
-    {"from": "src/sort", "to": "usr/bin/sort", "mode": "755"},
-    {"from": "man/sort.1", "source": true, "to": "usr/share/man/man1/sort.1"},
-    {"from": "src/split", "to": "usr/bin/split", "mode": "755"},
-    {"from": "man/split.1", "source": true, "to": "usr/share/man/man1/split.1"},
-    {"from": "src/stat", "to": "usr/bin/stat", "mode": "755"},
-    {"from": "man/stat.1", "source": true, "to": "usr/share/man/man1/stat.1"},
-    {"from": "src/sum", "to": "usr/bin/sum", "mode": "755"},
-    {"from": "man/sum.1", "source": true, "to": "usr/share/man/man1/sum.1"},
-    {"from": "src/sync", "to": "usr/bin/sync", "mode": "755"},
-    {"from": "man/sync.1", "source": true, "to": "usr/share/man/man1/sync.1"},
-    {"from": "src/tac", "to": "usr/bin/tac", "mode": "755"},
-    {"from": "man/tac.1", "source": true, "to": "usr/share/man/man1/tac.1"},
-    {"from": "src/tail", "to": "usr/bin/tail", "mode": "755"},
-    {"from": "man/tail.1", "source": true, "to": "usr/share/man/man1/tail.1"},
-    {"from": "src/tee", "to": "usr/bin/tee", "mode": "755"},
-    {"from": "man/tee.1", "source": true, "to": "usr/share/man/man1/tee.1"},
-    {"from": "src/test", "to": "usr/bin/test", "mode": "755"},
-    {"from": "man/test.1", "source": true, "to": "usr/share/man/man1/test.1"},
-    {"from": "src/touch", "to": "usr/bin/touch", "mode": "755"},
-    {"from": "man/touch.1", "source": true, "to": "usr/share/man/man1/touch.1"},
-    {"from": "src/tr", "to": "usr/bin/tr", "mode": "755"},
-    {"from": "man/tr.1", "source": true, "to": "usr/share/man/man1/tr.1"},
-    {"from": "src/true", "to": "usr/bin/true", "mode": "755"},
-    {"from": "man/true.1", "source": true, "to": "usr/share/man/man1/true.1"},
-    {"from": "src/truncate", "to": "usr/bin/truncate", "mode": "755"},
-    {"from": "man/truncate.1", "source": true, "to": "usr/share/man/man1/truncate.1"},
-    {"from": "src/tsort", "to": "usr/bin/tsort", "mode": "755"},
-    {"from": "man/tsort.1", "source": true, "to": "usr/share/man/man1/tsort.1"},
-    {"from": "src/tty", "to": "usr/bin/tty", "mode": "755"},
-    {"from": "man/tty.1", "source": true, "to": "usr/share/man/man1/tty.1"},
-    {"from": "src/uname", "to": "usr/bin/uname", "mode": "755"},
-    {"from": "man/uname.1", "source": true, "to": "usr/share/man/man1/uname.1"},
-    {"from": "src/unexpand", "to": "usr/bin/unexpand", "mode": "755"},
-    {"from": "man/unexpand.1", "source": true, "to": "usr/share/man/man1/unexpand.1"},
-    {"from": "src/uniq", "to": "usr/bin/uniq", "mode": "755"},
-    {"from": "man/uniq.1", "source": true, "to": "usr/share/man/man1/uniq.1"},
-    {"from": "src/unlink", "to": "usr/bin/unlink", "mode": "755"},
-    {"from": "man/unlink.1", "source": true, "to": "usr/share/man/man1/unlink.1"},
-    {"from": "src/vdir", "to": "usr/bin/vdir", "mode": "755"},
-    {"from": "man/vdir.1", "source": true, "to": "usr/share/man/man1/vdir.1"},
-    {"from": "src/wc", "to": "usr/bin/wc", "mode": "755"},
-    {"from": "man/wc.1", "source": true, "to": "usr/share/man/man1/wc.1"},
-    {"from": "src/whoami", "to": "usr/bin/whoami", "mode": "755"},
-    {"from": "man/whoami.1", "source": true, "to": "usr/share/man/man1/whoami.1"},
-    {"from": "src/yes", "to": "usr/bin/yes", "mode": "755"},
-    {"from": "man/yes.1", "source": true, "to": "usr/share/man/man1/yes.1"},
-    {"from": "COPYING", "source": true, "to": "usr/share/licenses/coreutils/COPYING"},
-    {"from": "AUTHORS", "source": true, "to": "usr/share/licenses/coreutils/AUTHORS"}
+    {
+      "from": "src/[",
+      "to": "usr/bin/[",
+      "mode": "755"
+    },
+    {
+      "from": "src/b2sum",
+      "to": "usr/bin/b2sum",
+      "mode": "755"
+    },
+    {
+      "from": "man/b2sum.1",
+      "source": true,
+      "to": "usr/share/man/man1/b2sum.1"
+    },
+    {
+      "from": "src/base64",
+      "to": "usr/bin/base64",
+      "mode": "755"
+    },
+    {
+      "from": "man/base64.1",
+      "source": true,
+      "to": "usr/share/man/man1/base64.1"
+    },
+    {
+      "from": "src/base32",
+      "to": "usr/bin/base32",
+      "mode": "755"
+    },
+    {
+      "from": "man/base32.1",
+      "source": true,
+      "to": "usr/share/man/man1/base32.1"
+    },
+    {
+      "from": "src/basenc",
+      "to": "usr/bin/basenc",
+      "mode": "755"
+    },
+    {
+      "from": "man/basenc.1",
+      "source": true,
+      "to": "usr/share/man/man1/basenc.1"
+    },
+    {
+      "from": "src/basename",
+      "to": "usr/bin/basename",
+      "mode": "755"
+    },
+    {
+      "from": "man/basename.1",
+      "source": true,
+      "to": "usr/share/man/man1/basename.1"
+    },
+    {
+      "from": "src/cat",
+      "to": "usr/bin/cat",
+      "mode": "755"
+    },
+    {
+      "from": "man/cat.1",
+      "source": true,
+      "to": "usr/share/man/man1/cat.1"
+    },
+    {
+      "from": "src/chgrp",
+      "to": "usr/bin/chgrp",
+      "mode": "755"
+    },
+    {
+      "from": "man/chgrp.1",
+      "source": true,
+      "to": "usr/share/man/man1/chgrp.1"
+    },
+    {
+      "from": "src/chmod",
+      "to": "usr/bin/chmod",
+      "mode": "755"
+    },
+    {
+      "from": "man/chmod.1",
+      "source": true,
+      "to": "usr/share/man/man1/chmod.1"
+    },
+    {
+      "from": "src/chown",
+      "to": "usr/bin/chown",
+      "mode": "755"
+    },
+    {
+      "from": "man/chown.1",
+      "source": true,
+      "to": "usr/share/man/man1/chown.1"
+    },
+    {
+      "from": "src/cksum",
+      "to": "usr/bin/cksum",
+      "mode": "755"
+    },
+    {
+      "from": "man/cksum.1",
+      "source": true,
+      "to": "usr/share/man/man1/cksum.1"
+    },
+    {
+      "from": "src/comm",
+      "to": "usr/bin/comm",
+      "mode": "755"
+    },
+    {
+      "from": "man/comm.1",
+      "source": true,
+      "to": "usr/share/man/man1/comm.1"
+    },
+    {
+      "from": "src/cp",
+      "to": "usr/bin/cp",
+      "mode": "755"
+    },
+    {
+      "from": "man/cp.1",
+      "source": true,
+      "to": "usr/share/man/man1/cp.1"
+    },
+    {
+      "from": "src/csplit",
+      "to": "usr/bin/csplit",
+      "mode": "755"
+    },
+    {
+      "from": "man/csplit.1",
+      "source": true,
+      "to": "usr/share/man/man1/csplit.1"
+    },
+    {
+      "from": "src/cut",
+      "to": "usr/bin/cut",
+      "mode": "755"
+    },
+    {
+      "from": "man/cut.1",
+      "source": true,
+      "to": "usr/share/man/man1/cut.1"
+    },
+    {
+      "from": "src/date",
+      "to": "usr/bin/date",
+      "mode": "755"
+    },
+    {
+      "from": "man/date.1",
+      "source": true,
+      "to": "usr/share/man/man1/date.1"
+    },
+    {
+      "from": "src/dd",
+      "to": "usr/bin/dd",
+      "mode": "755"
+    },
+    {
+      "from": "man/dd.1",
+      "source": true,
+      "to": "usr/share/man/man1/dd.1"
+    },
+    {
+      "from": "src/dir",
+      "to": "usr/bin/dir",
+      "mode": "755"
+    },
+    {
+      "from": "man/dir.1",
+      "source": true,
+      "to": "usr/share/man/man1/dir.1"
+    },
+    {
+      "from": "src/dircolors",
+      "to": "usr/bin/dircolors",
+      "mode": "755"
+    },
+    {
+      "from": "man/dircolors.1",
+      "source": true,
+      "to": "usr/share/man/man1/dircolors.1"
+    },
+    {
+      "from": "src/dirname",
+      "to": "usr/bin/dirname",
+      "mode": "755"
+    },
+    {
+      "from": "man/dirname.1",
+      "source": true,
+      "to": "usr/share/man/man1/dirname.1"
+    },
+    {
+      "from": "src/du",
+      "to": "usr/bin/du",
+      "mode": "755"
+    },
+    {
+      "from": "man/du.1",
+      "source": true,
+      "to": "usr/share/man/man1/du.1"
+    },
+    {
+      "from": "src/echo",
+      "to": "usr/bin/echo",
+      "mode": "755"
+    },
+    {
+      "from": "man/echo.1",
+      "source": true,
+      "to": "usr/share/man/man1/echo.1"
+    },
+    {
+      "from": "src/env",
+      "to": "usr/bin/env",
+      "mode": "755"
+    },
+    {
+      "from": "man/env.1",
+      "source": true,
+      "to": "usr/share/man/man1/env.1"
+    },
+    {
+      "from": "src/expand",
+      "to": "usr/bin/expand",
+      "mode": "755"
+    },
+    {
+      "from": "man/expand.1",
+      "source": true,
+      "to": "usr/share/man/man1/expand.1"
+    },
+    {
+      "from": "src/expr",
+      "to": "usr/bin/expr",
+      "mode": "755"
+    },
+    {
+      "from": "man/expr.1",
+      "source": true,
+      "to": "usr/share/man/man1/expr.1"
+    },
+    {
+      "from": "src/factor",
+      "to": "usr/bin/factor",
+      "mode": "755"
+    },
+    {
+      "from": "man/factor.1",
+      "source": true,
+      "to": "usr/share/man/man1/factor.1"
+    },
+    {
+      "from": "src/false",
+      "to": "usr/bin/false",
+      "mode": "755"
+    },
+    {
+      "from": "man/false.1",
+      "source": true,
+      "to": "usr/share/man/man1/false.1"
+    },
+    {
+      "from": "src/fmt",
+      "to": "usr/bin/fmt",
+      "mode": "755"
+    },
+    {
+      "from": "man/fmt.1",
+      "source": true,
+      "to": "usr/share/man/man1/fmt.1"
+    },
+    {
+      "from": "src/fold",
+      "to": "usr/bin/fold",
+      "mode": "755"
+    },
+    {
+      "from": "man/fold.1",
+      "source": true,
+      "to": "usr/share/man/man1/fold.1"
+    },
+    {
+      "from": "src/ginstall",
+      "to": "usr/bin/install",
+      "mode": "755"
+    },
+    {
+      "from": "man/install.1",
+      "source": true,
+      "to": "usr/share/man/man1/install.1"
+    },
+    {
+      "from": "src/groups",
+      "to": "usr/bin/groups",
+      "mode": "755"
+    },
+    {
+      "from": "man/groups.1",
+      "source": true,
+      "to": "usr/share/man/man1/groups.1"
+    },
+    {
+      "from": "src/head",
+      "to": "usr/bin/head",
+      "mode": "755"
+    },
+    {
+      "from": "man/head.1",
+      "source": true,
+      "to": "usr/share/man/man1/head.1"
+    },
+    {
+      "from": "src/id",
+      "to": "usr/bin/id",
+      "mode": "755"
+    },
+    {
+      "from": "man/id.1",
+      "source": true,
+      "to": "usr/share/man/man1/id.1"
+    },
+    {
+      "from": "src/join",
+      "to": "usr/bin/join",
+      "mode": "755"
+    },
+    {
+      "from": "man/join.1",
+      "source": true,
+      "to": "usr/share/man/man1/join.1"
+    },
+    {
+      "from": "src/link",
+      "to": "usr/bin/link",
+      "mode": "755"
+    },
+    {
+      "from": "man/link.1",
+      "source": true,
+      "to": "usr/share/man/man1/link.1"
+    },
+    {
+      "from": "src/ln",
+      "to": "usr/bin/ln",
+      "mode": "755"
+    },
+    {
+      "from": "man/ln.1",
+      "source": true,
+      "to": "usr/share/man/man1/ln.1"
+    },
+    {
+      "from": "src/ls",
+      "to": "usr/bin/ls",
+      "mode": "755"
+    },
+    {
+      "from": "man/ls.1",
+      "source": true,
+      "to": "usr/share/man/man1/ls.1"
+    },
+    {
+      "from": "src/md5sum",
+      "to": "usr/bin/md5sum",
+      "mode": "755"
+    },
+    {
+      "from": "man/md5sum.1",
+      "source": true,
+      "to": "usr/share/man/man1/md5sum.1"
+    },
+    {
+      "from": "src/mkdir",
+      "to": "usr/bin/mkdir",
+      "mode": "755"
+    },
+    {
+      "from": "man/mkdir.1",
+      "source": true,
+      "to": "usr/share/man/man1/mkdir.1"
+    },
+    {
+      "from": "src/mkfifo",
+      "to": "usr/bin/mkfifo",
+      "mode": "755"
+    },
+    {
+      "from": "man/mkfifo.1",
+      "source": true,
+      "to": "usr/share/man/man1/mkfifo.1"
+    },
+    {
+      "from": "src/mktemp",
+      "to": "usr/bin/mktemp",
+      "mode": "755"
+    },
+    {
+      "from": "man/mktemp.1",
+      "source": true,
+      "to": "usr/share/man/man1/mktemp.1"
+    },
+    {
+      "from": "src/mv",
+      "to": "usr/bin/mv",
+      "mode": "755"
+    },
+    {
+      "from": "man/mv.1",
+      "source": true,
+      "to": "usr/share/man/man1/mv.1"
+    },
+    {
+      "from": "src/nl",
+      "to": "usr/bin/nl",
+      "mode": "755"
+    },
+    {
+      "from": "man/nl.1",
+      "source": true,
+      "to": "usr/share/man/man1/nl.1"
+    },
+    {
+      "from": "src/nproc",
+      "to": "usr/bin/nproc",
+      "mode": "755"
+    },
+    {
+      "from": "man/nproc.1",
+      "source": true,
+      "to": "usr/share/man/man1/nproc.1"
+    },
+    {
+      "from": "src/nohup",
+      "to": "usr/bin/nohup",
+      "mode": "755"
+    },
+    {
+      "from": "man/nohup.1",
+      "source": true,
+      "to": "usr/share/man/man1/nohup.1"
+    },
+    {
+      "from": "src/numfmt",
+      "to": "usr/bin/numfmt",
+      "mode": "755"
+    },
+    {
+      "from": "man/numfmt.1",
+      "source": true,
+      "to": "usr/share/man/man1/numfmt.1"
+    },
+    {
+      "from": "src/od",
+      "to": "usr/bin/od",
+      "mode": "755"
+    },
+    {
+      "from": "man/od.1",
+      "source": true,
+      "to": "usr/share/man/man1/od.1"
+    },
+    {
+      "from": "src/paste",
+      "to": "usr/bin/paste",
+      "mode": "755"
+    },
+    {
+      "from": "man/paste.1",
+      "source": true,
+      "to": "usr/share/man/man1/paste.1"
+    },
+    {
+      "from": "src/pathchk",
+      "to": "usr/bin/pathchk",
+      "mode": "755"
+    },
+    {
+      "from": "man/pathchk.1",
+      "source": true,
+      "to": "usr/share/man/man1/pathchk.1"
+    },
+    {
+      "from": "src/pr",
+      "to": "usr/bin/pr",
+      "mode": "755"
+    },
+    {
+      "from": "man/pr.1",
+      "source": true,
+      "to": "usr/share/man/man1/pr.1"
+    },
+    {
+      "from": "src/printenv",
+      "to": "usr/bin/printenv",
+      "mode": "755"
+    },
+    {
+      "from": "man/printenv.1",
+      "source": true,
+      "to": "usr/share/man/man1/printenv.1"
+    },
+    {
+      "from": "src/printf",
+      "to": "usr/bin/printf",
+      "mode": "755"
+    },
+    {
+      "from": "man/printf.1",
+      "source": true,
+      "to": "usr/share/man/man1/printf.1"
+    },
+    {
+      "from": "src/ptx",
+      "to": "usr/bin/ptx",
+      "mode": "755"
+    },
+    {
+      "from": "man/ptx.1",
+      "source": true,
+      "to": "usr/share/man/man1/ptx.1"
+    },
+    {
+      "from": "src/pwd",
+      "to": "usr/bin/pwd",
+      "mode": "755"
+    },
+    {
+      "from": "man/pwd.1",
+      "source": true,
+      "to": "usr/share/man/man1/pwd.1"
+    },
+    {
+      "from": "src/readlink",
+      "to": "usr/bin/readlink",
+      "mode": "755"
+    },
+    {
+      "from": "man/readlink.1",
+      "source": true,
+      "to": "usr/share/man/man1/readlink.1"
+    },
+    {
+      "from": "src/realpath",
+      "to": "usr/bin/realpath",
+      "mode": "755"
+    },
+    {
+      "from": "man/realpath.1",
+      "source": true,
+      "to": "usr/share/man/man1/realpath.1"
+    },
+    {
+      "from": "src/rm",
+      "to": "usr/bin/rm",
+      "mode": "755"
+    },
+    {
+      "from": "man/rm.1",
+      "source": true,
+      "to": "usr/share/man/man1/rm.1"
+    },
+    {
+      "from": "src/rmdir",
+      "to": "usr/bin/rmdir",
+      "mode": "755"
+    },
+    {
+      "from": "man/rmdir.1",
+      "source": true,
+      "to": "usr/share/man/man1/rmdir.1"
+    },
+    {
+      "from": "src/seq",
+      "to": "usr/bin/seq",
+      "mode": "755"
+    },
+    {
+      "from": "man/seq.1",
+      "source": true,
+      "to": "usr/share/man/man1/seq.1"
+    },
+    {
+      "from": "src/sha1sum",
+      "to": "usr/bin/sha1sum",
+      "mode": "755"
+    },
+    {
+      "from": "man/sha1sum.1",
+      "source": true,
+      "to": "usr/share/man/man1/sha1sum.1"
+    },
+    {
+      "from": "src/sha224sum",
+      "to": "usr/bin/sha224sum",
+      "mode": "755"
+    },
+    {
+      "from": "man/sha224sum.1",
+      "source": true,
+      "to": "usr/share/man/man1/sha224sum.1"
+    },
+    {
+      "from": "src/sha256sum",
+      "to": "usr/bin/sha256sum",
+      "mode": "755"
+    },
+    {
+      "from": "man/sha256sum.1",
+      "source": true,
+      "to": "usr/share/man/man1/sha256sum.1"
+    },
+    {
+      "from": "src/sha384sum",
+      "to": "usr/bin/sha384sum",
+      "mode": "755"
+    },
+    {
+      "from": "man/sha384sum.1",
+      "source": true,
+      "to": "usr/share/man/man1/sha384sum.1"
+    },
+    {
+      "from": "src/sha512sum",
+      "to": "usr/bin/sha512sum",
+      "mode": "755"
+    },
+    {
+      "from": "man/sha512sum.1",
+      "source": true,
+      "to": "usr/share/man/man1/sha512sum.1"
+    },
+    {
+      "from": "src/shred",
+      "to": "usr/bin/shred",
+      "mode": "755"
+    },
+    {
+      "from": "man/shred.1",
+      "source": true,
+      "to": "usr/share/man/man1/shred.1"
+    },
+    {
+      "from": "src/shuf",
+      "to": "usr/bin/shuf",
+      "mode": "755"
+    },
+    {
+      "from": "man/shuf.1",
+      "source": true,
+      "to": "usr/share/man/man1/shuf.1"
+    },
+    {
+      "from": "src/sleep",
+      "to": "usr/bin/sleep",
+      "mode": "755"
+    },
+    {
+      "from": "man/sleep.1",
+      "source": true,
+      "to": "usr/share/man/man1/sleep.1"
+    },
+    {
+      "from": "src/sort",
+      "to": "usr/bin/sort",
+      "mode": "755"
+    },
+    {
+      "from": "man/sort.1",
+      "source": true,
+      "to": "usr/share/man/man1/sort.1"
+    },
+    {
+      "from": "src/split",
+      "to": "usr/bin/split",
+      "mode": "755"
+    },
+    {
+      "from": "man/split.1",
+      "source": true,
+      "to": "usr/share/man/man1/split.1"
+    },
+    {
+      "from": "src/stat",
+      "to": "usr/bin/stat",
+      "mode": "755"
+    },
+    {
+      "from": "man/stat.1",
+      "source": true,
+      "to": "usr/share/man/man1/stat.1"
+    },
+    {
+      "from": "src/sum",
+      "to": "usr/bin/sum",
+      "mode": "755"
+    },
+    {
+      "from": "man/sum.1",
+      "source": true,
+      "to": "usr/share/man/man1/sum.1"
+    },
+    {
+      "from": "src/sync",
+      "to": "usr/bin/sync",
+      "mode": "755"
+    },
+    {
+      "from": "man/sync.1",
+      "source": true,
+      "to": "usr/share/man/man1/sync.1"
+    },
+    {
+      "from": "src/tac",
+      "to": "usr/bin/tac",
+      "mode": "755"
+    },
+    {
+      "from": "man/tac.1",
+      "source": true,
+      "to": "usr/share/man/man1/tac.1"
+    },
+    {
+      "from": "src/tail",
+      "to": "usr/bin/tail",
+      "mode": "755"
+    },
+    {
+      "from": "man/tail.1",
+      "source": true,
+      "to": "usr/share/man/man1/tail.1"
+    },
+    {
+      "from": "src/tee",
+      "to": "usr/bin/tee",
+      "mode": "755"
+    },
+    {
+      "from": "man/tee.1",
+      "source": true,
+      "to": "usr/share/man/man1/tee.1"
+    },
+    {
+      "from": "src/test",
+      "to": "usr/bin/test",
+      "mode": "755"
+    },
+    {
+      "from": "man/test.1",
+      "source": true,
+      "to": "usr/share/man/man1/test.1"
+    },
+    {
+      "from": "src/touch",
+      "to": "usr/bin/touch",
+      "mode": "755"
+    },
+    {
+      "from": "man/touch.1",
+      "source": true,
+      "to": "usr/share/man/man1/touch.1"
+    },
+    {
+      "from": "src/tr",
+      "to": "usr/bin/tr",
+      "mode": "755"
+    },
+    {
+      "from": "man/tr.1",
+      "source": true,
+      "to": "usr/share/man/man1/tr.1"
+    },
+    {
+      "from": "src/true",
+      "to": "usr/bin/true",
+      "mode": "755"
+    },
+    {
+      "from": "man/true.1",
+      "source": true,
+      "to": "usr/share/man/man1/true.1"
+    },
+    {
+      "from": "src/truncate",
+      "to": "usr/bin/truncate",
+      "mode": "755"
+    },
+    {
+      "from": "man/truncate.1",
+      "source": true,
+      "to": "usr/share/man/man1/truncate.1"
+    },
+    {
+      "from": "src/tsort",
+      "to": "usr/bin/tsort",
+      "mode": "755"
+    },
+    {
+      "from": "man/tsort.1",
+      "source": true,
+      "to": "usr/share/man/man1/tsort.1"
+    },
+    {
+      "from": "src/tty",
+      "to": "usr/bin/tty",
+      "mode": "755"
+    },
+    {
+      "from": "man/tty.1",
+      "source": true,
+      "to": "usr/share/man/man1/tty.1"
+    },
+    {
+      "from": "src/uname",
+      "to": "usr/bin/uname",
+      "mode": "755"
+    },
+    {
+      "from": "man/uname.1",
+      "source": true,
+      "to": "usr/share/man/man1/uname.1"
+    },
+    {
+      "from": "src/unexpand",
+      "to": "usr/bin/unexpand",
+      "mode": "755"
+    },
+    {
+      "from": "man/unexpand.1",
+      "source": true,
+      "to": "usr/share/man/man1/unexpand.1"
+    },
+    {
+      "from": "src/uniq",
+      "to": "usr/bin/uniq",
+      "mode": "755"
+    },
+    {
+      "from": "man/uniq.1",
+      "source": true,
+      "to": "usr/share/man/man1/uniq.1"
+    },
+    {
+      "from": "src/unlink",
+      "to": "usr/bin/unlink",
+      "mode": "755"
+    },
+    {
+      "from": "man/unlink.1",
+      "source": true,
+      "to": "usr/share/man/man1/unlink.1"
+    },
+    {
+      "from": "src/vdir",
+      "to": "usr/bin/vdir",
+      "mode": "755"
+    },
+    {
+      "from": "man/vdir.1",
+      "source": true,
+      "to": "usr/share/man/man1/vdir.1"
+    },
+    {
+      "from": "src/wc",
+      "to": "usr/bin/wc",
+      "mode": "755"
+    },
+    {
+      "from": "man/wc.1",
+      "source": true,
+      "to": "usr/share/man/man1/wc.1"
+    },
+    {
+      "from": "src/whoami",
+      "to": "usr/bin/whoami",
+      "mode": "755"
+    },
+    {
+      "from": "man/whoami.1",
+      "source": true,
+      "to": "usr/share/man/man1/whoami.1"
+    },
+    {
+      "from": "src/yes",
+      "to": "usr/bin/yes",
+      "mode": "755"
+    },
+    {
+      "from": "man/yes.1",
+      "source": true,
+      "to": "usr/share/man/man1/yes.1"
+    },
+    {
+      "from": "COPYING",
+      "source": true,
+      "to": "usr/share/licenses/coreutils/COPYING"
+    },
+    {
+      "from": "AUTHORS",
+      "source": true,
+      "to": "usr/share/licenses/coreutils/AUTHORS"
+    }
+  ],
+  "build_dependencies": [
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libm"
   ]
 }

@@ -12,7 +12,6 @@
     "gcc",
     "patch"
   ],
-  "dependencies": [],
   "configure_args": [
     "--disable-nls"
   ],
@@ -27,5 +26,12 @@
       "source": true,
       "to": "usr/share/licenses/m4/COPYING"
     }
-  ]
+  ],
+  "build_dependencies": [
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libm"
+  ],
+  "package_revision": 1
 }

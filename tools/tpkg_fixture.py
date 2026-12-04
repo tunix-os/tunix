@@ -27,6 +27,37 @@ DATABASE = '/home/tpkg-test.db'
 WAL_DB = '/var/lib/tpkg/installed.db'
 
 
+def registration_seeds(seed, destination, system_packages):
+    record = json.loads(seed.read_bytes())
+    (destination / 'registration.json').write_bytes(seed.read_bytes())
+    archive, = system_packages.glob('tunix-drivers-base-*.tpkg')
+    shutil.copyfile(archive, destination / 'tunix-drivers-base.tpkg')
+    archive, = system_packages.glob('tunix-tools-*.tpkg')
+    with tempfile.TemporaryDirectory(dir=system_packages) as temporary:
+        workspace = Path(temporary)
+        manifest = tpkg.unpack(archive, workspace, lambda item: item['name'] == 'tunix-tools',
+                               ports.inventory)
+        root = workspace / 'root'
+        (root / 'usr/share/tunix-tools-updated').write_text('updated tools\n')
+        manifest.update(package_revision=manifest['package_revision'] + 1,
+                        files=ports.inventory(root))
+        tpkg.pack(destination / 'tunix-tools.tpkg', manifest, root)
+    ip = next(row for row in record['owned'] if row['path'] == 'bin/ip')
+    original = ip['hash']
+    ip['hash'] = '0' * 64
+    (destination / 'wrong-registration.json').write_text(json.dumps(record))
+    ip['hash'] = original
+    system = {'tunix-core', 'tunix-drivers-base', 'tunix-tools'}
+    record['packages'] = [entry for entry in record['packages']
+                          if entry['manifest']['name'] not in system]
+    base = next(entry for entry in record['packages'] if entry['manifest']['name'] == 'tunix-base')
+    base['manifest'].update(package_version='1', runtime_dependencies=[])
+    for row in record['owned']:
+        if row['name'] in system:
+            row['name'] = 'tunix-base'
+    (destination / 'legacy-registration.json').write_text(json.dumps(record))
+
+
 def prepare(work, overlay):
     payload = work / 'payload'
     payload.mkdir()
@@ -40,7 +71,7 @@ def prepare(work, overlay):
 
     target = json.loads(Path(__file__).with_name('tpkg-target.json').read_bytes())
 
-    def package(name, version, paths, requires=(), links=()):
+    def package(name, version, paths, requires=(), links=(), **metadata):
         tree = work / f'{name}-{version}'
         tree.mkdir()
         for relative, value in paths.items():
@@ -61,7 +92,7 @@ def prepare(work, overlay):
         if name == 'profile-fixture':
             profiles['capability_profiles'] = [dict(name='package-bind', entry='/usr/bin/package-bind',
                 launcher_uid=0, uid=1001, gid=1001, family=4, port=22)]
-        tpkg.pack(archive, dict(**profiles, version=tpkg.FORMAT, format='tpkg', name=name,
+        tpkg.pack(archive, dict(**profiles, **metadata, version=tpkg.FORMAT, format='tpkg', name=name,
                                  package_version=str(version), package_epoch=0, package_revision=0,
                                  runtime_dependencies=list(requires), target=target,
                                  files=ports.inventory(tree)), tree)
@@ -84,11 +115,26 @@ def prepare(work, overlay):
                                for i in range(192)})
     package('foreign', 1, {'usr/share/tpkg-foreign/program': b'\x7fELF'})
     package('collision', 1, {'usr/share/tpkg-app/value': 'overwrite'})
+    package('tools-api-mismatch', 1, {'usr/share/tpkg-tools/api-mismatch': 'refused'},
+            ['tunix-system-api=0'])
     key = work / 'repo-private.pem'
     public = fixtures / 'repo.pem'
     subprocess.run(['openssl', 'genpkey', '-algorithm', 'ED25519', '-out', key], check=True)
     subprocess.run(['openssl', 'pkey', '-in', key, '-pubout', '-out', public], check=True)
     tpkg_repo.publish(fixtures / 'repo', key, [app1, app2, dependency])
+    split_file = 'usr/share/tpkg-layout/library'
+    split_config = 'etc/tpkg-layout.conf'
+    old_layout = package('layout', 1, {split_file: 'original', split_config: 'vendor'})
+    new_layout = package('layout', 2, {split_config: 'updated'}, ['liblayout1'])
+    old_name = package('rename-old', 1, {'usr/share/tpkg-layout/renamed': 'old'})
+    new_name = package('rename-new', 2, {'usr/share/tpkg-layout/renamed': 'new'},
+                       provides=['rename-old'], replaces=['rename-old<0:2-0'])
+    denied_layout = package('liblayout1', 1, {split_file: 'denied'},
+                            breaks=['layout<0:2-0'], replaces_files=['layout<0:1-0'])
+    library = package('liblayout1', 2, {split_file: 'moved'},
+                      breaks=['layout<0:2-0'], replaces_files=['layout<0:2-0'])
+    tpkg_repo.publish(fixtures / 'layout-denied', key, [new_layout, denied_layout])
+    tpkg_repo.publish(fixtures / 'layout-upgrade', key, [new_layout, library, new_name])
     probe = (overlay / 'usr/bin/cap-bind').read_bytes()
     for version in (1, 2):
         artifact = package('profile-fixture', version, {'usr/bin/package-bind': probe + bytes([version])})
@@ -126,14 +172,31 @@ capctl edit local-bind /usr/bin/tpkg
 capctl stage local-bind 0 1001 1001 6 22 /usr/share/tpkg-test/repo.pem && exit 32
 capctl show local-bind | grep 'active=2 candidate=0'
 capctl disable local-bind | grep 'active=0 candidate=0'
-[ "$(tpkg owner /bin/sh)" = tunix-base ]
+[ "$(tpkg owner /bin/sh)" = tunix-core ]
+[ "$(tpkg owner /sbin/boot-e2fsck)" = tunix-core ]
+[ "$(tpkg owner /usr/libexec/drivers/e1000e-drv)" = tunix-drivers-base ]
+[ "$(tpkg owner /bin/ip)" = tunix-tools ]
 [ "$(tpkg owner /usr/bin/tpkg)" = tpkg ]
-tpkg unhold tunix-base && exit 9
-tpkg remove tunix-base && exit 10
+tpkg unhold tunix-core && exit 9
+tpkg remove tunix-drivers-base && exit 10
 tpkg register registration.json && exit 11
 /usr/bin/tpkg-smoke forget-image-inventory
-tpkg register registration.json
-[ "$(tpkg owner /bin/sh)" = tunix-base ]
+tpkg register legacy-registration.json
+[ "$(tpkg owner /bin/ip)" = tunix-base ]
+tpkg migrate-base wrong-registration.json && exit 43
+[ "$(tpkg owner /bin/ip)" = tunix-base ]
+tpkg migrate-base registration.json
+tpkg migrate-base registration.json && exit 44
+[ "$(tpkg owner /bin/sh)" = tunix-core ]
+[ "$(tpkg owner /usr/libexec/drivers/e1000e-drv)" = tunix-drivers-base ]
+[ "$(tpkg owner /bin/ip)" = tunix-tools ]
+ip link | grep 'lo'
+tpkg add --replace tunix-drivers-base.tpkg && exit 45
+tpkg add tools-api-mismatch-1.tpkg && exit 46
+tpkg add --replace tunix-tools.tpkg
+[ "$(cat /usr/share/tunix-tools-updated)" = 'updated tools' ]
+[ "$(tpkg owner /bin/ip)" = tunix-tools ]
+ip link | grep 'lo'
 [ "$(tpkg owner /usr/bin/tpkg)" = tpkg ]
 tpkg add --replace tpkg-1.tpkg
 [ "$(tpkg info tpkg)" = 'tpkg 1-0' ]
@@ -184,6 +247,26 @@ tpkg remove app
 tpkg autoremove
 [ ! -e /usr/share/tpkg-example/value ]
 tpkg purge app
+tpkg add layout-1.tpkg rename-old-1.tpkg
+echo locally-edited > /etc/tpkg-layout.conf
+tpkg upgrade layout-denied repo.pem && exit 41
+[ "$(tpkg owner /usr/share/tpkg-layout/library)" = layout ]
+[ "$(cat /usr/share/tpkg-layout/library)" = original ]
+tpkg hold layout
+tpkg install --dry-run layout-upgrade repo.pem liblayout1 && exit 42
+tpkg unhold layout
+tpkg upgrade layout-upgrade repo.pem
+[ "$(tpkg owner /usr/share/tpkg-layout/library)" = liblayout1 ]
+[ "$(cat /usr/share/tpkg-layout/library)" = moved ]
+[ "$(tpkg owner /usr/share/tpkg-layout/renamed)" = rename-new ]
+[ "$(cat /etc/tpkg-layout.conf)" = locally-edited ]
+[ "$(cat /etc/tpkg-layout.conf.tpkg-new)" = updated ]
+tpkg autoremove
+[ "$(tpkg owner /usr/share/tpkg-layout/renamed)" = rename-new ]
+tpkg purge layout
+tpkg autoremove
+[ ! -e /usr/share/tpkg-layout/library ]
+tpkg remove rename-new
 cp /usr/bin/cap-bind /home/local-bind
 chmod 755 /home/local-bind
 capctl create local-release /home/local-bind

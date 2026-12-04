@@ -39,7 +39,7 @@ conventionally end in `d` (for example, `sshd`); that convention is advisory.
 | `user-srv` | Local accounts, password policy and login roster | 9 |
 | `storage-srv` | Authenticated scoped disk grants and layout sessions | 10 |
 | `edu-drv` | EDU device qualification driver | 2 |
-| `nic-drv` | Reviewed Intel/virtio NIC driver | 3 |
+| `e1000e-drv`, `virtio-net-drv` | Intel and virtio NIC drivers | 3 |
 | `rtl8169-drv` | Reviewed Realtek NIC driver | 3 |
 | `virtio-gpu-drv` | Protected virtio display control queue and scanout | 11 |
 
@@ -49,11 +49,9 @@ argv. Names do not grant authority: role IDs, signatures, capability ceilings
 and IPC contracts remain independent. Init and client/test commands such as
 `nic-info`, `compat-run` and `service-demo` are not renamed by this convention.
 
-The current common NIC ELF contains all reviewed queue backends. `rtl8169-drv`
-installs identical authenticated bytes under the hardware-specific name; the
-explicit N100 NIC build selects that controlled-launch name and Realtek policy.
-This shares the existing NIC role and transport, without a new role or duplicate
-kernel image. Runtime policy and provider admission still select actual hardware.
+Each NIC executable has its own authenticated image and uses the NIC role.
+Device launch selects the image from the discovered provider and grants the
+exact catalog record used for that selection.
 
 Fresh recovery and ext2 images use these names without legacy aliases. Existing
 persistent roots are not rewritten by a build: refresh their OS inventory with

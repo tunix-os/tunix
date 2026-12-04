@@ -22,5 +22,10 @@
     "--disable-nls",
     "PERL=/usr/bin/perl",
     "--disable-perl-xs"
-  ]
+  ],
+  "build_dependencies": [
+    "libm-dev",
+    "libncurses-dev"
+  ],
+  "package_revision": 1
 }

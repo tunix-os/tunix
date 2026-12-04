@@ -16,13 +16,52 @@
   },
   "build_system": "make",
   "cxx": true,
-  "runtime_dependencies": ["libstdcxx"],
-  "host_tools": ["make", "patch"],
-  "make_args": ["-C", "src", "ARCH=x86-64-avx2", "COMP=gcc", "KERNEL=Tunix", "GIT_SHA=", "GIT_DATE=", "GIT_DIFFINDEX=", "EXTRACXXFLAGS=-D_GLIBCXX_USE_C99_STDIO=1", "all"],
-  "install_files": [
-    {"from": "src/stockfish", "to": "usr/bin/stockfish", "mode": "755"},
-    {"from": "Copying.txt", "source": true, "to": "usr/share/licenses/stockfish/Copying.txt"},
-    {"from": "AUTHORS", "source": true, "to": "usr/share/doc/stockfish/AUTHORS"}
+  "runtime_dependencies": [
+    "libstdcxx"
   ],
-  "guest_test": ["python3", "tools/app_benchmark.py", "--build-dir", "{build}", "--package", "stockfish"]
+  "host_tools": [
+    "make",
+    "patch"
+  ],
+  "make_args": [
+    "-C",
+    "src",
+    "ARCH=x86-64-avx2",
+    "COMP=gcc",
+    "KERNEL=Tunix",
+    "GIT_SHA=",
+    "GIT_DATE=",
+    "GIT_DIFFINDEX=",
+    "EXTRACXXFLAGS=-D_GLIBCXX_USE_C99_STDIO=1",
+    "all"
+  ],
+  "install_files": [
+    {
+      "from": "src/stockfish",
+      "to": "usr/bin/stockfish",
+      "mode": "755"
+    },
+    {
+      "from": "Copying.txt",
+      "source": true,
+      "to": "usr/share/licenses/stockfish/Copying.txt"
+    },
+    {
+      "from": "AUTHORS",
+      "source": true,
+      "to": "usr/share/doc/stockfish/AUTHORS"
+    }
+  ],
+  "guest_test": [
+    "python3",
+    "tools/app_benchmark.py",
+    "--build-dir",
+    "{build}",
+    "--package",
+    "stockfish"
+  ],
+  "build_dependencies": [
+    "libstdc++-15-dev",
+    "libm-dev"
+  ]
 }

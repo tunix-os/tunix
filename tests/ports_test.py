@@ -5,6 +5,7 @@ import gzip
 import io
 import json
 import os
+import shutil
 from pathlib import Path
 import sys
 import subprocess
@@ -426,14 +427,16 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     # The image database uses the actual merged paths and native WAL schema.
     (output / 'var').mkdir()
     assembly = json.loads((output / tpkg_image.ASSEMBLY).read_bytes())
-    seed = tpkg_image.seed(output, assembly, {'usr/share/a/data'}, inventory)
+    seed = tpkg_image.seed(output, assembly, {'usr/share/a/data'}, inventory,
+                           version='0.0.1-test', api='0.0.1', native={})
     tpkg_image.write_database(output, seed)
     with sqlite3.connect(output / tpkg_image.STATE / 'installed.db') as db:
         assert db.execute('PRAGMA journal_mode').fetchone() == ('wal',)
         assert db.execute('SELECT name,manual,held FROM packages ORDER BY name').fetchall() == [
-            ('a', 0, 0), ('feature', 1, 0), ('tunix-base', 1, 1)]
+            ('a', 0, 0), ('feature', 1, 0), ('tunix-base', 1, 0),
+            ('tunix-core', 0, 1), ('tunix-drivers-base', 0, 1), ('tunix-tools', 0, 0)]
         assert db.execute("SELECT name FROM owned WHERE path='usr/share/a/data'").fetchone() == (
-            'tunix-base',)
+            'tunix-core',)
     key = base / 'key.pem'
     subprocess.run(['openssl', 'genpkey', '-algorithm', 'ED25519', '-out', key], check=True)
     snapshot = base / 'repo'
@@ -445,5 +448,60 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     object_path.write_bytes(b'corrupt')
     rejected(lambda: subprocess.run(replay, check=True), subprocess.CalledProcessError)
     assert (output / 'usr/share/feature/data').read_text() == 'extra'
+
+    # A development output follows its base build without adding an install
+    # dependency. A fresh workspace restores both from the same cached build.
+    split, _, split_recipe = recipe('split')
+    split_recipe['subpackages'] = {'dev': {'paths': ['usr/include/split.h']}}
+    split_recipe['install_files'] = [
+        {'from': 'data', 'to': 'usr/bin/split-data'},
+        {'from': 'data', 'to': 'usr/include/split.h'},
+    ]
+    (split / 'package.json').write_text(json.dumps(split_recipe))
+    split_build = Ports(base / 'split-build', sdk, recipes, cache=cache)
+    assert split_build.plan(['split-dev']) == ['split', 'split-dev']
+    assert split_build.plan(['split-dev'], runtime_only=True) == ['split-dev']
+    try:
+        os.umask(0o002)
+        split_build.execute('stage', ['split', 'split-dev'])
+    finally:
+        os.umask(0o022)
+    assert not (split_build.build / 'packages/split/root/usr/include').exists()
+    split_replay = Ports(base / 'split-replay', sdk, recipes, cache=cache)
+    split_replay.execute('stage', ['split', 'split-dev'], binary_only=True)
+    assert (split_replay.build / 'ports-root/usr/include/split.h').read_text() == 'original\n'
+    assert (split_replay.build / 'ports-root/usr/bin/split-data').read_text() == 'original\n'
+
+    # Port names select source recipes. Images and exact locks record binary
+    # names, including a development output that depends on a sibling.
+    renamed, _, renamed_recipe = recipe('renamed')
+    renamed_recipe.update(package_name='libexample1',
+                          subpackages={'libexample-dev': {
+                              'paths': ['usr/include/example.h'],
+                              'runtime_dependencies': ['libexample1']}},
+                          install_files=[{'from': 'data', 'to': 'usr/share/example/runtime'},
+                                         {'from': 'data', 'to': 'usr/include/example.h'}])
+    (renamed / 'package.json').write_text(json.dumps(renamed_recipe))
+    assert split_build.plan(['renamed'], runtime_only=True) == ['libexample1']
+    assert split_build.plan(['libexample-dev']) == ['libexample1', 'libexample-dev']
+    split_build.execute('stage', ['renamed'])
+    assert not (split_build.build / 'ports-root/usr/include/example.h').exists()
+    split_build.execute('stage', ['libexample-dev'])
+    assert (split_build.build / 'ports-root/usr/include/example.h').is_file()
+    assert (split_build.build / 'ports-root/usr/share/example/runtime').is_file()
+
+    # Reusing a build reference from another workspace must never lock
+    # that workspace's different output in place of the locally staged files.
+    package = split_build.build / 'packages/split'
+    manifest = json.loads((package / 'manifest.json').read_bytes())
+    variant = base / 'split-variant'
+    shutil.copytree(package / 'root', variant)
+    (variant / 'usr/bin/split-data').write_text('different archive with the same build inputs\n')
+    split_build.cache.publish(dict(manifest, files=inventory(variant)), variant, compatible=False)
+    split_lock = base / 'split.lock'
+    subprocess.run([*script, 'lock', 'create', *opts, '--binary-only', '--recipes', recipes,
+                    '--build-dir', split_build.build, split_lock, 'split', 'split-dev'], check=True)
+    _, locked = tpkg_workflow.read_lock(split_lock)
+    assert locked['split']['manifest'] == tpkg.key(manifest)
 
 print('PASS: pinned archives, ordered patches, source preservation, dependency caches, manifests and staging exclusion')

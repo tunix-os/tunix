@@ -40,8 +40,8 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
         header[6] != 1 || little(header + 18, 2) != 62)
         return false;
     const unsigned type = little(header + 16, 2);
+    const size_t length = strlen(path);
     if (type == 1 && !dependency) {
-        const size_t length = strlen(path);
         const uint64_t sections = little(header + 40, 8);
         const unsigned count = little(header + 60, 2);
         return !strncmp(path, "usr/lib/", 8) && length > 2 && !strcmp(path + length - 2, ".o") &&
@@ -51,6 +51,11 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
     }
     if (type != 3)
         return false;
+    // objcopy retains the program layout in separate debug files. Admit
+    // these as non-executable data only under the debugger's data directory.
+    const bool debug = !dependency && !(mode & 07111) &&
+                       !strncmp(path, "usr/lib/debug/", 14) &&
+                       length > 6 && !strcmp(path + length - 6, ".debug");
     const uint64_t table = little(header + 32, 8);
     const unsigned stride = little(header + 54, 2), count = little(header + 56, 2);
     if (count > 128 || !tunix::elf::shadow_stack_property_read(read, bytes, table, count, stride))
@@ -67,6 +72,12 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
                   little(entry + 16, 8), little(entry + 32, 8)};
         if (p.offset > bytes || p.size > bytes - p.offset)
             return false;
+        if (debug) {
+            if (p.size && ((p.type == 1 && (little(entry + 4, 4) & 1)) ||
+                           p.type == 2 || p.type == 3))
+                return false;
+            continue;
+        }
         if (p.type == 1)
             loads[nloads++] = p;
         if (p.type == 2)
@@ -81,6 +92,9 @@ extern "C" int tpkg_inspect_image(int fd, const char* path, mode_t mode,
                 dependency(context, interp);
         }
     }
+
+    if (debug)
+        return true;
 
     uint64_t strings = 0, string_bytes = 0, needed[256];
     unsigned nneeded = 0;

@@ -15,12 +15,16 @@
     "tunix-devel",
     "libm",
     "zlib",
-    "zstd"
+    "zstd",
+    "libgcc-15-dev",
+    "libstdc++-15-dev",
+    "libm-dev"
   ],
   "host_tools": [],
   "build_dependencies": [
     "gmp",
     "mpfr",
     "mpc"
-  ]
+  ],
+  "package_revision": 1
 }

@@ -1,4 +1,5 @@
 #include <unistd.h>
+#include "userspace/services/nic/hardware_queue.hpp"
 #include "userspace/services/nic/shared.hpp"
 #include <cassert>
 #include <cstdio>
@@ -63,7 +64,7 @@ int main(int argc, char**) {
     failed.release();
     int sockets[2];
     assert(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_NONBLOCK, 0, sockets));
-    raw_nic::Shared server(7);
+    raw_nic::Transport server(7);
     raw_nic::HardwareQueue engine;
     alignas(64) static uint8_t arena[tunix::e1000::arena_bytes]{};
     uint32_t registers[2048]{};

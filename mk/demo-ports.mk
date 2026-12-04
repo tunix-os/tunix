@@ -1,5 +1,13 @@
-DEMO_PORTS := coreutils zlib bzip2 xz gzip tar grep sed diffutils findutils which tree ncurses readline bc bash zsh vim openssl ca-certificates curl wget less ed util-linux tpkg gcc make htop cmake dosfstools e2fsprogs grub runit cronie
+DEMO_PORTS := coreutils zlib1g-dev bzip2 libbz2-dev xz-utils liblzma-dev gzip tar \
+	grep sed gawk diffutils findutils which tree libncurses-dev libreadline-dev bc bash zsh vim \
+	openssl libssl-dev openssl-provider-legacy ca-certificates curl libcurl4-openssl-dev wget \
+	less ed util-linux libblkid-dev libfdisk-dev libsmartcols-dev uuid-dev \
+	tpkg gcc make htop cmake dosfstools e2fsprogs grub runit cronie
 DEMO_PORTS += tzdata openssh
+DEMO_PORTS += autoconf automake bison libbison-dev flex libfl-dev libtool libltdl-dev m4 patch perl pkgconf texinfo
+DEMO_PORTS += libgmp-dev libarchive-dev libsolv-dev libmpc-dev libmpfr-dev sqlite3 libsqlite3-dev zstd libcrypt-dev
+# Repackage saved guest-built tools when the demo uses a different LTO profile.
+export GNU_NATIVE_BUILD ?= $(abspath build)
 DEMO_PREBUILTS ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/tunix/prebuilts/demo
 .PHONY: demo-prebuilts demo-offline
 demo-prebuilts:
@@ -13,7 +21,7 @@ demo-offline:
 
 .PHONY: test-htop test-htop-uefi
 test-htop test-htop-uefi: sdk
-	+$(PYTHON) tools/ports.py stage --port htop $(if $(filter %-uefi,$@),--port less) --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py stage --port htop --port libncurses-dev $(if $(filter %-uefi,$@),--port less) --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --htop $(if $(filter %-uefi,$@),--uefi)
 
 .PHONY: test-daemons test-daemons-uefi

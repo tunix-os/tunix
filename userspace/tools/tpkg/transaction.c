@@ -105,9 +105,12 @@ static int changed_config(int root, const char *path, const char *hash, int pres
 static void plan_files(struct transaction *tx)
 {
     sqlite3 *db = tx->db;
+    transaction_prepare_transfers(db);
     sqlite3_stmt *files = statement(db,
         "SELECT p.path,p.name,p.kind,p.hash,p.target,p.slot,p.mode,p.config,"
-        " o.name,o.hash,o.config,EXISTS(SELECT 1 FROM outgoing WHERE name=o.name)"
+        " o.name,o.hash,o.config,EXISTS(SELECT 1 FROM outgoing WHERE name=o.name),"
+        " EXISTS(SELECT 1 FROM incoming WHERE name=o.name),"
+        " EXISTS(SELECT 1 FROM file_transfers WHERE recipient=p.name AND donor=o.name)"
         " FROM planned p LEFT JOIN owned o USING(path)"
         " ORDER BY p.path");
     sqlite3_stmt *action = statement(db,"INSERT OR REPLACE INTO actions VALUES(?,?,?,?,?,?,?,?)");
@@ -129,9 +132,13 @@ static void plan_files(struct transaction *tx)
             if (owned || (present && (!S_ISDIR(status.st_mode) || status.st_uid ||
                                      (status.st_mode & 0022))))
                 fail("package directory conflicts with existing path");
-        } else if (owned && strcmp(name, column(files, 8)) &&
-                   (!sqlite3_column_int(files, 11) || sqlite3_column_int(files, 10))) {
-            fail("package path is owned by another package");
+        } else if (owned && strcmp(name, column(files, 8))) {
+            // The donor must leave this version of the transaction. If it
+            // stays installed, its successor must drop the file and the
+            // recipient must explicitly cover the old version.
+            if (!sqlite3_column_int(files, 11) || sqlite3_column_int(files, 10) ||
+                (sqlite3_column_int(files, 12) && !sqlite3_column_int(files, 13)))
+                fail("package path is owned by another package");
         }
         char review[4096];
         if (config && (
@@ -187,6 +194,7 @@ static void plan_files(struct transaction *tx)
     finish(prior);
     finish(action);
     finish(files);
+    query(db, "DROP TABLE file_transfers");
 
     // Keep explicit configuration ownership after a normal remove. The
     // retained vendor hash is also the comparison base for a future add.

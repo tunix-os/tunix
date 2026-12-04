@@ -14,8 +14,8 @@
     "patch"
   ],
   "runtime_dependencies": [
-    "zstd",
-    "openssl"
+    "libssl-dev",
+    "zstd"
   ],
   "configure_args": [
     "--disable-shared",
@@ -46,5 +46,17 @@
       "{source}/COPYING",
       "{destdir}/usr/share/licenses/libarchive/COPYING"
     ]
+  ],
+  "package_name": "libarchive-dev",
+  "provides": [
+    "libarchive"
+  ],
+  "replaces": [
+    "libarchive<0:3.8.11-1"
+  ],
+  "package_revision": 1,
+  "build_dependencies": [
+    "libssl-dev",
+    "zstd"
   ]
 }

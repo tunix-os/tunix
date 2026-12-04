@@ -1145,7 +1145,7 @@ test-nic-uefi: check-qemu
 .PHONY: test-nic-protocol
 test-nic-protocol: $(BUILD_DIR)/tests/nic_protocol_test
 	$<
-$(BUILD_DIR)/tests/nic_protocol_test: tests/nic_protocol_test.cpp userspace/services/nic/protocol.hpp
+$(BUILD_DIR)/tests/nic_protocol_test: tests/nic_protocol_test.cpp data/driver-sdk/include/tunix/driver/protocol.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer $< -o $@
 test: test-nic-protocol
@@ -2100,7 +2100,7 @@ test-network-contracts: test-network-source-audit
 .PHONY: test-network-runtime
 test-network-runtime: $(BUILD_DIR)/tests/network_runtime_test
 	$<
-$(BUILD_DIR)/tests/network_runtime_test: tests/network_runtime_test.cpp $(wildcard userspace/services/network/*.hpp)
+$(BUILD_DIR)/tests/network_runtime_test: tests/network_runtime_test.cpp $(wildcard userspace/services/network/*.hpp) $(wildcard data/driver-sdk/include/tunix/driver/*.hpp)
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2114,7 +2114,7 @@ test: test-network-runtime
 .PHONY: test-network-nic-queue
 test-network-nic-queue: $(BUILD_DIR)/tests/network_nic_queue_test
 	$<
-$(BUILD_DIR)/tests/network_nic_queue_test: tests/network_nic_queue_test.cpp include/tunix/nic_queue.h $(wildcard userspace/services/network/*.hpp)
+$(BUILD_DIR)/tests/network_nic_queue_test: tests/network_nic_queue_test.cpp include/tunix/nic_queue.h $(wildcard userspace/services/network/*.hpp) $(wildcard data/driver-sdk/include/tunix/driver/*.hpp)
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -pthread -I. -Iinclude -DNETWORK_HOST_TEST -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 test: test-network-nic-queue
@@ -2146,7 +2146,7 @@ test: test-network-nic-transport
 test-network-nic-transport: $(BUILD_DIR)/tests/network_nic_transport_test
 	$<
 	$< shared
-$(BUILD_DIR)/tests/network_nic_transport_test: tests/network_nic_transport_test.cpp userspace/services/nic/hardware_queue.hpp userspace/services/nic/e1000_queue.hpp include/tunix/e1000_queue_layout.hpp userspace/services/nic/shared.hpp userspace/services/directional_event.hpp $(wildcard userspace/services/network/*.hpp) include/tunix/nic_queue.h $(wildcard userspace/services/nic/virtio/*.hpp) include/tunix/virtio_net_layout.hpp
+$(BUILD_DIR)/tests/network_nic_transport_test: tests/network_nic_transport_test.cpp userspace/services/nic/hardware_queue.hpp userspace/services/nic/e1000_queue.hpp include/tunix/e1000_queue_layout.hpp userspace/services/nic/shared.hpp userspace/services/directional_event.hpp $(wildcard userspace/services/network/*.hpp) $(wildcard data/driver-sdk/include/tunix/driver/*.hpp) include/tunix/nic_queue.h $(wildcard userspace/services/nic/virtio/*.hpp) include/tunix/virtio_net_layout.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2618,7 +2618,7 @@ $(BUILD_DIR)/tests/clock_page_test: tests/clock_page_test.cpp include/tunix/cloc
 test-directional-event: $(BUILD_DIR)/tests/directional_event_test
 	$<
 test: test-directional-event
-$(BUILD_DIR)/tests/directional_event_test: tests/directional_event_test.cpp userspace/services/directional_event.hpp
+$(BUILD_DIR)/tests/directional_event_test: tests/directional_event_test.cpp data/driver-sdk/include/tunix/driver/directional_event.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -2930,7 +2930,7 @@ test-user-password: $(BUILD_DIR)/tests/user_password_test
 
 $(BUILD_DIR)/tests/user_password_test: tests/user_password_test.cpp userspace/services/user/password.cpp userspace/services/user/password.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread -Iinclude -isystem $(BUILD_DIR)/packages/libxcrypt/root/usr/include tests/user_password_test.cpp userspace/services/user/password.cpp -l:libcrypt.so.1 -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread -Iinclude -isystem $(BUILD_DIR)/packages/libcrypt-dev/root/usr/include tests/user_password_test.cpp userspace/services/user/password.cpp -l:libcrypt.so.1 -o "$@"
 
 .PHONY: test-user-database
 test-user-database: $(BUILD_DIR)/tests/user_database_test
@@ -2963,7 +2963,7 @@ $(BUILD_DIR)/tests/user_ssh_keys_test: tests/user_ssh_keys_test.cpp userspace/se
 
 $(BUILD_DIR)/tests/user_auth_test: tests/user_auth_test.cpp userspace/services/user/auth.cpp userspace/services/user/auth.hpp userspace/services/user/password.cpp userspace/services/user/password.hpp userspace/services/user/database.cpp userspace/services/user/database.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude -isystem $(BUILD_DIR)/packages/libxcrypt/root/usr/include tests/user_auth_test.cpp userspace/services/user/auth.cpp userspace/services/user/password.cpp userspace/services/user/database.cpp -l:libcrypt.so.1 -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude -isystem $(BUILD_DIR)/packages/libcrypt-dev/root/usr/include tests/user_auth_test.cpp userspace/services/user/auth.cpp userspace/services/user/password.cpp userspace/services/user/database.cpp -l:libcrypt.so.1 -o "$@"
 
 .PHONY: user-test-images test-user-service test-user-service-uefi
 user-test-images: check-qemu

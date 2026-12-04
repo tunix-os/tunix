@@ -68,15 +68,25 @@ def write_lock(build, args):
     for name in build.plan(args.ports):
         manifest = json.loads((build.build / 'packages' / name / 'manifest.json').read_bytes())
         reference = build.cache.lookup('build', manifest['build_key'])
+        if reference is not None:
+            checksum, archive = reference
+            entry = artifact_record(manifest, checksum)
+            try:
+                verify_archive(archive, entry)
+            except (OSError, ValueError):
+                # Different workspaces can produce different payloads with the
+                # same inputs. Lock the bytes selected in this workspace.
+                reference = None
         if reference is None:
-            raise ValueError(f'no cached artifact for {name}')
-        checksum, archive = reference
-        entry = artifact_record(manifest, checksum)
-        verify_archive(archive, entry)
+            root = build.build / 'packages' / name / 'root'
+            checksum = build.cache.publish(manifest, root, compatible=False)
+            entry = artifact_record(manifest, checksum)
+            verify_archive(build.cache.blob(checksum), entry)
         artifacts.append(entry)
     sdk = build.sdk_inputs()
     document = dict(version=1, target=sdk['target'], profile=sdk['profile'],
-                    runtime_sdk=runtime_sdk(build), requested=list(dict.fromkeys(args.ports)),
+                    runtime_sdk=runtime_sdk(build),
+                    requested=list(dict.fromkeys(build.binary_name(name) for name in args.ports)),
                     runtime=build.plan(args.ports, runtime_only=True), artifacts=artifacts)
     # An explicit refresh writes and replaces the whole lockfile atomically.
     args.file.parent.mkdir(parents=True, exist_ok=True)
@@ -216,8 +226,8 @@ def run(args):
     elif args.host_action == 'ports':
         with workspace(args, sdk=False) as build:
             if args.sources_action == 'list':
-                for recipe in sorted(build.recipes.glob('*/package.json')):
-                    print(recipe.parent.name)
+                for name in build.names():
+                    print(name)
             else:
                 build.execute('fetch', args.ports)
     elif args.host_action == 'lock':

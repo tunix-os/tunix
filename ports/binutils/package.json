@@ -13,10 +13,6 @@
     "gcc",
     "ln"
   ],
-  "dependencies": [
-    "zlib",
-    "zstd"
-  ],
   "configure_args": [
     "--target=x86_64-unknown-tunix",
     "--disable-nls",
@@ -107,5 +103,14 @@
       "ld.bfd",
       "{destdir}/usr/bin/ld"
     ]
-  ]
+  ],
+  "build_dependencies": [
+    "zlib1g-dev",
+    "zstd"
+  ],
+  "runtime_dependencies": [
+    "zlib",
+    "zstd"
+  ],
+  "package_revision": 1
 }

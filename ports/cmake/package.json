@@ -9,11 +9,11 @@
   },
   "build_system": "cmake",
   "runtime_dependencies": [
-    "libstdcxx",
-    "libgcc",
+    "libstdc++6",
+    "libgcc-s1",
     "libm",
-    "curl",
-    "zlib"
+    "libcurl4t64",
+    "zlib1g"
   ],
   "host_tools": [
     "cmake",
@@ -56,7 +56,12 @@
     ]
   ],
   "build_dependencies": [
-    "libarchive",
-    "zstd"
-  ]
+    "libarchive-dev",
+    "zstd",
+    "libcurl4-openssl-dev",
+    "zlib1g-dev",
+    "libstdc++-15-dev",
+    "libm-dev"
+  ],
+  "package_revision": 1
 }

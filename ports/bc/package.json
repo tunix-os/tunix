@@ -14,9 +14,6 @@
     "bison",
     "flex"
   ],
-  "dependencies": [
-    "readline"
-  ],
   "configure_args": [
     "--with-readline"
   ],
@@ -57,5 +54,12 @@
   ],
   "install_args": [
     "SUBDIRS=lib bc dc"
-  ]
+  ],
+  "build_dependencies": [
+    "libreadline-dev"
+  ],
+  "runtime_dependencies": [
+    "readline"
+  ],
+  "package_revision": 1
 }

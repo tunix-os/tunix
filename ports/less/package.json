@@ -13,9 +13,6 @@
     "gcc",
     "install"
   ],
-  "dependencies": [
-    "ncurses"
-  ],
   "configure_args": [
     "--with-regex=posix",
     "--with-editor=vi"
@@ -33,5 +30,13 @@
       "{source}/COPYING",
       "{destdir}/usr/share/licenses/less/COPYING"
     ]
-  ]
+  ],
+  "build_dependencies": [
+    "libncurses-dev"
+  ],
+  "runtime_dependencies": [
+    "libncursesw6",
+    "libtinfo6"
+  ],
+  "package_revision": 1
 }

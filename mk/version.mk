@@ -14,12 +14,13 @@ VERSION_HEADER := $(BUILD_DIR)/generated/tunix_build_version.h
 .PHONY: force-tunix-version
 $(VERSION_HEADER): force-tunix-version
 	@mkdir -p "$(@D)"
-	@printf '%s\n' '#pragma once' '#define TUNIX_BUILD_VERSION "$(TUNIX_BUILD_VERSION)"' > "$@.tmp"
+	@printf '%s\n' '#pragma once' '#define TUNIX_BUILD_VERSION "$(TUNIX_BUILD_VERSION)"' \
+	  '#define TUNIX_BASE_VERSION "$(TUNIX_BASE_VERSION)"' > "$@.tmp"
 	@cmp -s "$@.tmp" "$@" && unlink "$@.tmp" || mv -f "$@.tmp" "$@"
 
 VERSION_OBJECTS := $(addprefix $(BUILD_DIR)/,kernel/sys/syscall.o kernel/mm/memory.o \
   $(addprefix userspace/services/,terminal/main.o input/main.o network/main.o \
-    stream/main.o compat/main.o user/main.o storage/main.o display/virtio/main.o nic/main.o edu/main.o))
+    stream/main.o compat/main.o user/main.o storage/main.o display/virtio/main.o nic/e1000e.o nic/virtio-net.o nic/rtl8169.o edu/main.o))
 $(VERSION_OBJECTS): $(VERSION_HEADER)
 $(filter $(BUILD_DIR)/kernel/%,$(VERSION_OBJECTS)): private CPPFLAGS += -I$(BUILD_DIR)/generated
 $(filter $(BUILD_DIR)/userspace/%,$(VERSION_OBJECTS)): private USER_FLAGS += -I$(BUILD_DIR)/generated

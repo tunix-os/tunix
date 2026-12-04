@@ -32,7 +32,7 @@ def exercise(qmp, serial):
     for service in ('terminal-srv', 'input-srv', 'network-srv', 'stream-srv',
                     'user-srv', 'storage-srv', 'compat-srv'):
         assert f'\n{service} {version[0]}\n' in command(f'/sbin/{service} --version')
-    for driver in ('nic-drv', 'edu-drv', 'rtl8169-drv'):
+    for driver in ('e1000e-drv', 'virtio-net-drv', 'edu-drv', 'rtl8169-drv'):
         assert f'\n{driver} {version[0]}\n' in command(f'/usr/libexec/drivers/{driver} --version')
 
     named = command('lspci')

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "package_version": "8.3",
-  "package_revision": 1,
+  "package_revision": 2,
   "name": "readline",
   "source": {
     "kind": "archive",
@@ -13,9 +13,6 @@
     "patch",
     "gcc",
     "install"
-  ],
-  "dependencies": [
-    "ncurses"
   ],
   "configure_args": [
     "--enable-shared",
@@ -31,5 +28,41 @@
       "{source}/COPYING",
       "{destdir}/usr/share/licenses/readline/COPYING"
     ]
+  ],
+  "package_name": "libreadline8t64",
+  "provides": [
+    "readline"
+  ],
+  "replaces": [
+    "readline<0:8.3-2"
+  ],
+  "subpackages": {
+    "readline-common": {
+      "paths": [
+        "usr/share/readline"
+      ]
+    },
+    "libreadline-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/share/man/man3"
+      ],
+      "globs": [
+        "usr/lib/*.a",
+        "usr/lib/*.so"
+      ],
+      "runtime_dependencies": [
+        "libreadline8t64",
+        "libncurses-dev"
+      ]
+    }
+  },
+  "build_dependencies": [
+    "libncurses-dev"
+  ],
+  "runtime_dependencies": [
+    "libtinfo6",
+    "readline-common"
   ]
 }

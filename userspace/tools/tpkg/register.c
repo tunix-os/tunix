@@ -57,10 +57,13 @@ static int verify_path(struct transaction *tx, const char *path, const char *kin
     return match;
 }
 
-void register_image(struct transaction *tx, const char *path)
+int image_managed_package(const char *name)
 {
-    char *seed = read_seed(path);
-    sqlite3 *db = tx->db;
+    return !strcmp(name, "tunix-core") || !strcmp(name, "tunix-drivers-base");
+}
+
+static void check_seed(sqlite3 *db, const char *seed)
+{
     sqlite3_stmt *format = statement(db,
         "SELECT json_valid(?1) AND json_extract(?1,'$.version')=1"
         " AND json_type(?1,'$.packages')='array' AND json_type(?1,'$.owned')='array'");
@@ -68,6 +71,13 @@ void register_image(struct transaction *tx, const char *path)
     if (!row(format) || !sqlite3_column_int(format, 0))
         fail("unsupported image registration seed");
     finish(format);
+}
+
+void register_image(struct transaction *tx, const char *path)
+{
+    char *seed = read_seed(path);
+    sqlite3 *db = tx->db;
+    check_seed(db, seed);
 
     // Re-registration of an already managed image could overwrite ownership
     // or reset the installed reasons/holds. Start from an empty database.
@@ -77,15 +87,19 @@ void register_image(struct transaction *tx, const char *path)
         fail("image registration requires an empty installed database");
     finish(empty);
     sqlite3_stmt *select = statement(db, "SELECT json_extract(value,'$.manifest'),"
-                                     " json_extract(value,'$.manual') FROM json_each(?,'$.packages')");
+        " json_extract(value,'$.manual'),json_extract(value,'$.manifest.name'),"
+        " json_array_length(value,'$.manifest.runtime_dependencies') FROM json_each(?,'$.packages')");
     bind_text(select, 1, seed);
-    sqlite3_stmt *insert = statement(db, "INSERT INTO packages VALUES(json_extract(?1,'$.name'),"
-                                        " ?1,?2,json_extract(?1,'$.name')='tunix-base')");
+    sqlite3_stmt *insert = statement(db, "INSERT INTO packages VALUES(?1,?2,?3,?4)");
     while (row(select)) {
         const char *manifest = column(select, 0);
         check_manifest(db, manifest);
-        bind_text(insert, 1, manifest);
-        sqlite3_bind_int(insert, 2, sqlite3_column_int(select, 1) != 0);
+        const char *name = column(select, 2);
+        bind_text(insert, 1, name);
+        bind_text(insert, 2, manifest);
+        sqlite3_bind_int(insert, 3, sqlite3_column_int(select, 1) != 0);
+        sqlite3_bind_int(insert, 4, image_managed_package(name) ||
+            (!strcmp(name, "tunix-base") && sqlite3_column_int(select, 3) == 0));
         row(insert);
         sqlite3_reset(insert);
     }
@@ -124,5 +138,83 @@ void register_image(struct transaction *tx, const char *path)
     finish(insert);
     transaction_dependencies(tx);
     query(db, "COMMIT;");
+    free(seed);
+}
+
+void migrate_image_base(struct transaction *tx, const char *path)
+{
+    char *seed = read_seed(path);
+    sqlite3 *db = tx->db;
+    check_seed(db, seed);
+    query(db, "BEGIN IMMEDIATE");
+    sqlite3_stmt *legacy = statement(db, "SELECT manual FROM packages WHERE name='tunix-base' AND held"
+        " AND json_array_length(manifest,'$.runtime_dependencies')=0"
+        " AND NOT EXISTS(SELECT 1 FROM packages WHERE name IN ('tunix-core','tunix-drivers-base','tunix-tools'))");
+    if (!row(legacy))
+        fail("base migration requires a registered legacy image");
+    int base_manual = sqlite3_column_int(legacy, 0);
+    finish(legacy);
+
+    // A migration changes inventory only. Match the recorded vendor bytes
+    // and the actual executable before moving ownership to a new package.
+    sqlite3_stmt *files = statement(db, "SELECT json_extract(r.value,'$.path'),"
+        " json_extract(r.value,'$.name'),o.kind,o.hash,o.target,o.mode,o.name,"
+        " o.kind=json_extract(r.value,'$.kind') AND o.hash=json_extract(r.value,'$.hash')"
+        " AND o.target=json_extract(r.value,'$.target') AND o.mode=json_extract(r.value,'$.mode')"
+        " AND NOT o.config"
+        " FROM json_each(?,'$.owned') r LEFT JOIN owned o ON o.path=json_extract(r.value,'$.path')"
+        " WHERE json_extract(r.value,'$.name') IN ('tunix-core','tunix-tools','tunix-drivers-base')"
+        " AND NOT json_extract(r.value,'$.config')");
+    bind_text(files, 1, seed);
+    sqlite3_stmt *move = statement(db, "UPDATE owned SET name=? WHERE path=? AND name='tunix-base'");
+    while (row(files)) {
+        const char *relative = column(files, 0);
+        if (!valid_path(relative) || strcmp(column(files, 6), "tunix-base") ||
+            !sqlite3_column_int(files, 7) ||
+            !verify_path(tx, relative, column(files, 2), column(files, 3), column(files, 4),
+                         sqlite3_column_int(files, 5)))
+            fail("system file differs from the matching migration image");
+        if (!strcmp(column(files, 1), "tunix-core"))
+            continue;
+        bind_text(move, 1, column(files, 1));
+        bind_text(move, 2, relative);
+        row(move);
+        sqlite3_reset(move);
+    }
+    finish(move);
+    finish(files);
+
+    query(db, "DELETE FROM packages WHERE name='tunix-base';"
+              " UPDATE owned SET name='tunix-core' WHERE name='tunix-base';"
+              // This changes recorded ownership of the same locally trusted
+              // bytes. Repository-backed authorizations keep their publisher.
+              " UPDATE cap_member SET package=(SELECT o.name FROM owned o WHERE o.path=substr(cap_member.path,2))"
+              " WHERE package='tunix-base' AND publisher IS NULL"
+              " AND EXISTS(SELECT 1 FROM owned o WHERE o.path=substr(cap_member.path,2)"
+              " AND o.name IN ('tunix-core','tunix-drivers-base','tunix-tools')"
+              " AND o.kind='file' AND NOT o.config AND o.hash=cap_member.digest)");
+    sqlite3_stmt *packages = statement(db, "SELECT json_extract(value,'$.manifest'),json_extract(value,'$.manifest.name')"
+        " FROM json_each(?,'$.packages') WHERE json_extract(value,'$.manifest.name')"
+        " IN ('tunix-base','tunix-core','tunix-drivers-base','tunix-tools')");
+    bind_text(packages, 1, seed);
+    sqlite3_stmt *add = statement(db, "INSERT INTO packages VALUES(?,?,?,?)");
+    unsigned count = 0;
+    while (row(packages)) {
+        const char *manifest = column(packages, 0), *name = column(packages, 1);
+        check_manifest(db, manifest);
+        bind_text(add, 1, name);
+        bind_text(add, 2, manifest);
+        sqlite3_bind_int(add, 3, !strcmp(name, "tunix-base") && base_manual);
+        sqlite3_bind_int(add, 4, image_managed_package(name));
+        row(add);
+        sqlite3_reset(add);
+        ++count;
+    }
+    finish(add);
+    finish(packages);
+    if (count != 4)
+        fail("incomplete system package migration seed");
+    transaction_dependencies(tx);
+    query(db, "COMMIT");
     free(seed);
 }

@@ -338,12 +338,12 @@ def run(args):
                             (not args.normal or ('init: signed NIC service ready' in text and
                                                  'keytest: ready>' in text))):
                         required = ['nic: reviewed fixture handoff with default-deny DMA and IRQ remapping ready',
-                                    'service-image: Ed25519/SHA-512 verified nic-drv; identity only',
+                                    'service-image: Ed25519/SHA-512 verified NIC drivers; identity only',
                                     'runtime retained profile=hardware',
                                     'iommu: whole-unit handoff epoch=']
                         if args.normal:
                             required = [f'normal runtime ready units={2 if args.multi_unit else 1} DMA=default-deny IRQ=remapped grants=0 bindings={len(hosts)}',
-                                        'service-image: Ed25519/SHA-512 verified nic-drv; identity only',
+                                        'service-image: Ed25519/SHA-512 verified NIC drivers; identity only',
                                         'runtime retained profile=hardware']
                         if args.multi:
                             if args.owners:

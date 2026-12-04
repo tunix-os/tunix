@@ -55,7 +55,7 @@ compiling out an extension must never bypass validation or required errors.
 | Component | Owns |
 | --- | --- |
 | Kernel | Process/FD authority, provider bindings, mapping retirement, readiness, mediated I/O, device/IOMMU grants |
-| `nic-drv` | Hardware RX/TX descriptors, MMIO/DMA/IRQ, completion and safe buffer retirement |
+| `NIC driver` | Hardware RX/TX descriptors, MMIO/DMA/IRQ, completion and safe buffer retirement |
 | `network-srv` | Packet buffers, interfaces/routes/neighbors, protocol state, socket buffers and worker placement |
 | Libc | POSIX-facing socket functions, native service dispatch, checked application copies and fallback |
 
@@ -210,7 +210,7 @@ Multiple in-flight TX buffers and continuous RX must progress independently.
 
 Use io_uring's separation of submission, asynchronous execution and tagged
 completion as a design reference. These are native userspace-to-userspace rings
-between `network-srv` and `nic-drv`, not Linux io_uring ABI compatibility or a
+between `network-srv` and `NIC driver`, not Linux io_uring ABI compatibility or a
 general syscall-submission facility. Kernel mediation admits capabilities,
 mappings and retirement; it is not required for every active-path packet.
 
@@ -303,7 +303,7 @@ backpressure contracts.
 [Linux backlog default](https://github.com/torvalds/linux/blob/v6.12/net/core/hotdata.c)
 
 
-Existing e1000e validates the single-queue fallback. The same signed `nic-drv`
+Existing e1000e validates the single-queue fallback. The signed `virtio-net-drv`
 now selects the reviewed modern virtio backend from its kernel grant, with
 protected multiqueue DMA/MSI-X setup and isolation/retirement tests. The pinned
 whole-service harness measures this path with real multiqueue TAPs; it introduces

@@ -97,7 +97,8 @@ with tempfile.TemporaryDirectory() as name:
     assert 'sbin/terminal-srv' in inventory and 'bin/lsblk' in inventory
     assert all(path in inventory for path in ('sbin/user-srv', 'usr/bin/login', 'usr/bin/passwd',
                                              'usr/bin/who', 'usr/sbin/useradd', 'usr/sbin/groupadd'))
-    assert 'sbin/input-srv' in inventory and 'usr/libexec/drivers/nic-drv' in inventory
+    assert 'sbin/input-srv' in inventory and all('usr/libexec/drivers/' + name in inventory
+        for name in ('e1000e-drv', 'virtio-net-drv', 'rtl8169-drv'))
     policy = (source.parents[1] / 'kernel/security/service_policy.cpp').read_text()
     import re
     for executable in re.findall(r'"(/(?:sbin|usr/libexec/drivers)/[a-z0-9.-]+)"', policy):

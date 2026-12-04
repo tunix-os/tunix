@@ -13,13 +13,6 @@
     "patch",
     "install"
   ],
-  "dependencies": [
-    "openssl",
-    "zlib",
-    "libxcrypt",
-    "runit",
-    "tpkg"
-  ],
   "configure_args": [
     "--sysconfdir=/etc/ssh",
     "--libexecdir=/usr/libexec/openssh",
@@ -264,5 +257,17 @@
   "config_files": [
     "etc/ssh/sshd_config",
     "etc/ssh/ssh_config"
-  ]
+  ],
+  "build_dependencies": [
+    "libssl-dev",
+    "zlib1g-dev",
+    "libcrypt-dev"
+  ],
+  "runtime_dependencies": [
+    "libssl3t64",
+    "zlib1g",
+    "runit",
+    "tpkg"
+  ],
+  "package_revision": 1
 }

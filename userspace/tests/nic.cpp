@@ -673,7 +673,7 @@ extern "C" void nic_tests() {
         check(tunix_service_role() == TU_ROLE_NONE &&
                   tunix_service_start_device(TU_ROLE_NIC, &denied) == -1 && errno == EPERM,
               "ordinary child cannot request NIC grant");
-        char path[] = "/usr/libexec/drivers/nic-drv";
+        char path[] = "/usr/libexec/drivers/e1000e-drv";
         char* argv[]{path, nullptr};
         char* env[]{nullptr};
         execve(path, argv, env);

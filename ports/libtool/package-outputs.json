@@ -1,0 +1,33 @@
+{
+  "subpackages": {
+    "libltdl7": {
+      "globs": [
+        "usr/lib/libltdl.so.*"
+      ],
+      "breaks": [
+        "libtool<0:2.5.4-1"
+      ],
+      "replaces_files": [
+        "libtool<0:2.5.4-1"
+      ]
+    },
+    "libltdl-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/libltdl.so",
+        "usr/lib/libltdl.a",
+        "usr/lib/libltdl.la"
+      ],
+      "runtime_dependencies": [
+        "libltdl7"
+      ],
+      "breaks": [
+        "libtool<0:2.5.4-1"
+      ],
+      "replaces_files": [
+        "libtool<0:2.5.4-1"
+      ]
+    }
+  },
+  "package_revision": 1
+}

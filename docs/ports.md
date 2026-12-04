@@ -24,7 +24,9 @@ Select parallelism appropriate for the host. `BUILD_DIR` isolates profiles;
 `SDK_DIR` overrides the SDK output. Demo recreates its selected ext2 image,
 including GNU coreutils, the [archive/text utility profile](archive-tools.md), and
 [terminal libraries/bc/zsh](terminal-userland.md) and [Vim](vim-port.md), plus [OpenSSL and HTTPS clients](https-ports.md), and the
-[Wave 7 pager/editor/disk utilities](wave7-tools.md) and [tpkg](tpkg.md). Demo also includes native GCC/G++, CMake, htop, dosfstools, e2fsprogs and GRUB. The build and installation tests are listed in [Wave 9](userland-waves.md). Disk startup prefers
+[Wave 7 pager/editor/disk utilities](wave7-tools.md) and [tpkg](tpkg.md). Demo also includes native GCC/G++, CMake, htop, dosfstools, e2fsprogs and GRUB.
+Autoconf, Automake, Bison, Flex, Libtool, M4, Patch, Perl, pkgconf and Texinfo
+are installed with the GMP, MPFR, MPC, Libarchive, Libsolv and SQLite packages. The build and installation tests are listed in [Wave 9](userland-waves.md). Disk startup prefers
 zsh; BusyBox remains `/bin/sh` and the embedded recovery shell. An explicit `PORTS=`
 selects the bootstrap-only demo. `PORTS` adds packages under `/usr`, without embedding them
 in the kernel. Normal shell PATH prefers `/usr/bin` and retains `/bin` fallback.
@@ -128,7 +130,8 @@ Other recipe fields:
 
 | Field | Meaning |
 | --- | --- |
-| `dependencies` | Target package names, built in dependency order |
+| `build_dependencies`, `runtime_dependencies` | Development inputs for the private SDK and binary packages required on the guest |
+| `dependencies` | Legacy shorthand for the same build and runtime dependencies |
 | `host_tools` | Required executables already installed on the build host |
 | `host_cflags` | Flags for host generators, separate from target flags |
 | `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, `configure-simple` for scripts taking compiler assignments as arguments (ed), `openssl` for its native Perl Configure, `cmake` (SDK-rooted, Unix Makefiles), copied `make` tree, or split `gcc-product` and guest-built `native-product` payloads (see [GNU toolchain](native-toolchain.md)) |
@@ -139,6 +142,7 @@ Other recipe fields:
 | `install_commands` | Trusted host-tool argument arrays after install; `{destdir}`, `{recipe}`, `{source}`, `{output}`, `{sdk}` expand to absolute paths |
 | `test_dependencies` | Extra target packages staged for a test only |
 | `guest_test` | Host orchestration command; `{build}` and `{sdk}` expand to workspace paths |
+| `package_name`, `subpackages` | Primary binary name and named additional outputs from the same build |
 | `source_date_epoch` | Reproducible-build timestamp, default zero |
 
 Make recipes with `"cxx": true` receive Tunix-targeting `CC` and `CXX`
@@ -153,6 +157,37 @@ through further adapters; they are not inferred from a source checkout.
 answers that need a target header path. Host generators such as `tic` may
 produce data through `install_commands`; target executables must never be used
 as build-host generators. Their outputs still pass the normal payload audit.
+
+Each split output gets an independent manifest and archive. The base build
+produces the outputs together. Package selection controls which outputs enter
+an image. Debug packages depend on a capability identifying the exact stripped
+binary and use `/usr/lib/debug` paths. Run `make -j32 port-build PORT=sqlite3-dbgsym`
+to build the SQLite symbol package explicitly.
+
+The source port name selects the recipe. Set `package_name` when the primary
+binary package has a different name, and key `subpackages` by the full name of
+each additional output. Output `paths` move exact paths, `globs` move matching
+files, and `debug` extracts detached symbols. Output runtime dependencies can
+reference siblings from the same source build. Lockfiles and image ownership
+record the resulting binary names. A saved native product can carry its
+packaging-only revision and splits in `package-outputs.json` so these changes
+reuse the compiled product.
+
+Use Debian's binary name for the corresponding library ABI or application,
+using trixie amd64 for the initial inventory. Check the matching Debian
+packaging when Tunix uses a newer ABI or compiler major.
+The runtime package owns the versioned library and its SONAME link. The
+development package owns the bare linker name, public headers, static archives
+and build metadata. Private modules opened at runtime stay with their loader.
+The demo selects development packages and leaves detached symbols separately
+installable. The [package inventory](tpkg.md#native-libraries) lists the current
+outputs and explains the static zstd exception.
+See [Debian's shared-library policy](https://www.debian.org/doc/debian-policy/ch-sharedlibs.html).
+
+Native-product recipes can reuse a saved guest build from `GNU_NATIVE_BUILD`
+(default `build`) when its recorded source, build recipe, SDK and output hashes
+match. For those already linked artifacts the consuming SDK may select different
+LTO flags and archive wrappers. The target and other SDK settings must match.
 
 The test runner must boot Tunix or invoke an existing guest harness. It must not
 execute a target binary on Linux. Missing test declarations are errors rather

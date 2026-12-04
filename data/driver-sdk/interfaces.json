@@ -1,0 +1,26 @@
+{
+  "launch": {
+    "revision": 1,
+    "fingerprint": "dfd98c67e5e8bae0711b70924a67f33016db8fed45c9b7700b0bf3e5f97e74c0"
+  },
+  "e1000e": {
+    "revision": 1,
+    "fingerprint": "e4ba56129436663f138b786f2613c612ff321242cc67d414436f1c20ef138270"
+  },
+  "rtl8169": {
+    "revision": 1,
+    "fingerprint": "1c5076369aba4b17e710dd80d0b27b928ee87a1b8a1c7025bb7f32a849fc3266"
+  },
+  "virtio-net": {
+    "revision": 1,
+    "fingerprint": "96987c764a312cd1ff92edcb1ff9b0a8992fec8765315833e8c8908632c23b29"
+  },
+  "nic": {
+    "revision": 2,
+    "fingerprint": "d4066d5e8efb4948e44b050458b1bbd23fde29c96223fdf20207caa544dfff28"
+  },
+  "gpu": {
+    "revision": 1,
+    "fingerprint": "06585ab82fa6b8d643777c6c9baaee71321299f722c88741d25fd86ee72223f8"
+  }
+}

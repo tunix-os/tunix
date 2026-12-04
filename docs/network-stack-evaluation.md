@@ -11,7 +11,7 @@ Initial scope now explicitly includes ARP, IPv4, TCP, UDP and ICMP.
 | --- | --- | --- |
 | FreeBSD TCP/IP | Mature protocol behavior and BSD socket semantics; useful reference for lifecycle and errors | TCP input depends on mbufs, UMA, VNET, routing, socket buffers and kernel synchronization. A userspace import needs a substantial compatibility environment. |
 | Linux TCP/IP | Extensive protocol and congestion-control work; useful behavioral reference | TCP input depends on Linux memory, socket, routing, RCU and other infrastructure. Importing it is a kernel-environment port, not linking a standalone library. |
-| F-Stack | Demonstrates a FreeBSD-derived stack in userspace | Its DPDK and host integration are not Tunix's isolated nic-drv transport. Replacing those assumptions is a separate port. |
+| F-Stack | Demonstrates a FreeBSD-derived stack in userspace | Its DPDK and host integration are not Tunix's isolated NIC driver transport. Replacing those assumptions is a separate port. |
 | lwIP | Standalone protocol core; raw callback API separates packet I/O from socket wrappers | Small platform adapter, explicit resource limits and timer integration. Raw API requires serialized ownership; it does not provide Tunix FD semantics or multicore flow scaling. |
 
 Source inspection used [FreeBSD tcp_input.c](https://github.com/freebsd/freebsd-src/blob/main/sys/netinet/tcp_input.c),

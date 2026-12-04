@@ -8,14 +8,49 @@
     "sha256": "eb838f89a95ba0bffde06c86f6bda565ef234e6165ab86df4e187933ac779151"
   },
   "build_system": "make",
-  "dependencies": ["libm"],
-  "host_tools": ["make", "gcc", "patch"],
-  "make_args": ["CC=x86_64-unknown-tunix-gcc"],
-  "install_files": [
-    {"from": "interbench", "to": "usr/bin/interbench", "mode": "755"},
-    {"from": "interbench.8", "source": true, "to": "usr/share/man/man8/interbench.8"},
-    {"from": "COPYING", "source": true, "to": "usr/share/licenses/interbench/COPYING"},
-    {"from": "LICENSE", "source": true, "to": "usr/share/licenses/interbench/LICENSE"}
+  "host_tools": [
+    "make",
+    "gcc",
+    "patch"
   ],
-  "guest_test": ["python3", "tools/app_benchmark.py", "--build-dir", "{build}", "--package", "interbench"]
+  "make_args": [
+    "CC=x86_64-unknown-tunix-gcc"
+  ],
+  "install_files": [
+    {
+      "from": "interbench",
+      "to": "usr/bin/interbench",
+      "mode": "755"
+    },
+    {
+      "from": "interbench.8",
+      "source": true,
+      "to": "usr/share/man/man8/interbench.8"
+    },
+    {
+      "from": "COPYING",
+      "source": true,
+      "to": "usr/share/licenses/interbench/COPYING"
+    },
+    {
+      "from": "LICENSE",
+      "source": true,
+      "to": "usr/share/licenses/interbench/LICENSE"
+    }
+  ],
+  "guest_test": [
+    "python3",
+    "tools/app_benchmark.py",
+    "--build-dir",
+    "{build}",
+    "--package",
+    "interbench"
+  ],
+  "build_dependencies": [
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libm"
+  ],
+  "package_revision": 1
 }

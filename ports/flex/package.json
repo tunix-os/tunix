@@ -12,12 +12,32 @@
     "make",
     "patch"
   ],
-  "dependencies": [
-    "m4",
-    "libm"
-  ],
   "configure_args": [
     "--disable-nls",
     "--disable-shared"
-  ]
+  ],
+  "subpackages": {
+    "libfl-dev": {
+      "paths": [
+        "usr/include/FlexLexer.h",
+        "usr/lib/libfl.a",
+        "usr/lib/libfl.la"
+      ],
+      "breaks": [
+        "flex<0:2.6.4-1"
+      ],
+      "replaces_files": [
+        "flex<0:2.6.4-1"
+      ]
+    }
+  },
+  "build_dependencies": [
+    "m4",
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "m4",
+    "libm"
+  ],
+  "package_revision": 1
 }

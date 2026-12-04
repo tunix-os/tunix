@@ -45,5 +45,13 @@
       "source": true,
       "to": "usr/share/licenses/mpfr/COPYING.LESSER"
     }
-  ]
+  ],
+  "package_name": "libmpfr-dev",
+  "provides": [
+    "mpfr"
+  ],
+  "replaces": [
+    "mpfr<0:4.1.0-1"
+  ],
+  "package_revision": 1
 }

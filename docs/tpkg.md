@@ -126,10 +126,33 @@ environment.
 ports stage receives the installed SQLite database before formatting. The
 image builder registers the selected runtime packages and marks explicitly
 selected ports as manual. Build-only dependencies do not enter the inventory.
-Recovery files, loaders, generated metadata and shared files that cannot be
-assigned to a single port are registered under the protected `tunix-base`
-entry. Updates to protected files use coordinated boot image tooling.
-The image builder continues checking the full recovery inventory.
+The image builder also registers the native system packages. It checks the
+full recovery inventory before publishing the image.
+
+| Package | Contents and update path |
+| --- | --- |
+| `tunix-core` | The kernel and boot image, init, libc and its loader, signed core services and the embedded recovery payload form one build-matched release. The disk inventory protects its copies and generated base files. Update through coordinated boot-image tooling. |
+| `tunix-drivers-base` | Disk copies of the bundled userspace drivers. They remain protected by the image release while the kernel launches its embedded authenticated copies. |
+| `tunix-tools` | Installable native commands such as `ip`, `ifup`, `dmesg`, `ps`, `lsblk`, `mount`, `reboot` and the account administration clients. They require the system API release and can be updated with tpkg. |
+| `tunix-base` | The metapackage that selects core, bundled drivers and tools, plus `e2fsprogs` and `dosfstools` in the standard demo. |
+
+The embedded boot checkers are static recovery builds from `e2fsprogs` and
+`dosfstools`. The installed administrator-facing `e2fsck` and `fsck.fat`
+belong to those ports. Updates to their recovery variants follow the core
+release.
+
+`make demo ROOT_SYSTEM_PACKAGES="$PWD/build/system-packages"` also exports
+the tools, bundled driver and metapackage archives. Install a compatible
+`tunix-tools` archive through the signed repository or with
+`tpkg add --replace /path/to/tunix-tools-VERSION.tpkg`. Image-managed driver
+archives are for coordinated releases. The boot image delivers core.
+
+On an installed image whose protected `tunix-base` still owns files, run
+`tpkg migrate-base SEED` using the registration seed from a matching
+reference image. The native manager checks the old inventory and on-disk
+system files before transferring ownership in one database transaction.
+Local configuration, port packages and their installation reasons remain in
+place.
 
 For an older matching image, export a trusted registration seed while creating
 a separate reference image. Use the same base output, assembled ports,
@@ -256,22 +279,116 @@ key when switching releases.
 Recipes can use `runtime_requirements` to publish relations independently
 of the host build dependency graph. For example, `example>=1.2|alternate`
 accepts either provider and `abi-token=2` declares an exact capability.
-Optional `provides`, `conflicts`, `replaces` and `config_files` are arrays.
+Optional `provides`, `conflicts`, `breaks`, `replaces`, `replaces_files` and
+`config_files` are arrays.
 Existing plain runtime dependency names work without a recipe change.
+
+`replaces` selects a whole-package successor. The replacement inherits the
+old package's manual-install status. A held package stays installed until
+the administrator releases the hold. For a split that keeps the old package
+name, the new library output declares `breaks` and `replaces_files` with a
+bound such as `bzip2<0:1.0.8-1`. The donor must be upgraded in the same
+transaction, the upgraded payload must omit the moved paths, and the bound
+must match the old installed version. The new owner is written with the same
+transaction intent as the file replacement. Keep configuration files with
+their existing owner when splitting a package. On a live upgrade, select the
+new development packages explicitly to retain link files that previously
+came bundled with a runtime package.
 
 Each operation uses the explicitly chosen repository. Multi-repository policy,
 persistent catalog caching and live generated-file triggers are future
 extensions. The image builder regenerates the Info index during assembly.
 
+## Userspace driver packages
+
+`tunix-core` is the system release unit. The kernel boot image, signed core
+`-srv` services, and their mutual interfaces share one build identity and ship
+together. The base inventory also owns init, the runtime and other base system
+files on the ext2 root. Disk-installed drivers have separate package owners:
+
+| Package | Payload |
+| --- | --- |
+| `tunix-drivers-base` | Drivers shipped with the default system build, initially `e1000e-drv`, `virtio-net-drv`, `rtl8169-drv`, `virtio-gpu-drv`, and `edu-drv` in profiles that include it |
+| `tunix-drivers-gpu` | A future optional set of advanced GPU drivers |
+| `btmtk-drivers` | Example of a separate package for a hardware family, maintained by Tunix or a third party |
+
+Executable names still end in `-drv` and install under
+`/usr/libexec/drivers`. Group packages according to how drivers are built
+and updated. Keep embedded boot and recovery copies in the boot image so
+they can start before the ext2 root is available.
+
+Build the bundled packages alongside the system by default. Give each driver
+package its own version and build identity so it can ship a fix against a
+published `tunix-core` SDK. The driver contract consists of the published
+kernel and service interfaces that the driver uses.
+
+Initially require an exact match to the system's driver API release and to
+the revisions of each kernel or service protocol the driver uses. Keep the
+driver API release independent of the Git commit in the system build string.
+For example, a Realtek fix can publish `tunix-drivers-base 0.0.1-2` targeting
+driver API `0.0.1` and the same NIC transport revision. A package targeting
+API `0.0.2` requires a base that advertises `0.0.2`. Publish this contract
+from the system build for both the SDK and the image inventory. Tpkg checks
+the installed system's contract before committing. The launch path separately
+checks the running kernel's and services' revisions before granting access.
+
+Independent updates require authenticated admission of drivers loaded from disk.
+Keep the embedded signer and build-identity checks for the embedded images.
+For a disk driver, authenticate the exact executable from immutable backing
+against an approved driver signing policy and the declared ABI requirements.
+The kernel still authorizes devices, MMIO, DMA and IRQs under its device and
+IOMMU policy. Package signatures authenticate the distribution artifact.
+
+Fresh images and legacy ownership migration already register the bundled
+drivers. Once disk admission is available, prefer the compatible, admitted
+disk copy at the next driver launch. An installed update takes effect
+on reboot or after the driver supervisor has quiesced the old owner and retired
+its grants. Preserve the embedded recovery driver for early boot and recovery.
+
+Qualify a driver-only bugfix on the original running system release. Check
+that the boot image and core services retain their original hashes, reject
+older and newer incompatible driver contracts in both installation and launch,
+and exercise ownership migration and the embedded fallback. Reuse the virtual
+NIC and virtio GPU tests for selection, launch and device retirement.
+
 ## Native libraries
 
-The ports expose static development libraries. SQLite provides rollback and
-WAL modes with pthread serialization and filesystem synchronization.
-Other applications choose their own journal mode. The SQLite CLI, loadable
-extensions and SQL math extension are outside this library profile.
+Binary packages follow Debian names for the outputs Tunix builds. The older
+mixed packages had one owner for the command, runtime libraries and link
+files, where present. The demo installs the applicable command, runtime and
+development outputs below.
+
+| Source port | Command or data | Shared runtime | Development |
+| --- | --- | --- | --- |
+| zlib | | `zlib1g` | `zlib1g-dev` |
+| bzip2 | `bzip2` | `libbz2-1.0` | `libbz2-dev` |
+| xz | `xz-utils` | `liblzma5` | `liblzma-dev` |
+| openssl | `openssl` | `libssl3t64`, `openssl-provider-legacy` | `libssl-dev` |
+| curl | `curl` | `libcurl4t64` | `libcurl4-openssl-dev` |
+| ncurses (narrow and wide) | `ncurses-base` | `libncurses6`, `libncursesw6`, `libtinfo6` | `libncurses-dev` |
+| readline | `readline-common` | `libreadline8t64` | `libreadline-dev` |
+| libgcc, libstdcxx | | `libgcc-s1`, `libstdc++6` | `libgcc-15-dev`, `libstdc++-15-dev` |
+| libtool | `libtool` | `libltdl7` | `libltdl-dev` |
+| libm | | `libm` | `libm-dev` |
+| bison, flex | `bison`, `flex` | | `libbison-dev`, `libfl-dev` |
+| util-linux | `util-linux` | | `libblkid-dev`, `libfdisk-dev`, `libsmartcols-dev`, `uuid-dev` |
+| gmp, mpfr, mpc | | | `libgmp-dev`, `libmpfr-dev`, `libmpc-dev` |
+| libarchive, libsolv, libxcrypt | | | `libarchive-dev`, `libsolv-dev`, `libcrypt-dev` |
+| sqlite | `sqlite3` | | `libsqlite3-dev` |
+
+The wide ncurses runtime also carries Tunix's existing `libtinfow` ABI. The
+`zstd` package ships the static archive and headers as one default install.
+The SQLite development package ships the static archive, headers and
+pkg-config metadata. SQLite provides rollback and WAL modes with pthread
+serialization and filesystem synchronization. Other applications choose
+their own journal mode. Install `sqlite3-dbgsym` separately for symbols that
+match the exact CLI build.
+Loadable extensions and SQL math functions are outside this profile.
 
 Libarchive reads the pax tar and zstd streams produced by the host packer.
-The zstd port supplies native encoding and decoding. Libsolv supplies the
+The demo explicitly selects the single `zstd` package. Its recipe builds
+upstream's `libzstd.a` target and installs the archive and its public headers
+for native compression and decompression. Libsolv supplies the
 core dependency solver used by the native planner. The fixture checks
 versioned provider selection and unsatisfiable requests.
 
@@ -307,3 +424,68 @@ root builds retain their usual prerequisites. Keep the matching SDK runtime
 when transferring a snapshot. Refresh older snapshots once to include `boot-checkers.lock`. Refresh publishes the lock after its objects.
 
 Administrator-approved [capability profiles](capability-profiles.md) use the installed inventory and repository signer identity during upgrades.
+
+### Building and endorsing a userspace driver
+
+`make -j32 driver-sdk-package` writes `tunix-driver-dev` under
+`$(BUILD_DIR)/driver-packages/`. Install it with `tpkg add` alongside the
+native compiler and Make. It depends on `tunix-devel` for the common headers,
+startup object and static libc. Cross builds get the same driver files from
+`make sdk` under `sysroot/usr/share/tunix/driver-sdk`.
+
+For a local PCI NIC driver, a minimal Makefile is:
+
+```make
+DRIVER = example-drv
+DRIVER_CLASS = nic
+DRIVER_OBJECTS = main.o
+include /usr/share/tunix/driver-sdk/driver.mk
+```
+
+Build as the ordinary developer and strip before signing. Keep the key
+directory outside the package staging tree. The following commands produce
+a detached record covering the exact ELF, identity, class and PCI match list:
+
+```sh
+make CC=gcc
+strip example-drv
+driverctl keygen local-signer
+driverctl sign local-signer/private.pem example-drv example-drv nic 10ec:8168 example.record
+driverctl verify local-signer/public.pem example-drv example-drv nic 10ec:8168 example.record
+```
+
+`driverctl enroll local-signer/public.pem nic` requires root and stores only
+the public key in `/etc/tunix/driver-keys/nic/`, indexed by SHA-256 of its DER
+encoding. Enrollment is persistent configuration for future disk admission.
+Today the supervisor continues to launch embedded drivers.
+
+The ELF contains a retained Tunix note naming its target, system API release,
+driver class, and versioned interfaces. The kernel checks the same descriptor
+on embedded driver authentication. Maintain the reviewed fingerprints and
+semantic revisions in `data/driver-sdk/interfaces.json`. The generator hashes
+the interface declarations and protocol definitions conservatively. A change
+to a private implementation outside those definitions needs no new contract.
+Changes in ownership, ordering or lifetime require a revision even when every
+field retains its previous layout. Set `DRIVER_PROFILE` to `e1000e`, `virtio-net`, or `rtl8169` when building against the corresponding provider. Each bundled NIC ELF declares the common transport and its provider-specific contract.
+
+The driver signing key is independent of the embedded service build key.
+Development builds generate one persistent key per build directory. For a
+release, set `DRIVER_RELEASE_PUBLIC_KEY` to an Ed25519 public PEM when building
+the core. Only `make driver-sign` needs the matching `DRIVER_SIGN_KEY` private
+PEM. It emits the bundled detached records in `$(BUILD_DIR)/driver-signing/`.
+A signed PCI ID identifies a candidate for the existing kernel provider checks.
+
+The v1 detached record begins with five LF-terminated ASCII lines. In order
+these are `TUNIX-DRIVER-1`, the executable identity, its class, its comma-separated
+lowercase PCI vendor/device matches, and the 128 lowercase hex digits of the
+ELF SHA-512 digest. Ed25519 signs those five lines including the final LF.
+The record appends the signer's 44-byte Ed25519 SubjectPublicKeyInfo DER and the
+64-byte signature. The public key identifies the signer for lookup in a trusted
+key set. Supplying a key with a record confers no trust. The signed ELF digest
+also covers the linked contract note.
+
+`make -j32 test-driver-contract` exercises the core contract reader on all
+bundled drivers. `make -j32 test-driver-sdk DRIVER_TEST_ROOT=build/demo` uses
+a populated demo toolchain tree and a disposable KVM root. It installs the
+SDK package, compiles and strips a driver with native GCC, enrolls a local
+key, signs and verifies the executable, tests tampering and powers off.

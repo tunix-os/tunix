@@ -25,5 +25,5 @@ Error verify(const uint8_t* image, size_t image_bytes, const uint8_t* record, si
 bool initialize();
 bool identify(const uint8_t* image, size_t bytes, Role& role);
 // Exact boot-verified immutable backing for a controlled launch, never a path.
-bool backing(Role, const uint8_t*& image, size_t& bytes);
+bool backing(Role, const uint8_t*& image, size_t& bytes, uint64_t device_policy = 0);
 }

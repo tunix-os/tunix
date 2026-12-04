@@ -229,3 +229,35 @@ tunix_boot_fat_end:
 tunix_pci_ids_start:
 .incbin "data/pci/pci.ids"
 tunix_pci_ids_end:
+
+# Independent release key for disk drivers. Service image authentication uses
+# its existing build-specific key and identity.
+.balign 16
+.global tunix_driver_trust_start, tunix_driver_trust_end
+tunix_driver_trust_start:
+.incbin TUNIX_DRIVER_TRUST
+tunix_driver_trust_end:
+
+.balign 16
+.global tunix_virtio_net_elf_start, tunix_virtio_net_elf_end
+tunix_virtio_net_elf_start:
+.incbin VIRTIO_NET_ELF
+tunix_virtio_net_elf_end:
+
+.balign 16
+.global tunix_virtio_net_record_start, tunix_virtio_net_record_end
+tunix_virtio_net_record_start:
+.incbin VIRTIO_NET_RECORD
+tunix_virtio_net_record_end:
+
+.balign 16
+.global tunix_rtl8169_elf_start, tunix_rtl8169_elf_end
+tunix_rtl8169_elf_start:
+.incbin RTL8169_ELF
+tunix_rtl8169_elf_end:
+
+.balign 16
+.global tunix_rtl8169_record_start, tunix_rtl8169_record_end
+tunix_rtl8169_record_start:
+.incbin RTL8169_RECORD
+tunix_rtl8169_record_end:

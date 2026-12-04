@@ -33,7 +33,7 @@ int main(int argc, char **argv)
 {
     if (argc < 2) {
         fprintf(stderr, "Usage: tpkg init-db | add [--replace] ARCHIVE... | remove NAME | purge NAME\n"
-                        "       tpkg info [NAME] | files NAME | owner PATH | repair | register SEED\n"
+                        "       tpkg info [NAME] | files NAME | owner PATH | repair | register SEED | migrate-base SEED\n"
                         "       tpkg install [--dry-run] REPOSITORY PUBKEY NAME...\n"
                         "       tpkg upgrade [--dry-run] REPOSITORY PUBKEY\n"
                         "       tpkg hold NAME | unhold NAME | autoremove [--dry-run]\n");
@@ -63,6 +63,8 @@ int main(int argc, char **argv)
             printf("tpkg: WAL database ready at %s\n", TPKG_DATABASE_PATH);
         } else if (!strcmp(operation, "register") && argc == 3) {
             register_image(&tx, argv[2]);
+        } else if (!strcmp(operation, "migrate-base") && argc == 3) {
+            migrate_image_base(&tx, argv[2]);
         } else if (!strcmp(operation, "repair") && argc == 2) {
             transaction_clear(&tx);
         } else if (!strcmp(operation, "add") && argc > 2) {
@@ -94,9 +96,10 @@ int main(int argc, char **argv)
             transaction_remove(&tx, argv[2], !strcmp(operation, "purge"));
             transaction_commit(&tx);
         } else if ((!strcmp(operation, "hold") || !strcmp(operation, "unhold")) && argc == 3) {
-            if (!strcmp(argv[2], "tunix-base"))
-                fail("the base package is managed by the boot image");
-            sqlite3_stmt *hold = statement(db, "UPDATE packages SET held=? WHERE name=?");
+            if (image_managed_package(argv[2]))
+                fail("the package is managed by the boot image");
+            sqlite3_stmt *hold = statement(db, "UPDATE packages SET held=? WHERE name=?"
+                " AND (name!='tunix-base' OR json_array_length(manifest,'$.runtime_dependencies')>0)");
             sqlite3_bind_int(hold, 1, !strcmp(operation, "hold"));
             bind_text(hold, 2, argv[2]);
             row(hold);

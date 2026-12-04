@@ -45,7 +45,7 @@ constexpr Launch launches[]{
     {Role::nic_driver, 2, 2, 0077, "/usr/libexec/drivers/rtl8169-drv", "--service-bootstrap", "--service-device",
      "ethernet", device::nic::rtl8169_policy.id},
 #else
-    {Role::nic_driver, 2, 2, 0077, "/usr/libexec/drivers/nic-drv", "--service-bootstrap", "--service-device",
+    {Role::nic_driver, 2, 2, 0077, "/usr/libexec/drivers/e1000e-drv", "--service-bootstrap", "--service-device",
      "ethernet", device::nic::policy.id},
 #endif
 };

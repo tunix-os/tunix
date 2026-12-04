@@ -103,6 +103,43 @@ static Offset metadata_relations(sqlite3 *db, Repo *repo, const char *manifest, 
     return offset;
 }
 
+static Id package_evr(Pool *pool, sqlite3_stmt *metadata, int first)
+{
+    char evr[310];
+    snprintf(evr, sizeof(evr), "%d:%s-%d", sqlite3_column_int(metadata, first + 1),
+             column(metadata, first), sqlite3_column_int(metadata, first + 2));
+    return pool_str2id(pool, evr, 1);
+}
+
+void transaction_prepare_transfers(sqlite3 *db)
+{
+    query(db, "CREATE TEMP TABLE file_transfers(recipient TEXT,donor TEXT,"
+              " PRIMARY KEY(recipient,donor)) WITHOUT ROWID");
+    sqlite3_stmt *rules = statement(db, "SELECT r.value,"
+        " json_extract(p.manifest,'$.package_version'),json_extract(p.manifest,'$.package_epoch'),"
+        " json_extract(p.manifest,'$.package_revision'),i.name,p.name"
+        " FROM incoming i,json_each(i.manifest,'$.replaces_files') r"
+        " JOIN packages p ON p.name=substr(r.value,1,instr(r.value,'<')-1)"
+        " JOIN outgoing x ON x.name=p.name");
+    sqlite3_stmt *allow = statement(db, "INSERT OR IGNORE INTO file_transfers VALUES(?,?)");
+    Pool *pool = pool_create();
+    if (pool_setdisttype(pool, DISTTYPE_RPM) < 0)
+        fail("libsolv lacks the tpkg version comparison profile");
+    while (row(rules)) {
+        Solvable old = {.name = pool_str2id(pool, column(rules, 5), 1),
+                        .evr = package_evr(pool, rules, 1)};
+        if (!pool_match_nevr(pool, &old, relation(pool, column(rules, 0), 0)))
+            continue;
+        bind_text(allow, 1, column(rules, 4));
+        bind_text(allow, 2, column(rules, 5));
+        row(allow);
+        sqlite3_reset(allow);
+    }
+    finish(allow);
+    finish(rules);
+    pool_free(pool);
+}
+
 static Id add_candidate(sqlite3 *db, struct universe *u, const char *manifest,
                         int installed, int manual, int held, const char *digest, sqlite3_int64 size)
 {
@@ -116,16 +153,14 @@ static Id add_candidate(sqlite3 *db, struct universe *u, const char *manifest,
     Id id = repo_add_solvable(repo);
     Solvable *item = pool_id2solvable(u->pool, id);
     item->name = pool_str2id(u->pool, column(metadata, 0), 1);
-    char evr[310];
-    snprintf(evr, sizeof(evr), "%d:%s-%d", sqlite3_column_int(metadata, 2),
-             column(metadata, 1), sqlite3_column_int(metadata, 3));
-    item->evr = pool_str2id(u->pool, evr, 1);
+    item->evr = package_evr(u->pool, metadata, 1);
     item->arch = ARCH_NOARCH; // Every archive already passed the native target check.
     finish(metadata);
     item->provides = repo_addid_dep(repo, 0, pool_rel2id(u->pool, item->name, item->evr, REL_EQ, 1), 0);
     item->provides = metadata_relations(db, repo, manifest, "$.provides", item->provides, 0);
     item->requires = metadata_relations(db, repo, manifest, "$.runtime_dependencies", 0, 1);
     item->conflicts = metadata_relations(db, repo, manifest, "$.conflicts", 0, 0);
+    item->conflicts = metadata_relations(db, repo, manifest, "$.breaks", item->conflicts, 0);
     item->obsoletes = metadata_relations(db, repo, manifest, "$.replaces", 0, 0);
     if ((size_t)id >= u->capacity) {
         size_t next = u->capacity ? u->capacity * 2 : 64;
@@ -189,6 +224,37 @@ void transaction_dependencies(struct transaction *tx)
     universe_free(&u, solver);
 }
 
+static int obsoletes(Pool *pool, Solvable *replacement, Solvable *old)
+{
+    if (!replacement->obsoletes)
+        return 0;
+    for (const Id *rule = replacement->repo->idarraydata + replacement->obsoletes; *rule; ++rule)
+        if (pool_match_nevr(pool, old, *rule))
+            return 1;
+    return 0;
+}
+
+static int select_replacement(struct universe *u, Solver *solver, Id old_id)
+{
+    Solvable *old = pool_id2solvable(u->pool, old_id);
+    Id renamed = 0;
+    for (Id id = u->available->start; id < u->available->end; ++id) {
+        Solvable *item = pool_id2solvable(u->pool, id);
+        if (item->repo != u->available || solver_get_decisionlevel(solver, id) <= 0)
+            continue;
+        if (item->name == old->name)
+            return 1;
+        if (!renamed && obsoletes(u->pool, item, old))
+            renamed = id;
+    }
+    if (renamed) {
+        u->entries[renamed].manual |= u->entries[old_id].manual;
+        return 0;
+    }
+    fail("package plan would remove an installed package without a replacement");
+    return 0;
+}
+
 static sqlite3_int64 database_generation(sqlite3 *db)
 {
     sqlite3_stmt *revision = statement(db, "PRAGMA data_version");
@@ -249,6 +315,13 @@ void install_repository(struct transaction *tx, const char *source, const char *
     Solver *solver = solve(&u);
 
     mark_requests(&u, solver, count, names);
+    Queue removed;
+    queue_init(&removed);
+    for (Id id = 2; id < u.pool->nsolvables; ++id) {
+        if (u.entries[id].installed && solver_get_decisionlevel(solver, id) <= 0 &&
+            !select_replacement(&u, solver, id))
+            queue_push(&removed, id);
+    }
     unsigned downloads = 0;
     for (Id id = 2; id < u.pool->nsolvables; ++id) {
         struct candidate *entry = u.entries + id;
@@ -292,22 +365,14 @@ void install_repository(struct transaction *tx, const char *source, const char *
     }
     // An upgrade already scheduled its old version. Additional removals can
     // only come from an explicit obsoletes relation accepted by the solver.
-    for (Id id = 2; id < u.pool->nsolvables; ++id) {
-        if (!u.entries[id].installed || solver_get_decisionlevel(solver, id) > 0)
-            continue;
-        Solvable *item = pool_id2solvable(u.pool, id);
+    for (int i = 0; i < removed.count; ++i) {
+        Solvable *item = pool_id2solvable(u.pool, removed.elements[i]);
         const char *name = pool_id2str(u.pool, item->name);
-        int replaced = 0;
-        for (Id other = 2; other < u.pool->nsolvables; ++other)
-            if (!u.entries[other].installed && solver_get_decisionlevel(solver, other) > 0 &&
-                item->name == pool_id2solvable(u.pool, other)->name)
-                replaced = 1;
-        if (!replaced) {
-            printf("Remove %s\n", name);
-            if (!dry_run)
-                transaction_remove(tx, name, 0);
-        }
+        printf("Remove %s\n", name);
+        if (!dry_run)
+            transaction_remove(tx, name, 0);
     }
+    queue_free(&removed);
     if (!dry_run)
         transaction_commit(tx);
     universe_free(&u, solver);

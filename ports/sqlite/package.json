@@ -11,10 +11,12 @@
     "make",
     "gcc",
     "install",
-    "patch"
+    "patch",
+    "objcopy"
   ],
   "configure_args": [
     "--disable-readline",
+    "--disable-rpath",
     "--disable-load-extension",
     "--disable-shared",
     "--disable-math"
@@ -39,9 +41,50 @@
       "source": true,
       "to": "usr/include/sqlite3ext.h",
       "mode": "644"
+    },
+    {
+      "from": "sqlite3",
+      "to": "usr/bin/sqlite3",
+      "mode": "755"
+    },
+    {
+      "from": "sqlite3.pc",
+      "to": "usr/lib/pkgconfig/sqlite3.pc"
     }
   ],
   "make_args": [
-    "libsqlite3.a"
+    "libsqlite3.a",
+    "sqlite3"
+  ],
+  "package_revision": 2,
+  "subpackages": {
+    "libsqlite3-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/libsqlite3.a",
+        "usr/lib/pkgconfig/sqlite3.pc"
+      ],
+      "provides": [
+        "sqlite-dev"
+      ],
+      "replaces": [
+        "sqlite-dev<0:3.54.1-2"
+      ]
+    },
+    "sqlite3-dbgsym": {
+      "debug": [
+        "usr/bin/sqlite3"
+      ],
+      "replaces": [
+        "sqlite-dbg<0:3.54.1-2"
+      ]
+    }
+  },
+  "package_name": "sqlite3",
+  "provides": [
+    "sqlite"
+  ],
+  "replaces": [
+    "sqlite<0:3.54.1-2"
   ]
 }

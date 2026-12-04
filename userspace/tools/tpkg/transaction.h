@@ -39,9 +39,12 @@ void transaction_commit(struct transaction *tx);
 void transaction_recover(struct transaction *tx);
 void transaction_add(struct transaction *tx, int fd, int manual, int upgrade, const char *expected);
 void register_image(struct transaction *tx, const char *path);
+void migrate_image_base(struct transaction *tx, const char *path);
+int image_managed_package(const char *name);
 void transaction_remove(struct transaction *tx, const char *name, int purge);
 void transaction_clear(struct transaction *tx);
 void transaction_dependencies(struct transaction *tx);
+void transaction_prepare_transfers(sqlite3 *db);
 
 int valid_name(const char *name);
 int valid_path(const char *path);

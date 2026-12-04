@@ -15,9 +15,6 @@
     "install",
     "strip"
   ],
-  "dependencies": [
-    "ca-certificates"
-  ],
   "build_system": "openssl",
   "configure_args": [
     "tunix-x86_64",
@@ -53,5 +50,64 @@
       "{source}/apps/openssl.cnf",
       "{destdir}/etc/ssl/openssl.cnf"
     ]
-  ]
+  ],
+  "subpackages": {
+    "libssl3t64": {
+      "paths": [
+        "usr/lib/engines-3"
+      ],
+      "globs": [
+        "usr/lib/libssl.so.*",
+        "usr/lib/libcrypto.so.*"
+      ],
+      "breaks": [
+        "openssl<0:3.5.9-1"
+      ],
+      "replaces_files": [
+        "openssl<0:3.5.9-1"
+      ]
+    },
+    "openssl-provider-legacy": {
+      "paths": [
+        "usr/lib/ossl-modules/legacy.so"
+      ],
+      "runtime_dependencies": [
+        "libssl3t64"
+      ],
+      "breaks": [
+        "openssl<0:3.5.9-1"
+      ],
+      "replaces_files": [
+        "openssl<0:3.5.9-1"
+      ]
+    },
+    "libssl-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/cmake/OpenSSL",
+        "usr/lib/pkgconfig",
+        "usr/lib/libssl.a",
+        "usr/lib/libcrypto.a",
+        "usr/lib/libssl.so",
+        "usr/lib/libcrypto.so"
+      ],
+      "runtime_dependencies": [
+        "libssl3t64"
+      ],
+      "breaks": [
+        "openssl<0:3.5.9-1"
+      ],
+      "replaces_files": [
+        "openssl<0:3.5.9-1"
+      ]
+    }
+  },
+  "build_dependencies": [
+    "ca-certificates"
+  ],
+  "runtime_dependencies": [
+    "libssl3t64",
+    "ca-certificates"
+  ],
+  "package_revision": 1
 }

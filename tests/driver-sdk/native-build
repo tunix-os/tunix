@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+tpkg add /tmp/driver-dev.tpkg
+cd /tmp
+printf '%s\n' '#include <tunix/driver/nic_transport.hpp>' \
+    'int main() { raw_nic::Transport queue(1); return queue.active(); }' > sample.cpp
+printf '%s\n' 'DRIVER = sample-drv' 'DRIVER_CLASS = nic' 'DRIVER_OBJECTS = sample.o' 'include /usr/share/tunix/driver-sdk/driver.mk' > Makefile
+make CC=gcc CXX=g++
+strip sample-drv
+driverctl keygen signer
+driverctl enroll signer/public.pem nic
+driverctl sign signer/private.pem sample-drv sample-drv nic 10ec:8168 sample.record
+driverctl verify signer/public.pem sample-drv sample-drv nic 10ec:8168 sample.record
+printf '!' >> sample-drv
+if driverctl verify signer/public.pem sample-drv sample-drv nic 10ec:8168 sample.record; then exit 1; fi
+echo 'Native driver SDK qualification passed'

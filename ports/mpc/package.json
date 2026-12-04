@@ -36,5 +36,13 @@
       "source": true,
       "to": "usr/share/licenses/mpc/COPYING.LESSER"
     }
-  ]
+  ],
+  "package_name": "libmpc-dev",
+  "provides": [
+    "mpc"
+  ],
+  "replaces": [
+    "mpc<0:1.2.1-1"
+  ],
+  "package_revision": 1
 }

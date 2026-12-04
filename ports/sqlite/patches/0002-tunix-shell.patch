@@ -1,0 +1,10 @@
+--- a/shell.c
++++ b/shell.c
+@@ -7353,7 +7353,6 @@
+ */
+ 
+ #include <stdio.h>
+-#include <memory.h>
+ #include <string.h>
+ #include <assert.h>
+ #ifndef OMIT_BASE85_CHECKER

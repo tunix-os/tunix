@@ -10,18 +10,26 @@
     "make",
     "install"
   ],
-  "dependencies": [
-    "ncurses",
-    "readline",
-    "bc",
-    "zsh",
-    "coreutils"
-  ],
   "guest_test": [
     "python3",
     "tools/sdk_guest_test.py",
     "--build-dir",
     "{build}",
     "--terminal-tools"
-  ]
+  ],
+  "build_dependencies": [
+    "libncurses-dev",
+    "libreadline-dev",
+    "bc",
+    "zsh",
+    "coreutils"
+  ],
+  "runtime_dependencies": [
+    "ncurses",
+    "readline",
+    "bc",
+    "zsh",
+    "coreutils"
+  ],
+  "package_revision": 1
 }

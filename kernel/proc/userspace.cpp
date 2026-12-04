@@ -2732,7 +2732,19 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         return -TU_EPERM;
     const uint8_t* data;
     size_t bytes;
-    if (!service_image::backing(role, data, bytes)) {
+    auto selected = *entry;
+    uint64_t policy = entry->device_policy;
+    if (role == Role::nic_driver && hardware) {
+        if (auto error = device::select_nic(*service_policy::lookup(role), restart_device, policy))
+            return error;
+        constexpr char names[][sizeof(selected.executable)] = {
+            "/usr/libexec/drivers/e1000e-drv", "/usr/libexec/drivers/virtio-net-drv",
+            "/usr/libexec/drivers/rtl8169-drv"};
+        if (policy < 2 || policy > 4) return -TU_ENODEV;
+        __builtin_memcpy(selected.executable, names[policy - 2], sizeof(selected.executable));
+        entry = &selected;
+    }
+    if (!service_image::backing(role, data, bytes, policy)) {
         return -TU_ENOEXEC;
     }
     task_resource::Error creation_error;

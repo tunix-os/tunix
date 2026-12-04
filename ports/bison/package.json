@@ -12,10 +12,29 @@
     "make",
     "patch"
   ],
-  "dependencies": [
-    "m4"
-  ],
   "configure_args": [
     "--disable-nls"
-  ]
+  ],
+  "subpackages": {
+    "libbison-dev": {
+      "paths": [
+        "usr/lib/liby.a"
+      ],
+      "breaks": [
+        "bison<0:3.8.2-1"
+      ],
+      "replaces_files": [
+        "bison<0:3.8.2-1"
+      ]
+    }
+  },
+  "build_dependencies": [
+    "m4",
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "m4",
+    "libm"
+  ],
+  "package_revision": 1
 }

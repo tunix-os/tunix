@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import sqlite3
 import stat
 import struct
 import subprocess
@@ -179,10 +180,14 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     if assembly is not None:
         from ports import inventory as scan
         import tpkg_image
-        record = tpkg_image.seed(tree, assembly, base, scan)
+        version, api = tpkg_image.system_versions(programs)
+        record = tpkg_image.seed(tree, assembly, base, scan, version=version, api=api,
+                                 native=tpkg_image.native_owners(inventory))
         tpkg_image.write_database(tree, record)
         if package_seed is not None:
             package_seed.write_text(json.dumps(record, sort_keys=True) + "\n")
+    elif package_seed is not None:
+        raise ValueError('system package export requires an assembled ports inventory')
     return inventory
 
 
@@ -214,10 +219,13 @@ def enable_demo_sshd(tree, image, work):
     (service / 'down').unlink()
 
 
-def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=None, network="isolated", packages=None, login="firstboot", package_seed=None, fixture_files=(), demo_sshd=False):
+def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=None, network="isolated", packages=None, login="firstboot", package_seed=None, fixture_files=(), demo_sshd=False, partition_only=False, system_packages=None):
     """Caller holds the image lock; replacement publishes only after verification."""
-    if size_mb is not None and (size_mb < 128 or FIRST + size_mb * MIB > (1 << 32) * 512):
-        raise ValueError("root must be at least 128 MiB and fit in the MBR sector range")
+    if size_mb is not None:
+        if size_mb < 128:
+            raise ValueError("root must be at least 128 MiB")
+        if not partition_only and FIRST + size_mb * MIB > (1 << 32) * 512:
+            raise ValueError("root exceeds the MBR sector range")
     path = Path(path)
     if os.path.lexists(path):
         regular(path)
@@ -231,8 +239,9 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
         tmp = Path(tmp)
         tree = tmp / 'tree'
         root_uuid = uuid.uuid4()
+        registration = tmp / 'seed.json' if package_seed or system_packages else None
         inventory = stage_tree(programs, tree, shell, include_bash, network, packages, login,
-                               tmp / 'seed.json' if package_seed else None, root_uuid=root_uuid)
+                               registration, root_uuid=root_uuid)
         if demo_sshd:
             enable_demo_sshd(tree, path, tmp)
         for source, destination, *mode in fixture_files:
@@ -252,7 +261,7 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
             required = max(payload * 5 // 4, len(entries) * 16384) + 16 * MIB
             size_mb = max(128, (required + MIB - 1) // MIB)
         size = size_mb * MIB
-        if FIRST + size > (1 << 32) * 512:
+        if not partition_only and FIRST + size > (1 << 32) * 512:
             raise ValueError("staged root exceeds the MBR sector range")
         raw = tmp / 'volume'
         with raw.open('wb') as out:
@@ -265,19 +274,23 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
         command('debugfs','-w','-f',str(batch),str(raw))
         command('e2fsck','-fn',str(raw))
         verify_contents(raw, tree, inventory)
-        header = bytearray(FIRST)
-        header[510:512] = b'\x55\xaa'
-        header[450] = 0x83
-        struct.pack_into('<II',header,454,FIRST//512,size//512)
-        result = tmp / 'image'
-        # Use a fresh sparse destination. A hole inside the raw partition reads
-        # as zero; preserving it avoids allocating the full 16-GiB demo image.
-        with result.open('wb') as out:
-            out.write(header)
-            out.truncate(FIRST + size)
-        command('dd', f'if={raw}', f'of={result}', 'bs=64K', 'oflag=seek_bytes',
-                f'seek={FIRST}', 'conv=notrunc,sparse,fsync', 'status=none')
+        result = raw
+        if not partition_only:
+            header = bytearray(FIRST)
+            header[510:512] = b'\x55\xaa'
+            header[450] = 0x83
+            struct.pack_into('<II',header,454,FIRST//512,size//512)
+            result = tmp / 'image'
+            # Preserve holes in the raw partition on the fresh destination.
+            with result.open('wb') as out:
+                out.write(header)
+                out.truncate(FIRST + size)
+            command('dd', f'if={raw}', f'of={result}', 'bs=64K', 'oflag=seek_bytes',
+                    f'seek={FIRST}', 'conv=notrunc,sparse,fsync', 'status=none')
         result.chmod(0o600)
+        if system_packages is not None:
+            from tpkg_image import archive_system_packages
+            archive_system_packages(tree, json.loads(registration.read_bytes()), system_packages)
         if package_seed:
             if not (tmp / 'seed.json').is_file():
                 raise ValueError('package seed export requires staged package inventory')
@@ -365,6 +378,18 @@ def update_tools(path, programs):
         with path.open('rb') as disk, volume.open('wb') as out:
             header = disk.read(FIRST)
             shutil.copyfileobj(disk, out)
+        # Registered native tools must change through tpkg, which also updates
+        # their hashes, install reasons and capability profile dependencies.
+        database = temp / 'installed.db'
+        for suffix in ('', '-wal'):
+            command('debugfs', '-R',
+                    f'dump /var/lib/tpkg/installed.db{suffix} {debugfs_path(str(database) + suffix)}',
+                    str(volume))
+        if database.exists():
+            with sqlite3.connect(database) as db:
+                registered = db.execute("SELECT 1 FROM packages WHERE name='tunix-tools'").fetchone()
+            if registered:
+                raise ValueError('use tpkg add --replace with the exported tunix-tools archive')
         commands = []
         binaries = {name: 'process.elf' for name in
                     ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg', 'sntp', 'ifquery', 'ip', 'ifup', 'ifdown', 'httpget', 'netcat', 'fsbench', 'sysctl', 'resolve', 'displayctl')}
@@ -412,6 +437,7 @@ def main():
     parser.add_argument('--login', choices=('firstboot', 'autologin', 'demo'), default='firstboot')
     parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')
     parser.add_argument('--package-seed', type=Path, help='export registration data for a matching root')
+    parser.add_argument('--system-packages', type=Path, help='export native tools, drivers and metapackage archives')
     parser.add_argument('--packages', type=Path, help='merge an assembled ports payload into a fresh image')
     parser.add_argument('--demo-sshd', action='store_true', help='provision SSH for a disposable demo VM')
     args=parser.parse_args()
@@ -421,7 +447,8 @@ def main():
         if args.action in ('create','reset'):
             if args.programs is None: parser.error('--programs required')
             create(args.image, args.programs, args.shell, replace=args.action == 'reset',
-                   include_bash=args.include_bash, size_mb=args.size_mb, network=args.network, packages=args.packages, login=args.login, package_seed=args.package_seed, demo_sshd=args.demo_sshd)
+                   include_bash=args.include_bash, size_mb=args.size_mb, network=args.network, packages=args.packages, login=args.login, package_seed=args.package_seed, demo_sshd=args.demo_sshd,
+                   system_packages=args.system_packages)
         elif args.action == 'update-tools':
             if args.programs is None: parser.error('--programs required')
             update_tools(args.image, args.programs)

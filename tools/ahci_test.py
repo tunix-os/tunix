@@ -176,6 +176,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         commands = [('native-build', 'GNU native Autotools suite passed')]
     if native_product == 'cache-scale':
         commands = [('cache-pressure', 'VM cache growth, pressure reclaim and regrowth passed')]
+    elif native_product == 'driver-sdk':
+        commands = [('native-build', 'Native driver SDK qualification passed')]
     elif native_product:
         product = {'cmake-matrix': 'CMake matrix', 'perl': 'Perl', 'libtool': 'Libtool', 'cmake': 'CMake'}[native_product]
         commands = [('native-build', f'GNU native {product} build passed')]
@@ -393,6 +395,7 @@ def readback(qmp, qtest, device_id='storage'):
 
 
 def run(args):
+    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk')
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
     if args.multi_controller:
@@ -810,7 +813,7 @@ def run(args):
                         hardware['second'] = peer
                 (args.output / (label + '.hardware.json')).write_text(json.dumps(hardware, indent=2))
                 assert bool(hardware['pci_command'] & 4) == (args.profile in ('normal', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery')), 'incorrect hardware BME'
-                if args.native_product in ('cmake', 'cmake-matrix', 'cache-scale'):
+                if clean_shutdown:
                     # Source builds leave unrelated buffered metadata dirty.
                     # Qualify their installed files across a normal guest shutdown.
                     from terminal_fixture import Keyboard
@@ -870,7 +873,7 @@ def run(args):
                         if n:
                             assert disk_digest(path) == original_hashes[n]
                         else:
-                            if args.native_product in ('cmake', 'cmake-matrix', 'cache-scale'):
+                            if clean_shutdown:
                                 # e2fsprogs accepts an offset IO option. Inspect the
                                 # stopped multi-GiB scratch image in place.
                                 raw = str(path) + '?offset=' + str(2048 * 512)
@@ -890,7 +893,7 @@ def run(args):
                                     assert "fsck: LABEL=MOUNTFAT repaired" in text
                                     assert "fsck: pass 2 checking tunix:disk0p2" not in text
                                 mount_fixture.verify(path, args.output, args.boot_fsck)
-                            if args.profile == 'root' and not args.openssh_raw_port and args.native_product not in ('cmake', 'cmake-matrix', 'cache-scale'):
+                            if args.profile == 'root' and not args.openssh_raw_port and not clean_shutdown:
                                 shutil.copyfile(path, args.output / (label + '.data.img'))
                             if login:
                                 assert login.done
@@ -990,7 +993,7 @@ def run(args):
                         tpkg_fixture.verify(root, checkpointed=True)
                 if args.production:
                     detail = 'production driver and keyboard startup; disks unchanged'
-                elif args.native_product in ('cmake', 'cmake-matrix', 'cache-scale'):
+                elif clean_shutdown:
                     detail = args.native_product + ' qualification, clean shutdown and independent e2fsck'
                 elif args.profile in ('ext2-write','root'):
                     detail = ('unsynced VM stop, synchronized baseline intact before/after fsck repair'
@@ -1071,7 +1074,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale'))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk'))
     parser.add_argument('--maintainer-tools', action='store_true')
     parser.add_argument('--compiler-install', action='store_true')
     parser.add_argument('--rebuilt-ed', action='store_true')

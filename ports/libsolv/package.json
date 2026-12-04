@@ -15,7 +15,7 @@
   ],
   "build_system": "cmake",
   "runtime_dependencies": [
-    "zlib"
+    "zlib1g-dev"
   ],
   "configure_args": [
     "-DDISABLE_SHARED=ON",
@@ -177,5 +177,16 @@
       "{source}/LICENSE.BSD",
       "{destdir}/usr/share/licenses/libsolv/LICENSE.BSD"
     ]
+  ],
+  "package_name": "libsolv-dev",
+  "provides": [
+    "libsolv"
+  ],
+  "replaces": [
+    "libsolv<0:0.7.35-1"
+  ],
+  "package_revision": 1,
+  "build_dependencies": [
+    "zlib1g-dev"
   ]
 }

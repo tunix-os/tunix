@@ -9,16 +9,49 @@
   },
   "build_system": "make",
   "cxx": true,
-  "runtime_dependencies": ["libstdcxx"],
-  "host_tools": ["make", "patch"],
+  "runtime_dependencies": [
+    "libstdcxx"
+  ],
+  "host_tools": [
+    "make",
+    "patch"
+  ],
   "make_args": [
-    "-C", "CPP/7zip/Bundles/Alone2", "-f", "makefile.gcc",
-    "DISABLE_RAR=1", "LIB2=", "MY_ARCH_2=-march=x86-64-v3"
+    "-C",
+    "CPP/7zip/Bundles/Alone2",
+    "-f",
+    "makefile.gcc",
+    "DISABLE_RAR=1",
+    "LIB2=",
+    "MY_ARCH_2=-march=x86-64-v3"
   ],
   "install_files": [
-    {"from": "CPP/7zip/Bundles/Alone2/_o/7zz", "to": "usr/bin/7zz", "mode": "755"},
-    {"from": "DOC/License.txt", "source": true, "to": "usr/share/licenses/7zip/License.txt"},
-    {"from": "DOC/copying.txt", "source": true, "to": "usr/share/licenses/7zip/copying.txt"}
+    {
+      "from": "CPP/7zip/Bundles/Alone2/_o/7zz",
+      "to": "usr/bin/7zz",
+      "mode": "755"
+    },
+    {
+      "from": "DOC/License.txt",
+      "source": true,
+      "to": "usr/share/licenses/7zip/License.txt"
+    },
+    {
+      "from": "DOC/copying.txt",
+      "source": true,
+      "to": "usr/share/licenses/7zip/copying.txt"
+    }
   ],
-  "guest_test": ["python3", "tools/app_benchmark.py", "--build-dir", "{build}", "--package", "7zip"]
+  "guest_test": [
+    "python3",
+    "tools/app_benchmark.py",
+    "--build-dir",
+    "{build}",
+    "--package",
+    "7zip"
+  ],
+  "build_dependencies": [
+    "libstdc++-15-dev",
+    "libm-dev"
+  ]
 }

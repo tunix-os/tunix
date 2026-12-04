@@ -7,7 +7,7 @@ USER_ELFS := $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/child.elf $(
 ifeq ($(BASH),1)
 USER_ELFS += $(BUILD_DIR)/userspace/bash.elf
 endif
-USER_ELFS += $(BUILD_DIR)/userspace/virtio-gpu-drv.elf $(BUILD_DIR)/userspace/nic-info.elf $(BUILD_DIR)/userspace/service-demo.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/nic-drv.elf $(BUILD_DIR)/userspace/rtl8169-drv.elf
+USER_ELFS += $(BUILD_DIR)/userspace/virtio-gpu-drv.elf $(BUILD_DIR)/userspace/nic-info.elf $(BUILD_DIR)/userspace/service-demo.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/e1000e-drv.elf $(BUILD_DIR)/userspace/rtl8169-drv.elf $(BUILD_DIR)/userspace/virtio-net-drv.elf
 USER_ELFS += $(BUILD_DIR)/userspace/libloader.so $(BUILD_DIR)/userspace/libtunix-observe.so
 USER_ELFS += $(BUILD_DIR)/userspace/process.elf $(BUILD_DIR)/userspace/power.elf
 USER_ELFS += $(BUILD_DIR)/userspace/login.elf $(BUILD_DIR)/userspace/user-srv.elf $(BUILD_DIR)/userspace/storage-srv.elf
@@ -140,10 +140,10 @@ $(BUILD_DIR)/userspace/edu-drv.elf: $(BUILD_DIR)/userspace/services/edu/main.o $
 $(BUILD_DIR)/userspace/service-demo.elf: $(BUILD_DIR)/userspace/services/demo/main.o $(USER_SERVICE_OBJECTS) $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/demo/main.d
-SERVICE_SIGN_FILES := $(addprefix $(BUILD_DIR)/service-signing/,trust.bin init.record edu.record nic.record terminal.record input.record compat.record stream.record network.record user.record storage.record gpu.record)
+SERVICE_SIGN_FILES := $(addprefix $(BUILD_DIR)/service-signing/,trust.bin virtio-net.record rtl8169.record init.record edu.record nic.record terminal.record input.record compat.record stream.record network.record user.record storage.record gpu.record)
 .PHONY: force-service-signing
-$(SERVICE_SIGN_FILES) &: $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/nic-drv.elf $(BUILD_DIR)/userspace/terminal-srv.elf $(BUILD_DIR)/userspace/input-srv.elf $(BUILD_DIR)/userspace/compat-srv.elf $(BUILD_DIR)/userspace/stream-srv.elf $(BUILD_DIR)/userspace/network-srv.elf $(BUILD_DIR)/userspace/user-srv.elf $(BUILD_DIR)/userspace/storage-srv.elf $(BUILD_DIR)/userspace/virtio-gpu-drv.elf tools/sign_services.py force-service-signing
-	$(PYTHON) tools/sign_services.py --output "$(BUILD_DIR)/service-signing" --init "$(BUILD_DIR)/userspace/init.elf" --edu "$(BUILD_DIR)/userspace/edu-drv.elf" --nic "$(BUILD_DIR)/userspace/nic-drv.elf" --terminal "$(BUILD_DIR)/userspace/terminal-srv.elf" --input "$(BUILD_DIR)/userspace/input-srv.elf" --compatibility "$(BUILD_DIR)/userspace/compat-srv.elf" --stream "$(BUILD_DIR)/userspace/stream-srv.elf" --network "$(BUILD_DIR)/userspace/network-srv.elf" --user "$(BUILD_DIR)/userspace/user-srv.elf" --storage "$(BUILD_DIR)/userspace/storage-srv.elf" --gpu "$(BUILD_DIR)/userspace/virtio-gpu-drv.elf"
+$(SERVICE_SIGN_FILES) &: $(BUILD_DIR)/userspace/virtio-net-drv.elf $(BUILD_DIR)/userspace/rtl8169-drv.elf $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/e1000e-drv.elf $(BUILD_DIR)/userspace/terminal-srv.elf $(BUILD_DIR)/userspace/input-srv.elf $(BUILD_DIR)/userspace/compat-srv.elf $(BUILD_DIR)/userspace/stream-srv.elf $(BUILD_DIR)/userspace/network-srv.elf $(BUILD_DIR)/userspace/user-srv.elf $(BUILD_DIR)/userspace/storage-srv.elf $(BUILD_DIR)/userspace/virtio-gpu-drv.elf tools/sign_services.py force-service-signing
+	$(PYTHON) tools/sign_services.py --output "$(BUILD_DIR)/service-signing" --init "$(BUILD_DIR)/userspace/init.elf" --edu "$(BUILD_DIR)/userspace/edu-drv.elf" --virtio-net "$(BUILD_DIR)/userspace/virtio-net-drv.elf" --rtl8169 "$(BUILD_DIR)/userspace/rtl8169-drv.elf" --nic "$(BUILD_DIR)/userspace/e1000e-drv.elf" --terminal "$(BUILD_DIR)/userspace/terminal-srv.elf" --input "$(BUILD_DIR)/userspace/input-srv.elf" --compatibility "$(BUILD_DIR)/userspace/compat-srv.elf" --stream "$(BUILD_DIR)/userspace/stream-srv.elf" --network "$(BUILD_DIR)/userspace/network-srv.elf" --user "$(BUILD_DIR)/userspace/user-srv.elf" --storage "$(BUILD_DIR)/userspace/storage-srv.elf" --gpu "$(BUILD_DIR)/userspace/virtio-gpu-drv.elf"
 
 BOOT_CHECKERS := $(addprefix $(BUILD_DIR)/userspace/,boot-e2fsck boot-fsck.fat)
 BOOT_CHECKERS_DIR := $(BUILD_DIR)/boot-checkers
@@ -166,7 +166,7 @@ endif
 
 $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S $(USER_ELFS) $(SERVICE_SIGN_FILES) $(if $(filter 1,$(ROOT_DISK)),$(BOOT_CHECKERS))
 	@mkdir -p "$(@D)"
-	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_GPU_ELF='"$(abspath $(BUILD_DIR)/userspace/virtio-gpu-drv.elf)"' -DTUNIX_SERVICE_GPU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/gpu.record)"' -DTUNIX_STORAGE_ELF='"$(abspath $(BUILD_DIR)/userspace/storage-srv.elf)"' -DTUNIX_SERVICE_STORAGE_RECORD='"$(abspath $(BUILD_DIR)/service-signing/storage.record)"' -DTUNIX_LOGIN_ELF='"$(abspath $(BUILD_DIR)/userspace/login.elf)"' -DTUNIX_USER_ELF='"$(abspath $(BUILD_DIR)/userspace/user-srv.elf)"' -DTUNIX_SERVICE_USER_RECORD='"$(abspath $(BUILD_DIR)/service-signing/user.record)"' -DTUNIX_NETWORK_ELF='"$(abspath $(BUILD_DIR)/userspace/network-srv.elf)"' -DTUNIX_SERVICE_NETWORK_RECORD='"$(abspath $(BUILD_DIR)/service-signing/network.record)"' -DTUNIX_STREAM_ELF='"$(abspath $(BUILD_DIR)/userspace/stream-srv.elf)"' -DTUNIX_SERVICE_STREAM_RECORD='"$(abspath $(BUILD_DIR)/service-signing/stream.record)"' -DTUNIX_COMPAT_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-srv.elf)"' -DTUNIX_COMPAT_RUN_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-run.elf)"' -DTUNIX_SERVICE_COMPAT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/compat.record)"' -DTUNIX_PROCESS_ELF='"$(abspath $(BUILD_DIR)/userspace/process.elf)"' -DTUNIX_POWER_ELF='"$(abspath $(BUILD_DIR)/userspace/power.elf)"' -DTUNIX_INPUT_ELF='"$(abspath $(BUILD_DIR)/userspace/input-srv.elf)"' -DTUNIX_SERVICE_INPUT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/input.record)"' -DTUNIX_TERMINAL_ELF='"$(abspath $(BUILD_DIR)/userspace/terminal-srv.elf)"' -DTUNIX_SERVICE_TERMINAL_RECORD='"$(abspath $(BUILD_DIR)/service-signing/terminal.record)"' -DTUNIX_NIC_INFO_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-info.elf)"' -DTUNIX_NIC_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-drv.elf)"' -DTUNIX_SERVICE_NIC_RECORD='"$(abspath $(BUILD_DIR)/service-signing/nic.record)"' -DTUNIX_SERVICE_TRUST='"$(abspath $(BUILD_DIR)/service-signing/trust.bin)"' -DTUNIX_SERVICE_INIT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/init.record)"' -DTUNIX_SERVICE_EDU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/edu.record)"' -DTUNIX_EDU_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/edu-drv.elf)"' -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BUSYBOX_ELF='"$(abspath $(BUILD_DIR)/userspace/busybox.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
+	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_GPU_ELF='"$(abspath $(BUILD_DIR)/userspace/virtio-gpu-drv.elf)"' -DTUNIX_SERVICE_GPU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/gpu.record)"' -DTUNIX_STORAGE_ELF='"$(abspath $(BUILD_DIR)/userspace/storage-srv.elf)"' -DTUNIX_SERVICE_STORAGE_RECORD='"$(abspath $(BUILD_DIR)/service-signing/storage.record)"' -DTUNIX_LOGIN_ELF='"$(abspath $(BUILD_DIR)/userspace/login.elf)"' -DTUNIX_USER_ELF='"$(abspath $(BUILD_DIR)/userspace/user-srv.elf)"' -DTUNIX_SERVICE_USER_RECORD='"$(abspath $(BUILD_DIR)/service-signing/user.record)"' -DTUNIX_NETWORK_ELF='"$(abspath $(BUILD_DIR)/userspace/network-srv.elf)"' -DTUNIX_SERVICE_NETWORK_RECORD='"$(abspath $(BUILD_DIR)/service-signing/network.record)"' -DTUNIX_STREAM_ELF='"$(abspath $(BUILD_DIR)/userspace/stream-srv.elf)"' -DTUNIX_SERVICE_STREAM_RECORD='"$(abspath $(BUILD_DIR)/service-signing/stream.record)"' -DTUNIX_COMPAT_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-srv.elf)"' -DTUNIX_COMPAT_RUN_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-run.elf)"' -DTUNIX_SERVICE_COMPAT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/compat.record)"' -DTUNIX_PROCESS_ELF='"$(abspath $(BUILD_DIR)/userspace/process.elf)"' -DTUNIX_POWER_ELF='"$(abspath $(BUILD_DIR)/userspace/power.elf)"' -DTUNIX_INPUT_ELF='"$(abspath $(BUILD_DIR)/userspace/input-srv.elf)"' -DTUNIX_SERVICE_INPUT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/input.record)"' -DTUNIX_TERMINAL_ELF='"$(abspath $(BUILD_DIR)/userspace/terminal-srv.elf)"' -DTUNIX_SERVICE_TERMINAL_RECORD='"$(abspath $(BUILD_DIR)/service-signing/terminal.record)"' -DTUNIX_NIC_INFO_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-info.elf)"' -DVIRTIO_NET_ELF='"$(abspath $(BUILD_DIR)/userspace/virtio-net-drv.elf)"' -DVIRTIO_NET_RECORD='"$(abspath $(BUILD_DIR)/service-signing/virtio-net.record)"'  -DRTL8169_ELF='"$(abspath $(BUILD_DIR)/userspace/rtl8169-drv.elf)"' -DRTL8169_RECORD='"$(abspath $(BUILD_DIR)/service-signing/rtl8169.record)"' -DTUNIX_NIC_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/e1000e-drv.elf)"' -DTUNIX_SERVICE_NIC_RECORD='"$(abspath $(BUILD_DIR)/service-signing/nic.record)"' -DTUNIX_SERVICE_TRUST='"$(abspath $(BUILD_DIR)/service-signing/trust.bin)"' -DTUNIX_SERVICE_INIT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/init.record)"' -DTUNIX_SERVICE_EDU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/edu.record)"' -DTUNIX_EDU_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/edu-drv.elf)"' -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BUSYBOX_ELF='"$(abspath $(BUILD_DIR)/userspace/busybox.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
 	  -DTUNIX_BOOT_E2FSCK='"$(abspath $(BUILD_DIR)/userspace/boot-e2fsck)"' -DTUNIX_BOOT_FSCK_FAT='"$(abspath $(BUILD_DIR)/userspace/boot-fsck.fat)"' \
 	  -DTUNIX_CHILD_ELF='"$(abspath $(word 2,$(USER_ELFS)))"' \
 	  -DTUNIX_LDSO_ELF='"$(abspath $(word 4,$(USER_ELFS)))"' \
@@ -240,9 +240,13 @@ $(BUILD_DIR)/userspace/bash.elf: $(BUILD_DIR)/userspace/libc.a $(BUILD_DIR)/user
 
 -include $(BUILD_DIR)/userspace/tests/bash.d
 
-$(BUILD_DIR)/userspace/nic-drv.elf: $(BUILD_DIR)/userspace/services/nic/main.o $(BUILD_DIR)/userspace/services/nic/rtl8169/firmware.o $(USER_COMMON)
+$(BUILD_DIR)/userspace/e1000e-drv.elf: $(BUILD_DIR)/userspace/services/nic/e1000e.o $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
--include $(BUILD_DIR)/userspace/services/nic/main.d
+$(BUILD_DIR)/userspace/virtio-net-drv.elf: $(BUILD_DIR)/userspace/services/nic/virtio-net.o $(USER_COMMON)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+$(BUILD_DIR)/userspace/rtl8169-drv.elf: $(BUILD_DIR)/userspace/services/nic/rtl8169.o $(BUILD_DIR)/userspace/services/nic/rtl8169/firmware.o $(USER_COMMON)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+-include $(BUILD_DIR)/userspace/services/nic/e1000e.d $(BUILD_DIR)/userspace/services/nic/virtio-net.d $(BUILD_DIR)/userspace/services/nic/rtl8169.d
 
 ifneq ($(DIAGNOSTIC_BOOT),1)
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/nic.o $(BUILD_DIR)/userspace/tests/network_benchmark.o
@@ -503,11 +507,6 @@ $(BUILD_DIR)/userspace/tests/network_tcp.o: tests/network_tcp_test.cpp $(wildcar
 
 $(BUILD_DIR)/userspace/services/nic/rtl8169/firmware.o: third_party/rtl8169/rtl8168h-2.fw third_party/rtl8169/LICENSE.firmware
 
-# The common signed NIC image contains reviewed hardware backends. The Realtek
-# installation name shares those bytes; device policy remains the grant ceiling.
-$(BUILD_DIR)/userspace/rtl8169-drv.elf: $(BUILD_DIR)/userspace/nic-drv.elf
-	cp "$<" "$@"
-
 $(BUILD_DIR)/userspace/tests/network_dns_wire.o: tests/network_dns_wire_test.cpp $(wildcard userspace/services/network/resolver/*.hpp) $(BUILD_DIR)/userspace/flags
 	@mkdir -p "$(@D)"
 	$(CXX) $(USER_FLAGS) -nostdinc -isystem "$(shell $(CXX) -print-file-name=include)" -Iuserspace/include -Iinclude -I. -MMD -MP -c "$<" -o "$@"
@@ -576,13 +575,13 @@ $(BUILD_DIR)/userspace/tests/network_dhcp6.o: tests/network_dhcp6_test.cpp $(wil
 # Password hashing is an upstream native library, separate from kernel crypto.
 # The SDK contains libc/loader only, so this dependency cannot recurse through
 # the service image that eventually embeds the archive.
-USER_CRYPT_ARCHIVE := $(BUILD_DIR)/packages/libxcrypt/root/usr/lib/libcrypt.a
-USER_CRYPT_HEADER := $(BUILD_DIR)/packages/libxcrypt/root/usr/include/crypt.h
+USER_CRYPT_ARCHIVE := $(BUILD_DIR)/packages/libcrypt-dev/root/usr/lib/libcrypt.a
+USER_CRYPT_HEADER := $(BUILD_DIR)/packages/libcrypt-dev/root/usr/include/crypt.h
 $(USER_CRYPT_ARCHIVE) $(USER_CRYPT_HEADER) &: sdk ports/libxcrypt/package.json $(wildcard ports/libxcrypt/patches/*)
 	+$(PYTHON) tools/ports.py resolve --port libxcrypt --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 
 $(BUILD_DIR)/userspace/services/user/password.o: $(USER_CRYPT_HEADER)
-$(BUILD_DIR)/userspace/services/user/password.o: private USER_FLAGS += -isystem $(BUILD_DIR)/packages/libxcrypt/root/usr/include
+$(BUILD_DIR)/userspace/services/user/password.o: private USER_FLAGS += -isystem $(BUILD_DIR)/packages/libcrypt-dev/root/usr/include
 -include $(BUILD_DIR)/userspace/services/user/password.d
 
 ifeq ($(SELF_TESTS),1)
@@ -652,3 +651,26 @@ $(BUILD_DIR)/userspace/services/terminal/font.o: userspace/services/terminal/fon
 	$(CC) -c -DTUNIX_FONT_STRIKE='"$(abspath $(word 2,$^))"' "$<" -o "$@"
 
 $(BUILD_DIR)/userspace/services/terminal/main.o: USER_EXTRA_CPPFLAGS += -DTUNIX_GPU_CONSOLE_TEST=$(if $(filter 1,$(GPU_CONSOLE_TEST)),1,0)
+
+# The same retained ELF note is linked by the SDK and the in-tree driver build.
+DRIVER_CONTRACT_DIR := $(BUILD_DIR)/generated/driver-contract
+.PHONY: driver-contract
+driver-contract:
+	$(PYTHON) tools/driver_sdk.py --api "$(TUNIX_BASE_VERSION)" --output "$(DRIVER_CONTRACT_DIR)"
+$(DRIVER_CONTRACT_DIR)/%.S: driver-contract
+	@test -f "$@"
+$(DRIVER_CONTRACT_DIR)/%.o: $(DRIVER_CONTRACT_DIR)/%.S
+	$(CC) -c "$<" -o "$@"
+.PRECIOUS: $(DRIVER_CONTRACT_DIR)/%.S
+$(BUILD_DIR)/userspace/edu-drv.elf: $(DRIVER_CONTRACT_DIR)/edu.o
+$(BUILD_DIR)/userspace/e1000e-drv.elf: $(DRIVER_CONTRACT_DIR)/e1000e.o
+$(BUILD_DIR)/userspace/virtio-net-drv.elf: $(DRIVER_CONTRACT_DIR)/virtio-net.o
+$(BUILD_DIR)/userspace/rtl8169-drv.elf: $(DRIVER_CONTRACT_DIR)/rtl8169.o
+$(BUILD_DIR)/userspace/virtio-gpu-drv.elf: $(DRIVER_CONTRACT_DIR)/gpu.o
+
+DRIVER_TRUST_DIR := $(BUILD_DIR)/driver-trust
+.PHONY: force-driver-trust
+$(DRIVER_TRUST_DIR)/release.der: tools/driver_trust.py force-driver-trust
+	$(PYTHON) tools/driver_trust.py "$(DRIVER_TRUST_DIR)" $(if $(DRIVER_RELEASE_PUBLIC_KEY),--public "$(DRIVER_RELEASE_PUBLIC_KEY)") $(if $(filter 1,$(TUNIX_RELEASE)),--release)
+$(BUILD_DIR)/kernel/arch/x86_64/user_images.o: $(DRIVER_TRUST_DIR)/release.der
+$(BUILD_DIR)/kernel/arch/x86_64/user_images.o: private CPPFLAGS += -DTUNIX_DRIVER_TRUST='"$(abspath $(DRIVER_TRUST_DIR)/release.der)"'

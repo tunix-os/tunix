@@ -1,0 +1,22 @@
+--- a/builtins/ulimit.def
++++ b/builtins/ulimit.def
+@@ -286,7 +286,9 @@
+   { 't',	RLIMIT_CPU,      1,	"cpu time",		"seconds" },
+ #endif /* RLIMIT_CPU */
+   { 'u',	RLIMIT_MAXUPROC, 1,	"max user processes",	(char *)NULL },
+-#if defined (HAVE_RESOURCE)
++/* The emulated virtual memory limit requires both constituent limits. */
++#if defined (HAVE_RESOURCE) && (defined (RLIMIT_VMEM) || defined (RLIMIT_AS) || \
++                               (defined (RLIMIT_DATA) && defined (RLIMIT_STACK)))
+   { 'v',	RLIMIT_VIRTMEM, RLIMIT_VMBLKSZ, "virtual memory", "kbytes" },
+ #endif
+ #ifdef RLIMIT_SWAP
+@@ -640,7 +642,7 @@
+ static int
+ getmaxvm (RLIMTYPE *softlim, RLIMTYPE *hardlim)
+ {
+-#if defined (HAVE_RESOURCE)
++#if defined (HAVE_RESOURCE) && defined (RLIMIT_DATA) && defined (RLIMIT_STACK)
+   struct rlimit datalim, stacklim;
+ 
+   if (getrlimit (RLIMIT_DATA, &datalim) < 0)

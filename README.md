@@ -91,7 +91,7 @@ Pseudo-terminals use `/dev/ptmx` and `/dev/pts/N`; `ptyrun [program]` runs an
 independent shell/application terminal through `terminal-srv`. See [PTYs](docs/pty.md).
 
 Core userspace subsystem services use `-srv` names (`terminal-srv`, `input-srv`);
-device-specific drivers use `-drv` (`nic-drv`, `edu-drv`). Ordinary daemons may use
+device-specific drivers use `-drv` (`e1000e-drv`, `edu-drv`). Ordinary daemons may use
 the conventional `d` suffix. Core services install in `/sbin`, device drivers in
 `/usr/libexec/drivers`; these paths organize executables without granting authority.
 See [service naming](docs/service-identity.md#executable-naming)
@@ -99,6 +99,9 @@ for the complete inventory and existing-root upgrade notes.
 
 [Tpkg](docs/tpkg.md) manages live package transactions and signed repositories.
 Fresh demo images include tpkg and register the base and selected ports.
+The system inventory records `tunix-core`, `tunix-drivers-base`, and native
+command-line tools in `tunix-tools`. The `tunix-base` metapackage selects
+the standard installation.
 The host frontend builds from pinned sources, replays exact binary lockfiles,
 and publishes signed repository snapshots.
 

@@ -65,7 +65,7 @@ struct Worker {
     Driver& driver;
     unsigned index;
     HardwareQueue hardware;
-    Shared shared;
+    Transport shared;
     pthread_t thread{};
     int client = -1; // Atomic dispatcher-to-worker ownership transfer.
     Header first{};
@@ -94,7 +94,7 @@ struct Worker {
 struct Driver {
     uint64_t instance{}, mac{}, interrupts{};
     unsigned pairs{};
-    uint64_t policy{};
+    static constexpr uint64_t policy = driver_policy;
     volatile uint8_t* realtek_registers = nullptr;
     uint8_t* realtek_arena = nullptr;
     int counters(uint8_t* out) const {
@@ -174,7 +174,7 @@ struct Driver {
         check(call(0, r) && r.argument == 0x1000, "dedicated NIC arena");
         auto* registers = reinterpret_cast<void*>(r.mapping[0]);
         auto* arena = reinterpret_cast<void*>(r.mapping[1]);
-        policy = r.policy;
+        check(r.policy == driver_policy, "NIC provider mismatch");
         const auto arena_bytes = r.bytes;
         if (policy == 4) {
             realtek_registers = static_cast<volatile uint8_t*>(registers);
@@ -580,7 +580,7 @@ bool handle_peer(Pending& p, Driver& driver) {
 }
 
 extern "C" int main(int argc, char** argv, char** env) {
-    const char* program = argc && strstr(argv[0], "rtl8169") ? "rtl8169-drv" : "nic-drv";
+    const char* program = driver_name;
     if (tunix::service::report_version(argc, argv, program))
         return 0;
 #if TUNIX_NETWORK_BENCHMARK
