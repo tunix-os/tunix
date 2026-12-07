@@ -1,0 +1,11 @@
+#pragma once
+#include <kernel/display_surface.hpp>
+
+namespace kernel::device::render_allocation {
+struct Allocation;
+void retire(Allocation*&);
+long reserve(Allocation*&, user::Process&, vfs::Transfer&);
+long create(Allocation*&, user::Process&, uint64_t grant, vfs::Transfer&);
+long derive(vfs::File&, vfs::Transfer&, uint64_t descriptor_rights);
+long import(user::Process&, uint64_t grant, vfs::Transfer&);
+}

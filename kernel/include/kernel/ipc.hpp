@@ -108,6 +108,8 @@ void set_service_peer(vfs::File& unpublished, const tunix_service_peer& peer);
 // survive exec; anonymous transports already prohibit descriptor transfer.
 uint64_t account_incarnation();
 void retire_account_scope(user::Process&);
+void bind_render_transport(vfs::File& unpublished, user::Process& owner);
+void retire_render_transports(user::Process& owner);
 void bind_profile_transport(vfs::File& unpublished, uint64_t process, uint64_t image);
 void bind_service_transport(vfs::File& unpublished);
 long create_service_scope(user::Process& publisher, vfs::File*& publication,

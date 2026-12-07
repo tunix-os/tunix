@@ -176,6 +176,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         commands = [('native-build', 'GNU native Autotools suite passed')]
     if native_product == 'cache-scale':
         commands = [('cache-pressure', 'VM cache growth, pressure reclaim and regrowth passed')]
+    elif native_product == 'mesa':
+        commands = [('mesa-smoke', 'Mesa EGL qualification passed')]
     elif native_product == 'driver-sdk':
         commands = [('native-build', 'Native driver SDK qualification passed')]
     elif native_product:
@@ -395,7 +397,7 @@ def readback(qmp, qtest, device_id='storage'):
 
 
 def run(args):
-    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk')
+    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa')
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
     if args.multi_controller:
@@ -490,6 +492,15 @@ def run(args):
                    '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
+        if args.mesa_virgl:
+            command[command.index('-display') + 1] = 'egl-headless'
+            command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
+                        '-device', 'virtio-vga-gl,bus=gpurp,iommu_platform=on,xres=1920,yres=1080',
+                        '-trace', 'enable=virtio_gpu_cmd_ctx_submit',
+                        '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_2d',
+                        '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_3d',
+                        '-trace', 'enable=virtio_gpu_cmd_res_xfer_fromh_3d',
+                        '-vnc', f'unix:{work}/graphics.sock']
         if args.multi_controller:
             command += ['-device', 'pcie-root-port,id=secondport,bus=pcie.0,addr=6,chassis=6',
                         '-device', 'ich9-ahci,id=second,bus=secondport,addr=0']
@@ -546,7 +557,7 @@ def run(args):
             if guest:
                 guest.close()
             try:
-                evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=((3,) if args.nic else ()) + ((5, 6) if args.multi_controller else (5,)))
+                evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=((2,) if args.mesa_virgl else ()) + ((3,) if args.nic else ()) + ((5, 6) if args.multi_controller else (5,)))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
                 affinity = None
                 if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
@@ -561,6 +572,8 @@ def run(args):
                     monitor.close()
                 qmp_commands(qmp, [('cont', {})])
                 deadline = time.monotonic() + (420 if args.login_fixture else 90)
+                captured_egl = False
+                egl_trace_start = None
                 exercised_input = False
                 input_prompt_count = 0
                 from login_fixture import LoginFixture
@@ -570,6 +583,28 @@ def run(args):
                 marker = expected_marker(args)
                 while time.monotonic() < deadline:
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
+                    if args.mesa_virgl and egl_trace_start is None and 'init: accelerated GPU front visible ' in text:
+                        egl_trace_start = (args.output / (label + '.stderr')).stat().st_size
+                    if args.mesa_virgl and not captured_egl and 'init: accelerated GPU resized ' in text:
+                        timing = text.split('init: accelerated GPU resized ', 1)[1].splitlines()[0]
+                        width, height = map(int, timing.split(':', 1)[0].split('x'))
+                        png = work / 'egl.png'
+                        subprocess.run(['vncdo', '-t', '10', '--nocursor', '-s', str(work / 'graphics.sock'),
+                                        'capture', str(png)], check=True)
+                        ppm = subprocess.check_output(['convert', str(png), '-depth', '8', 'ppm:-'])
+                        if ppm.split(b'\n', 3) != [b'P6', f'{width} {height}'.encode(),
+                                                       b'255', bytes((23, 137, 199)) * (width * height)]:
+                            raise RuntimeError('captured EGL scanout does not match the textured draw')
+                        if 'init: EGL export retained after renderer exit' not in text:
+                            raise RuntimeError('missing EGL export lifetime marker')
+                        if egl_trace_start is None:
+                            raise RuntimeError('missing EGL presentation trace start')
+                        with (args.output / (label + '.stderr')).open('rb') as gpu_trace:
+                            gpu_trace.seek(egl_trace_start)
+                            if b'res_xfer_' in gpu_trace.read():
+                                raise RuntimeError('guest pixel transfers occurred during EGL presentation')
+                        print('PASS: EGL pixels on resized scanout, ' + timing)
+                        captured_egl = True
                     if '[panic]' in text and '\n' in text[text.index('[panic]'):]:
                         if args.profile == 'group-denied' and 'ahci: initialization refused' in text:
                             break
@@ -1000,6 +1035,12 @@ def run(args):
                 if args.production:
                     detail = 'production driver and keyboard startup; disks unchanged'
                 elif clean_shutdown:
+                    if args.mesa_virgl:
+                        guest_log = serial.read_bytes()
+                        if not captured_egl:
+                            raise RuntimeError('missing accelerated EGL screen capture')
+                        if b'GLES renderer: virgl' not in guest_log or b'GL renderer: virgl' not in guest_log:
+                            raise RuntimeError('Mesa qualification did not use VirGL')
                     detail = args.native_product + ' qualification, clean shutdown and independent e2fsck'
                 elif args.profile in ('ext2-write','root'):
                     detail = ('unsynced VM stop, synchronized baseline intact before/after fsck repair'
@@ -1080,7 +1121,8 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk'))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa'))
+    parser.add_argument('--mesa-virgl', action='store_true')
     parser.add_argument('--maintainer-tools', action='store_true')
     parser.add_argument('--compiler-install', action='store_true')
     parser.add_argument('--rebuilt-ed', action='store_true')

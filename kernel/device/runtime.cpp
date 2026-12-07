@@ -1,5 +1,7 @@
 #include <kernel/device_runtime.hpp>
 #include <kernel/display_surface.hpp>
+#include <kernel/render_allocation.hpp>
+#include <tunix/render.h>
 #include <kernel/debug.hpp>
 #include <kernel/storage_faults.hpp>
 #include <kernel/device_contract.hpp>
@@ -100,6 +102,7 @@ struct Grant {
     OwnedArray<uint64_t> dma_frames; ///< Scatter backing for IOMMU-addressed virtio arenas.
     display_surface::Offer* surfaces{};
     DisplayBacking* display_backing{};
+    render_allocation::Allocation* render_objects{};
     uintptr_t mmio = 0, arena = 0;
     SpinLock event_lock;
     // Published control snapshot; lifecycle/backing mutations remain under control.
@@ -599,6 +602,7 @@ long withdraw_display(Grant& g, Device& d, uint64_t identity, bool driver_privat
 }
 
 void release_dma(Grant& g, const Device& d) {
+    render_allocation::retire(g.render_objects);
     while (auto* b = g.display_backing) {
         g.display_backing = b->next;
         charge_display(g, b->bytes, false);
@@ -1609,7 +1613,8 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
 }
 
 long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t) {
-    if (command != TUNIX_DEVICE_IOCTL && command != TUNIX_DEVICE_CATALOG_IOCTL && command != TU_DISPLAY_SURFACE_IOCTL) {
+    const bool render = command == TU_RENDER_CREATE || command == TU_RENDER_IMPORT || command == TU_RENDER_RESERVE;
+    if (!render && command != TUNIX_DEVICE_IOCTL && command != TUNIX_DEVICE_CATALOG_IOCTL && command != TU_DISPLAY_SURFACE_IOCTL) {
         return -TU_ENOTTY;
     }
     tunix_device_request request{};
@@ -1646,7 +1651,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
     if (dying(p) || file.closing()) {
         return -TU_EPERM;
     }
-    if (command == TU_DISPLAY_SURFACE_IOCTL) {
+    if (render || command == TU_DISPLAY_SURFACE_IOCTL) {
         if (h.kind != Kind::operating || !h.grant)
             return -TU_EPERM;
         auto& g = *h.grant;
@@ -1657,6 +1662,14 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
             if (d.provider->policy != &gpu::virtio_policy || !admission(g) ||
                 !owner_is(g, p) || g.lifecycle.phase() != Phase::active)
                 return -TU_EPERM;
+        }
+        if (render) {
+            if (!d.queues.display.capsets)
+                return -TU_ENOTSUP;
+            if (command == TU_RENDER_RESERVE)
+                return render_allocation::reserve(g.render_objects, p, transfer);
+            return command == TU_RENDER_CREATE ? render_allocation::create(g.render_objects, p, g.generation, transfer)
+                                               : render_allocation::import(p, g.generation, transfer);
         }
         tunix_display_surface surface{};
         if (!transfer.in(transfer.context, 0, &surface, sizeof(surface))) return -TU_EFAULT;

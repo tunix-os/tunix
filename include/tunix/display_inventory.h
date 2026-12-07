@@ -34,3 +34,13 @@ struct tunix_display_mode_request {
     uint32_t version, operation, width, height;
     uint64_t command_pages;
 };
+
+/** Open version 2 on the authenticated display endpoint with zero command
+ * pages. Each frame carries a sample-capable render allocation via SCM_RIGHTS.
+ * The driver copies GPU-to-GPU into its own front, then replies with errno.
+ * Texture dimensions select the scanout size. A zero point selects its current
+ * contents. EOF releases the output and retires both driver-owned fronts. */
+#define TU_DISPLAY_GPU_SESSION 2u
+struct tunix_display_gpu_frame {
+    uint64_t context, sequence;
+};

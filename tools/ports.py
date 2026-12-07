@@ -842,6 +842,44 @@ class Ports:
                  '-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY',
                  '-DCMAKE_INSTALL_PREFIX=/usr', '-DCMAKE_INSTALL_LIBDIR=lib',
                  *recipe.get('configure_args', [])])
+        elif system == 'meson':
+            if not recipe.get('cxx'):
+                raise ValueError('Meson ports require the paired Tunix C and C++ compilers')
+            target = sdk['profile']['target']
+            compilers = {}
+            for role, language in [('CROSS_CC', 'c'), ('CROSS_CXX', 'cpp')]:
+                compiler = tool_inputs[role]['path']
+                if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != target:
+                    raise ValueError('a Tunix-targeting compiler is required; set TUNIX_' + role)
+                compilers[language] = compiler
+            flags = [f"--sysroot={view / 'sysroot'}", *shlex.split(environment['CFLAGS'])]
+            ldflags = [flags[0], *shlex.split(environment['LDFLAGS'])]
+            binaries = dict(compilers, ar=str(view / 'bin' / environment['AR']),
+                            strip=str(view / 'bin' / environment['STRIP']))
+            binaries['pkg-config'] = str(view / 'bin' / environment['PKG_CONFIG'])
+            sections = {
+                'binaries': binaries,
+                'host_machine': dict(system='tunix', cpu_family='x86_64', cpu='x86_64', endian='little'),
+                'properties': dict(needs_exe_wrapper=True, sys_root=str(view / 'sysroot'),
+                                   pkg_config_libdir=[str(view / 'sysroot/usr/lib/pkgconfig')]),
+                'built-in options': dict(c_args=flags, cpp_args=flags, c_link_args=ldflags, cpp_link_args=ldflags),
+            }
+            cross = output / 'tunix.ini'
+            cross.write_text('\n'.join(f'[{name}]\n' + '\n'.join(
+                f'{key} = {value!r}' if not isinstance(value, bool) else f'{key} = {str(value).lower()}'
+                for key, value in fields.items()) for name, fields in sections.items()) + '\n')
+            # Host generators use Meson's native compiler and Python. Audit
+            # cross links and never arrange to execute target code on the host.
+            environment.pop('CFLAGS')
+            environment.pop('LDFLAGS')
+            ninja_jobs = []  # Ninja >= 1.13 joins GNU Make's FIFO jobserver.
+            if 'jobserver-auth=fifo:' not in environment['MAKEFLAGS']:
+                explicit = re.search(r'(?:^| )-j([0-9]+)', environment['MAKEFLAGS'])
+                ninja_jobs = ['-j', explicit[1] if explicit else '1']
+            run(['meson', 'setup', 'meson', str(source), '--cross-file', str(cross),
+                 '--prefix=/usr', '--libdir=lib', '--wrap-mode=nofallback',
+                 *recipe.get('configure_args', [])])
+            run(['ninja', '-C', 'meson', *ninja_jobs, *recipe.get('make_args', [])])
         elif system == 'openssl':
             run(['perl', 'Configure', '--prefix=/usr', '--libdir=lib',
                  '--openssldir=/etc/ssl', *recipe.get('configure_args', [])])
@@ -856,7 +894,7 @@ class Ports:
                 if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != sdk['profile']['target']:
                     raise ValueError('a Tunix-targeting compiler is required; set TUNIX_' + role)
                 make_tools.append(f"{variable}={shlex.quote(compiler)} --sysroot={shlex.quote(str(view / 'sysroot'))}")
-        if system not in ('data', 'gcc-product', 'native-product'):
+        if system not in ('meson', 'data', 'gcc-product', 'native-product'):
             run(['make', *make_tools, *recipe.get('make_args', [])])
         package.parent.mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix=name + '-', dir=package.parent) as temporary:
@@ -865,6 +903,9 @@ class Ports:
             payload.mkdir()
             if system in ('gcc-product', 'native-product'):
                 shutil.copytree(source, payload, symlinks=True, dirs_exist_ok=True)
+            elif system == 'meson':
+                run(['meson', 'install', '-C', 'meson', '--destdir', str(payload), '--no-rebuild',
+                     *recipe.get('install_args', [])])
             elif 'install_files' in recipe:
                 # Reduced existing ports can declare their supported payload
                 # instead of upstream install rules building extra examples.

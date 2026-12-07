@@ -1,11 +1,8 @@
 #pragma once
-#include "control.hpp"
+#include "render_commands.hpp"
 #include <string.h>
 
 namespace tunix::display::virtio {
-struct Context { Header header; uint32_t length, init; char name[64]; };
-struct Submit { Header header; uint32_t size, padding, nop, tail; };
-
 /** Trusted fixture. send waits for the matching renderer fence before returning.
  * The driver owns this transfer page exclusively until teardown. */
 template<class Sender>
@@ -31,13 +28,6 @@ bool exercise_contexts(Sender send, uint64_t& sequence, uint64_t transfer_iova,
             !send(Submit{header(0x207, id), 4, 0, 0, 0}))
             return false;
     }
-    struct Transfer3D {
-        Header header;
-        uint32_t x, y, z, width, height, depth;
-        uint64_t offset;
-        uint32_t resource, level, stride, layer_stride;
-    };
-    static_assert(sizeof(Transfer3D) == 72);
     if (!send(Attach{header(0x106, 0), texture, 1, transfer_iova, 4096, 0}))
         return false;
     // Upload a subrectangle with row padding. Read into a disjoint slice
@@ -69,24 +59,22 @@ bool exercise_contexts(Sender send, uint64_t& sequence, uint64_t transfer_iova,
         !send(Resource{header(0x202, 1), shared, 0}) ||
         !send(Resource{header(0x202, 2), shared, 0}))
         return false;
-    struct Blit {
-        Header header;
-        uint32_t bytes, padding, opcode, mask, scissor_min, scissor_max;
-        struct Image { uint32_t handle, level, format, x, y, z, w, h, d; };
-        Image dst, src;
-    };
-    // VirGL BLIT takes 21 dwords after the opcode. Mask RGBA, nearest filter.
-    constexpr uint32_t blit = (21u << 16) | 16;
-    Blit draw{header(0x207, 1), 88, 0, blit, 15, 0, 0,
-              {shared, 0, 1, 0, 0, 0, 7, 5, 1},
-              {texture, 0, 1, 1, 1, 0, 1, 1, 1}};
-    if (!send(draw))
-        return false;
-    draw.header = header(0x207, 2);
-    draw.dst = {texture, 0, 1, 1, 1, 0, width, height, 1};
-    draw.src = {shared, 0, 1, 0, 0, 0, 7, 5, 1};
-    if (!send(draw))
-        return false;
+    // Both contexts use local names 1 (sample) and 2 (target). The second
+    // context resolves those names to the opposite host allocations.
+    for (unsigned context = 1; context <= 2; ++context) {
+        auto resolve = [&](uint32_t name, RenderAccess access, RenderView& view) {
+            if (name != (access == RenderAccess::sample ? 1u : 2u))
+                return false;
+            view = {(name == context) ? texture : shared, 7, 5};
+            return true;
+        };
+        RenderBlit command = context == 1
+            ? RenderBlit{{1, 1, 1, 1, 1}, {2, 0, 0, 7, 5}}
+            : RenderBlit{{1, 0, 0, 7, 5}, {2, 1, 1, width, height}};
+        BlitSubmission draw{};
+        if (!encode_blit(command, header(0x207, context), resolve, draw) || !send(draw))
+            return false;
+    }
     region.header = header(0x206, 2);
     region.offset = 256;
     if (!send(region))

@@ -1,4 +1,6 @@
 #include <kernel/ipc.hpp>
+#include <kernel/object_index.hpp>
+#include <tunix/render.h>
 #include <kernel/cap_profile.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/ipc_name.hpp>
@@ -84,7 +86,13 @@ bool publisher_live(const Scope& scope) {
     return valid;
 }
 
+// Render discovery holds a weak listener entry and pins its scope under this
+// lock. A replacement has a fresh incarnation and cannot acquire old clients.
+SpinLock render_lock;
+ObjectIndex render_providers;
 struct Listener {
+    ObjectNode render_node{};
+    vfs::File* render_scope{};
     unsigned references = 1;
     Scope* scope;
     IpcName name;
@@ -142,7 +150,12 @@ void release_listener(vfs::File& file) {
         LockedIrq guard(listener.scope->lock);
         if (listener.published)
             listener.scope->names.remove(listener.name, listener.key);
+        if (listener.render_scope) {
+            LockedIrq render_guard(render_lock);
+            render_providers.remove(listener.render_node);
+        }
     }
+    vfs::put(listener.render_scope);
     vfs::File* pending;
     {
         LockedIrq guard(listener.lock);
@@ -565,7 +578,9 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
     if (error)
         return error;
     auto& scope = *static_cast<Scope*>(scope_file->context);
-    if (scope.publisher && !matches(name, scope.endpoint)) {
+    const bool render = scope.role == service_image::Role::gpu_driver && matches(name, "render") &&
+                        type == TU_SOCK_SEQPACKET;
+    if (scope.publisher && !render && !matches(name, scope.endpoint)) {
         vfs::put(scope_file);
         return -TU_EPERM; // The compiled private launch endpoint, not a global name grant.
     }
@@ -606,8 +621,9 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
 
     struct Publish {
         Listener* listener;
+        vfs::File* render_scope;
         long result;
-    } publish{&listener, -TU_EMFILE};
+    } publish{&listener, render ? scope_file : nullptr, -TU_EMFILE};
 
     const vfs::Descriptor entry{file, TU_RIGHT_ALL};
     const auto installed = vfs::install_received(
@@ -622,6 +638,15 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
             if (names.find(listener.key, listener.name.text, listener.name.length)) {
                 publish.result = -TU_EADDRINUSE;
                 return false;
+            }
+            if (publish.render_scope) {
+                LockedIrq render_guard(render_lock);
+                if (!render_providers.insert(listener.render_node, listener.scope->incarnation, &listener)) {
+                    publish.result = -TU_EADDRINUSE;
+                    return false;
+                }
+                listener.render_scope = publish.render_scope;
+                __atomic_add_fetch(&listener.render_scope->references, 1u, __ATOMIC_RELAXED);
             }
             names.insert(listener.name, listener.key);
             listener.published = true;
@@ -661,19 +686,49 @@ void retire_account_scope(user::Process& p) {
     vfs::put(retired);
 }
 
+// Return a pinned scope only for the render endpoint. Never route render
+// authority through lookup of the driver's privileged display listener.
+static long render_scope_for(const char* name, size_t length, vfs::File*& file) {
+    if (length < 6 || __builtin_memcmp(name, "render", 6))
+        return -TU_ENOENT;
+    uint64_t id = 0;
+    if (length != 6) {
+        if (length < 8 || name[6] != '.') return -TU_ENOENT;
+        for (size_t i = 7; i < length; ++i) {
+            unsigned digit = unsigned(name[i] - '0');
+            if (digit > 9 || id > (UINT64_MAX - digit) / 10) return -TU_EINVAL;
+            id = id * 10 + digit;
+        }
+        if (!id) return -TU_EINVAL;
+    }
+    LockedIrq guard(render_lock);
+    auto* node = render_providers.lower_bound(id);
+    if (!node || (id && node->key != id)) return -TU_ENODEV;
+    file = static_cast<Listener*>(node->object)->render_scope;
+    __atomic_add_fetch(&file->references, 1u, __ATOMIC_RELAXED);
+    return 0;
+}
+
 long service_connect(int descriptor, uintptr_t address, unsigned flags) {
     if (flags & ~(TU_O_NONBLOCK | TU_O_CLOEXEC))
         return -TU_EINVAL;
     char name[ipc_name_bytes];
     auto& process = *user::current_task()->process;
-    const auto length = read_ipc_name<false>(*process.space, address, name);
+    auto length = read_ipc_name<false>(*process.space, address, name);
     if (length < 0)
         return length;
-    const auto key = IpcNames::key(name, size_t(length));
     long error = 0;
     vfs::File* scope_file;
     tunix_service_peer delegated{};
-    if (descriptor == TU_CAP_PROFILE_SCOPE) {
+    if (descriptor == TU_RENDER_SCOPE) {
+        if (user::capability_mode(process) || user::active_service_role(process) != service_image::Role::none)
+            return -TU_EPERM;
+        if (auto result = render_scope_for(name, size_t(length), scope_file))
+            return result;
+        name[6] = 0;
+        length = 6;
+        delegated = {0, TUNIX_SERVICE_PEER_RENDER, process.incarnation, process.image_epoch, 0};
+    } else if (descriptor == TU_CAP_PROFILE_SCOPE) {
         auto& caller = *user::current_task()->process;
         auto* grant = caller.space->cap_generation;
         if (!grant || !(grant->spec.service_flags & TU_CAP_REMOTE_AUTH) ||
@@ -691,6 +746,7 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
         error = get_scope(descriptor, TU_RIGHT_LOOKUP, scope_file, &delegated);
     if (error)
         return error;
+    const auto key = IpcNames::key(name, size_t(length));
     // A delegated connection cannot wait on provider backlog while holding the
     // image gate. Explicit nonblocking setup permits bounded caller retries.
     struct ImagePin {
@@ -703,6 +759,7 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
         caller.image_lock.lock();
         image.process = &caller;
         if (__atomic_load_n(&caller.dying, __ATOMIC_ACQUIRE) ||
+            (delegated.flags == TUNIX_SERVICE_PEER_RENDER && user::capability_mode(caller)) ||
             caller.image_epoch != delegated.image ||
             uint32_t(user::active_service_role(caller)) != delegated.role) {
             vfs::put(scope_file); return -TU_EPERM;
@@ -746,13 +803,15 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
             break;
         set_peer(*endpoints[0], listener->identity);
         set_login_peer(*endpoints[0], listener->login);
-        if (delegated.flags || scope.role == service_image::Role::storage) {
+        if (delegated.flags || listener->scope->role == service_image::Role::storage) {
             // Keep the accepted transport private. Storage snapshots these
             // immutable identities into a transferable leaf proof for user-srv;
             // the endpoint itself never enters the account-service FD graph.
             set_service_peer(*endpoints[1], delegated);
             if (delegated.flags)
                 bind_service_transport(*endpoints[0]);
+            if (delegated.flags == TUNIX_SERVICE_PEER_RENDER)
+                bind_render_transport(*endpoints[0], process);
             if (delegated.flags & TUNIX_SERVICE_PEER_REMOTE_AUTH)
                 bind_profile_transport(*endpoints[0], delegated.incarnation, delegated.image);
         }

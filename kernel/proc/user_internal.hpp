@@ -20,6 +20,7 @@
 namespace kernel::storage { struct Volume; }
 namespace kernel::ipc {
 struct PosixQueueNotification;
+struct RenderLease;
 struct SemaphoreUndo;
 }
 
@@ -238,6 +239,7 @@ struct Process {
     Actions* actions = nullptr;
     RealTimer real_timer;
     Files* files = nullptr;
+    ipc::RenderLease* render_leases = nullptr;
     ipc::PosixQueueNotification* queue_notifications = nullptr;
     ipc::SemaphoreUndo* semaphore_undo = nullptr; ///< Process-owned SEM_UNDO memberships.
     thread::Mutex timer_gate; ///< Process-local timer ID publication.

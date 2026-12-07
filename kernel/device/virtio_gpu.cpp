@@ -42,7 +42,7 @@ bool drain(volatile uint32_t* bar) {
 bool discover(volatile uint32_t* bar, QueueGeometry& geometry) {
     Registers r(bar);
     virtio::gpu::Control control;
-    if (!drain(bar) || !virtio::gpu::prepare(r, transport(), tunix::virtio::split_maximum_depth, control, TUNIX_SELF_TESTS))
+    if (!drain(bar) || !virtio::gpu::prepare(r, transport(), tunix::virtio::split_maximum_depth, control, true))
         return false;
     const auto scanouts = bar[0x2008 / 4];
     if (!scanouts || scanouts > 16)
@@ -69,7 +69,7 @@ bool sanitize(volatile uint32_t* bar, uint64_t frame, const QueueGeometry& geome
     Registers r(bar);
     const auto& d = geometry.display;
     virtio::gpu::Control control;
-    return virtio::gpu::prepare(r, transport(), d.depth, control, TUNIX_SELF_TESTS) &&
+    return virtio::gpu::prepare(r, transport(), d.depth, control, true) &&
            (control.has_virgl ? bar[0x200c / 4] : 0) == d.capsets &&
            control.depth == d.depth && control.doorbell == d.doorbell && control.has_edid == d.edid &&
            virtio::gpu::bind(r, transport(), control, gpu::virtio_policy.limits.iova.begin,

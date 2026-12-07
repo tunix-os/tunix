@@ -345,7 +345,7 @@ driver-sign: $(DRIVER_TRUST_DIR)/release.der $(addprefix $(BUILD_DIR)/userspace/
 DRIVER_TEST_ROOT ?= $(DEMO_BUILD_DIR)
 .PHONY: test-driver-sdk
 test-driver-sdk: driver-sdk-package
-	+$(MAKE) disk BUILD_DIR="$(BUILD_DIR)/driver-test" ROOT_DISK=1 ROOT_TRANSPORT=ahci \
+	+$(MAKE) disk root-programs BUILD_DIR="$(BUILD_DIR)/driver-test" ROOT_DISK=1 ROOT_TRANSPORT=ahci \
 	  ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	$(PYTHON) tools/driver_sdk_fixture.py "$(DRIVER_TEST_ROOT)" "$(BUILD_DIR)/driver-test" \
 	  "$(BUILD_DIR)/driver-packages/tunix-driver-dev-$(TUNIX_BASE_VERSION).tpkg"

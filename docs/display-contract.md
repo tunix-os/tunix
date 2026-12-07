@@ -98,10 +98,10 @@ lanes round-robin with item and time budgets independent of capacity. Drain
 device completions regardless of client progress. A stalled lane cannot block
 another lane's publication or force an allocation during retirement.
 
-### Private DMA for the trusted VirGL fixture
+### Private DMA for VirGL
 
-The GPU driver queries `TUNIX_DEVICE_GPU_INFO` after activation. In a render
-fixture, `mapping[1]` gives the number of negotiated capsets. The driver reads
+The GPU driver queries `TUNIX_DEVICE_GPU_INFO` after activation.
+`mapping[1]` gives the number of negotiated capsets. The driver reads
 each capset's version and payload size from the device.
 
 | Operation | Ownership and lifetime |
@@ -111,3 +111,59 @@ each capset's version and payload size from the device.
 | `TU_DISPLAY_OFFER` | Renderers can receive eligible pixel pages. Private staging and transfer pages cannot be enrolled with this operation. |
 
 The [rendering plan](graphics-render-plan.md) records the dual-IOMMU tests.
+
+## Offscreen application rendering
+
+Connect to `TU_RENDER_SCOPE` with `SOCK_NONBLOCK`. The name `render`
+selects the oldest published provider. Use `render.<incarnation>` to select
+a device explicitly. The opened reply identifies the provider and context.
+An application can open several independent producer lanes. Threads sharing
+one connection must serialize its request sequences, starting at one.
+
+| Operation | Application contract |
+| --- | --- |
+| Create | Request a single-level packed BGRA8 texture and its usage rights. Completion returns a local name and an allocation FD. The driver clears the texture before returning either. Dimensions must fit the renderer's advertised 2D limit. |
+| Export and bind | Derive a subset of the leaf's sample and target rights using `TU_RENDER_DERIVE`. The new FD inherits the calling descriptor's outer rights ceiling, including any removal of transfer permission. Pass an eligible FD with SCM_RIGHTS. Binding it creates a name in the receiving context. Imported handles cannot grant modesetting, MMIO or access to other allocations. |
+| Clear and blit | Clears require target access. Blits require a sample source, a distinct writable destination and valid rectangles. Each successful write has a content identity consisting of the writer context and request sequence. Send that pair alongside the allocation when a consumer needs an exact version. A blit with a stale acquire point fails before submission. |
+| Open a lane | `TU_RENDER_LANE` takes a page-aligned byte size. Its reply carries an FD for ordinary shared RAM and the maximum blits per hardware submission in `name`. The client can map the window read/write. Its descriptor cannot resize it. |
+| Submit a batch | Write packed `tunix_render_blit` records at the chosen offset and send one process-bound `TU_RENDER_SUBMIT` request for the slice. Keep the slice stable until completion. The driver snapshots and translates each record once, validates the whole batch and issues one fenced hardware submission. Queued requests can use separate slices of the same window. |
+| Transfer pixels | `UPLOAD` requires target rights and `DOWNLOAD` requires sample rights. Each request moves a packed BGRA8 rectangle between a validated window slice and the texture through the driver's private 4-KiB transfer page. Tile larger transfers. GPU-to-GPU blits keep pixels on the device. |
+| Complete and release | A successful reply names the exact retired request sequence. A completion covers rendering or transfer, independent of display timing. Dropping a local name releases its device attachment. A leaf in another process or an in-flight descriptor message keeps the allocation alive. |
+| Fork, exec and loss | An inherited socket cannot issue render requests. Image retirement closes its provider connection even when another process retains the FD. Shared bytes alone cannot submit work. A replacement driver rejects old leaves with `ESTALE`. Connection loss before a reply leaves that request's outcome unknown. |
+
+The device owner admits one batch per ready connection per poll round and
+reserves a completion slot before accepting more work on that lane. A reader
+that stops draining its socket leaves other lanes runnable. Texture storage,
+lane extents and the context's command allowance charge the GPU service budget.
+The submit quantum follows the private command-page layout. Lane size and
+application texture counts can grow independently within the available budget.
+
+The provider only publishes this endpoint for a VirGL v2 capset with BGRA8
+sample/render support, a nonzero 2D texture limit and the clear-texture feature.
+The wire audit uses virglrenderer 1.2.0's `virgl_hw.h`, `virgl_protocol.h`
+and `vrend_decode.c`. The driver supplies both resource handles in BLIT and
+the sole resource handle in CLEAR_TEXTURE. It also constructs all context,
+attachment and transfer commands. Raw command streams, queries, shaders and
+guest-supplied backing addresses have no application entry point in this ABI.
+
+## Accelerated output lease
+
+An authenticated init supervisor can open `TU_DISPLAY_GPU_SESSION` on the
+private display listener. This is exclusive with the terminal's pixel
+presentation session for that connector. The application exports a sampling
+leaf and an optional exact content point. A compositor or supervisor holding
+the output can transfer them to the driver. Application render connections
+carry no display authority.
+
+| Transition | Driver behavior |
+| --- | --- |
+| New source | Attach the source to the private composition context after checking its provider and usage. Hold its leaf while attached. |
+| Present | Blit a mutable source into a nonvisible front. Select an immutable EGL snapshot directly. After a fenced select and flush, an active snapshot remains pinned until the following replacement or lease retirement. |
+| Resize | Allocate and fill a new front before selection. Keep the old dimensions and front on a definite refusal. |
+| End lease | Disable the output, detach sources, retire both fronts and release the connector reservation. A later owner presents its own content. |
+| Lose driver | Report EOF to the holder. Device retirement handles outstanding command and scanout references before rebinding. |
+
+EGL export makes one GPU snapshot blit. Scanout of that immutable source uses its existing texture. Mutable sources use one GPU copy per frame. Status acknowledges completed GPU and device commands rather
+than a measured vblank. The mutable path reuses two mode-sized fronts. The snapshot path retains the active leaf and a prepared replacement.
+Wayland's compositor will need its own policy-mediated output lease and
+buffer-release integration before offering windows to applications.

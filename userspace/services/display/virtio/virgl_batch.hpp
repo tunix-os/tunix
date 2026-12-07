@@ -1,0 +1,153 @@
+#pragma once
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace tunix::display::virtio {
+/** Walk the pinned VirGL v2 wire format in a private snapshot. A resolver
+ * replaces a lane-local name with a host resource ID. Object-local state
+ * uses the renderer's private context namespace. Device-global operations
+ * and command-buffer transfers are outside this profile. */
+enum class VirglUse { sample, target, vertex, index, uniform };
+
+template <class Resolve>
+bool translate_virgl(uint32_t* words, size_t count, Resolve resolve, uint32_t* invalid = nullptr) {
+    while (count) {
+        if (invalid)
+            *invalid = words[0];
+        const unsigned opcode = words[0] & 255;
+        const unsigned object = (words[0] >> 8) & 255;
+        const unsigned length = words[0] >> 16;
+        if (length >= count || (opcode != 1 && opcode != 2 && opcode != 3 && object))
+            return false;
+
+        auto resource = [&](unsigned offset, VirglUse use, bool nullable = false) {
+            return words[offset] ? resolve(words[offset], use) : nullable;
+        };
+
+        bool valid = false;
+        switch (opcode) {
+        case 0: // NOP
+            valid = length == 0;
+            break;
+        case 1: // CREATE_OBJECT
+            if (!length || !words[1])
+                return false;
+            switch (object) {
+            case 1:
+                valid = length == 11;
+                break; // Blend
+            case 2:
+                valid = length == 9;
+                break; // Rasterizer
+            case 3:
+                valid = length == 5;
+                break; // Depth/stencil/alpha
+            case 4:    // Single-record vertex/fragment shader, no stream outputs.
+                valid = length > 5 && words[2] <= 1 && !words[5] && words[3] &&
+                        words[3] <= (length - 5) * 4 && words[4] &&
+                        reinterpret_cast<const char*>(words + 6)[words[3] - 1] == '\0';
+                break;
+            case 5:
+                valid = (length - 1) % 4 == 0;
+                break; // Vertex elements
+            case 6:    // Sampler view
+                valid = length == 6 && !words[4] && !words[5] && resource(2, VirglUse::sample);
+                break;
+            case 7:
+                valid = length == 9;
+                break; // Sampler state
+            case 8:    // Surface
+                valid = length == 5 && !words[4] && !words[5] && resource(2, VirglUse::target);
+                break;
+            }
+            break;
+        case 2: // BIND_OBJECT
+        case 3: // DESTROY_OBJECT
+            valid = length == 1 && object >= 1 && object <= 8;
+            break;
+        case 4: // SET_VIEWPORT_STATE
+            valid = length && (length - 1) % 6 == 0;
+            break;
+        case 5: // SET_FRAMEBUFFER_STATE
+            valid = length >= 2 && words[1] == length - 2;
+            break;
+        case 6: // SET_VERTEX_BUFFERS
+            valid = length % 3 == 0;
+            for (unsigned i = 3; valid && i <= length; i += 3)
+                valid = resource(i, VirglUse::vertex, true);
+            break;
+        case 7:
+            valid = length == 8;
+            break; // CLEAR
+        case 8:    // DRAW_VBO (direct only, no stream-output count)
+            valid = length == 12 && !words[12];
+            break;
+        case 10: // SET_SAMPLER_VIEWS
+        case 18: // BIND_SAMPLER_STATES
+        case 12: // SET_CONSTANT_BUFFER
+            valid = length >= 2 && words[1] < 6;
+            // Gallium clears state for inactive stages during destruction.
+            if (valid && words[1] > 1)
+                for (unsigned i = 3; valid && i <= length; ++i)
+                    valid = !words[i];
+            break;
+        case 11: // SET_INDEX_BUFFER
+            valid = (length == 1 || length == 3) && resource(1, VirglUse::index, true);
+            break;
+        case 13:
+            valid = length == 1;
+            break; // SET_STENCIL_REF
+        case 14:
+            valid = length == 4;
+            break; // SET_BLEND_COLOR
+        case 15:
+            valid = length && (length - 1) % 2 == 0;
+            break; // SET_SCISSOR_STATE
+        case 22:   // SET_POLYGON_STIPPLE
+            valid = length == 32;
+            break;
+        case 24:
+            valid = length == 1;
+            break; // SET_SAMPLE_MASK
+        case 27:   // SET_UNIFORM_BUFFER
+            valid = length == 5 && words[1] <= 1 && resource(5, VirglUse::uniform, true);
+            break;
+        case 28: // SET_SUB_CTX
+        case 29: // CREATE_SUB_CTX
+        case 30: // DESTROY_SUB_CTX
+            valid = length == 1 && (opcode == 28 || words[1]);
+            break;
+        case 31: // BIND_SHADER
+            valid = length == 2 && words[2] < 6 && (words[2] <= 1 || !words[1]);
+            break;
+        case 32: // SET_TESS_STATE (defaults emitted without tess shaders)
+            valid = length == 6;
+            break;
+        case 34: // Gallium emits all-null storage bindings on teardown.
+        case 35: // Disallow raw shader storage and images for this profile.
+            valid = length >= 2 && words[1] < 6;
+            if (valid) {
+                const unsigned fields = opcode == 34 ? 3 : 5;
+                valid = (length - 2) % fields == 0;
+                for (unsigned i = 2 + fields; valid && i <= length; i += fields)
+                    valid = !words[i];
+            }
+            break;
+        case 40: // All-null atomic-buffer table during GL state emission.
+            valid = length && (length - 1) % 3 == 0;
+            for (unsigned i = 4; valid && i <= length; i += 3)
+                valid = !words[i];
+            break;
+        case 52: // LINK_SHADER
+            valid = length == 6 && !(words[3] | words[4] | words[5] | words[6]);
+            break;
+        }
+        if (!valid)
+            return false;
+        words += length + 1;
+        count -= length + 1;
+    }
+    return true;
+}
+}

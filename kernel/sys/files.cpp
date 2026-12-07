@@ -9,6 +9,8 @@
 #include <kernel/ipc.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/pty.hpp>
+#include <kernel/render_allocation.hpp>
+#include <tunix/render.h>
 #include <tunix/pty.h>
 
 namespace kernel::user {
@@ -624,6 +626,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         transfer.file_size.ceiling = file_size_limit(process);
         return finish(vfs::write(*pin.file, transfer, c), transfer.file_size);
     case TU_IOCTL:
+        if (b == TU_RENDER_DERIVE)
+            return device::render_allocation::derive(*pin.file, transfer, description.rights);
         return vfs::ioctl(*pin.file, b, transfer, c);
     case TU_LSEEK:
         return vfs::seek(*pin.file, int64_t(b), int(c));

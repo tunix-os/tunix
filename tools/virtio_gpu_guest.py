@@ -20,6 +20,14 @@ def qualify(args, work, console_check=None):
     gl = getattr(args, 'virgl', False)
     model = 'virtio-vga-gl' if gl else 'virtio-vga'
     display = getattr(args, 'display', None) or ('egl-headless' if gl else 'none')
+    gpu = f'{model},bus=gpurp,iommu_platform=on,max_outputs=1'
+    if getattr(args, 'boot_size', None):
+        width, height = args.boot_size
+        gpu += f',xres={width},yres={height}'
+    if console_check and getattr(args, 'modeset', False):
+        # Exhaust backend resources on a 4K candidate while overlapping 720p
+        # and 1080p fronts can still be admitted.
+        gpu += ',max_hostmem=32M'
     command = [args.qemu, '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
                '-m', str(GUEST_MEMORY_MIB), '-smp', '2',
                *native_wait_args('host,migratable=off', native_wait_profile()),
@@ -28,7 +36,7 @@ def qualify(args, work, console_check=None):
                '-drive', f'if=pflash,format=raw,unit=1,file={variables}',
                '-vga', 'none', '-display', display, '-nic', 'none', '-monitor', 'none',
                '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
-               '-device', f'{model},bus=gpurp,iommu_platform=on,max_outputs=1',
+               '-device', gpu,
                *iommu_flags(args.vendor), '-serial', f'file:{serial}',
                '-qmp', f'unix:{control},server=on,wait=off',
                '-qtest', f'unix:{qtest},server=on,wait=off', '-qtest-log', '/dev/null', '-S']
@@ -52,20 +60,14 @@ def qualify(args, work, console_check=None):
         command += ['-device', 'pcie-root-port,id=rp2,bus=pcie.0,addr=3,chassis=2',
                     '-device', 'e1000e,id=nic0,bus=rp2,romfile=,netdev=wire',
                     '-netdev', 'user,id=wire']
-    if console_check:
-        idx = command.index(f'{model},bus=gpurp,iommu_platform=on,max_outputs=1')
-        width, height = getattr(args, 'boot_size', (1920, 1080))
-        command[idx] += f',xres={width},yres={height}'
-        if getattr(args, 'modeset', False):
-            # A valid 4K request must exhaust backend resources while the
-            # overlapping 720p and 1080p fronts still fit.
-            command[idx] += ',max_hostmem=32M'
     if getattr(args, 'check_gtk_window', False):
         command += ['-name', work.name]
     trace = work / 'flush.log'
     command += ['-trace', f'enable=virtio_gpu_cmd_res_flush,file={trace}']
     if gl:
         command += ['-trace', f'enable=virtio_gpu_capset_info,file={trace}']
+        for event in ('res_xfer_toh_2d', 'res_xfer_toh_3d', 'res_xfer_fromh_3d', 'ctx_submit'):
+            command += ['-trace', f'enable=virtio_gpu_cmd_{event},file={trace}']
     placement = plan(host_topology(), 2, 1) if getattr(args, 'affinity_report', None) else None
     if placement:
         command = ['taskset', '-c', ','.join(map(str, placement['helper_cpus'])), *command]
@@ -76,7 +78,12 @@ def qualify(args, work, console_check=None):
         if placement:
             monitor = Qmp(control, process)
             try:
+                # Host graphics libraries may set their own affinity while
+                # initializing the device, even before QEMU leaves -S.
+                startup = pin_helpers(process, dict(vcpus=monitor.command('query-cpus-fast'),
+                                                   helper_cpus=placement['helper_cpus']))
                 record = pin_vcpus(monitor, process, placement['vcpu_cpus'], placement['helper_cpus'])
+                record['startup_helpers'] = startup
                 record['placement'] = placement
             finally:
                 monitor.close()
@@ -93,8 +100,12 @@ def qualify(args, work, console_check=None):
                 record['after'] = verify_affinity(process, record)
                 args.affinity_report.write_text(json.dumps(record, indent=2) + '\n')
             return
+        checkpoint()
         deadline = time.monotonic() + 120
         live_pixels = False
+        accelerated = False
+        resized = False
+        small_trace_end = 0
         while time.monotonic() < deadline and process.poll() is None:
             log = serial.read_bytes()
             if not live_pixels and b'advertised GPU mode visible ' in log:
@@ -113,7 +124,43 @@ def qualify(args, work, console_check=None):
                     if pixels[y*len(row):(y+1)*len(row)] != row:
                         raise RuntimeError(f'advertised scanout differs on row {y}')
                 live_pixels = True
+            if gl and not accelerated and b'accelerated GPU front visible' in log:
+                ppm = work / 'accelerated.ppm'
+                capture(ppm)
+                header, size, maximum, pixels = ppm.read_bytes().split(b'\n', 3)
+                if (header, size, maximum) != (b'P6', b'64 48', b'255'):
+                    raise RuntimeError('accelerated texture did not set the scanout size')
+                colors = set(tuple(pixels[i:i+3]) for i in range(0, len(pixels), 3))
+                if colors != {(0, 0, 128), (0, 0, 129)}:
+                    raise RuntimeError(f'accelerated texture scanout pixels differ: {colors}')
+                accelerated = True
+                checkpoint()
+                small_trace_end = len(trace.read_text().splitlines())
+            if gl and not resized and b'accelerated GPU resized ' in log:
+                timing = log.split(b'accelerated GPU resized ', 1)[1].splitlines()[0].strip()
+                dimensions = timing.split(b':', 1)[0]
+                width, height = map(int, dimensions.split(b'x'))
+                ppm = work / 'accelerated-resized.ppm'
+                capture(ppm)
+                parts = ppm.read_bytes().split(b'\n', 3)
+                if parts != [b'P6', f'{width} {height}'.encode(), b'255', bytes((182, 119, 18)) * width * height]:
+                    raise RuntimeError('accelerated resize did not preserve the submitted RGB color')
+                scanout_trace = trace.read_text().splitlines()[small_trace_end:]
+                if any('res_xfer_' in line for line in scanout_trace):
+                    raise RuntimeError('scanout resize or presentation transferred pixels through guest RAM')
+                if sum('ctx_submit' in line for line in scanout_trace) < 120:
+                    raise RuntimeError('GPU submission trace is incomplete')
+                if record:
+                    record['measurement_end'] = verify_affinity(process, record)
+                print('accelerated GPU resized ' + timing.decode())
+                resized = True
             if args.production and b'production GPU session passed' in log and live_pixels:
+                rendered = b'independent unprivileged GPU contexts fenced' in log
+                if rendered != gl or resized != gl:
+                    raise RuntimeError('production render availability differs from selected GPU')
+                if record:
+                    record['after'] = verify_affinity(process, record)
+                    args.affinity_report.write_text(json.dumps(record, indent=2) + '\n')
                 return
             if (b'GPU retirement and fresh scanout passed' in log and
                     b'signed GPU service ready; drivers=1' in log):
@@ -126,6 +173,10 @@ def qualify(args, work, console_check=None):
         if not live_pixels:
             raise RuntimeError('missing advertised-mode scanout')
         if gl:
+            if not resized:
+                raise RuntimeError("accelerated scanout qualification missing")
+            if b"independent unprivileged GPU contexts fenced" not in log:
+                raise RuntimeError("render context qualification missing")
             caps = [line for line in trace.read_text().splitlines() if 'virtio_gpu_capset_info' in line]
             if not any(' id 1 ' in line or ' id 2 ' in line for line in caps):
                 raise RuntimeError('accelerated fixture did not discover a VirGL capset')
@@ -145,6 +196,10 @@ def qualify(args, work, console_check=None):
             suffix = f'res 0x1, w 1, h 1, x {x}, y {y}'
             if sum(line.endswith(suffix) for line in lines) < 2:
                 raise RuntimeError(f'missing sparse GPU flush at {x},{y}: {lines[-12:]}')
+        if record:
+            record['post_reset_helpers'] = pin_helpers(process, record)
+            record['after'] = verify_affinity(process, record)
+            args.affinity_report.write_text(json.dumps(record, indent=2) + '\n')
     finally:
         process.terminate()
         process.wait()
@@ -158,6 +213,8 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true',
                         help='verify the ordinary driver with only the supervisor client instrumented')
     parser.add_argument('--vendor', choices=('amd', 'intel'), required=True)
+    parser.add_argument('--boot-size', nargs=2, type=int, metavar=('WIDTH', 'HEIGHT'))
+    parser.add_argument('--affinity-report', type=Path)
     with tempfile.TemporaryDirectory() as path:
         qualify(parser.parse_args(), Path(path))
     print('Signed GPU driver scanout passed')

@@ -301,6 +301,13 @@ scanout ownership. Run test-virtio-gpu-production and test-virtio-gpu-guest
 sequentially with each virtual IOMMU vendor. The production-driver test checks
 the advertised mode on screen. The self-test adds resize and restart coverage.
 Keep firmware output visible through discovery and resource preparation.
+For application rendering, read the offscreen section in docs/display-contract.md.
+Use QEMU_VIRGL=1 for both GPU test targets and both IOMMU vendors.
+Run test-mesa-egl for packaged Mesa, internal VirGL command validation,
+EGL export, real scanout pixels and shell restoration. Test the software profile
+with MESA_TEST_VIRGL=0. The optional MESA_VIRGL=1 driver profile admits the
+reviewed stream, independently of the typed R2 renderer. Keep the winsys and
+driver resource tables in sync before exposing additional adapters or commands.
 For the native text console, run test-terminal-raster, test-terminal-screen
 and test-terminal-gpu. With a populated AHCI demo root, test-terminal-gpu-apps
 uses a disposable snapshot for Vim and htop. See docs/terminal-screen.md for

@@ -24,7 +24,7 @@ INTERFACES = {
            [DATA / 'include/tunix/driver/nic_contract.hpp',
             DATA / 'include/tunix/driver/protocol.hpp'],
     'gpu': [INCLUDE / f for f in ('display_console.h', 'display_inventory.h',
-            'display_surface.h', 'virtio_gpu_layout.hpp', 'virtio_ring_layout.hpp')],
+            'display_surface.h', 'render.h', 'virtio_gpu_layout.hpp', 'virtio_ring_layout.hpp')],
 }
 CLASSES = {'edu': ['launch'], 'nic': ['launch', 'nic'], 'gpu': ['launch', 'gpu']}
 

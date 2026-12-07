@@ -1,5 +1,8 @@
 """Install the development package and sign a native external driver inside KVM."""
 import argparse
+import json
+import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -13,7 +16,25 @@ def run(root, vm, package):
         raise ValueError('DRIVER_TEST_ROOT must contain a populated demo toolchain')
     with tempfile.TemporaryDirectory(prefix='driver-sdk-', dir=vm) as temp:
         image = Path(temp) / 'root.img'
-        create(image, root / 'userspace', 'busybox', packages=root / 'ports-root',
+        # Use this VM's build-matched core and driver records. Only the
+        # prebuilt ports (including native GCC) come from the demo tree.
+        overlay = Path(temp) / 'ports'
+        packages = root / 'ports-root'
+        owners = json.loads((packages / '.tpkg-assembly.json').read_bytes())['owners']
+        # Both the demo SDK and the VM core supply a loader and libc. Drop
+        # only the explicitly SDK-owned copies from a temporary overlay.
+        # Package-owned collisions still go through the ordinary image checks.
+        def omit_runtime(directory, _entries):
+            if Path(directory) != packages / 'lib':
+                return []
+            return [name for name in ('ld-tunix.so', 'libc.so.1')
+                    if owners.get('lib/' + name) == ['@sdk']]
+        copy = os.link if packages.stat().st_dev == Path(temp).stat().st_dev else shutil.copy2
+        shutil.copytree(packages, overlay, symlinks=True, copy_function=copy, ignore=omit_runtime)
+        if owners.get('lib/libc.so.1') == ['@sdk']:
+            shutil.copyfile(vm / 'userspace/libc.so.1', overlay / 'lib/libc.so.1')
+            (overlay / 'lib/libc.so.1').chmod(0o755)
+        create(image, vm / 'userspace', 'busybox', packages=overlay,
                login='autologin', fixture_files=[(package, 'tmp/driver-dev.tpkg'),
                (Path('tests/driver-sdk/native-build'), 'usr/bin/native-build')])
         subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root',

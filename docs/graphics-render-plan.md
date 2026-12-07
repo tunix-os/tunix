@@ -1,6 +1,6 @@
 # VirGL, EGL and Wayland implementation plan {#graphics_render_plan}
 
-The first three milestones are an offscreen Mesa triangle, an upstream Wayland shared-memory window, and an accelerated Wayland EGL window. Each isolates a different failure domain. G2/G3 have qualified the QEMU **2D** console and driver restart. The stages and recovery behaviors below are proposed qualification targets.
+The milestones are an offscreen Mesa triangle, an upstream Wayland shared-memory window, and an accelerated Wayland EGL window. Each isolates a different failure domain. G2/G3 qualified the QEMU 2D console and driver restart. R3/R4 qualified offscreen rendering and presentation under an init-owned output lease.
 
 ## Ownership
 
@@ -47,7 +47,7 @@ For cross-user switches and logout, revoke old input delivery first and confirm 
 
 ## Performance evidence
 
-Expect the closest Linux-guest comparison for GPU-bound batches. Small draws, synchronous readback, first-frame wakeup and a compositor competing with a bulk renderer expose different costs. No Tunix 3D performance baseline exists yet.
+GPU-bound batches are the first candidate for a matched Linux-guest throughput comparison. Small draws, synchronous readback, first-frame wakeup and a compositor competing with a bulk renderer exercise different costs. The R4 timing below measures fenced presentation of a retained frame. The comparative benchmarks remain future work.
 
 | Sequential comparison | Record |
 | --- | --- |
@@ -85,3 +85,52 @@ socket, vncdotool and ImageMagick. The interactive launch uses GTK.
 | Permission and address checks | Before enabling bus mastering, the fixture reads both hardware-format leaves and checks nonidentity addresses, read/write transfer access and read-only scanout access. A valid renderer connection also attempts to enroll the private transfer page and must receive `EINVAL`. |
 | Pressure and concurrency | `test-virtio-gpu-queue` fails the snapshot allocation before publication, retries the same fence, collects out of order and exercises an 8,193-byte reply in a separate mapping. Replacing that mapping with a submission outstanding must fail. |
 | Reset | The retiring driver publishes two fenced 3D submissions, kicks once and relinquishes its queue with both completions uncollected. Init restarts it. The replacement must repeat the rendered pixel checks and restore scanout. The fixture does not depend on hanging the host GPU. |
+
+## R2 application qualification
+
+The [offscreen render contract](display-contract.md#offscreen-application-rendering)
+describes the application ABI. Two ordinary processes under UID 65534 exercise
+the production provider on a GL-enabled QEMU device. The tests use the same
+host GPU with AMD and Intel virtual IOMMUs.
+
+| Case | Guest assertion |
+| --- | --- |
+| Cross-process rendering | Each process creates and clears a private texture. A sample-only FD crosses a Unix socket. The receiver blits from it, reads back the resulting pixels and checks their values. Upload through the sample-only FD fails. |
+| Submission | A stale writer/sequence pair and a batch with an invalid final blit both fail. A valid filled batch succeeds. A separate upload/download round trip checks nonuniform BGRA8 values. |
+| Pressure | Oversized lane reservations fail on the service budget. An undrained reply lane can resume in sequence while its peer continues submitting. |
+| Retirement | A fork child cannot use the inherited endpoint. A killed client leaves an explicitly exported allocation live. Killing the provider wakes a connected client, and a replacement rejects the previous incarnation's leaf. |
+| 2D fallback | The production 2D device runs the ordinary scanout test and publishes no render endpoint. |
+
+Typed operations and the Mesa transport share provider admission and backing
+accounting. Batches may queue at the client transport. The driver collects each
+submission's hardware fence before dispatching the next one.
+
+## R3 and R4 qualification
+
+The native packages use the Mesa 25.3.0 surfaceless EGL frontend and Gallium
+GL state tracker. The VirGL winsys uses process-bound Tunix render connections.
+The optional `MESA_VIRGL=1` build admits the reviewed graphics command profile.
+Set `GALLIUM_DRIVER=virpipe` in an application to select it. The ordinary
+software baseline uses softpipe. Both profiles use public EGL and GLES headers.
+
+| Check | Implementation and evidence |
+| --- | --- |
+| Native build | Meson separates host generators from target libraries. The port installs ELF libraries with the Tunix loader ABI and SHSTK. The result is reusable through tpkg. |
+| Render correctness | `test-mesa-egl` runs concurrent desktop GL and GLES contexts. Both draw a textured triangle into an offscreen texture, check every pixel, repeat with additive blending, and check readback. Hardware runs verify the VirGL renderer. |
+| Isolation and scaling | Each lane uses local resource names. The driver snapshots a packet into private DMA staging, translates embedded resource references and validates the whole submit. Texture pixels, private buffers and state objects have lifetime charges. Lane extents and resources grow on demand. The owner checks one request per ready connection per pass. One command submit can carry a full Mesa VirGL command buffer, including the transfer tail. |
+| EGL publication | An unprivileged process exports a sample-only, fenced BGRA8 snapshot from an EGLImage. It sends the leaf over SCM_RIGHTS. The driver can drop the producer's entire context while the snapshot remains live. |
+| Scanout | PID 1 reserves one output and presents the exported texture. The fixture kills the renderer, verifies a resize to 1920×1080 by capturing output pixels, observes zero guest pixel transfers across the presentation run, and returns to a working BusyBox console. |
+| Performance | On Ryzen QEMU, 120 fenced 1920×1080 presentations of an already exported texture took about 152 ms with each virtual remapper. These unpinned functional runs measure control-to-device completion for static content. They exclude rendering, export and vblank. The same textured draw and blending check passed in a Linux VirGL guest with both remappers. |
+| Profile scope | The initial Mesa transport handles single-level 2D textures and buffers, direct graphics draws and the associated state. Expanded formats, GPU queries, optional shader stages and conformance testing require coverage of their wire and lifetime rules. |
+
+The driver makes one GPU snapshot blit at EGL export and then can select that
+snapshot directly for scanout. A mutable source uses the driver's
+double-buffered GPU blit path. Both presentation paths keep the frame on the
+GPU. Pixel downloads remain explicit.
+
+For Wayland, a compositor needs its own output lease, a writable render target
+and a release event based on scanout retirement. The native EGL export returns
+a Tunix allocation FD. It can travel over Wayland's standard FD transport.
+Linux dma-buf import requires a separate backend or compatibility contract.
+The current EGL export is a snapshot. A future shared-buffer export can avoid
+that blit once the client and compositor negotiate ownership and release.

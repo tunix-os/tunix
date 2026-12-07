@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "name": "mesa",
+  "package_version": "25.3.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://archive.mesa3d.org/mesa-25.3.0.tar.xz",
+    "sha256": "0fd54fea7dbbddb154df05ac752b18621f26d97e27863db3be951417c6abe8ae"
+  },
+  "host_tools": ["meson", "ninja", "python3", "bison", "flex", "pkg-config", "patch", "install"],
+  "build_system": "meson",
+  "cxx": true,
+  "build_dependencies": ["libstdc++-15-dev", "libm-dev", "zlib1g-dev"],
+  "runtime_dependencies": ["libgcc", "libstdcxx", "libm", "zlib1g"],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dplatforms=",
+    "-Dgallium-drivers=softpipe,virgl",
+    "-Dvulkan-drivers=",
+    "-Degl=enabled",
+    "-Dglx=disabled",
+    "-Dgbm=disabled",
+    "-Dllvm=disabled",
+    "-Dexpat=disabled",
+    "-Dzstd=disabled",
+    "-Dzlib=enabled",
+    "-Dvalgrind=disabled",
+    "-Dshader-cache=disabled",
+    "-Dgles1=disabled",
+    "-Dgles2=enabled",
+    "-Dbuild-tests=false"
+  ],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/docs/license.rst", "{destdir}/usr/share/licenses/mesa/license.rst"],
+    ["install", "-Dm644", "{source}/include/EGL/egltunix.h", "{destdir}/usr/include/EGL/egltunix.h"]
+  ],
+  "package_name": "mesa-libgallium",
+  "subpackages": {
+    "libegl-mesa0": {
+      "globs": ["usr/lib/libEGL.so.*"],
+      "runtime_dependencies": ["mesa-libgallium"]
+    },
+    "libgles2": {
+      "globs": ["usr/lib/libGLESv2.so.*"],
+      "runtime_dependencies": ["mesa-libgallium"]
+    },
+    "mesa-dev": {
+      "paths": ["usr/include", "usr/lib/pkgconfig", "usr/lib/libEGL.so", "usr/lib/libGLESv2.so"],
+      "runtime_dependencies": ["libegl-mesa0", "libgles2"]
+    }
+  }
+}

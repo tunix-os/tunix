@@ -1,4 +1,5 @@
 #include <kernel/user_iovecs.hpp>
+#include <tunix/render.h>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/cap_profile.hpp>
@@ -10,7 +11,18 @@
 #include <new>
 
 namespace kernel::ipc {
+struct RenderLease {
+    RenderLease* next{};
+    RenderLease** link{};
+};
 namespace {
+SpinLock render_leases;
+void unlink_render(RenderLease& lease) {
+    if (!lease.link) return;
+    __atomic_store_n(lease.link, lease.next, __ATOMIC_RELEASE);
+    if (lease.next) lease.next->link = lease.link;
+    lease.link = nullptr;
+}
 constexpr unsigned copy_chunk = 4096;
 constexpr unsigned record_header_bytes = sizeof(uint32_t);
 SocketMemoryBudget copied_transport_accounting;
@@ -429,7 +441,10 @@ struct Endpoint {
     tunix_ucred peer{};
     tunix_service_peer service_peer{};
     tunix_login_peer login_peer{};
-    uint64_t profile_process = 0, profile_image = 0;
+    uint64_t bound_process = 0, bound_image = 0;
+    RenderLease render{};
+    unsigned reply_bytes{};
+    bool needs_profile = false;
     vfs::File* pending_next = nullptr;
 };
 
@@ -505,7 +520,7 @@ void discard_closed(Queue& queue) {
     release_socket_rights(control);
 }
 
-void release_endpoint(Endpoint& endpoint) {
+void close_endpoint(Endpoint& endpoint) {
     auto& transport = *endpoint.transport;
     // Publish peer EOF before its write error. A poller can observe each queue
     // independently, including while discarded descriptor references retire.
@@ -524,6 +539,9 @@ void release_endpoint(Endpoint& endpoint) {
     if (endpoint.output) {
         changed(transport, *endpoint.output);
     }
+}
+
+void put_transport(Transport& transport) {
     if (!__atomic_sub_fetch(&transport.references, 1u, __ATOMIC_ACQ_REL)) {
         if (transport.accounting)
             transport.accounting->uncharge(transport.allocation);
@@ -533,26 +551,35 @@ void release_endpoint(Endpoint& endpoint) {
     }
 }
 
+void release_endpoint(Endpoint& endpoint) {
+    if (endpoint.bound_process && !endpoint.needs_profile) {
+        LockedIrq guard(render_leases);
+        unlink_render(endpoint.render);
+    }
+    close_endpoint(endpoint);
+    put_transport(*endpoint.transport);
+}
+
 void release(vfs::File& file) {
     release_endpoint(*static_cast<Endpoint*>(file.context));
 }
 
-bool profile_owner(const Endpoint& endpoint) {
-    if (!endpoint.profile_process)
+bool image_owner(const Endpoint& endpoint) {
+    if (!endpoint.bound_process)
         return true;
     auto* task = user::current_task();
     if (!task || !task->process)
         return false;
     auto& p = *task->process;
     auto* grant = p.space->cap_generation;
-    return p.incarnation == endpoint.profile_process && p.image_epoch == endpoint.profile_image &&
-           grant && grant->admits(user::credentials(p).user.effective);
+    return p.incarnation == endpoint.bound_process && p.image_epoch == endpoint.bound_image &&
+           (!endpoint.needs_profile || (grant && grant->admits(user::credentials(p).user.effective)));
 }
 
 long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned flags,
                Delivery delivery = nullptr) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
-    if (!profile_owner(endpoint))
+    if (!image_owner(endpoint))
         return -TU_EPERM;
     auto& transport = *endpoint.transport;
     auto& queue = *endpoint.input; // Open access mode rejects the write endpoint.
@@ -773,7 +800,7 @@ long write_large_record(vfs::File& file, Endpoint& endpoint, vfs::Transfer& tran
 long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned flags,
                 SocketRights** control = nullptr) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
-    if (!profile_owner(endpoint))
+    if (!image_owner(endpoint))
         return -TU_EPERM;
     auto& transport = *endpoint.transport;
     auto& queue = *endpoint.output;
@@ -885,7 +912,7 @@ unsigned ready(vfs::File& file) {
     if (endpoint.output) {
         LockedIrq guard(endpoint.output->lock);
         const auto needed = endpoint.output->pipe ? copy_chunk :
-            byte_stream(*endpoint.transport) ? 1u : unsigned(sizeof(uint32_t));
+            byte_stream(*endpoint.transport) ? 1u : record_header_bytes + endpoint.reply_bytes;
         if (endpoint.output->reader_closed || endpoint.output->writer_closed)
             result |= TU_POLLERR;
         else if (endpoint.output->room() >= needed)
@@ -1193,10 +1220,49 @@ long pipe_capacity(vfs::File& file, bool resize, uint64_t bytes, bool privileged
     return result;
 }
 
+void bind_render_transport(vfs::File& file, user::Process& owner) {
+    auto& endpoint = *static_cast<Endpoint*>(file.context);
+    endpoint.bound_process = owner.incarnation;
+    endpoint.bound_image = owner.image_epoch;
+    // POLLOUT on the provider end must cover a complete fixed-size reply.
+    // Otherwise a few spare bytes in a full record queue cause a busy loop.
+    endpoint.transport->endpoints[1].reply_bytes = sizeof(tunix_render_completion);
+    LockedIrq guard(render_leases);
+    auto& lease = endpoint.render;
+    lease.next = owner.render_leases;
+    lease.link = &owner.render_leases;
+    if (lease.next) lease.next->link = &lease.next;
+    __atomic_store_n(&owner.render_leases, &lease, __ATOMIC_RELEASE);
+}
+
+// An inherited FD can keep a file alive after its owner exits. Close the
+// transport on image retirement even in that case. The temporary transport
+// reference keeps the embedded endpoint alive while queued rights are dropped.
+void retire_render_transports(user::Process& owner) {
+    // Exec has excluded enrollment and final exit has no remaining tasks.
+    // Most processes have no GPU context and need no registry lock here.
+    if (!__atomic_load_n(&owner.render_leases, __ATOMIC_ACQUIRE))
+        return;
+    for (;;) {
+        Endpoint* endpoint;
+        {
+            LockedIrq guard(render_leases);
+            auto* first = owner.render_leases;
+            if (!first) return;
+            endpoint = reinterpret_cast<Endpoint*>(reinterpret_cast<char*>(first) - offsetof(Endpoint, render));
+            unlink_render(*first);
+            __atomic_add_fetch(&endpoint->transport->references, 1u, __ATOMIC_RELAXED);
+        }
+        close_endpoint(*endpoint);
+        put_transport(*endpoint->transport);
+    }
+}
+
 void bind_profile_transport(vfs::File& file, uint64_t process, uint64_t image) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
-    endpoint.profile_process = process;
-    endpoint.profile_image = image;
+    endpoint.bound_process = process;
+    endpoint.bound_image = image;
+    endpoint.needs_profile = true;
 }
 
 void bind_service_transport(vfs::File& file) {
@@ -1391,7 +1457,7 @@ long socket_shutdown(int descriptor, int how) {
         return error;
     const bool valid = transport_file(*file) &&
                        socket(*static_cast<Endpoint*>(file->context)->transport);
-    if (valid && !profile_owner(*static_cast<Endpoint*>(file->context))) {
+    if (valid && !image_owner(*static_cast<Endpoint*>(file->context))) {
         vfs::put(file);
         return -TU_EPERM;
     }
@@ -1459,6 +1525,10 @@ long socket_option(int descriptor, int level, int option, uintptr_t value, uintp
     if (transport_file(*file)) {
         auto& endpoint = *static_cast<Endpoint*>(file->context);
         auto& transport = *endpoint.transport;
+        if (set && !image_owner(endpoint)) {
+            vfs::put(file);
+            return -TU_EPERM;
+        }
         if (socket(transport)) {
             result = -TU_ENOPROTOOPT;
             if (set && level == TU_SOL_SOCKET && option == TU_SO_SNDBUF) {

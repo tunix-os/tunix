@@ -590,7 +590,7 @@ long reserve_slots(Files& files, unsigned count, Reservation& result, bool parti
     }
 }
 
-long install(Files& files, File* file, bool cloexec) {
+long install(Files& files, File* file, bool cloexec, uint64_t rights = TU_RIGHT_ALL) {
     Reservation reservation{};
     if (const auto error = reserve_slots(files, 1, reservation, false))
         return error;
@@ -600,7 +600,7 @@ long install(Files& files, File* file, bool cloexec) {
         files.set(fd, {});
         return -TU_EBADF;
     }
-    files.set(fd, {file, TU_RIGHT_ALL, cloexec || file->operations->mandatory_cloexec});
+    files.set(fd, {file, rights, cloexec || file->operations->mandatory_cloexec});
     return fd;
 }
 }
@@ -1284,9 +1284,9 @@ long install_pair(Files& files, File& first, File& second, bool cloexec, Transfe
     return -TU_EFAULT;
 }
 
-long install_reference(Files& files, File& file, bool cloexec) {
+long install_reference(Files& files, File& file, bool cloexec, uint64_t rights) {
     retain_file(file);
-    const auto result = install(files, &file, cloexec);
+    const auto result = install(files, &file, cloexec, rights);
     if (result < 0)
         put(&file);
     return result;

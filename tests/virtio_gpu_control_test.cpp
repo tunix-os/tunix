@@ -1,5 +1,7 @@
+#include "userspace/services/display/virtio/virgl_batch.hpp"
 #include "userspace/services/display/virtio/presentation.hpp"
 #include "userspace/services/display/virtio/surface_arena.hpp"
+#include "userspace/services/display/virtio/render_commands.hpp"
 #include <cassert>
 #include <initializer_list>
 
@@ -100,7 +102,54 @@ void verify_lane_retirement() {
 
 }
 
+static void verify_render_names() {
+    Header h = request(0x207, 9);
+    h.context = 3;
+    auto resolve = [](uint32_t name, RenderAccess access, RenderView& view) {
+        if (name != (access == RenderAccess::sample ? 1u : 2u))
+            return false;
+        view = {100 + name, 64, 32};
+        return true;
+    };
+    RenderBlit blit{{1, 63, 31, 1, 1}, {2, 0, 0, 64, 32}};
+    BlitSubmission out{};
+    assert(encode_blit(blit, h, resolve, out));
+    assert(out.src.handle == 101 && out.dst.handle == 102 && out.header.context == 3);
+    blit.destination.name = 101;
+    assert(!encode_blit(blit, h, resolve, out));
+    blit.destination.name = 1;
+    assert(!encode_blit(blit, h, resolve, out));
+    blit.destination.name = 2;
+    blit.source.width = UINT32_MAX;
+    assert(!encode_blit(blit, h, resolve, out));
+    blit.source.width = 0;
+    assert(!encode_blit(blit, h, resolve, out));
+}
+
+static void verify_virgl_batch() {
+    using namespace tunix::display::virtio;
+    auto resolve = [](uint32_t& id, VirglUse use) {
+        if (id != 7 || use != VirglUse::sample)
+            return false;
+        id = 42;
+        return true;
+    };
+    auto check = [&](auto& data) { return translate_virgl(data, sizeof(data) / sizeof(data[0]), resolve); };
+    uint32_t sample[]{(6u << 16) | (6u << 8) | 1u, 1, 7, 1, 0, 0, 0};
+    assert(check(sample) && sample[2] == 42);
+    uint32_t target[]{(5u << 16) | (8u << 8) | 1u, 1, 7, 1, 0, 0};
+    assert(!check(target)); // Sample permission cannot construct a render target.
+    uint32_t truncated[]{(6u << 16) | (6u << 8) | 1u, 1, 7};
+    assert(!check(truncated));
+    uint32_t global_create[]{49};
+    assert(!check(global_create));
+    uint32_t indirect[21]{(20u << 16) | 8u};
+    assert(!check(indirect));
+}
+
 int main() {
+    verify_render_names();
+    verify_virgl_batch();
     SurfaceArena pool;
     SurfaceArena::Extent a, b, c;
     assert(pool.initialize(4096, 9 * 4096));

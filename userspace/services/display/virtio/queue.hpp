@@ -132,11 +132,14 @@ public:
         for (unsigned i = 0; i < count_; ++i)
             if (offset < pending_[i].staging_end && pending_[i].staging_begin < end)
                 return false;
-        auto* snapshot = static_cast<uint8_t*>(malloc(reply_bytes));
-        if (!snapshot)
+        // collect() has inline storage for ordinary fence replies. Only a
+        // larger capability payload needs a separately reserved snapshot.
+        auto* snapshot = reply_bytes > sizeof(Edid) ? static_cast<uint8_t*>(malloc(reply_bytes)) : nullptr;
+        if (reply_bytes > sizeof(Edid) && !snapshot)
             return false;
         const auto index = free_;
-        memcpy(memory + offset, command, bytes);
+        if (command != memory + offset)
+            memcpy(memory + offset, command, bytes);
         if (!queue_.submit_command(index * 2, index * 2 + 1, iova + offset, bytes,
                                    iova + offset + bytes, reply_bytes, header.fence)) {
             free(snapshot);

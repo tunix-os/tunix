@@ -137,7 +137,7 @@ Other recipe fields:
 | `dependencies` | Legacy shorthand for the same build and runtime dependencies |
 | `host_tools` | Required executables already installed on the build host |
 | `host_cflags` | Flags for host generators, separate from target flags |
-| `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, `configure-simple` for scripts taking compiler assignments as arguments (ed), `openssl` for its native Perl Configure, `cmake` (SDK-rooted, Unix Makefiles), copied `make` tree, or split `gcc-product` and guest-built `native-product` payloads (see [GNU toolchain](native-toolchain.md)) |
+| `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, `configure-simple` for scripts taking compiler assignments as arguments (ed), `openssl` for its native Perl Configure, `cmake` (SDK-rooted, Unix Makefiles), `meson` (Tunix cross file and Ninja), copied `make` tree, or split `gcc-product` and guest-built `native-product` payloads (see [GNU toolchain](native-toolchain.md)) |
 | `configure_args`, `make_args`, `install_args` | Argument arrays; no implicit shell evaluation |
 | `cflags`, `ldflags` | Additional target flags |
 | `install_target` | Upstream install target; defaults to `install` (OpenSSL uses `install_sw`) |
@@ -269,3 +269,14 @@ index from the installed primary `.info` manuals (including compressed manuals).
 Package ownership records mark this index as generated. Ordinary file/mode
 collisions remain errors; root-image staging copies the assembled index normally.
 Install `install-info` on the build host when selecting ports with Info manuals.
+
+### Mesa development packages
+
+Mesa 25.3.0 builds with host Meson, Ninja 1.13 or newer, Bison, Flex, and
+Python with Mako and packaging. The Meson adapter uses the same isolated
+target dependency view as other ports. Seed the Tunix cross compiler
+and C++ runtime packages first. `make -j32 port-build PORT=mesa-dev`
+produces the runtime libraries and development headers in tpkg. These
+packages are opt-in. `make -j32 test-mesa-egl MESA_TEST_VIRGL=0` exercises
+the software surfaceless EGL baseline. The experimental acceleration
+test enables the native VirGL adapter and requires the VirGL renderer.

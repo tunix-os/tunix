@@ -3094,7 +3094,7 @@ $(BUILD_DIR)/tests/display_contract_test: tests/display_contract_test.cpp usersp
 test: test-virtio-gpu-control
 test-virtio-gpu-control: $(BUILD_DIR)/tests/virtio_gpu_control_test
 	$<
-$(BUILD_DIR)/tests/virtio_gpu_control_test: tests/virtio_gpu_control_test.cpp userspace/services/display/virtio/surface_arena.hpp userspace/services/display/virtio/presentation.hpp userspace/services/display/presentation.hpp userspace/services/display/virtio/resource.hpp userspace/services/display/virtio/control.hpp userspace/services/display/contract.hpp
+$(BUILD_DIR)/tests/virtio_gpu_control_test: tests/virtio_gpu_control_test.cpp userspace/services/display/virtio/virgl_batch.hpp userspace/services/display/virtio/render_commands.hpp userspace/services/display/virtio/surface_arena.hpp userspace/services/display/virtio/presentation.hpp userspace/services/display/presentation.hpp userspace/services/display/virtio/resource.hpp userspace/services/display/virtio/control.hpp userspace/services/display/contract.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. "$<" -o "$@"
 
@@ -3172,3 +3172,13 @@ test-demo-gpu-modes: check-qemu
 	  --image "$(DEMO_BUILD_DIR)/images/tunix-uefi.img"
 	GDK_BACKEND=x11 $(DEMO_GPU_TEST) --modeset --check-gtk-window \
 	  --image "$(DEMO_BUILD_DIR)/images/console-720p.img" --boot-size 1280x720
+
+# Check the installed graphics packages against a writable native root.
+.PHONY: test-mesa-egl
+MESA_TEST_VIRGL ?= 1
+test-mesa-egl: check-qemu
+	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/mesa-test" ROOT_IMAGE="$(abspath $(BUILD_DIR)/mesa-test/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 MESA_VIRGL=$(MESA_TEST_VIRGL) MESA_PRESENT_TEST=$(MESA_TEST_VIRGL) GPU_SESSION_TEST=$(MESA_TEST_VIRGL) PORTS=mesa-smoke
+ifeq ($(MESA_TEST_VIRGL),1)
+	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/mesa-test/kernel/tunix.elf" --output "$(BUILD_DIR)/mesa-test/images/tunix-uefi.img" --virtio-gpu
+endif
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product mesa $(if $(filter 1,$(MESA_TEST_VIRGL)),--uefi --mesa-virgl) --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/mesa-test/root.img" --disk "$(BUILD_DIR)/mesa-test/images/$(if $(filter 1,$(MESA_TEST_VIRGL)),tunix-uefi.img,tunix.img)" --executables "$(BUILD_DIR)/mesa-test/userspace" --output "$(BUILD_DIR)/mesa-test/results"

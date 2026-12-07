@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "mesa-smoke",
+  "package_version": "1.0",
+  "source": {"kind": "local", "path": "tests/virgl"},
+  "host_tools": ["make", "gcc"],
+  "build_system": "make",
+  "build_dependencies": ["mesa-dev"],
+  "runtime_dependencies": ["libegl-mesa0", "libgles2"],
+  "install_files": [
+    {"from": "mesa-smoke", "to": "usr/bin/mesa-smoke", "mode": "755"}
+  ]
+}

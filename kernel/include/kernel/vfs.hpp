@@ -291,7 +291,7 @@ long get(Files& files, int descriptor, uint64_t required, File*& result);
  * retains its original file references on both success and failure.
  */
 long install_pair(Files& files, File& first, File& second, bool cloexec, Transfer& transfer);
-long install_reference(Files& files, File& file, bool cloexec);
+long install_reference(Files& files, File& file, bool cloexec, uint64_t rights = TU_RIGHT_ALL);
 /** Borrow the immutable source only while retaining the owning File. */
 const Image* file_image(const File&);
 long pin_description(Files& files, int descriptor, uint64_t rights, Descriptor& result);

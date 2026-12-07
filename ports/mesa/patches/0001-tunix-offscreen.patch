@@ -1,0 +1,874 @@
+--- a/include/drm-uapi/drm.h
++++ b/include/drm-uapi/drm.h
+@@ -44,7 +44,11 @@
+ #else /* One of the BSDs */
+ 
+ #include <stdint.h>
++#ifdef __tunix__
++#include <sys/ioctl.h>
++#else
+ #include <sys/ioccom.h>
++#endif
+ #include <sys/types.h>
+ typedef int8_t   __s8;
+ typedef uint8_t  __u8;
+--- a/meson.build
++++ b/meson.build
+@@ -143,6 +143,10 @@
+ pre_args += '-DHAVE_OPENGL_ES_2=@0@'.format(with_gles2.to_int())
+ 
+ with_any_opengl = with_opengl or with_gles1 or with_gles2
++
++if host_machine.system() == 'tunix'
++  pre_args += '-D_GNU_SOURCE'
++endif
+ 
+ system_has_kms_drm = ['openbsd', 'netbsd', 'freebsd', 'gnu/kfreebsd', 'dragonfly', 'linux', 'sunos', 'android', 'managarm'].contains(host_machine.system())
+ 
+@@ -325,7 +329,7 @@
+ ].contains(true)
+ 
+ with_dri = false
+-if with_gallium and system_has_kms_drm
++if with_gallium and (system_has_kms_drm or host_machine.system() == 'tunix')
+   _glx = get_option('glx')
+   _egl = get_option('egl')
+   if _glx == 'dri' or _egl.enabled() or (_glx == 'disabled' and _egl.allowed())
+@@ -1512,7 +1516,7 @@
+ 
+ # Check for some linker flags
+ ld_args_bsymbolic = []
+-if cc.links('int main() { return 0; }', args : '-Wl,-Bsymbolic', name : 'Bsymbolic')
++if host_machine.system() != 'tunix' and cc.links('int main() { return 0; }', args : '-Wl,-Bsymbolic', name : 'Bsymbolic')
+   ld_args_bsymbolic += '-Wl,-Bsymbolic'
+ endif
+ with_ld_version_script = false
+@@ -1597,7 +1601,7 @@
+   # kernel32 is enough for c11/threads.h and it's already linked by meson by default
+   dep_thread = null_dep
+ else
+-  dep_thread = dependency('threads')
++  dep_thread = host_machine.system() == 'tunix' ? declare_dependency() : dependency('threads')
+ endif
+ if dep_thread.found()
+   pre_args += '-DHAVE_PTHREAD'
+--- a/src/egl/drivers/dri2/egl_dri2.c
++++ b/src/egl/drivers/dri2/egl_dri2.c
+@@ -46,6 +46,8 @@
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include "dri_screen.h"
++#include "frontend/winsys_handle.h"
++#include "pipe/p_screen.h"
+ 
+ #ifdef HAVE_WAYLAND_PLATFORM
+ #include "linux-dmabuf-unstable-v1-client-protocol.h"
+@@ -2063,6 +2065,24 @@
+ 
+    return ret;
+ }
++
++#ifdef __tunix__
++EGLint dri2_export_tunix_image(_EGLDisplay *disp, _EGLImage *img);
++
++EGLint
++dri2_export_tunix_image(_EGLDisplay *disp, _EGLImage *img)
++{
++   struct dri2_egl_display *dpy = dri2_egl_display_lock(disp);
++   struct dri_image *image = dri2_egl_image(img)->dri_image;
++   struct pipe_screen *screen = image->texture->screen;
++   struct winsys_handle handle = {.type = WINSYS_HANDLE_TYPE_TUNIX_LEAF};
++   bool success = !image->level && !image->layer && !image->texture->next &&
++                  screen->resource_get_handle &&
++                  screen->resource_get_handle(screen, NULL, image->texture, &handle, 0);
++   mtx_unlock(&dpy->lock);
++   return success ? (EGLint)handle.handle : -1;
++}
++#endif
+ 
+ #ifdef HAVE_LIBDRM
+ static EGLBoolean
+@@ -2482,6 +2502,8 @@
+  * basically any reason, but doesn't specify any particular error cases.  For
+  * now, we just fail if we don't have a DRM fourcc for the format.
+  */
++
++
+ static bool
+ dri2_can_export_dma_buf_image(_EGLDisplay *disp, _EGLImage *img)
+ {
+--- a/src/egl/main/eglapi.c
++++ b/src/egl/main/eglapi.c
+@@ -2401,6 +2401,29 @@
+    RETURN_EGL_EVAL(disp, ret);
+ }
+ 
++#ifdef __tunix__
++#include <EGL/egltunix.h>
++extern EGLint dri2_export_tunix_image(_EGLDisplay *disp, _EGLImage *image);
++
++PUBLIC EGLint EGLAPIENTRY
++eglExportTunixImageTUNIX(EGLDisplay dpy, EGLImage image)
++{
++   _EGLDisplay *disp = _eglLockDisplay(dpy);
++   _EGLImage *img = _eglLookupImage(image, disp);
++   EGLint fd = -1;
++   _EGL_FUNC_START(disp, EGL_OBJECT_IMAGE_KHR, img);
++   _EGL_CHECK_DISPLAY(disp, -1);
++   if (!img)
++      RETURN_EGL_ERROR(disp, EGL_BAD_PARAMETER, -1);
++   egl_relax (disp, &img->Resource) {
++      fd = dri2_export_tunix_image(disp, img);
++   }
++   if (fd < 0)
++      RETURN_EGL_ERROR(disp, EGL_BAD_MATCH, -1);
++   RETURN_EGL_SUCCESS(disp, fd);
++}
++#endif
++
+ static EGLBoolean EGLAPIENTRY
+ eglExportDMABUFImageMESA(EGLDisplay dpy, EGLImage image, int *fds,
+                          EGLint *strides, EGLint *offsets)
+--- a/src/gallium/auxiliary/driver_ddebug/dd_draw.c
++++ b/src/gallium/auxiliary/driver_ddebug/dd_draw.c
+@@ -737,7 +737,9 @@
+ dd_kill_process(void)
+ {
+ #if DETECT_OS_POSIX
++#ifndef __tunix__
+    sync();
++#endif
+ #endif
+    fprintf(stderr, "dd: Aborting the process...\n");
+    fflush(stdout);
+--- a/src/gallium/drivers/virgl/meson.build
++++ b/src/gallium/drivers/virgl/meson.build
+@@ -26,7 +26,9 @@
+ 
+ virgl_deps = [libvirgl]
+ if not with_platform_windows
+-  virgl_deps += libvirgldrm
++  if system_has_kms_drm
++    virgl_deps += libvirgldrm
++  endif
+   virgl_deps += libvirglvtest
+ endif
+ 
+--- a/src/gallium/drivers/virgl/virgl_context.c
++++ b/src/gallium/drivers/virgl/virgl_context.c
+@@ -23,7 +23,7 @@
+ 
+ #include <string.h>
+ #ifndef _WIN32
+-#include <libsync.h>
++#include "util/libsync.h"
+ #endif
+ 
+ #include "pipe/p_shader_tokens.h"
+--- a/src/gallium/frontends/dri/meson.build
++++ b/src/gallium/frontends/dri/meson.build
+@@ -32,7 +32,7 @@
+   files_libdri += files('drisw.c')
+ endif
+ 
+-if with_dri2
++if with_dri2 or host_machine.system() == 'tunix'
+   files_libdri += files('dri2.c')
+ endif
+ 
+--- a/src/gallium/include/frontend/winsys_handle.h
++++ b/src/gallium/include/frontend/winsys_handle.h
+@@ -19,6 +19,7 @@
+ #define WINSYS_HANDLE_TYPE_D3D12_RES 4
+ #define WINSYS_HANDLE_TYPE_WIN32_NAME 5
+ #define WINSYS_HANDLE_TYPE_UNBACKED 5
++#define WINSYS_HANDLE_TYPE_TUNIX_LEAF 6
+ 
+ /**
+  * For use with pipe_screen::{resource_from_handle|resource_get_handle}.
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -171,7 +171,9 @@
+ if with_gallium_virgl
+   subdir('winsys/virgl/common')
+   if not with_platform_windows
+-    subdir('winsys/virgl/drm')
++    if system_has_kms_drm
++      subdir('winsys/virgl/drm')
++    endif
+     subdir('winsys/virgl/vtest')
+   endif
+   subdir('drivers/virgl')
+--- a/src/gallium/targets/dri/meson.build
++++ b/src/gallium/targets/dri/meson.build
+@@ -7,7 +7,7 @@
+ # configure.ac)
+ 
+ gallium_dri_c_args = []
+-gallium_dri_ld_args = [cc.get_supported_link_arguments('-Wl,--default-symver')]
++gallium_dri_ld_args = host_machine.system() == 'tunix' ? [] : [cc.get_supported_link_arguments('-Wl,--default-symver')]
+ gallium_dri_link_depends = []
+ gallium_dri_drivers = []
+ gallium_dri_link_with = []
+--- a/src/gallium/winsys/virgl/vtest/meson.build
++++ b/src/gallium/winsys/virgl/vtest/meson.build
+@@ -3,7 +3,7 @@
+ 
+ libvirglvtest = static_library(
+   'virglvtest',
+-  ['virgl_vtest_socket.c', 'virgl_vtest_winsys.c'],
++  [host_machine.system() == 'tunix' ? 'virgl_tunix_wire.c' : 'virgl_vtest_socket.c', 'virgl_vtest_winsys.c'],
+   include_directories : [inc_include, inc_src, inc_gallium, inc_gallium_aux, inc_gallium_drivers, inc_virtio],
+   dependencies : [dep_libvirglcommon, idep_mesautil],
+   gnu_symbol_visibility : 'hidden',
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
+@@ -31,6 +31,7 @@
+ #include "util/os_mman.h"
+ 
+ #include "virgl_vtest_winsys.h"
++#include "frontend/winsys_handle.h"
+ #include "virgl_vtest_public.h"
+ #include "virtio-gpu/virgl_protocol.h"
+ 
+@@ -83,6 +84,13 @@
+                          uint32_t stride, uint32_t layer_stride,
+                          uint32_t buf_offset, uint32_t level)
+ {
++#ifdef __tunix__
++   void *ptr = virgl_vtest_resource_map(vws, res);
++   int error = virgl_tunix_transfer(virgl_vtest_winsys(vws), res, box,
++                                   stride, buf_offset, level, ptr, true);
++   virgl_vtest_resource_unmap(vws, res);
++   return error;
++#else
+    struct virgl_vtest_winsys *vtws = virgl_vtest_winsys(vws);
+    uint32_t size;
+    void *ptr;
+@@ -102,6 +110,7 @@
+    virgl_vtest_send_transfer_put_data(vtws, ptr + buf_offset, size);
+    virgl_vtest_resource_unmap(vws, res);
+    return 0;
++#endif
+ }
+ 
+ static int
+@@ -112,6 +121,13 @@
+                                   uint32_t buf_offset, uint32_t level,
+                                   bool flush_front_buffer)
+ {
++#ifdef __tunix__
++   void *ptr = virgl_vtest_resource_map(vws, res);
++   int error = virgl_tunix_transfer(virgl_vtest_winsys(vws), res, box,
++                                   stride, buf_offset, level, ptr, false);
++   virgl_vtest_resource_unmap(vws, res);
++   return error;
++#else
+    struct virgl_vtest_winsys *vtws = virgl_vtest_winsys(vws);
+    uint32_t size;
+    void *ptr;
+@@ -159,6 +175,7 @@
+    }
+ 
+    return 0;
++#endif
+ }
+ 
+ static int
+@@ -277,8 +294,13 @@
+ {
+    struct virgl_vtest_winsys *vtws = virgl_vtest_winsys(vws);
+    struct virgl_hw_res *res;
++#ifdef __tunix__
++   /* Names come from the render provider and are scoped to this connection. */
++   uint32_t new_handle = 0;
++#else
+    static uint32_t handle = 1;
+    uint32_t new_handle = handle;
++#endif
+    int fd = -1;
+    struct virgl_resource_params params = { .size = size,
+                                            .bind = bind,
+@@ -331,7 +353,9 @@
+       return NULL;
+    }
+ 
++#ifndef __tunix__
+    handle = new_handle;
++#endif
+    res->bind = bind;
+    res->format = format;
+    res->height = height;
+@@ -382,7 +406,9 @@
+ 
+ out:
+    virgl_resource_cache_entry_init(&res->cache_entry, params);
++#ifndef __tunix__
+    handle++;
++#endif
+    pipe_reference_init(&res->reference, 1);
+    p_atomic_set(&res->num_cs_references, 0);
+    return res;
+@@ -722,6 +748,11 @@
+    virgl_resource_cache_flush(&vtws->cache);
+ 
+    mtx_destroy(&vtws->mutex);
++#ifdef __tunix__
++   mtx_destroy(&vtws->wire_mutex);
++   munmap(vtws->lane, vtws->lane_bytes);
++   close(vtws->sock_fd);
++#endif
+    FREE(vtws);
+ }
+ 
+@@ -745,6 +776,22 @@
+    virgl_hw_res_destroy(vtws, res);
+ }
+ 
++#ifdef __tunix__
++static bool
++virgl_tunix_get_handle(struct virgl_winsys *ws, struct virgl_hw_res *res, uint32_t stride,
++                       struct winsys_handle *handle)
++{
++   if (handle->type != WINSYS_HANDLE_TYPE_TUNIX_LEAF)
++      return false;
++   int fd = virgl_tunix_export(virgl_vtest_winsys(ws), res->res_handle);
++   if (fd < 0)
++      return false;
++   handle->handle = fd;
++   handle->stride = res->width * 4;
++   return true;
++}
++#endif
++
+ struct virgl_winsys *
+ virgl_vtest_winsys_wrap(struct sw_winsys *sws)
+ {
+@@ -755,7 +802,10 @@
+    if (!vtws)
+       return NULL;
+ 
+-   virgl_vtest_connect(vtws);
++   if (virgl_vtest_connect(vtws)) {
++      FREE(vtws);
++      return NULL;
++   }
+    vtws->sws = sws;
+ 
+    virgl_resource_cache_init(&vtws->cache, CACHE_TIMEOUT_USEC,
+@@ -787,7 +837,12 @@
+    vtws->base.fence_reference = virgl_fence_reference;
+    vtws->base.supports_fences =  0;
+    vtws->base.supports_encoded_transfers = (vtws->protocol_version >= 2);
++#ifdef __tunix__
++   vtws->base.supports_coherent = 0;
++   vtws->base.resource_get_handle = virgl_tunix_get_handle;
++#else
+    vtws->base.supports_coherent = 1;
++#endif
+ 
+    vtws->base.flush_frontbuffer = virgl_vtest_flush_frontbuffer;
+ 
+--- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
++++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.h
+@@ -45,6 +45,12 @@
+ 
+    /* fd to remote renderer */
+    int sock_fd;
++#ifdef __tunix__
++   mtx_t wire_mutex;
++   uint64_t sequence;
++   void *lane;
++   size_t lane_bytes;
++#endif
+ 
+    struct virgl_resource_cache cache;
+    mtx_t mutex;
+@@ -100,6 +106,12 @@
+    return (struct virgl_vtest_cmd_buf *)cbuf;
+ }
+ 
++
++#ifdef __tunix__
++int virgl_tunix_export(struct virgl_vtest_winsys *, uint32_t name);
++int virgl_tunix_transfer(struct virgl_vtest_winsys *, struct virgl_hw_res *,
++                        const struct pipe_box *, uint32_t, uint32_t, uint32_t, void *, bool);
++#endif
+ 
+ int virgl_vtest_connect(struct virgl_vtest_winsys *vws);
+ int virgl_vtest_send_get_caps(struct virgl_vtest_winsys *vws,
+--- a/src/loader/loader.c
++++ b/src/loader/loader.c
+@@ -139,6 +139,9 @@
+ bool
+ nouveau_zink_predicate(int fd, const char *driver)
+ {
++#ifndef HAVE_LIBDRM
++   return false;
++#else
+    /* Never load on nv proprietary driver */
+    if (!drm_fd_is_nouveau(fd))
+       return false;
+@@ -191,6 +194,7 @@
+    if (!use_zink && !strcmp(driver, "nouveau"))
+       return true;
+    return false;
++#endif
+ }
+ 
+ 
+--- a/src/util/detect_os.h
++++ b/src/util/detect_os.h
+@@ -86,6 +86,13 @@
+ #define DETECT_OS_POSIX 1
+ #endif
+ 
++#ifdef __tunix__
++#define DETECT_OS_TUNIX 1
++#define DETECT_OS_POSIX 1
++#else
++#define DETECT_OS_TUNIX 0
++#endif
++
+ #if defined(__managarm__)
+ #define DETECT_OS_MANAGARM 1
+ #define DETECT_OS_POSIX 1
+--- a/src/util/libsync.h
++++ b/src/util/libsync.h
+@@ -74,6 +74,11 @@
+ #else
+ 
+ #ifndef SYNC_IOC_MERGE
++#if DETECT_OS_TUNIX
++/* Layout declarations are used in shared Mesa code. Tunix has no Linux
++ * sync_file ioctl, and callers must use the native winsys fence contract. */
++#define SYNC_FILE_UNSUPPORTED 1
++#endif
+ /* duplicated from linux/sync_file.h to avoid build-time dependency
+  * on new (v4.7) kernel headers.  Once distro's are mostly using
+  * something newer than v4.7 drop this and #include <linux/sync_file.h>
+@@ -143,6 +148,10 @@
+ 
+ static inline int sync_merge(const char *name, int fd1, int fd2)
+ {
++#ifdef SYNC_FILE_UNSUPPORTED
++	errno = ENOTSUP;
++	return -1;
++#else
+ 	struct sync_merge_data data = {{0}};
+ 	int ret;
+ 
+@@ -157,6 +166,7 @@
+ 		return ret;
+ 
+ 	return data.fence;
++#endif
+ }
+ 
+ /**
+@@ -165,12 +175,20 @@
+ static inline bool
+ sync_valid_fd(int fd)
+ {
++#ifdef SYNC_FILE_UNSUPPORTED
++	return false;
++#else
+ 	struct sync_file_info info = {{0}};
+ 	return ioctl(fd, SYNC_IOC_FILE_INFO, &info) >= 0;
++#endif
+ }
+ 
+ static inline struct sync_file_info* sync_file_info(int32_t fd)
+ {
++#ifdef SYNC_FILE_UNSUPPORTED
++    errno = ENOTSUP;
++    return NULL;
++#else
+     struct sync_file_info local_info;
+     struct sync_file_info *info;
+     int err;
+@@ -195,6 +213,7 @@
+     }
+ 
+     return info;
++#endif
+ }
+ 
+ #endif /* DETECT_OS_ANDROID */
+--- a/src/util/log.c
++++ b/src/util/log.c
+@@ -31,7 +31,7 @@
+ #include "util/ralloc.h"
+ #include "util/u_debug.h"
+ 
+-#if DETECT_OS_POSIX
++#if DETECT_OS_POSIX && !DETECT_OS_TUNIX
+ #include <syslog.h>
+ #include "util/u_process.h"
+ #endif
+@@ -138,7 +138,7 @@
+    }
+ #endif
+ 
+-#if DETECT_OS_POSIX
++#if DETECT_OS_POSIX && !DETECT_OS_TUNIX
+    if (mesa_log_control & MESA_LOG_CONTROL_SYSLOG)
+       openlog(util_get_process_name(), LOG_NDELAY | LOG_PID, LOG_USER);
+ #endif
+@@ -293,7 +293,7 @@
+       free(msg);
+ }
+ 
+-#if DETECT_OS_POSIX
++#if DETECT_OS_POSIX && !DETECT_OS_TUNIX
+ 
+ static inline int
+ level_to_syslog(enum mesa_log_level l)
+@@ -429,7 +429,7 @@
+                   va_list va);
+    } loggers[] = {
+       { MESA_LOG_CONTROL_FILE, logger_file },
+-#if DETECT_OS_POSIX
++#if DETECT_OS_POSIX && !DETECT_OS_TUNIX
+       { MESA_LOG_CONTROL_SYSLOG, logger_syslog },
+ #endif
+ #if DETECT_OS_ANDROID
+--- a/src/util/os_misc.c
++++ b/src/util/os_misc.c
+@@ -58,7 +58,7 @@
+ #  include <unistd.h>
+ #  include <log/log.h>
+ #  include <cutils/properties.h>
+-#elif DETECT_OS_LINUX || DETECT_OS_CYGWIN || DETECT_OS_SOLARIS || DETECT_OS_HURD || DETECT_OS_MANAGARM
++#elif DETECT_OS_TUNIX || DETECT_OS_LINUX || DETECT_OS_CYGWIN || DETECT_OS_SOLARIS || DETECT_OS_HURD || DETECT_OS_MANAGARM
+ #  include <unistd.h>
+ #elif DETECT_OS_OPENBSD || DETECT_OS_FREEBSD
+ #  include <sys/resource.h>
+--- a/src/util/os_time.c
++++ b/src/util/os_time.c
+@@ -64,7 +64,7 @@
+ void
+ os_time_nanosleep_until(int64_t deadline)
+ {
+-#if DETECT_OS_LINUX || DETECT_OS_MANAGARM
++#if DETECT_OS_TUNIX || DETECT_OS_LINUX || DETECT_OS_MANAGARM
+    struct timespec time;
+    time.tv_sec = deadline / INT64_C(1000000000);
+    time.tv_nsec = deadline % INT64_C(1000000000);
+@@ -80,7 +80,7 @@
+ void
+ os_time_sleep(int64_t usecs)
+ {
+-#if DETECT_OS_LINUX || DETECT_OS_MANAGARM || DETECT_OS_FUCHSIA
++#if DETECT_OS_TUNIX || DETECT_OS_LINUX || DETECT_OS_MANAGARM || DETECT_OS_FUCHSIA
+    struct timespec time;
+    time.tv_sec = usecs / 1000000;
+    time.tv_nsec = (usecs % 1000000) * 1000;
+--- a/src/util/u_debug.c
++++ b/src/util/u_debug.c
+@@ -34,6 +34,7 @@
+ #include <inttypes.h>
+ 
+ #include <stdio.h>
++#include <strings.h>
+ #include <limits.h> /* CHAR_BIT */
+ #include <ctype.h> /* isalnum */
+ 
+--- a/src/util/u_thread.c
++++ b/src/util/u_thread.c
+@@ -55,7 +55,9 @@
+    sigset_t saved_set, new_set;
+ 
+    sigfillset(&new_set);
++#ifdef SIGSYS
+    sigdelset(&new_set, SIGSYS);
++#endif
+ 
+    /* SIGSEGV is commonly used by Vulkan API tracing layers in order to track
+     * accesses in device memory mapped to user space. Blocking the signal hinders
+--- /dev/null
++++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
+@@ -0,0 +1,261 @@
++/*
++ * SPDX-License-Identifier: MIT
++ *
++ * Tunix transport for Gallium's virpipe winsys. The native driver owns the
++ * virtqueue and translates the client names in each command snapshot.
++ */
++#include "virgl_vtest_winsys.h"
++#include "pipe/p_state.h"
++#include "util/format/u_format.h"
++
++#include <errno.h>
++#include <poll.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/socket.h>
++#include <tunix/ipc.h>
++#include <tunix/render.h>
++#include <unistd.h>
++
++_Static_assert(VIRGL_MAX_CMDBUF_DWORDS * sizeof(uint32_t) ==
++               TU_RENDER_VIRGL_COMMAND_BYTES, "Tunix VirGL submit quantum");
++
++static bool
++ready(int fd, short events)
++{
++   struct pollfd p = {fd, events, 0};
++   int result;
++   do {
++      result = poll(&p, 1, 5000);
++   } while (result < 0 && errno == EINTR);
++   return result == 1 && (p.revents & events);
++}
++
++static int
++exchange(struct virgl_vtest_winsys *ws, struct tunix_render_request *req,
++        unsigned *result, int *fd)
++{
++   req->sequence = ++ws->sequence;
++   if (!ready(ws->sock_fd, POLLOUT) ||
++       send(ws->sock_fd, req, sizeof(*req), MSG_NOSIGNAL) != sizeof(*req) ||
++       !ready(ws->sock_fd, POLLIN))
++      return -EIO;
++   struct tunix_render_completion reply;
++   struct iovec data = {&reply, sizeof(reply)};
++   union {
++      struct cmsghdr align;
++      char raw[CMSG_SPACE(sizeof(int))];
++   } control;
++   struct msghdr message = {
++      .msg_iov = &data, .msg_iovlen = 1,
++      .msg_control = control.raw, .msg_controllen = sizeof(control.raw),
++   };
++   if (recvmsg(ws->sock_fd, &message, MSG_CMSG_CLOEXEC | MSG_TRUNC) != sizeof(reply) ||
++       reply.sequence != req->sequence || (message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)))
++      return -EIO;
++   struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
++   if (cmsg) {
++      int returned;
++      if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
++          cmsg->cmsg_len != CMSG_LEN(sizeof(returned)))
++         return -EIO;
++      memcpy(&returned, CMSG_DATA(cmsg), sizeof(returned));
++      if (fd)
++         *fd = returned;
++      else
++         close(returned);
++   }
++   if (reply.error) {
++      fprintf(stderr, "tunix virgl: operation %u: %u (%u, %u, %u, %u, %u)\n",
++              req->operation, reply.error, req->arguments.virgl_resource.target,
++              req->arguments.virgl_resource.format, req->arguments.virgl_resource.bind,
++              req->arguments.virgl_resource.width, req->arguments.virgl_resource.height);
++      return -reply.error;
++   }
++   if (result)
++      *result = reply.name;
++   return 0;
++}
++
++static int
++request(struct virgl_vtest_winsys *ws, struct tunix_render_request *req,
++        unsigned *result, int *fd)
++{
++   mtx_lock(&ws->wire_mutex);
++   int error = exchange(ws, req, result, fd);
++   mtx_unlock(&ws->wire_mutex);
++   return error;
++}
++
++int
++virgl_tunix_export(struct virgl_vtest_winsys *ws, uint32_t name)
++{
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_EXPORT};
++   req.arguments.name = name;
++   int leaf = -1;
++   return request(ws, &req, NULL, &leaf) ? -1 : leaf;
++}
++
++int
++virgl_vtest_connect(struct virgl_vtest_winsys *ws)
++{
++   if (mtx_init(&ws->wire_mutex, mtx_plain) != thrd_success) return -ENOMEM;
++   ws->sock_fd = tunix_service_connect(TU_RENDER_SCOPE, "render", SOCK_NONBLOCK | SOCK_CLOEXEC);
++   struct tunix_render_opened opened;
++   if (ws->sock_fd < 0 || !ready(ws->sock_fd, POLLIN) ||
++       recv(ws->sock_fd, &opened, sizeof(opened), MSG_TRUNC) != sizeof(opened))
++      goto failed;
++   // Mesa's advertised command-buffer size initially determines the lane.
++   // It can also carry tiled transfers of larger textures.
++   const size_t page = getpagesize();
++   ws->lane_bytes = ((VIRGL_MAX_CMDBUF_DWORDS * 4 + page - 1) / page) * page;
++   struct tunix_render_request lane = {.operation = TU_RENDER_LANE};
++   lane.arguments.lane.bytes = ws->lane_bytes;
++   int fd = -1;
++   if (request(ws, &lane, NULL, &fd) || fd < 0)
++      goto failed;
++   ws->lane = mmap(NULL, ws->lane_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++   close(fd);
++   if (ws->lane == MAP_FAILED)
++      goto failed;
++   return 0;
++
++failed:
++   if (ws->sock_fd >= 0)
++      close(ws->sock_fd);
++   ws->sock_fd = -1;
++   mtx_destroy(&ws->wire_mutex);
++   return -ENODEV;
++}
++
++int
++virgl_vtest_send_get_caps(struct virgl_vtest_winsys *ws, struct virgl_drm_caps *caps)
++{
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_CAPS};
++   unsigned bytes;
++   mtx_lock(&ws->wire_mutex);
++   int error = exchange(ws, &req, &bytes, NULL);
++   if (!error && (bytes < sizeof(caps->caps.v1) || bytes > ws->lane_bytes))
++      error = -EINVAL;
++   if (!error)
++      memcpy(caps, ws->lane, MIN2(bytes, sizeof(*caps)));
++   mtx_unlock(&ws->wire_mutex);
++   if (error)
++      return error;
++
++   struct virgl_caps_v2 *v2 = &caps->caps.v2;
++   // Match the native lane: submit fences, linear private textures and
++   // separate transfers. Disable optional host protocol paths at source.
++   v2->capability_bits &= VIRGL_CAP_ROBUST_BUFFER_ACCESS |
++                         VIRGL_CAP_FBO_MIXED_COLOR_FORMATS |
++                         VIRGL_CAP_HOST_IS_GLES | VIRGL_CAP_CLEAR_TEXTURE;
++   v2->capability_bits_v2 = 0;
++   v2->v1.glsl_level = MIN2(v2->v1.glsl_level, 130);
++   v2->v1.max_samples = 0;
++   v2->v1.max_texture_array_layers = 0;
++   v2->v1.max_streamout_buffers = 0;
++   v2->v1.max_uniform_blocks = 0;
++   v2->v1.max_viewports = 1;
++   v2->v1.max_render_targets = MIN2(v2->v1.max_render_targets, 1);
++   v2->max_texture_3d_size = 0;
++   return 0;
++}
++
++uint32_t
++virgl_vtest_send_resource_create(struct virgl_vtest_winsys *ws,
++                                uint32_t hint, enum pipe_texture_target target,
++                                uint32_t format, uint32_t bind, uint32_t width,
++                                uint32_t height, uint32_t depth, uint32_t layers,
++                                uint32_t last_level, uint32_t samples, uint32_t size, int *fd)
++{
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_RESOURCE};
++   unsigned name;
++   if (last_level || depth != 1 || layers > 1 || samples > 1)
++      return 0;
++   req.arguments.virgl_resource = (struct tunix_virgl_resource){
++      target, format, bind, width, height, 0,
++   };
++   return request(ws, &req, &name, NULL) ? 0 : name;
++}
++
++int
++virgl_vtest_send_resource_unref(struct virgl_vtest_winsys *ws, uint32_t name)
++{
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_RELEASE};
++   req.arguments.name = name;
++   return request(ws, &req, NULL, NULL);
++}
++
++int
++virgl_vtest_submit_cmd(struct virgl_vtest_winsys *ws, uint32_t *words, uint32_t count)
++{
++   if (count > ws->lane_bytes / sizeof(*words))
++      return -E2BIG;
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_COMMAND};
++   req.arguments.batch.count = count * sizeof(*words);
++   mtx_lock(&ws->wire_mutex);
++   memcpy(ws->lane, words, req.arguments.batch.count);
++   int result = exchange(ws, &req, NULL, NULL);
++   mtx_unlock(&ws->wire_mutex);
++   return result;
++}
++
++int
++virgl_tunix_transfer(struct virgl_vtest_winsys *ws, struct virgl_hw_res *res,
++                     const struct pipe_box *box, uint32_t stride,
++                     uint32_t offset, uint32_t level, void *mapping, bool upload)
++{
++   if (!mapping || level || box->width <= 0 || box->height <= 0 ||
++       box->depth != 1 || box->z || box->x < 0 || box->y < 0)
++      return -EINVAL;
++   const bool buffer = res->height == 1 && !(res->bind & (VIRGL_BIND_RENDER_TARGET | VIRGL_BIND_SAMPLER_VIEW));
++   unsigned row = util_format_get_stride(res->format, box->width);
++   if (buffer)
++      row = box->width;
++   if (!stride)
++      stride = row;
++   if (stride < row || row > ws->lane_bytes)
++      return -EINVAL;
++   unsigned rows = ws->lane_bytes / stride;
++   if (!rows) rows = 1;
++   char *memory = (char*)mapping + offset;
++   for (unsigned y = 0; y < box->height;) {
++      unsigned n = MIN2(rows, box->height - y);
++      struct tunix_render_request req = {
++         .operation = upload ? TU_RENDER_VIRGL_UPLOAD : TU_RENDER_VIRGL_DOWNLOAD,
++      };
++      req.arguments.virgl_transfer.rect = (struct tunix_render_rect){
++         res->res_handle, box->x, box->y + y, box->width, n,
++      };
++      req.arguments.virgl_transfer.stride = buffer ? 0 : row;
++      mtx_lock(&ws->wire_mutex);
++      if (upload) {
++         for (unsigned i = 0; i < n; ++i)
++            memcpy((char*)ws->lane + i * row, memory + (i + y) * stride, row);
++      }
++      int error = exchange(ws, &req, NULL, NULL);
++      if (!error && !upload) {
++         for (unsigned i = 0; i < n; ++i)
++            memcpy(memory + (i + y) * stride, (char*)ws->lane + i * row, row);
++      }
++      mtx_unlock(&ws->wire_mutex);
++      if (error) return error;
++      y += n;
++   }
++   return 0;
++}
++
++int
++virgl_vtest_busy_wait(struct virgl_vtest_winsys *ws, int resource, int flags)
++{
++   // Every native submit has collected its fence before publishing success.
++   return 0;
++}
++
++uint32_t
++virgl_vtest_send_create_blob(struct virgl_vtest_winsys *ws, uint32_t size, uint32_t id, int *fd)
++{
++   return 0;
++}
+--- /dev/null
++++ b/include/EGL/egltunix.h
+@@ -0,0 +1,19 @@
++/* SPDX-License-Identifier: MIT */
++#ifndef EGLTUNIX_H
++#define EGLTUNIX_H
++
++#include <EGL/egl.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* Export a fenced single-plane texture snapshot. The caller must flush all GL
++ * writes before export. The returned descriptor grants sample access only and
++ * must be closed by the caller. Failure returns -1 and an EGL error. */
++EGLAPI EGLint EGLAPIENTRY eglExportTunixImageTUNIX(EGLDisplay display, EGLImage image);
++
++#ifdef __cplusplus
++}
++#endif
++#endif

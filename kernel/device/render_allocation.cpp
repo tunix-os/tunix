@@ -1,0 +1,246 @@
+#include <kernel/render_allocation.hpp>
+#include <kernel/poll.hpp>
+#include "../proc/user_internal.hpp"
+#include <tunix/render.h>
+#include <new>
+
+namespace kernel::device::render_allocation {
+
+struct Allocation {
+    tunix_render_allocation info{};
+    service_instance::Charge charge{};
+    unsigned references = 1;
+    unsigned leaves = 0;
+    ipc::PollSource changed;
+    Allocation* next{};
+    Allocation** link{};
+};
+
+namespace {
+constexpr unsigned rights_mask = TU_RENDER_SAMPLE | TU_RENDER_TARGET;
+uint64_t issued;
+SpinLock allocations_lock;
+
+void unlink(Allocation& object) {
+    *object.link = object.next;
+    if (object.next)
+        object.next->link = object.link;
+    object.link = nullptr;
+    object.next = nullptr;
+    user::service_release_charge(object.charge);
+}
+
+struct Leaf {
+    Allocation* object;
+    unsigned rights;
+};
+
+void put(Allocation* object) {
+    if (__atomic_sub_fetch(&object->references, 1u, __ATOMIC_ACQ_REL))
+        return;
+    {
+        LockedIrq guard(allocations_lock);
+        if (object->link)
+            unlink(*object);
+    }
+    object->~Allocation();
+    memory::deallocate(object);
+}
+
+void release(vfs::File& file) {
+    auto* leaf = static_cast<Leaf*>(file.context);
+    if (!__atomic_sub_fetch(&leaf->object->leaves, 1u, __ATOMIC_ACQ_REL))
+        leaf->object->changed.notify();
+    put(leaf->object);
+    memory::deallocate(leaf);
+}
+
+tunix_render_allocation describe(const Leaf& leaf) {
+    auto info = leaf.object->info;
+    info.layout.rights = leaf.rights;
+    return info;
+}
+
+long publish(user::Process&, Allocation&, unsigned, uint64_t = TU_RIGHT_ALL);
+
+unsigned watch_ready(vfs::File& file) {
+    auto& allocation = *static_cast<Allocation*>(file.context);
+    return __atomic_load_n(&allocation.leaves, __ATOMIC_ACQUIRE) ? 0 : TU_POLLHUP;
+}
+
+ipc::PollSource* watch_source(vfs::File& file) {
+    return &static_cast<Allocation*>(file.context)->changed;
+}
+
+void watch_release(vfs::File& file) {
+    put(static_cast<Allocation*>(file.context));
+}
+
+const vfs::Operations watch_ops{nullptr, nullptr, nullptr, watch_release, watch_ready, watch_source,
+                                nullptr, false,   false,   nullptr,       true};
+
+long watch(user::Process& driver, Allocation& object) {
+    if (driver.incarnation != object.info.provider ||
+        user::active_service_role(driver) != service_image::Role::gpu_driver)
+        return -TU_EPERM;
+    auto* storage = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
+    if (!storage)
+        return -TU_ENOMEM;
+    auto* file = new (storage) vfs::File;
+    __atomic_add_fetch(&object.references, 1u, __ATOMIC_RELAXED);
+    file->context = &object;
+    file->operations = &watch_ops;
+    const auto fd = vfs::install_reference(*driver.files, *file, true);
+    vfs::put(file);
+    return fd;
+}
+
+long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t) {
+    const auto& leaf = *static_cast<Leaf*>(file.context);
+    if (command == TU_RENDER_WATCH)
+        return watch(*user::current_task()->process, *leaf.object);
+    if (command == TU_RENDER_DESCRIBE) {
+        const auto info = describe(leaf);
+        return transfer.out(transfer.context, 0, &info, sizeof(info)) ? 0 : -TU_EFAULT;
+    }
+    return -TU_ENOTTY;
+}
+
+const vfs::Operations operations{nullptr, nullptr, ioctl, release, nullptr, nullptr,
+                                 nullptr, false,   true,  nullptr, true};
+
+long publish(user::Process& owner, Allocation& allocation, unsigned rights, uint64_t descriptor_rights) {
+    auto* storage = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
+    if (!storage)
+        return -TU_ENOMEM;
+    auto* leaf = static_cast<Leaf*>(memory::allocate(sizeof(Leaf), alignof(Leaf)));
+    if (!leaf) {
+        memory::deallocate(storage);
+        return -TU_ENOMEM;
+    }
+    *leaf = {&allocation, rights};
+    __atomic_add_fetch(&allocation.leaves, 1u, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&allocation.references, 1u, __ATOMIC_RELAXED);
+    auto* file = new (storage) vfs::File;
+    file->context = leaf;
+    file->operations = &operations;
+    const long result = vfs::install_reference(*owner.files, *file, true, descriptor_rights);
+    vfs::put(file);
+    return result;
+}
+}
+
+long derive(vfs::File& file, vfs::Transfer& transfer, uint64_t descriptor_rights) {
+    if (file.operations != &operations) return -TU_ENOTTY;
+    const auto& leaf = *static_cast<Leaf*>(file.context);
+    unsigned rights;
+    if (!transfer.in(transfer.context, 0, &rights, sizeof(rights)))
+        return -TU_EFAULT;
+    if (!rights || (rights & ~leaf.rights))
+        return -TU_EPERM;
+    return publish(*user::current_task()->process, *leaf.object, rights, descriptor_rights);
+}
+
+// Called only after successful hardware retirement. Leaves retained in SCM_RIGHTS
+// queues may outlive the driver, so detach the charge from its process lease here.
+void retire(Allocation*& first) {
+    for (;;) {
+        LockedIrq guard(allocations_lock);
+        if (!first)
+            return;
+        unlink(*first);
+    }
+}
+
+static long allocate(Allocation*& first, user::Process& driver, uint64_t bytes,
+                     Allocation*& object) {
+    auto* storage = memory::allocate(sizeof(Allocation), alignof(Allocation));
+    if (!storage)
+        return -TU_ENOMEM;
+    object = new (storage) Allocation{};
+    if (!user::service_display_charge(driver, bytes, object->charge)) {
+        object->~Allocation();
+        memory::deallocate(storage);
+        return -TU_ENOMEM;
+    }
+    {
+        LockedIrq guard(allocations_lock);
+        object->next = first;
+        object->link = &first;
+        if (first)
+            first->link = &object->next;
+        first = object;
+    }
+    return 0;
+}
+
+long reserve(Allocation*& first, user::Process& driver, vfs::Transfer& transfer) {
+    uint64_t bytes;
+    if (!transfer.in(transfer.context, 0, &bytes, sizeof(bytes)))
+        return -TU_EFAULT;
+    if (!bytes)
+        return -TU_EINVAL;
+    Allocation* object{};
+    if (auto error = allocate(first, driver, bytes, object))
+        return error;
+    auto* storage = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
+    if (!storage) {
+        put(object);
+        return -TU_ENOMEM;
+    }
+    static const vfs::Operations reservation_ops{nullptr, nullptr, nullptr, watch_release};
+    auto* file = new (storage) vfs::File;
+    file->context = object;
+    file->operations = &reservation_ops;
+    const auto fd = vfs::install_reference(*driver.files, *file, true);
+    vfs::put(file);
+    return fd;
+}
+
+long create(Allocation*& first, user::Process& driver, uint64_t grant, vfs::Transfer& transfer) {
+    tunix_render_layout layout;
+    if (!transfer.in(transfer.context, 0, &layout, sizeof(layout)))
+        return -TU_EFAULT;
+    const uint64_t pixels = uint64_t(layout.width) * layout.height;
+    if (!pixels || pixels > UINT64_MAX / 4 || layout.reserved || !layout.rights ||
+        (layout.rights & ~rights_mask))
+        return -TU_EINVAL;
+    Allocation* object{};
+    if (pixels > (UINT64_MAX - sizeof(Allocation)) / 4)
+        return -TU_EINVAL;
+    if (auto error = allocate(first, driver, pixels * 4 + sizeof(Allocation), object))
+        return error;
+    uint64_t previous = __atomic_load_n(&issued, __ATOMIC_RELAXED);
+    do {
+        if (previous == UINT64_MAX) {
+            put(object);
+            return -TU_EOVERFLOW;
+        }
+    } while (!__atomic_compare_exchange_n(&issued, &previous, previous + 1, true, __ATOMIC_RELAXED,
+                                          __ATOMIC_RELAXED));
+    object->info = {driver.incarnation, grant, previous + 1, layout};
+    const auto fd = publish(driver, *object, layout.rights);
+    put(object);
+    return fd;
+}
+
+long import(user::Process& driver, uint64_t grant, vfs::Transfer& transfer) {
+    tunix_render_import request;
+    if (!transfer.in(transfer.context, 0, &request, sizeof(request)))
+        return -TU_EFAULT;
+    if (request.reserved)
+        return -TU_EINVAL;
+    vfs::File* file{};
+    if (auto error = vfs::get(*driver.files, request.fd, TU_RIGHT_IOCTL, file))
+        return error;
+    long result = -TU_EINVAL;
+    if (file->operations == &operations) {
+        request.allocation = describe(*static_cast<Leaf*>(file->context));
+        result = -TU_ESTALE;
+        if (request.allocation.provider == driver.incarnation && request.allocation.grant == grant)
+            result = transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0 : -TU_EFAULT;
+    }
+    vfs::put(file);
+    return result;
+}
+}

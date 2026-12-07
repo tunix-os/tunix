@@ -1418,6 +1418,7 @@ void reap_task(Task& task) {
     service_binding::retire_process(p);
     device::owner_lost(p);
     ipc::semaphore_exit(p);
+    ipc::retire_render_transports(p);
     ipc::retire_posix_queue_notifications(p);
     retire_callbacks(p);
     auto* files = p.files;
@@ -2280,6 +2281,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     device::exec_detach(p);
     revoke_service(p); // Only committed exec drops authority; preparation failures retain it.
     service_binding::retire_process(p);
+    ipc::retire_render_transports(p);
     ipc::retire_posix_queue_notifications(p);
     if (p.image_epoch == UINT64_MAX) {
         debug::panic("device", "image epoch exhausted");

@@ -3,6 +3,7 @@
 #if TUNIX_SELF_TESTS
 #include "render_fixture.hpp"
 #endif
+#include "render_server.hpp"
 #include "resource.hpp"
 #include "session.hpp"
 #include <new>
@@ -24,6 +25,7 @@
 #include <time.h>
 #include <tunix.h>
 #include <tunix/device.h>
+#include <tunix/render.h>
 #include <tunix/service.h>
 
 namespace {
@@ -44,6 +46,52 @@ int64_t milliseconds() {
     return ts.tv_sec * int64_t(1000) + ts.tv_nsec / 1000000;
 }
 
+#if TUNIX_SELF_TESTS
+bool verify_render_leaf(uint64_t provider) {
+    tunix_render_layout layout{7, 5, TU_RENDER_SAMPLE | TU_RENDER_TARGET, 0};
+    const int owner = ioctl(0, TU_RENDER_CREATE, &layout);
+    if (owner < 0)
+        return false;
+    const int watcher = ioctl(owner, TU_RENDER_WATCH, nullptr);
+    if (watcher < 0) { close(owner); return false; }
+    unsigned rights = TU_RENDER_SAMPLE;
+    const int reader = ioctl(owner, TU_RENDER_DERIVE, &rights);
+    close(owner);
+    if (reader < 0)
+        return false;
+    int channel[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, channel)) {
+        close(reader);
+        return false;
+    }
+    char tag = 'r';
+    const bool sent = ::service::control::send(channel[0], &tag, 1, reader) == 1;
+    close(reader); // Only the queued attachment owns the derived description now.
+    ::service::control::Received packet;
+    const bool received = sent && ::service::control::receive(channel[1], &tag, 1, packet) == 1 &&
+                          tag == 'r' && packet.count == 1;
+    close(channel[0]);
+    close(channel[1]);
+    if (!received)
+        return false;
+    tunix_render_import request{packet.descriptors[0], 0, {}};
+    const bool imported = ioctl(0, TU_RENDER_IMPORT, &request) == 0;
+    rights = TU_RENDER_TARGET;
+    const bool denied = ioctl(request.fd, TU_RENDER_DERIVE, &rights) == -1 && errno == EPERM;
+    pollfd retired{watcher, POLLIN, 0};
+    const bool live = poll(&retired, 1, 0) == 0;
+    close(packet.take());
+    const bool gone = poll(&retired, 1, 100) == 1 && (retired.revents & POLLHUP);
+    close(watcher);
+    if (!live || !gone)
+        return false;
+    const auto& info = request.allocation;
+    return imported && denied && info.provider == provider && info.grant &&
+           info.allocation && info.layout.rights == TU_RENDER_SAMPLE &&
+           info.layout.width == layout.width && info.layout.height == layout.height;
+}
+#endif
+
 class Driver {
     ControlQueue queue_;
     volatile uint16_t* doorbell_{};
@@ -53,12 +101,24 @@ class Driver {
     bool refused_{};
     uint64_t fence_{};
     SurfaceArena arena_;
+    SurfaceArena::Extent staging_extent_;
 #if TUNIX_SELF_TESTS
     SurfaceArena fixture_arena_;
-    size_t render_scratch_{};
 #endif
+    size_t render_scratch_{};
+    uint32_t texture_limit_{};
+    uint8_t* transfer_page_{};
+    uint64_t transfer_iova_{};
+    tunix_display_surface render_stage_{};
+    char* virgl_caps_{};
+    size_t virgl_caps_bytes_{};
     uint64_t iova_{};
     pthread_mutex_t queue_lock_ = PTHREAD_MUTEX_INITIALIZER;
+    // Context IDs 1..3 belong to boot qualification. Each advertised
+    // scanout has one private composition context below the client range.
+    static constexpr uint32_t first_scanout_context = 4;
+    pthread_mutex_t render_lock_ = PTHREAD_MUTEX_INITIALIZER;
+    RenderObjects<Driver> render_objects_{*this};
     bool occupied_[sizeof(DisplayInfo::outputs) / sizeof(Scanout)]{};
 
 #if TUNIX_SELF_TESTS
@@ -142,6 +202,219 @@ class Driver {
     }
 
 public:
+    template<class Command> bool render_command(Command& cmd, uint32_t type, uint32_t context,
+                                                bool* rejected = nullptr) {
+        QueueLock lock(queue_lock_);
+        Header h = request(type, fence());
+        h.context = context;
+        memcpy(&cmd, &h, sizeof(h));
+        refused_ = false;
+        const auto before = queue_.published();
+        if (!queue_.submit_staged(render_scratch_, &cmd, sizeof(cmd), sizeof(Header), 0x1100))
+            return false;
+        kick(before);
+        const bool ok = drain(1, [](uint64_t, const uint8_t*, size_t) {});
+        if (rejected) *rejected = refused_;
+        return ok;
+    }
+    int render_open(uint32_t id) {
+        Context cmd{{}, 6, 0, "client"};
+        bool rejected = false;
+        if (render_command(cmd, 0x200, id, &rejected)) return 0;
+        if (!rejected) _exit(1);
+        return ENOMEM;
+    }
+    bool render_barrier(uint32_t id) {
+        Submit cmd{{}, 4, 0, 0, 0};
+        return render_command(cmd, 0x207, id);
+    }
+    bool render_close(uint32_t id) {
+        Header cmd{};
+        return render_command(cmd, 0x201, id);
+    }
+    int render_image(const tunix_virgl_resource& layout, uint32_t& handle) {
+        if (layout.target == 2 &&
+            (layout.width > texture_limit_ || layout.height > texture_limit_)) return EINVAL;
+        {
+            QueueLock lock(queue_lock_);
+            handle = arena_.issue_resource();
+        }
+        if (!handle) return EOVERFLOW;
+        struct Texture {
+            Header header;
+            uint32_t id, target, format, bind, width, height, depth, layers;
+            uint32_t last_level, samples, flags, padding;
+        } cmd{{}, handle, layout.target, layout.format, layout.bind, layout.width, layout.height, 1, 1, 0, 0, 0, 0};
+        bool rejected = false;
+        if (render_command(cmd, 0x204, 0, &rejected)) return 0;
+        if (!rejected) _exit(1);
+        return ENOMEM;
+    }
+
+    int render_texture(const tunix_render_layout& layout, uint32_t& handle) {
+        return render_image({2, 1, 10, layout.width, layout.height, 0}, handle);
+    }
+
+    /** Grow one private DMA staging mapping on demand. Reuse it for an
+     * entire renderer grant. Scanout surfaces and staging share an arena. */
+    int reserve_render_stage(size_t bytes) {
+        if (bytes <= render_stage_.bytes) return 0;
+        size_t rounded = tunix::virtio::align(bytes, 4096);
+        if (!rounded) return EOVERFLOW;
+        if (render_stage_.bytes) {
+            tunix_display_surface release{1, sizeof(release), TU_DISPLAY_PRIVATE_RELEASE, -1,
+                                          render_stage_.offset, 0, 0, 0};
+            if (ioctl(0, TU_DISPLAY_SURFACE_IOCTL, &release) || !arena_.release(staging_extent_))
+                _exit(1);
+            render_stage_ = {};
+        }
+        if (!arena_.reserve_bytes(rounded, staging_extent_)) return ENOMEM;
+        tunix_display_surface allocation{1, sizeof(allocation), TU_DISPLAY_PRIVATE_ALLOCATE, -1,
+                                         staging_extent_.offset, rounded, 0, 0};
+        if (ioctl(0, TU_DISPLAY_SURFACE_IOCTL, &allocation)) {
+            arena_.release(staging_extent_);
+            return errno;
+        }
+        render_stage_ = allocation;
+        return 0;
+    }
+
+    unsigned render_caps(void* mapping, size_t bytes) const {
+        if (!virgl_caps_ || bytes < virgl_caps_bytes_) return 0;
+        memcpy(mapping, virgl_caps_, virgl_caps_bytes_);
+        return virgl_caps_bytes_;
+    }
+
+    template<class Translate>
+    int render_virgl(uint32_t context, VirglState& state, const void* wire, size_t bytes, Translate translate) {
+        struct Submission { Header header; uint32_t bytes, padding; };
+        const auto span = sizeof(Submission) + bytes;
+        QueueLock queue(queue_lock_);
+        if (const auto error = reserve_render_stage(span + sizeof(Header)))
+            return error;
+
+        auto* snapshot = reinterpret_cast<Submission*>(render_stage_.address);
+        auto* words = reinterpret_cast<uint32_t*>(snapshot + 1);
+        // This private DMA staging slice has no published descriptors yet.
+        // Snapshot once, then validate and rewrite the exact bytes the GPU sees.
+        memcpy(words, wire, bytes);
+        if (!translate(words, bytes / sizeof(uint32_t)))
+            return EINVAL;
+        return state.submit(words, bytes / sizeof(uint32_t), [&] {
+            *snapshot = {request(0x207, fence()), uint32_t(bytes), 0};
+            snapshot->header.context = context;
+            if (!queue_.staging_extent(snapshot, iova_ + render_stage_.offset, render_stage_.bytes))
+                _exit(1);
+            const auto before = queue_.published();
+            if (!queue_.submit_staged(0, snapshot, span, sizeof(Header), 0x1100))
+                _exit(1);
+            kick(before);
+            const bool complete = drain(1, [](uint64_t, const uint8_t*, size_t) {});
+            if ((!complete && !refused_) || !queue_.staging_extent(nullptr, 0, 0))
+                _exit(1);
+            return complete ? 0 : EIO;
+        });
+    }
+
+    void render_resource(uint32_t type, uint32_t context, uint32_t handle) {
+        Resource cmd{{}, handle, 0};
+        if (!render_command(cmd, type, context)) _exit(1);
+    }
+    bool render_clear(uint32_t context, uint32_t handle, const tunix_render_layout& layout,
+                      uint32_t bgra = 0) {
+        // Clear the complete allocation before publishing its first leaf.
+        struct Clear {
+            Header header;
+            uint32_t bytes, padding, cmd, resource, level, x, y, z, w, h, d, color[4];
+        } clear{{}, 52, 0, (12u << 16) | 47u, handle, 0, 0, 0, 0,
+                layout.width, layout.height, 1, {bgra}};
+        return render_command(clear, 0x207, context);
+    }
+    void render_transfer(uint32_t context, uint32_t handle, tunix_render_rect rect, void* bytes,
+                         size_t size, bool upload) {
+        // Only the render owner uses this DMA page. Never attach client RAM.
+        // Clear it before readback so a short host write cannot expose another client.
+        if (upload) memcpy(transfer_page_, bytes, size);
+        else memset(transfer_page_, 0, size);
+        Attach attach{{}, handle, 1, transfer_iova_, 4096, 0};
+        Transfer3D transfer{{}, rect.x, rect.y, 0, rect.width, rect.height, 1,
+                            0, handle, 0, rect.width * 4, 0};
+        if (!render_command(attach, 0x106, 0) ||
+            !render_command(transfer, upload ? 0x205 : 0x206, context))
+            _exit(1);
+        render_resource(0x107, 0, handle);
+        if (!upload) memcpy(bytes, transfer_page_, size);
+    }
+
+    int virgl_transfer(uint32_t context, uint32_t handle, tunix_render_rect rect,
+                       uint32_t stride, void* bytes, size_t size, bool upload) {
+        void* dma;
+        uint64_t iova;
+        uint32_t extent;
+        {
+            QueueLock lock(queue_lock_);
+            if (auto error = reserve_render_stage(size))
+                return error;
+            dma = reinterpret_cast<void*>(render_stage_.address);
+            extent = render_stage_.bytes;
+            iova = iova_ + render_stage_.offset;
+        }
+        if (upload && bytes) memcpy(dma, bytes, size);
+        else memset(dma, 0, size);
+        Attach attach{{}, handle, 1, iova, extent, 0};
+        Transfer3D transfer{{}, rect.x, rect.y, 0, rect.width, rect.height, 1, 0, handle, 0, stride, 0};
+        if (!render_command(attach, 0x106, 0)) _exit(1);
+        const bool completed = render_command(transfer, upload ? 0x205 : 0x206, context);
+        render_resource(0x107, 0, handle);
+        if (!completed) return EIO;
+        if (!upload) memcpy(bytes, dma, size);
+        return 0;
+    }
+
+    bool render_blit(uint32_t context, BlitSubmission& cmd) {
+        return render_command(cmd, 0x207, context);
+    }
+    // One renderer submit and one fence cover every translated blit in the
+    // slice. The private command page sets the advertised per-submit limit.
+    static constexpr size_t batch_words = (4096 - sizeof(Header) * 2 - 8) / sizeof(uint32_t);
+    static constexpr size_t blit_words = (sizeof(BlitSubmission) - offsetof(BlitSubmission, opcode)) / 4;
+    static constexpr unsigned batch_limit = batch_words / blit_words;
+    template<class Translate>
+    int render_batch(uint32_t context, unsigned count, Translate translate) {
+        struct Batch { Header header; uint32_t bytes, padding, words[batch_words]; } batch{};
+        if (!count || count > batch_limit) return EINVAL;
+        for (unsigned i = 0; i < count; ++i) {
+            BlitSubmission cmd{};
+            if (!translate(i, cmd)) return EINVAL;
+            memcpy(batch.words + i * blit_words, &cmd.opcode, blit_words * 4);
+        }
+        QueueLock lock(queue_lock_);
+        batch.bytes = count * blit_words * 4;
+        batch.header = request(0x207, fence());
+        batch.header.context = context;
+        const auto before = queue_.published();
+        if (!queue_.submit_staged(render_scratch_, &batch, offsetof(Batch, words) + batch.bytes,
+                                  sizeof(Header), 0x1100))
+            return ENOMEM;
+        kick(before);
+        if (!drain(1, [](uint64_t, const uint8_t*, size_t) {})) _exit(1);
+        return 0;
+    }
+    int render_listener_ = -1;
+    bool start_render_listener() {
+        if (!render_scratch_) return true;
+        render_listener_ = tunix_service_listen(3, "render", SOCK_SEQPACKET | SOCK_NONBLOCK, UINT32_MAX);
+        if (render_listener_ < 0) return false;
+        pthread_t worker;
+        const auto run = [](void* opaque) -> void* {
+            auto& self = *static_cast<Driver*>(opaque);
+            serve_render(self, self.render_listener_, self.inventory_.header.provider,
+                         self.render_objects_, self.render_lock_,
+                         first_scanout_context + self.inventory_.header.count - 1);
+            _exit(1); // Uncertain hardware outcome requires whole-grant retirement.
+        };
+        return !pthread_create(&worker, nullptr, run, this) && !pthread_detach(worker);
+    }
     bool definite_refusal() const { return refused_; }
     int command_error() const { return command_error_; }
 
@@ -226,10 +499,10 @@ public:
         const bool edid = r.flags & 1;
         const auto private_bytes = tunix::virtio_gpu::private_bytes(depth, r.mapping[1] != 0);
         inventory_.header = {1, outputs, instance};
-#if TUNIX_SELF_TESTS
         const uint32_t capsets = r.mapping[1];
+#if TUNIX_SELF_TESTS
         if (!fixture_arena_.initialize(private_bytes,
-                                       grant.bytes))
+                                       grant.bytes, &arena_))
             return false;
 #endif
         if (!arena_.initialize(grant.bytes, r.mapping[0]) || !queue_.initialize(reinterpret_cast<void*>(grant.mapping[1]), grant.argument,
@@ -239,7 +512,7 @@ public:
         if (!query(get_display_info(++fence_), 0x1101, info) ||
             !valid_display_info(info, sizeof(info), outputs, fence_))
             return false;
-#if TUNIX_SELF_TESTS
+        bool virgl = false;
         for (uint32_t i = 0; i < capsets; ++i) {
             const GetCapsetInfo cmd{request(0x0108, ++fence_), i, 0};
             CapsetInfo cap{};
@@ -264,6 +537,23 @@ public:
             kick(before);
             bool populated = false;
             if (!drain(1, [&](uint64_t, const uint8_t* data, size_t bytes) {
+                    // virgl_caps_v2 appends fields to a stable wire prefix.
+                    // Require the format as both sampler and target and an
+                    // actual clear implementation before exposing new storage.
+                    if (cap.id == 2 && cap.version >= 2 && bytes >= sizeof(Header) + 488) {
+                        auto word = [&](size_t offset) {
+                            uint32_t value;
+                            memcpy(&value, data + sizeof(Header) + offset, sizeof(value));
+                            return value;
+                        };
+                        if ((word(4) & word(68) & (1u << 1)) && (word(392) & (1u << 30)))
+                            texture_limit_ = word(484);
+                        if (texture_limit_ && !virgl_caps_) {
+                            virgl_caps_bytes_ = bytes - sizeof(Header);
+                            virgl_caps_ = static_cast<char*>(malloc(virgl_caps_bytes_));
+                            if (virgl_caps_) memcpy(virgl_caps_, data + sizeof(Header), virgl_caps_bytes_);
+                        }
+                    }
                     for (size_t j = sizeof(Header); j < bytes; ++j)
                         populated |= data[j] != 0;
                 }) || ((cap.id == 1 || cap.id == 2) && !populated))
@@ -272,10 +562,19 @@ public:
                                           -1, storage.offset, 0, 0, 0};
             if (!queue_.staging_extent(nullptr, 0, 0) || ioctl(0, TU_DISPLAY_SURFACE_IOCTL, &release))
                 return false;
+            virgl = texture_limit_ != 0;
             dprintf(2, "virtio-gpu: capset=%u version=%u bytes=%u\n",
                     cap.id, cap.version, cap.bytes);
         }
-        if (capsets) {
+        if (virgl) {
+            render_scratch_ = ControlQueue::arena_bytes(depth);
+            transfer_page_ = reinterpret_cast<uint8_t*>(grant.mapping[1]) + private_bytes - 4096;
+            transfer_iova_ = grant.argument + private_bytes - 4096;
+        }
+#if TUNIX_SELF_TESTS
+        if (virgl) {
+            if (!verify_render_leaf(instance))
+                return false;
             auto send = [&](const auto& cmd) {
                 const auto before = queue_.published();
                 if (!queue_.submit_staged(ControlQueue::arena_bytes(depth), &cmd, sizeof(cmd),
@@ -284,7 +583,6 @@ public:
                 kick(before);
                 return drain(1, [](uint64_t, const uint8_t*, size_t) {});
             };
-            render_scratch_ = ControlQueue::arena_bytes(depth);
             const auto offset = private_bytes - 4096;
             if (!exercise_contexts(send, fence_, iova_ + offset,
                                    reinterpret_cast<uint8_t*>(grant.mapping[1]) + offset))
@@ -403,8 +701,10 @@ public:
             const uint64_t sequence = expected;
             uint64_t token{};
             Result admission{};
-            success = event.await(sequence, fd, uint64_t(milliseconds() + 3000) * 1000000) &&
-                submissions.present(*this, slot, wire, capacity, scratch, capacity, sequence,
+            success = event.await(sequence, fd, uint64_t(milliseconds() + 3000) * 1000000);
+            if (!success) break;
+            QueueLock lock(queue_lock_);
+            success = submissions.present(*this, slot, wire, capacity, scratch, capacity, sequence,
                                     token, admission) == PresentationLane::Outcome::completed &&
                 submissions.collected(token);
             if (success && expected < 33)
@@ -415,6 +715,7 @@ public:
             munmap(mapping, extent);
             return false;
         }
+        QueueLock lock(queue_lock_);
         // Publish a real request and discard its completion. Init kills the
         // owner while the command has an unknown outcome. Never reuse its slot.
         if (render_scratch_) {
@@ -453,6 +754,156 @@ public:
     }
 #endif
 
+    struct ScanoutFront {
+        uint32_t resource{};
+        int reservation{-1};
+        int leaf{-1};
+        tunix::display::Mode mode{};
+    };
+
+    void retire_scanout(ScanoutFront& front, uint32_t context) {
+        if (front.leaf >= 0) {
+            close(front.leaf);
+        } else if (front.resource) {
+            render_resource(0x203, context, front.resource);
+            render_resource(0x102, 0, front.resource);
+            close(front.reservation);
+        }
+        front = {};
+    }
+
+    struct ScanoutSource {
+        uint32_t resource{};
+        int leaf{-1};
+    };
+
+    int accelerated_frame(unsigned output, uint32_t context, int fd, tunix_render_point point,
+                          ScanoutFront& back, ScanoutSource& attached) {
+        // Fix the source content from validation through the blit fence.
+        QueueLock registry(render_lock_);
+        RenderView source{};
+        bool immutable = false;
+        if (const auto error = render_objects_.present_source(fd, point, source, immutable))
+            return error;
+        if (immutable) {
+            // An exported EGL snapshot has no writable allocation leaves.
+            // Its lease can pin the renderer texture directly through scanout.
+            if (back.resource != source.resource) {
+                retire_scanout(back, context);
+                const int leaf = dup(fd);
+                if (leaf < 0) return errno;
+                back = {source.resource, -1, leaf, {1, source.width, source.height}};
+            }
+            return select_accelerated(output, back);
+        }
+        if (back.leaf >= 0 || source.width != back.mode.width || source.height != back.mode.height) {
+            retire_scanout(back, context);
+            const uint64_t bytes = uint64_t(source.width) * source.height * 4;
+            const int reservation = ioctl(0, TU_RENDER_RESERVE, &bytes);
+            if (reservation < 0)
+                return errno;
+            uint32_t resource;
+            const int error = render_texture({source.width, source.height, TU_RENDER_TARGET, 0}, resource);
+            if (error) {
+                close(reservation);
+                return error;
+            }
+            render_resource(0x202, context, resource);
+            back = {resource, reservation, -1, {1, source.width, source.height}};
+        }
+        const RenderBlit whole{{1, 0, 0, source.width, source.height},
+                               {2, 0, 0, source.width, source.height}};
+        BlitSubmission draw{};
+        Header header{};
+        header.context = context;
+        auto resolve = [&](uint32_t name, RenderAccess, RenderView& view) {
+            view = name == 1 ? source : RenderView{back.resource, back.mode.width, back.mode.height};
+            return true;
+        };
+        if (!encode_blit(whole, header, resolve, draw))
+            _exit(1);
+        if (attached.resource != source.resource) {
+            const int leaf = dup(fd);
+            if (leaf < 0)
+                return errno;
+            if (attached.resource) {
+                render_resource(0x203, context, attached.resource);
+                close(attached.leaf);
+            }
+            render_resource(0x202, context, source.resource);
+            attached = {source.resource, leaf};
+        }
+        if (!render_blit(context, draw))
+            _exit(1);
+        return select_accelerated(output, back);
+    }
+
+    int select_accelerated(unsigned output, const ScanoutFront& back) {
+        QueueLock queue(queue_lock_);
+        if (!execute(set_scanout(output, back.mode, back.resource, fence()))) {
+            if (definite_refusal()) return EINVAL;
+            _exit(1);
+        }
+        if (!execute(flush(back.resource, {0, 0, back.mode.width, back.mode.height}, fence())))
+            _exit(1);
+        return 0;
+    }
+
+    void accelerated_session(int fd, unsigned output) {
+        const uint32_t context = first_scanout_context + output;
+        ScanoutFront fronts[2];
+        ScanoutSource attached;
+        unsigned next = 0;
+        bool visible = false;
+        uint32_t error = render_open(context);
+        const bool opened = !error;
+        if (::service::control::send(fd, &error, sizeof(error)) == sizeof(error) && opened) {
+            pollfd ready{fd, POLLIN, 0};
+            for (;;) {
+                if (poll(&ready, 1, -1) < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (ready.revents != POLLIN)
+                    break;
+                tunix_display_gpu_frame frame{};
+                ::service::control::Received packet;
+                if (::service::control::receive(fd, &frame, sizeof(frame), packet) != sizeof(frame) ||
+                    packet.count != 1)
+                    break;
+                error = accelerated_frame(output, context, packet.descriptors[0],
+                                          {frame.context, frame.sequence}, fronts[next], attached);
+                if (!error) {
+                    next ^= 1;
+                    visible = true;
+                    // The fenced replacement no longer reads the old leaf.
+                    // Keep only driver-owned mutable fronts for reuse.
+                    if (fronts[next].leaf >= 0)
+                        retire_scanout(fronts[next], context);
+                }
+                if (::service::control::send(fd, &error, sizeof(error)) != sizeof(error))
+                    break;
+            }
+        }
+        if (visible) {
+            QueueLock queue(queue_lock_);
+            if (!execute(set_scanout(output, {}, 0, fence())))
+                _exit(1);
+        }
+        if (opened) {
+            if (attached.resource) {
+                render_resource(0x203, context, attached.resource);
+                close(attached.leaf);
+            }
+            for (auto& front : fronts)
+                retire_scanout(front, context);
+            if (!render_close(context))
+                _exit(1);
+        }
+        QueueLock queue(queue_lock_);
+        occupied_[output] = false;
+    }
+
     struct Connection {
         Driver* driver;
         int fd;
@@ -469,10 +920,16 @@ public:
         free(connection);
 #if TUNIX_SELF_TESTS
         if (!open.version) {
-            if (!driver.replacement_.present(driver, 0, {0,0,80,48}, true) ||
-                !driver.exercise_renderer(fd)) _exit(1);
+            {
+                QueueLock lock(driver.queue_lock_);
+                if (!driver.replacement_.present(driver, 0, {0,0,80,48}, true)) _exit(1);
+            }
+            if (!driver.exercise_renderer(fd)) _exit(1);
         } else
 #endif
+        if (open.version == TU_DISPLAY_GPU_SESSION)
+            driver.accelerated_session(fd, open.connector);
+        else
             run_session(driver, fd, open, driver.arena_, driver.queue_lock_,
                         driver.occupied_[open.connector], driver.iova_, may_modeset);
         close(fd);
@@ -496,8 +953,11 @@ public:
 #else
         constexpr bool fixture = false;
 #endif
-        if ((!fixture && open.version != 1) || open.provider != inventory_.header.provider ||
-            open.connector >= inventory_.header.count || (!fixture && !open.command_pages)) {
+        const bool accelerated = open.version == TU_DISPLAY_GPU_SESSION && render_scratch_ &&
+                                 peer.role == TU_ROLE_INIT && peer.flags == TUNIX_SERVICE_PEER_SUPERVISOR &&
+                                 !open.command_pages;
+        if ((!fixture && !accelerated && (open.version != 1 || !open.command_pages)) ||
+            open.provider != inventory_.header.provider || open.connector >= inventory_.header.count) {
             refuse_open(fd, EINVAL);
             return false;
         }
@@ -612,6 +1072,7 @@ extern "C" int main(int argc, char** argv) {
     } // Kernel grant retirement owns reset and outstanding DMA.
     const int listener = tunix_service_listen(3, "display", SOCK_SEQPACKET | SOCK_NONBLOCK,
                                                UINT32_MAX);
+    if (!driver.start_render_listener()) return 1;
     if (listener < 0 || close(3) || tunix_cap_enter())
         return 1;
     const char ready = 1;
