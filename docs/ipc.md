@@ -306,8 +306,10 @@ MOD or slot replacement takes precedence.
 | Edge-triggered | Drain the descriptor to `EAGAIN`. Initial readiness is checked and later source notifications can coalesce. |
 | One-shot | Rearm with MOD after delivery. |
 
-Sources must support native readiness notifications. Nested sets, RDHUP and
-a kqueue wrapper remain follow-up work.
+The owning process can also watch an event-set FD with poll or select. A queued candidate
+signals readability. The inner wait revalidates the source, so a wake may
+produce an empty result. Sources must support native readiness notifications.
+Nested persistent sets, RDHUP and a kqueue wrapper remain follow-up work.
 
 ### Vectored I/O
 

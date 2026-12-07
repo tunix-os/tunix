@@ -1,11 +1,11 @@
 {
   "version": 1,
   "name": "mesa",
-  "package_version": "25.3.0",
+  "package_version": "26.3.1",
   "source": {
     "kind": "archive",
-    "url": "https://archive.mesa3d.org/mesa-25.3.0.tar.xz",
-    "sha256": "0fd54fea7dbbddb154df05ac752b18621f26d97e27863db3be951417c6abe8ae"
+    "url": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
+    "sha256": "4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961"
   },
   "host_tools": ["meson", "ninja", "python3", "bison", "flex", "pkg-config", "patch", "install"],
   "build_system": "meson",

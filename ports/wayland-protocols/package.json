@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "wayland-protocols",
+  "package_version": "1.45",
+  "source": {
+    "kind": "archive",
+    "url": "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.45/downloads/wayland-protocols-1.45.tar.xz",
+    "sha256": "4d2b2a9e3e099d017dc8107bf1c334d27bb87d9e4aff19a0c8d856d17cd41ef0"
+  },
+  "host_tools": ["meson", "ninja", "wayland-scanner", "pkg-config", "patch", "install"],
+  "build_system": "meson",
+  "configure_args": ["-Dtests=false"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/COPYING", "{destdir}/usr/share/licenses/wayland-protocols/COPYING"]
+  ]
+}

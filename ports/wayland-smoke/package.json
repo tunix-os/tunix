@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "wayland-smoke",
+  "package_version": "1.0",
+  "source": {"kind": "local", "path": "tests/wayland"},
+  "host_tools": ["make", "gcc"],
+  "build_system": "make",
+  "build_dependencies": ["libwayland-dev"],
+  "runtime_dependencies": ["libwayland-client0", "libwayland-server0", "libwayland-bin", "wayland-protocols"],
+  "install_files": [
+    {"from": "wayland-smoke", "to": "usr/bin/wayland-smoke", "mode": "755"}
+  ]
+}

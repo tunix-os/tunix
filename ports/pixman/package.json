@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "pixman",
+  "package_version": "0.46.4",
+  "source": {
+    "kind": "archive",
+    "url": "https://cairographics.org/releases/pixman-0.46.4.tar.gz",
+    "sha256": "d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c"
+  },
+  "host_tools": ["meson", "ninja", "pkg-config", "patch", "install"],
+  "build_system": "meson",
+  "build_dependencies": ["libm-dev"],
+  "runtime_dependencies": ["libm"],
+  "configure_args": ["--buildtype=release", "-Dtests=disabled", "-Ddemos=disabled", "-Dgtk=disabled"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/COPYING", "{destdir}/usr/share/licenses/pixman/COPYING"]
+  ],
+  "package_name": "libpixman-1-0",
+  "subpackages": {
+    "libpixman-1-dev": {
+      "paths": ["usr/include", "usr/lib/libpixman-1.so", "usr/lib/pkgconfig/pixman-1.pc"],
+      "runtime_dependencies": ["libpixman-1-0"]
+    }
+  }
+}

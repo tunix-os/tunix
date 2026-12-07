@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "wayland-scene-test",
+  "package_version": "1.0",
+  "source": {"kind": "local", "path": "tests/wayland"},
+  "host_tools": ["make", "gcc", "wayland-scanner"],
+  "build_system": "make",
+  "build_dependencies": ["libwayland-dev", "wayland-protocols"],
+  "runtime_dependencies": ["libwayland-client0", "tunix-compositor", "weston-simple-shm"],
+  "make_args": ["wayland-scene-test"],
+  "install_files": [
+    {"from": "wayland-scene-test", "to": "usr/bin/wayland-scene-test", "mode": "755"}
+  ]
+}

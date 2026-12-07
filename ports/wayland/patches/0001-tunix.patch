@@ -1,0 +1,853 @@
+--- a/meson.build
++++ b/meson.build
+@@ -85,10 +85,15 @@
+ 	ffi_dep = dependency('libffi')
+ 
+ 	decls = [
+-		{ 'header': 'sys/signalfd.h', 'symbol': 'SFD_CLOEXEC' },
+-		{ 'header': 'sys/timerfd.h', 'symbol': 'TFD_CLOEXEC' },
+ 		{ 'header': 'time.h', 'symbol': 'CLOCK_MONOTONIC' },
+ 	]
++
++	if host_machine.system() != 'tunix'
++		decls += [
++			{ 'header': 'sys/signalfd.h', 'symbol': 'SFD_CLOEXEC' },
++			{ 'header': 'sys/timerfd.h', 'symbol': 'TFD_CLOEXEC' },
++		]
++	endif
+ 
+ 	foreach d: decls
+ 		if not cc.has_header_symbol(d['header'], d['symbol'], dependencies: epoll_dep, args: cc_args)
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -79,7 +79,10 @@
+ 	endif
+ endif
+ 
+-if meson.is_cross_build() or not get_option('scanner')
++if meson.is_cross_build() and host_machine.system() == 'tunix'
++	# Select the actual native generator rather than the target's .pc entry.
++	wayland_scanner_for_build = find_program('wayland-scanner', native: true, version: '==' + meson.project_version())
++elif meson.is_cross_build() or not get_option('scanner')
+ 	scanner_dep = dependency('wayland-scanner', native: true, version: meson.project_version())
+ 	wayland_scanner_for_build = find_program(scanner_dep.get_variable(pkgconfig: 'wayland_scanner'))
+ else
+@@ -90,7 +93,7 @@
+ 	# wayland libraries
+ 
+ 	mathlib_dep = cc.find_library('m', required: false)
+-	threads_dep = dependency('threads', required: false)
++	threads_dep = host_machine.system() == 'tunix' ? declare_dependency() : dependency('threads', required: false)
+ 
+ 	wayland_private = static_library(
+ 		'wayland-private',
+@@ -169,6 +172,12 @@
+ 		error('We probably need to bump the SONAME of libwayland-server and -client')
+ 	endif
+ 
++	tunix_server_sources = []
++	if host_machine.system() == 'tunix'
++		tunix_server_sources = files('event-loop-tunix.c')
++		install_headers('wayland-server-tunix.h')
++	endif
++
+ 	wayland_server = library(
+ 		'wayland-server',
+ 		sources: [
+@@ -178,7 +187,7 @@
+ 			'wayland-server.c',
+ 			'wayland-shm.c',
+ 			'event-loop.c'
+-		],
++		] + tunix_server_sources,
+ 		# To avoid an unnecessary SONAME bump, wayland 1.x.y produces
+ 		# libwayland-server.so.0.x.y.
+ 		version: '.'.join(['0', wayland_version[1], wayland_version[2]]),
+--- a/src/wayland-os.c
++++ b/src/wayland-os.c
+@@ -106,7 +106,7 @@
+ #endif
+ 	return 0;
+ }
+-#elif defined(SO_PEERCRED)
++#elif defined(SO_PEERCRED) || defined(__tunix__)
+ int
+ wl_os_socket_peercred(int sockfd, uid_t *uid, gid_t *gid, pid_t *pid)
+ {
+@@ -242,9 +242,11 @@
+ {
+ 	void *result;
+ 
++#ifndef __tunix__
+ 	/* Make sure any pending write is flushed. */
+ 	if (msync(old_data, *old_size, MS_SYNC) != 0)
+ 		return MAP_FAILED;
++#endif
+ 
+ 	/* We could try mapping a new block immediately after the current one
+ 	 * with MAP_FIXED, however that is not guaranteed to work and breaks
+--- a/src/event-loop.c
++++ b/src/event-loop.c
+@@ -35,8 +35,12 @@
+ #include <sys/socket.h>
+ #include <sys/un.h>
+ #include <sys/epoll.h>
++#ifdef __tunix__
++#include "event-loop-tunix.h"
++#else
+ #include <sys/signalfd.h>
+ #include <sys/timerfd.h>
++#endif
+ #include <unistd.h>
+ #include "timespec-util.h"
+ #include "wayland-util.h"
+@@ -66,6 +70,9 @@
+ 	/* pointers to the user-visible event sources */
+ 	struct wl_event_source_timer **data;
+ 	int space, active, count;
++#ifdef __tunix__
++	struct wl_tunix_timer timer;
++#endif
+ };
+ 
+ struct wl_event_loop {
+@@ -258,25 +265,35 @@
+ }
+ 
+ static int
+-set_timer(int timerfd, struct timespec deadline) {
++set_timer(struct wl_timer_heap *timers, struct timespec deadline) {
++#ifdef __tunix__
++	wl_tunix_timer_set(&timers->timer, &deadline);
++	return 0;
++#else
+ 	struct itimerspec its;
+ 
+ 	its.it_interval.tv_sec = 0;
+ 	its.it_interval.tv_nsec = 0;
+ 	its.it_value = deadline;
+-	return timerfd_settime(timerfd, TFD_TIMER_ABSTIME, &its, NULL);
++	return timerfd_settime(timers->base.fd, TFD_TIMER_ABSTIME, &its, NULL);
++#endif
+ }
+ 
+ static int
+-clear_timer(int timerfd)
+-{
++clear_timer(struct wl_timer_heap *timers)
++{
++#ifdef __tunix__
++	wl_tunix_timer_set(&timers->timer, NULL);
++	return 0;
++#else
+ 	struct itimerspec its;
+ 
+ 	its.it_interval.tv_sec = 0;
+ 	its.it_interval.tv_nsec = 0;
+ 	its.it_value.tv_sec = 0;
+ 	its.it_value.tv_nsec = 0;
+-	return timerfd_settime(timerfd, 0, &its, NULL);
++	return timerfd_settime(timers->base.fd, 0, &its, NULL);
++#endif
+ }
+ 
+ static void
+@@ -298,7 +315,11 @@
+ wl_timer_heap_release(struct wl_timer_heap *timers)
+ {
+ 	if (timers->base.fd != -1) {
++#ifdef __tunix__
++		wl_tunix_timer_close(&timers->timer);
++#else
+ 		close(timers->base.fd);
++#endif
+ 	}
+ 	free(timers->data);
+ }
+@@ -316,14 +337,23 @@
+ 	ep.events = EPOLLIN;
+ 	ep.data.ptr = timers;
+ 
+-	timer_fd = timerfd_create(CLOCK_MONOTONIC,
+-				  TFD_CLOEXEC | TFD_NONBLOCK);
++#ifdef __tunix__
++	if (wl_tunix_timer_open(&timers->timer) < 0)
++		return -1;
++	timer_fd = timers->timer.pipe[0];
++#else
++	timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+ 	if (timer_fd < 0)
+ 		return -1;
++#endif
+ 
+ 	if (epoll_ctl(timers->base.loop->epoll_fd,
+ 		      EPOLL_CTL_ADD, timer_fd, &ep) < 0) {
++#ifdef __tunix__
++		wl_tunix_timer_close(&timers->timer);
++#else
+ 		close(timer_fd);
++#endif
+ 		return -1;
+ 	}
+ 
+@@ -514,10 +544,10 @@
+ 		list_tail->next_due = NULL;
+ 
+ 	if (timers->active > 0) {
+-		if (set_timer(timers->base.fd, timers->data[0]->deadline) < 0)
++		if (set_timer(timers, timers->data[0]->deadline) < 0)
+ 			return -1;
+ 	} else {
+-		if (clear_timer(timers->base.fd) < 0)
++		if (clear_timer(timers) < 0)
+ 			return -1;
+ 	}
+ 
+@@ -642,7 +672,7 @@
+ 		if (tsource->heap_idx == 0) {
+ 			/* Only update the timerfd if the new deadline is
+ 			 * the earliest */
+-			if (set_timer(timers->base.fd, deadline) < 0)
++			if (set_timer(timers, deadline) < 0)
+ 				return -1;
+ 		}
+ 	} else {
+@@ -653,7 +683,7 @@
+ 		if (timers->active == 0) {
+ 			/* Only update the timerfd if this was the last
+ 			 * active timer */
+-			if (clear_timer(timers->base.fd) < 0)
++			if (clear_timer(timers) < 0)
+ 				return -1;
+ 		}
+ 	}
+@@ -667,6 +697,9 @@
+ 	struct wl_event_source base;
+ 	int signal_number;
+ 	wl_event_loop_signal_func_t func;
++#ifdef __tunix__
++	struct wl_tunix_signal watch;
++#endif
+ };
+ 
+ /** \endcond */
+@@ -677,6 +710,15 @@
+ {
+ 	struct wl_event_source_signal *signal_source =
+ 		(struct wl_event_source_signal *) source;
++#ifdef __tunix__
++	char ready;
++	ssize_t count;
++	do {
++		count = read(source->fd, &ready, 1);
++	} while (count < 0 && errno == EINTR);
++	if (count != 1)
++		return 0;
++#else
+ 	struct signalfd_siginfo signal_info;
+ 	int len;
+ 
+@@ -684,6 +726,7 @@
+ 	if (!(len == -1 && errno == EAGAIN) && len != sizeof signal_info)
+ 		/* Is there anything we can do here?  Will this ever happen? */
+ 		wl_log("signalfd read error: %s\n", strerror(errno));
++#endif
+ 
+ 	return signal_source->func(signal_source->signal_number,
+ 				   signal_source->base.data);
+@@ -719,7 +762,6 @@
+ 			 void *data)
+ {
+ 	struct wl_event_source_signal *source;
+-	sigset_t mask;
+ 
+ 	source = zalloc(sizeof *source);
+ 	if (source == NULL)
+@@ -728,14 +770,31 @@
+ 	source->base.interface = &signal_source_interface;
+ 	source->signal_number = signal_number;
+ 
++	source->func = func;
++#ifdef __tunix__
++	if (wl_tunix_signal_open(&source->watch, signal_number) < 0) {
++		free(source);
++		return NULL;
++	}
++	source->base.fd = source->watch.reader;
++	int writer = source->watch.writer;
++	if (!add_source(loop, &source->base, WL_EVENT_READABLE, data)) {
++		close(writer);
++		return NULL;
++	}
++	if (wl_tunix_signal_start(&source->watch) < 0) {
++		wl_event_source_remove(&source->base);
++		return NULL;
++	}
++	return &source->base;
++#else
++	sigset_t mask;
+ 	sigemptyset(&mask);
+ 	sigaddset(&mask, signal_number);
+ 	source->base.fd = signalfd(-1, &mask, SFD_CLOEXEC | SFD_NONBLOCK);
+ 	sigprocmask(SIG_BLOCK, &mask, NULL);
+-
+-	source->func = func;
+-
+ 	return add_source(loop, &source->base, WL_EVENT_READABLE, data);
++#endif
+ }
+ 
+ /** \cond INTERNAL */
+@@ -837,7 +896,13 @@
+ 	 * isn't enough in case we've dup'ed the fd. */
+ 	if (source->fd >= 0) {
+ 		epoll_ctl(loop->epoll_fd, EPOLL_CTL_DEL, source->fd, NULL);
+-		close(source->fd);
++#ifdef __tunix__
++		if (source->interface == &signal_source_interface) {
++			struct wl_event_source_signal *watch = wl_container_of(source, watch, base);
++			wl_tunix_signal_close(&watch->watch);
++		} else
++#endif
++			close(source->fd);
+ 		source->fd = -1;
+ 	}
+ 
+--- /dev/null
++++ b/src/event-loop-tunix.h
+@@ -0,0 +1,37 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++
++#include <stdbool.h>
++#include <pthread.h>
++#include <signal.h>
++#include <time.h>
++
++/* One timer notification per event loop. Libwayland's heap remains the
++ * authority over deadlines and callback order. The pipe makes it possible
++ * to embed this loop in another FD-based dispatcher. */
++struct wl_tunix_timer {
++	pthread_t worker;
++	pthread_mutex_t lock;
++	pthread_cond_t changed;
++	struct timespec deadline;
++	int pipe[2];
++	bool armed, stopping;
++};
++
++int wl_tunix_timer_open(struct wl_tunix_timer *timer);
++void wl_tunix_timer_set(struct wl_tunix_timer *timer, const struct timespec *deadline);
++void wl_tunix_timer_close(struct wl_tunix_timer *timer);
++
++/* Wait for a blocked POSIX signal without installing a process-wide handler.
++ * The reader is nonblocking. A full stream parks the writer until draining or
++ * shutdown, preserving queued real-time signal notifications. */
++struct wl_tunix_signal {
++	pthread_t worker;
++	int reader, writer;
++	int number;
++	bool stopping, started;
++};
++
++int wl_tunix_signal_open(struct wl_tunix_signal *watch, int number);
++int wl_tunix_signal_start(struct wl_tunix_signal *watch);
++void wl_tunix_signal_close(struct wl_tunix_signal *watch);
+--- /dev/null
++++ b/src/event-loop-tunix.c
+@@ -0,0 +1,181 @@
++/* SPDX-License-Identifier: MIT */
++#include "event-loop-tunix.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <sys/socket.h>
++#include <unistd.h>
++
++static void *
++timer_run(void *arg)
++{
++	struct wl_tunix_timer *timer = arg;
++
++	pthread_mutex_lock(&timer->lock);
++	while (!timer->stopping) {
++		if (!timer->armed) {
++			pthread_cond_wait(&timer->changed, &timer->lock);
++			continue;
++		}
++
++		struct timespec deadline = timer->deadline;
++		int error = pthread_cond_timedwait(&timer->changed, &timer->lock, &deadline);
++		if (error == ETIMEDOUT && timer->armed &&
++		    timer->deadline.tv_sec == deadline.tv_sec &&
++		    timer->deadline.tv_nsec == deadline.tv_nsec) {
++			timer->armed = false;
++			/* EAGAIN means the loop already has a pending wake. */
++			char ready = 1;
++			while (write(timer->pipe[1], &ready, 1) < 0 && errno == EINTR)
++				;
++		}
++	}
++	pthread_mutex_unlock(&timer->lock);
++	return NULL;
++}
++
++int
++wl_tunix_timer_open(struct wl_tunix_timer *timer)
++{
++	int error = pthread_mutex_init(&timer->lock, NULL);
++	if (error)
++		goto fail;
++
++	pthread_condattr_t attributes;
++	error = pthread_condattr_init(&attributes);
++	if (error)
++		goto mutex;
++	error = pthread_condattr_setclock(&attributes, CLOCK_MONOTONIC);
++	if (!error)
++		error = pthread_cond_init(&timer->changed, &attributes);
++	pthread_condattr_destroy(&attributes);
++	if (error)
++		goto mutex;
++	if (pipe2(timer->pipe, O_NONBLOCK | O_CLOEXEC) < 0) {
++		error = errno;
++		goto condition;
++	}
++	error = pthread_create(&timer->worker, NULL, timer_run, timer);
++	if (!error)
++		return 0;
++
++	close(timer->pipe[0]);
++	close(timer->pipe[1]);
++condition:
++	pthread_cond_destroy(&timer->changed);
++mutex:
++	pthread_mutex_destroy(&timer->lock);
++fail:
++	errno = error;
++	return -1;
++}
++
++void
++wl_tunix_timer_set(struct wl_tunix_timer *timer, const struct timespec *deadline)
++{
++	pthread_mutex_lock(&timer->lock);
++	char expired;
++	while (read(timer->pipe[0], &expired, 1) < 0 && errno == EINTR)
++		;
++	timer->armed = deadline != NULL;
++	if (deadline)
++		timer->deadline = *deadline;
++	pthread_cond_signal(&timer->changed);
++	pthread_mutex_unlock(&timer->lock);
++}
++
++void
++wl_tunix_timer_close(struct wl_tunix_timer *timer)
++{
++	pthread_mutex_lock(&timer->lock);
++	timer->stopping = true;
++	pthread_cond_signal(&timer->changed);
++	pthread_mutex_unlock(&timer->lock);
++	pthread_join(timer->worker, NULL);
++	close(timer->pipe[0]);
++	close(timer->pipe[1]);
++	pthread_cond_destroy(&timer->changed);
++	pthread_mutex_destroy(&timer->lock);
++}
++
++static void *
++signal_run(void *arg)
++{
++	struct wl_tunix_signal *watch = arg;
++	sigset_t mask;
++	sigemptyset(&mask);
++	sigaddset(&mask, watch->number);
++
++	while (!__atomic_load_n(&watch->stopping, __ATOMIC_ACQUIRE)) {
++		int number;
++		int error = sigwait(&mask, &number);
++		if (error == EINTR)
++			continue;
++		if (error || __atomic_load_n(&watch->stopping, __ATOMIC_ACQUIRE))
++			break;
++
++		const char ready = 1;
++		ssize_t size;
++		do {
++			size = send(watch->writer, &ready, 1, MSG_NOSIGNAL);
++		} while (size < 0 && errno == EINTR);
++		if (size != 1)
++			break;
++	}
++	return NULL;
++}
++
++int
++wl_tunix_signal_open(struct wl_tunix_signal *watch, int number)
++{
++	sigset_t mask;
++	sigemptyset(&mask);
++	if (number == SIGKILL || number == SIGSTOP || sigaddset(&mask, number) < 0) {
++		errno = EINVAL;
++		return -1;
++	}
++	int pair[2];
++	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) < 0)
++		return -1;
++	if (fcntl(pair[0], F_SETFL, O_NONBLOCK) < 0) {
++		int error = errno;
++		close(pair[0]);
++		close(pair[1]);
++		errno = error;
++		return -1;
++	}
++	watch->reader = pair[0];
++	watch->writer = pair[1];
++	watch->number = number;
++	return 0;
++}
++
++int
++wl_tunix_signal_start(struct wl_tunix_signal *watch)
++{
++	sigset_t mask, previous;
++	sigemptyset(&mask);
++	sigaddset(&mask, watch->number);
++	int error = pthread_sigmask(SIG_BLOCK, &mask, &previous);
++	if (!error) {
++		error = pthread_create(&watch->worker, NULL, signal_run, watch);
++		if (error)
++			pthread_sigmask(SIG_SETMASK, &previous, NULL);
++	}
++	watch->started = !error;
++	errno = error;
++	return error ? -1 : 0;
++}
++
++void
++wl_tunix_signal_close(struct wl_tunix_signal *watch)
++{
++	if (watch->started) {
++		__atomic_store_n(&watch->stopping, true, __ATOMIC_RELEASE);
++		shutdown(watch->reader, SHUT_RDWR);
++		pthread_kill(watch->worker, watch->number);
++		pthread_join(watch->worker, NULL);
++	}
++	close(watch->reader);
++	close(watch->writer);
++}
+--- a/src/wayland-server.c
++++ b/src/wayland-server.c
+@@ -39,7 +39,6 @@
+ #include <dlfcn.h>
+ #include <sys/time.h>
+ #include <fcntl.h>
+-#include <sys/eventfd.h>
+ #include <sys/file.h>
+ #include <sys/stat.h>
+ 
+@@ -109,7 +108,7 @@
+ 	wl_display_global_filter_func_t global_filter;
+ 	void *global_filter_data;
+ 
+-	int terminate_efd;
++	int terminate_pipe[2];
+ 	struct wl_event_source *term_source;
+ 
+ 	size_t max_buffer_size;
+@@ -1215,12 +1214,11 @@
+ 		return NULL;
+ 	}
+ 
+-	display->terminate_efd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+-	if (display->terminate_efd < 0)
+-		goto err_eventfd;
++	if (pipe2(display->terminate_pipe, O_CLOEXEC | O_NONBLOCK) < 0)
++		goto err_pipe;
+ 
+ 	display->term_source = wl_event_loop_add_fd(display->loop,
+-						    display->terminate_efd,
++						    display->terminate_pipe[0],
+ 						    WL_EVENT_READABLE,
+ 						    handle_display_terminate,
+ 						    NULL);
+@@ -1249,8 +1247,9 @@
+ 	return display;
+ 
+ err_term_source:
+-	close(display->terminate_efd);
+-err_eventfd:
++	close(display->terminate_pipe[0]);
++	close(display->terminate_pipe[1]);
++err_pipe:
+ 	wl_event_loop_destroy(display->loop);
+ 	free(display);
+ 	return NULL;
+@@ -1313,7 +1312,8 @@
+ 		wl_socket_destroy(s);
+ 	}
+ 
+-	close(display->terminate_efd);
++	close(display->terminate_pipe[0]);
++	close(display->terminate_pipe[1]);
+ 	wl_event_source_remove(display->term_source);
+ 
+ 	wl_event_loop_destroy(display->loop);
+@@ -1578,7 +1578,7 @@
+ 
+ 	display->run = false;
+ 
+-	ret = write(display->terminate_efd, &terminate, sizeof(terminate));
++	ret = write(display->terminate_pipe[1], &terminate, sizeof(terminate));
+ 	if (ret < 0 && errno != EAGAIN)
+ 		wl_abort("Write failed at shutdown\n");
+ }
+--- a/src/wayland-shm.c
++++ b/src/wayland-shm.c
+@@ -49,13 +49,28 @@
+ #include "wayland-util.h"
+ #include "wayland-private.h"
+ #include "wayland-server.h"
++#ifdef __tunix__
++#include "wayland-server-tunix.h"
++#include <tunix/checked_copy.h>
++#endif
+ 
+ /* This once_t is used to synchronize installing the SIGBUS handler
+  * and creating the TLS key. This will be done in the first call
+  * wl_shm_buffer_begin_access which can happen from any thread */
+ static pthread_once_t wl_shm_sigbus_once = PTHREAD_ONCE_INIT;
+ static pthread_key_t wl_shm_sigbus_data_key;
++#ifdef __tunix__
++struct wl_tunix_shm_access {
++	struct wl_tunix_shm_access *previous;
++	struct wl_shm_buffer *buffer;
++	unsigned char snapshot[];
++};
++static int access_key_error;
++static _Thread_local unsigned rejected_accesses;
++static void init_sigbus_data_key(void);
++#else
+ static struct sigaction wl_shm_old_sigbus_action;
++#endif
+ 
+ struct wl_shm_pool {
+ 	struct wl_resource *resource;
+@@ -261,7 +276,9 @@
+ 		return;
+ 	}
+ 
+-	if (offset < 0 || width <= 0 || height <= 0 || stride < width ||
++	if (((format == WL_SHM_FORMAT_ARGB8888 || format == WL_SHM_FORMAT_XRGB8888) &&
++	     (int64_t)width * 4 > stride) ||
++	    offset < 0 || width <= 0 || height <= 0 || stride < width ||
+ 	    INT32_MAX / stride < height ||
+ 	    offset > pool->size - stride * height) {
+ 		wl_resource_post_error(resource,
+@@ -370,6 +387,13 @@
+ 		goto err_close;
+ 	}
+ 
++#ifdef __tunix__
++	if (fstat(fd, &statbuf) < 0 || !S_ISREG(statbuf.st_mode) || statbuf.st_size < size) {
++		wl_resource_post_error(resource, WL_SHM_ERROR_INVALID_FD,
++				       "SHM backing is not a file of the advertised size");
++		goto err_close;
++	}
++#endif
+ 	pool = zalloc(sizeof *pool);
+ 	if (pool == NULL) {
+ 		wl_client_post_no_memory(client);
+@@ -393,7 +417,12 @@
+ 	pool->external_refcount = 0;
+ 	pool->size = size;
+ 	pool->new_size = size;
++#ifdef __tunix__
++	/* A compositor samples the client backing. Accept attenuated read-only FDs. */
++	prot = PROT_READ;
++#else
+ 	prot = PROT_READ | PROT_WRITE;
++#endif
+ 	flags = MAP_SHARED;
+ 	pool->data = mmap(NULL, size, prot, flags, fd, 0);
+ 	if (pool->data == MAP_FAILED) {
+@@ -417,6 +446,9 @@
+ 	if (!pool->resource) {
+ 		wl_client_post_no_memory(client);
+ 		munmap(pool->data, pool->size);
++#ifndef MREMAP_MAYMOVE
++		close(pool->mmap_fd);
++#endif
+ 		free(pool);
+ 		return;
+ 	}
+@@ -522,7 +554,18 @@
+ 		wl_log("Buffer address requested when its parent pool "
+ 		       "has an external reference and a deferred resize "
+ 		       "pending.\n");
++#ifdef __tunix__
++	/* This pointer is valid until the matching end_access call. */
++	pthread_once(&wl_shm_sigbus_once, init_sigbus_data_key);
++	if (access_key_error || rejected_accesses)
++		return NULL;
++	struct wl_tunix_shm_access *access = pthread_getspecific(wl_shm_sigbus_data_key);
++	while (access && access->buffer != buffer)
++		access = access->previous;
++	return access ? access->snapshot : NULL;
++#else
+ 	return buffer->pool->data + buffer->offset;
++#endif
+ }
+ 
+ WL_EXPORT uint32_t
+@@ -622,6 +665,52 @@
+ 	shm_pool_unref(pool, true);
+ }
+ 
++#ifdef __tunix__
++static void
++invalid_backing(struct wl_shm_buffer *buffer)
++{
++	if (buffer->resource)
++		wl_resource_post_error(buffer->resource, WL_SHM_ERROR_INVALID_FD,
++				       "SHM backing changed during access");
++	else if (buffer->client)
++		wl_client_post_implementation_error(buffer->client,
++						    "SHM backing changed during access");
++}
++
++WL_EXPORT int
++wl_tunix_shm_buffer_copy(struct wl_shm_buffer *buffer, size_t offset,
++			 void *destination, size_t bytes)
++{
++	const size_t size = (size_t)buffer->stride * buffer->height;
++	if (offset > size || bytes > size - offset) {
++		errno = EINVAL;
++		return -1;
++	}
++	if (tunix_copy_checked(destination, buffer->pool->data + buffer->offset + offset, bytes)) {
++		invalid_backing(buffer);
++		errno = EFAULT;
++		return -1;
++	}
++	return 0;
++}
++
++static void
++destroy_accesses(void *storage)
++{
++	struct wl_tunix_shm_access *access = storage;
++	while (access) {
++		struct wl_tunix_shm_access *previous = access->previous;
++		free(access);
++		access = previous;
++	}
++}
++
++static void
++init_sigbus_data_key(void)
++{
++	access_key_error = pthread_key_create(&wl_shm_sigbus_data_key, destroy_accesses);
++}
++#else
+ static void
+ reraise_sigbus(void)
+ {
+@@ -688,6 +777,7 @@
+ 
+ 	pthread_key_create(&wl_shm_sigbus_data_key, destroy_sigbus_data);
+ }
++#endif
+ 
+ /** Mark that the given SHM buffer is about to be accessed
+  *
+@@ -728,6 +818,31 @@
+ WL_EXPORT void
+ wl_shm_buffer_begin_access(struct wl_shm_buffer *buffer)
+ {
++#ifdef __tunix__
++	pthread_once(&wl_shm_sigbus_once, init_sigbus_data_key);
++	if (access_key_error || rejected_accesses)
++		goto exhausted;
++
++	const size_t bytes = (size_t)buffer->stride * buffer->height;
++	struct wl_tunix_shm_access *access = malloc(sizeof *access + bytes);
++	if (!access)
++		goto exhausted;
++
++	access->previous = pthread_getspecific(wl_shm_sigbus_data_key);
++	access->buffer = buffer;
++	if (pthread_setspecific(wl_shm_sigbus_data_key, access)) {
++		free(access);
++		goto exhausted;
++	}
++	if (wl_tunix_shm_buffer_copy(buffer, 0, access->snapshot, bytes))
++		memset(access->snapshot, 0, bytes);
++	return;
++
++exhausted:
++	++rejected_accesses;
++	if (buffer->client)
++		wl_client_post_no_memory(buffer->client);
++#else
+ 	struct wl_shm_pool *pool = buffer->pool;
+ 	struct wl_shm_sigbus_data *sigbus_data;
+ 
+@@ -751,6 +866,7 @@
+ 
+ 	sigbus_data->current_pool = pool;
+ 	sigbus_data->access_count++;
++#endif
+ }
+ 
+ /** Ends the access to a buffer started by wl_shm_buffer_begin_access()
+@@ -767,6 +883,17 @@
+ WL_EXPORT void
+ wl_shm_buffer_end_access(struct wl_shm_buffer *buffer)
+ {
++#ifdef __tunix__
++	if (rejected_accesses) {
++		--rejected_accesses;
++		return;
++	}
++	struct wl_tunix_shm_access *access = pthread_getspecific(wl_shm_sigbus_data_key);
++	if (access && access->buffer == buffer) {
++		pthread_setspecific(wl_shm_sigbus_data_key, access->previous);
++		free(access);
++	}
++#else
+ 	struct wl_shm_pool *pool = buffer->pool;
+ 	struct wl_shm_sigbus_data *sigbus_data;
+ 
+@@ -795,6 +922,7 @@
+ 
+ 		sigbus_data->current_pool = NULL;
+ 	}
++#endif
+ }
+ 
+ /** \cond */ /* Deprecated functions below. */
+--- /dev/null
++++ b/src/wayland-server-tunix.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: MIT */
++#pragma once
++
++#include <stddef.h>
++#include "wayland-server-core.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/** Copy a byte range of a wl_shm buffer into compositor-owned storage.
++ * Call in the resource owner context. A revoked/truncated mapping posts a
++ * protocol error. On failure the destination may contain a copied prefix.
++ * The destination must be writable and must not alias the buffer. */
++int wl_tunix_shm_buffer_copy(struct wl_shm_buffer *, size_t offset,
++			     void *destination, size_t bytes);
++
++#ifdef __cplusplus
++}
++#endif

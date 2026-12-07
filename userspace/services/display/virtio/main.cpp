@@ -1044,7 +1044,8 @@ public:
             if (!getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &peer, &length) &&
                 length == sizeof(peer) && peer.incarnation && peer.image &&
                 ((peer.role == TU_ROLE_INIT && peer.flags == TUNIX_SERVICE_PEER_SUPERVISOR) ||
-                 (peer.role == TU_ROLE_TERMINAL && peer.flags == TUNIX_SERVICE_PEER_DELEGATED)) &&
+                 (peer.role == TU_ROLE_TERMINAL && peer.flags == TUNIX_SERVICE_PEER_DELEGATED) ||
+                 (peer.role == TU_ROLE_NONE && peer.flags == TUNIX_SERVICE_PEER_DISPLAY)) &&
                 peer.provider == inventory_.header.provider && sockets.reserve(count + 1)) {
                 const size_t bytes = sizeof(inventory_.header) +
                     inventory_.header.count * sizeof(tunix_display_connector);

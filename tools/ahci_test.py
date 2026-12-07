@@ -178,6 +178,10 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         commands = [('cache-pressure', 'VM cache growth, pressure reclaim and regrowth passed')]
     elif native_product == 'mesa':
         commands = [('mesa-smoke', 'Mesa EGL qualification passed')]
+    elif native_product == 'wayland-wire':
+        commands = [('wayland-smoke', 'Wayland wire and event-loop qualification passed')]
+    elif native_product == 'wayland-scene':
+        commands = [('wayland-scene-test', 'Wayland scene qualification passed')]
     elif native_product == 'driver-sdk':
         commands = [('native-build', 'Native driver SDK qualification passed')]
     elif native_product:
@@ -211,7 +215,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             key = {'/': 'slash', '-': 'minus', ' ': 'spc', '\n': 'ret'}.get(char, char)
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
-        deadline = time.monotonic() + (14400 if native_product == "cmake" else 3600 if native_product else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
+        long_native = native_product and native_product not in ('mesa', 'wayland-wire', 'wayland-scene')
+        deadline = time.monotonic() + (14400 if native_product == "cmake" else 3600 if long_native else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
         cursor = start
         transcript = bytearray()
         while time.monotonic() < deadline:
@@ -397,7 +402,8 @@ def readback(qmp, qtest, device_id='storage'):
 
 
 def run(args):
-    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa')
+    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa',
+                                               'wayland-wire', 'wayland-scene')
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
     if args.multi_controller:
@@ -492,6 +498,9 @@ def run(args):
                    '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
+        if args.wayland_output:
+            command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
+                        '-device', 'virtio-vga,bus=gpurp,iommu_platform=on,xres=1280,yres=800']
         if args.mesa_virgl:
             command[command.index('-display') + 1] = 'egl-headless'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
@@ -557,7 +566,7 @@ def run(args):
             if guest:
                 guest.close()
             try:
-                evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=((2,) if args.mesa_virgl else ()) + ((3,) if args.nic else ()) + ((5, 6) if args.multi_controller else (5,)))
+                evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=((2,) if args.mesa_virgl or args.wayland_output else ()) + ((3,) if args.nic else ()) + ((5, 6) if args.multi_controller else (5,)))
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
                 affinity = None
                 if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
@@ -573,6 +582,7 @@ def run(args):
                 qmp_commands(qmp, [('cont', {})])
                 deadline = time.monotonic() + (420 if args.login_fixture else 90)
                 captured_egl = False
+                captured_wayland = False
                 egl_trace_start = None
                 exercised_input = False
                 input_prompt_count = 0
@@ -583,6 +593,19 @@ def run(args):
                 marker = expected_marker(args)
                 while time.monotonic() < deadline:
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
+                    if args.wayland_output and not captured_wayland and 'Wayland native pixels visible' in text:
+                        capture = work / 'wayland.ppm'
+                        qmp_commands(qmp, [('screendump', {'filename': str(capture.resolve())})])
+                        magic, size, maximum, pixels = capture.read_bytes().split(b'\n', 3)
+                        width, height = map(int, size.split())
+                        if magic != b'P6' or maximum != b'255' or len(pixels) != width * height * 3:
+                            raise RuntimeError('invalid Wayland scanout capture')
+                        at = (16 * width + 16) * 3
+                        background = (220 * width + 280) * 3
+                        if pixels[at:at + 3] != bytes((170, 255, 85)) or pixels[background:background + 3] != bytes((24, 32, 48)):
+                            raise RuntimeError('shared pixel lease did not reach Wayland scanout')
+                        print('PASS: Wayland software pixels on the 2D scanout')
+                        captured_wayland = True
                     if args.mesa_virgl and egl_trace_start is None and 'init: accelerated GPU front visible ' in text:
                         egl_trace_start = (args.output / (label + '.stderr')).stat().st_size
                     if args.mesa_virgl and not captured_egl and 'init: accelerated GPU resized ' in text:
@@ -855,6 +878,15 @@ def run(args):
                 (args.output / (label + '.hardware.json')).write_text(json.dumps(hardware, indent=2))
                 assert bool(hardware['pci_command'] & 4) == (args.profile in ('normal', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery')), 'incorrect hardware BME'
                 if clean_shutdown:
+                    if args.wayland_output:
+                        if not captured_wayland or 'init: Wayland output lease released' not in text:
+                            raise RuntimeError('missing Wayland scanout or lease retirement')
+                        capture = work / 'restored.ppm'
+                        qmp_commands(qmp, [('screendump', {'filename': str(capture.resolve())})])
+                        restored = capture.read_bytes().split(b'\n', 3)[3]
+                        if len(set(restored)) < 3 or restored[at:at + 3] == bytes((170, 255, 85)):
+                            raise RuntimeError('text VT was not restored after the Wayland lease')
+                        print('PASS: text VT restored with a working shell')
                     # Source builds leave unrelated buffered metadata dirty.
                     # Qualify their installed files across a normal guest shutdown.
                     from terminal_fixture import Keyboard
@@ -1121,7 +1153,8 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa'))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene'))
+    parser.add_argument('--wayland-output', action='store_true')
     parser.add_argument('--mesa-virgl', action='store_true')
     parser.add_argument('--maintainer-tools', action='store_true')
     parser.add_argument('--compiler-install', action='store_true')

@@ -1,4 +1,5 @@
 #include <tunix/display_surface.h>
+#include <tunix/display_inventory.h>
 #include <tunix/scheduling.h>
 #include <net/if.h>
 #include <signal.h>
@@ -1812,6 +1813,10 @@ extern "C" int tunix_service_start(uint32_t role) {
 
 extern "C" int tunix_rebind_display_terminal(int scope) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_REBIND_DISPLAY_TERMINAL, TU_ROLE_TERMINAL, 0, scope));
+}
+
+extern "C" int tunix_delegate_display(int scope, int32_t child) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_DELEGATE_DISPLAY, child, 0, scope));
 }
 
 extern "C" int tunix_start_display_terminal(int scope) {

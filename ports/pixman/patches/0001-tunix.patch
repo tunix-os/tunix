@@ -1,0 +1,11 @@
+--- a/meson.build
++++ b/meson.build
+@@ -464,7 +464,7 @@
+   config.set('HAVE_LIBPNG', 1)
+ endif
+ dep_m = cc.find_library('m', required : false)
+-dep_threads = dependency('threads')
++dep_threads = host_machine.system() == 'tunix' ? declare_dependency() : dependency('threads')
+ 
+ # MSVC-style compilers do not come with pthreads, so we must link
+ # to it explicitly, currently pthreads-win32 is supported

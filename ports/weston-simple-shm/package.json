@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "name": "weston-simple-shm",
+  "package_version": "14.0.2",
+  "source": {
+    "kind": "archive",
+    "url": "https://gitlab.freedesktop.org/wayland/weston/-/releases/14.0.2/downloads/weston-14.0.2.tar.xz",
+    "sha256": "b47216b3530da76d02a3a1acbf1846a9cd41d24caa86448f9c46f78f20b6e0ac"
+  },
+  "host_tools": ["make", "gcc", "wayland-scanner", "patch"],
+  "build_system": "make",
+  "build_dependencies": ["libwayland-dev", "wayland-protocols"],
+  "runtime_dependencies": ["libwayland-client0"],
+  "make_args": ["-f", "Makefile.tunix"],
+  "install_files": [
+    {"from": "weston-simple-shm", "to": "usr/bin/weston-simple-shm", "mode": "755"},
+    {"from": "COPYING", "to": "usr/share/licenses/weston-simple-shm/COPYING", "mode": "644"}
+  ]
+}

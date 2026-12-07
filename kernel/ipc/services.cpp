@@ -1,4 +1,5 @@
 #include <kernel/ipc.hpp>
+#include <tunix/display_inventory.h>
 #include <kernel/object_index.hpp>
 #include <tunix/render.h>
 #include <kernel/cap_profile.hpp>
@@ -241,9 +242,12 @@ long get_scope(int descriptor, uint64_t rights, vfs::File*& file,
                 vfs::put(file); file = nullptr;
                 return -TU_EPERM;
             }
-            if (delegated)
-                *delegated = {uint32_t(directory.recipient_role), TUNIX_SERVICE_PEER_DELEGATED,
-                              recipient.incarnation, directory.recipient_image, 0};
+            if (delegated) {
+                const auto flags = directory.recipient_role == service_image::Role::none
+                    ? TUNIX_SERVICE_PEER_DISPLAY : TUNIX_SERVICE_PEER_DELEGATED;
+                *delegated = {uint32_t(directory.recipient_role), flags, recipient.incarnation,
+                              directory.recipient_image, 0};
+            }
         }
         auto* current = current_scope(directory);
         auto& caller = *user::current_task()->process;
@@ -388,6 +392,11 @@ long create_nic_delegation(user::Process& recipient, int descriptor, vfs::File*&
 
 long create_gpu_delegation(user::Process& recipient, int descriptor, vfs::File*& result) {
     return create_delegation(recipient, descriptor, result, service_image::Role::terminal,
+                             service_image::Role::gpu_driver, nullptr);
+}
+
+long create_compositor_delegation(user::Process& recipient, int descriptor, vfs::File*& result) {
+    return create_delegation(recipient, descriptor, result, service_image::Role::none,
                              service_image::Role::gpu_driver, nullptr);
 }
 
@@ -746,6 +755,11 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
         error = get_scope(descriptor, TU_RIGHT_LOOKUP, scope_file, &delegated);
     if (error)
         return error;
+    if (delegated.flags == TUNIX_SERVICE_PEER_DISPLAY &&
+        (length != sizeof("display") - 1 || __builtin_memcmp(name, "display", sizeof("display") - 1))) {
+        vfs::put(scope_file);
+        return -TU_EPERM;
+    }
     const auto key = IpcNames::key(name, size_t(length));
     // A delegated connection cannot wait on provider backlog while holding the
     // image gate. Explicit nonblocking setup permits bounded caller retries.
@@ -811,7 +825,9 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
             if (delegated.flags)
                 bind_service_transport(*endpoints[0]);
             if (delegated.flags == TUNIX_SERVICE_PEER_RENDER)
-                bind_render_transport(*endpoints[0], process);
+                bind_display_transport(*endpoints[0], process, sizeof(tunix_render_completion));
+            else if (delegated.flags == TUNIX_SERVICE_PEER_DISPLAY)
+                bind_display_transport(*endpoints[0], process, 0);
             if (delegated.flags & TUNIX_SERVICE_PEER_REMOTE_AUTH)
                 bind_profile_transport(*endpoints[0], delegated.incarnation, delegated.image);
         }

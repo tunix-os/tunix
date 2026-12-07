@@ -1,5 +1,4 @@
 #include <kernel/user_iovecs.hpp>
-#include <tunix/render.h>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/cap_profile.hpp>
@@ -1220,13 +1219,12 @@ long pipe_capacity(vfs::File& file, bool resize, uint64_t bytes, bool privileged
     return result;
 }
 
-void bind_render_transport(vfs::File& file, user::Process& owner) {
+void bind_display_transport(vfs::File& file, user::Process& owner, unsigned reply_bytes) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
     endpoint.bound_process = owner.incarnation;
     endpoint.bound_image = owner.image_epoch;
-    // POLLOUT on the provider end must cover a complete fixed-size reply.
-    // Otherwise a few spare bytes in a full record queue cause a busy loop.
-    endpoint.transport->endpoints[1].reply_bytes = sizeof(tunix_render_completion);
+    // A queue with fixed-size replies wakes the provider only when one fits.
+    endpoint.transport->endpoints[1].reply_bytes = reply_bytes;
     LockedIrq guard(render_leases);
     auto& lease = endpoint.render;
     lease.next = owner.render_leases;

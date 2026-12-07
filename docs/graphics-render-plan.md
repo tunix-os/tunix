@@ -6,7 +6,7 @@ The milestones are an offscreen Mesa triangle, an upstream Wayland shared-memory
 
 The kernel retains PCI, DMA isolation, IRQs, descriptor rights and device retirement. One userspace GPU driver per device owns queues, contexts, resources and fences. Mesa compiles shaders and batches commands in the application. Render authority alone permits neither modesetting nor reading other clients' buffers. The [display contract](display-contract.md) continues to govern output leases.
 
-Init can delegate the console for R0–R4. Introduce display-srv when the console and a graphical session first compete for physical output. It selects the holder of seat and output leases. Drivers and input-srv enforce them locally. User-srv establishes session identity. Terminal-srv owns text VTs, PTYs and canonical cells. The compositor runs as a session process and owns window state, focus and composition.
+Init delegates the output for the rendering and software-window fixtures. Introduce display-srv when the console and a graphical session first compete for physical output. It selects the holder of seat and output leases. Drivers and input-srv enforce them locally. User-srv establishes session identity. Terminal-srv owns text VTs, PTYs and canonical cells. The compositor runs as a session process and owns window state, focus and composition.
 
 An ordinary frame goes from client Mesa to the GPU driver. The application commits a buffer reference over Wayland. The compositor submits its own rendering and presents under its output lease. Init, user-srv and display-srv take no per-frame calls.
 
@@ -20,7 +20,7 @@ An ordinary frame goes from client Mesa to the GPU driver. The application commi
 
 ## Wayland track
 
-W0 and headless W1 can proceed independently once the R2 rights design has been reviewed. Keep application-facing protocols faithful to upstream. Place Tunix-specific adaptation in Mesa, seat/output backends and object import.
+Keep application-facing Wayland protocols faithful to upstream. Place Tunix-specific adaptation in Mesa, seat/output backends and object import. W0 and W1 establish the wire protocol and software-window path for the later seat and accelerated backends.
 
 | Stage | Implementation and exit gate |
 | --- | --- |
@@ -107,7 +107,7 @@ submission's hardware fence before dispatching the next one.
 
 ## R3 and R4 qualification
 
-The native packages use the Mesa 25.3.0 surfaceless EGL frontend and Gallium
+The native packages use the Mesa 26.3.1 surfaceless EGL frontend and Gallium
 GL state tracker. The VirGL winsys uses process-bound Tunix render connections.
 The optional `MESA_VIRGL=1` build admits the reviewed graphics command profile.
 Set `GALLIUM_DRIVER=virpipe` in an application to select it. The ordinary
@@ -120,7 +120,7 @@ software baseline uses softpipe. Both profiles use public EGL and GLES headers.
 | Isolation and scaling | Each lane uses local resource names. The driver snapshots a packet into private DMA staging, translates embedded resource references and validates the whole submit. Texture pixels, private buffers and state objects have lifetime charges. Lane extents and resources grow on demand. The owner checks one request per ready connection per pass. One command submit can carry a full Mesa VirGL command buffer, including the transfer tail. |
 | EGL publication | An unprivileged process exports a sample-only, fenced BGRA8 snapshot from an EGLImage. It sends the leaf over SCM_RIGHTS. The driver can drop the producer's entire context while the snapshot remains live. |
 | Scanout | PID 1 reserves one output and presents the exported texture. The fixture kills the renderer, verifies a resize to 1920×1080 by capturing output pixels, observes zero guest pixel transfers across the presentation run, and returns to a working BusyBox console. |
-| Performance | On Ryzen QEMU, 120 fenced 1920×1080 presentations of an already exported texture took about 152 ms with each virtual remapper. These unpinned functional runs measure control-to-device completion for static content. They exclude rendering, export and vblank. The same textured draw and blending check passed in a Linux VirGL guest with both remappers. |
+| Performance | On Ryzen QEMU with Mesa 26.3.1, 120 fenced 1920×1080 presentations of an already exported texture took 150 ms with virtual AMD-Vi and 153 ms with virtual VT-d. These unpinned functional runs measure control-to-device completion for static content. They exclude rendering, export and vblank. The same textured draw and blending check passed in a Linux VirGL guest with both remappers. |
 | Profile scope | The initial Mesa transport handles single-level 2D textures and buffers, direct graphics draws and the associated state. Expanded formats, GPU queries, optional shader stages and conformance testing require coverage of their wire and lifetime rules. |
 
 The driver makes one GPU snapshot blit at EGL export and then can select that
@@ -128,9 +128,51 @@ snapshot directly for scanout. A mutable source uses the driver's
 double-buffered GPU blit path. Both presentation paths keep the frame on the
 GPU. Pixel downloads remain explicit.
 
-For Wayland, a compositor needs its own output lease, a writable render target
-and a release event based on scanout retirement. The native EGL export returns
+An accelerated compositor needs a writable GPU target and a release event
+based on scanout retirement. The native EGL export returns
 a Tunix allocation FD. It can travel over Wayland's standard FD transport.
 Linux dma-buf import requires a separate backend or compatibility contract.
 The current EGL export is a snapshot. A future shared-buffer export can avoid
 that blit once the client and compositor negotiate ownership and release.
+
+## Wayland software-window implementation
+
+The ports pin Wayland 1.25.0, wayland-protocols 1.45, Pixman 0.46.4 and
+Weston's 14.0.2 software test client. The host scanner generates bindings
+from the pinned XML and the native scanner ships in libwayland-bin. The
+Wayland packages are opt-in.
+
+| Layer | Tunix implementation |
+| --- | --- |
+| Connection | Pathname Unix streams under a directory owned by the session user with mode 0700. Message and FD framing use upstream libwayland. The kernel checks rights on each transferred descriptor. |
+| Event loop | Upstream epoll scheduling and timer heap. A lazy monotonic helper wakes its loop's pollable FD at the current heap deadline. A POSIX signal watcher parks in sigwait and forwards the notification through a socket. Out-of-loop poll wakes may need revalidation. |
+| Software buffers | ARGB8888 and XRGB8888. The compositor uses checked copies from untrusted SHM into an owned image, then releases the client buffer. The standard libwayland access API exposes a temporary checked snapshot. Native compositors can use the checked copy directly and handle an invalidated backing store before composition. |
+| Compositor | One migratable process with a Pixman scene, one output and xdg-shell v1 toplevels. Windows and regions allocate on demand. Damage limits the buffer copy and repaint. Input and interactive policy belong to W2. |
+| Output | The headless backend owns CPU pixels. The native backend writes to the driver's scoped pixel mapping and submits damage through its shared event lane. Init participates in enrollment and VT restoration. Fenced completion releases pixels for reuse. |
+| Weston evaluation | Weston 14 ran its simple-shm client with the headless Pixman backend on Linux. Its build requires libdrm, libinput and libevdev even in that profile. The Tunix compositor uses native output authorization and accepts the same upstream client's software buffers. |
+
+The compositor advertises `wl_compositor` v1, `wl_output` v2, `wl_shm` v2
+and xdg-shell v1. It supports software toplevels and ungrabbed popups. The
+seat and interactive window management are W2. Native presentation currently
+waits for one fenced submission before reusing the software surface.
+
+For a headless session, create a private runtime directory and use the same
+environment for the server and client. Install `tunix-compositor` and
+`weston-simple-shm` from the ports workflow first.
+
+```sh
+export XDG_RUNTIME_DIR="$(mktemp -d /tmp/tunix-wayland.XXXXXX)"
+export WAYLAND_DISPLAY=wayland-0
+tunix-compositor --socket "$WAYLAND_DISPLAY" &
+weston-simple-shm
+```
+
+`make -j32 test-wayland-wire` checks the native libraries, UNIX ancillary data,
+outer event readiness and graceful disconnect. `test-wayland-scene` checks
+overlap, blending, a configure/resize cycle, truncated SHM recovery and the
+Weston client. `test-wayland-output` places that workload on a 2D virtio GPU,
+captures native scanout pixels, retires the lease and checks the restored VT.
+
+The wire and headless scene tests passed under KVM on Ryzen. The output test
+passed with virtual AMD-Vi and VT-d, including captured software scanout,
+restored terminal input and clean ext2 shutdown in each guest.

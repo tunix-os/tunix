@@ -456,6 +456,9 @@ void event_set_checks() {
     if (!child) {
         check(epoll_wait(set, events, 8, 0) == -1 && errno == EPERM,
               "child cannot observe parent's event set");
+        pollfd inherited{set, POLLIN, 0};
+        check(poll(&inherited, 1, 0) == 1 && inherited.revents == POLLNVAL,
+              "outer poll preserves event set ownership");
         _exit(0);
     }
     int status;

@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "name": "wayland",
+  "package_version": "1.25.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://gitlab.freedesktop.org/wayland/wayland/-/releases/1.25.0/downloads/wayland-1.25.0.tar.xz",
+    "sha256": "c065f040afdff3177680600f249727e41a1afc22fccf27222f15f5306faa1f03"
+  },
+  "host_tools": ["meson", "ninja", "python3", "wayland-scanner", "pkg-config", "patch", "install"],
+  "build_system": "meson",
+  "build_dependencies": ["libffi-dev", "libexpat1-dev", "libm-dev"],
+  "runtime_dependencies": ["libffi8", "libm"],
+  "configure_args": ["--buildtype=release", "-Dtests=false", "-Ddocumentation=false", "-Ddtd_validation=false"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/COPYING", "{destdir}/usr/share/licenses/wayland/COPYING"]
+  ],
+  "package_name": "libwayland-client0",
+  "subpackages": {
+    "libwayland-server0": {
+      "globs": ["usr/lib/libwayland-server.so.*"],
+      "runtime_dependencies": ["libffi8", "libm"]
+    },
+    "libwayland-cursor0": {
+      "globs": ["usr/lib/libwayland-cursor.so.*"],
+      "runtime_dependencies": ["libwayland-client0"]
+    },
+    "libwayland-egl1": {
+      "globs": ["usr/lib/libwayland-egl.so.*"],
+      "runtime_dependencies": ["libwayland-client0"]
+    },
+    "libwayland-bin": {
+      "paths": ["usr/bin/wayland-scanner", "usr/lib/pkgconfig/wayland-scanner.pc", "usr/share/wayland", "usr/share/aclocal/wayland-scanner.m4"],
+      "runtime_dependencies": ["libexpat1"]
+    },
+    "libwayland-dev": {
+      "paths": ["usr/include", "usr/lib/libwayland-client.so", "usr/lib/libwayland-server.so", "usr/lib/libwayland-cursor.so", "usr/lib/libwayland-egl.so", "usr/lib/pkgconfig/wayland-client.pc", "usr/lib/pkgconfig/wayland-server.pc", "usr/lib/pkgconfig/wayland-cursor.pc", "usr/lib/pkgconfig/wayland-egl.pc"],
+      "runtime_dependencies": ["libwayland-client0", "libwayland-server0", "libwayland-cursor0", "libwayland-egl1", "libwayland-bin"]
+    }
+  }
+}

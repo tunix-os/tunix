@@ -272,7 +272,7 @@ Install `install-info` on the build host when selecting ports with Info manuals.
 
 ### Mesa development packages
 
-Mesa 25.3.0 builds with host Meson, Ninja 1.13 or newer, Bison, Flex, and
+Mesa 26.3.1 builds with host Meson, Ninja 1.13 or newer, Bison, Flex, and
 Python with Mako and packaging. The Meson adapter uses the same isolated
 target dependency view as other ports. Seed the Tunix cross compiler
 and C++ runtime packages first. `make -j32 port-build PORT=mesa-dev`
@@ -280,3 +280,29 @@ produces the runtime libraries and development headers in tpkg. These
 packages are opt-in. `make -j32 test-mesa-egl MESA_TEST_VIRGL=0` exercises
 the software surfaceless EGL baseline. The experimental acceleration
 test enables the native VirGL adapter and requires the VirGL renderer.
+
+### Wayland packages
+
+Install Meson, Ninja and a host `wayland-scanner` 1.25.0 on PATH. The cross
+build uses it for the pinned core and xdg-shell XML. It also builds a Tunix
+scanner linked to the Tunix Expat port.
+
+If the distribution ships an older scanner, install the host Expat development
+headers and unpack the release archive pinned in the Wayland port. Build just
+the host scanner from that source and put its private install on PATH.
+
+```sh
+meson setup build/host-wayland-build /path/to/wayland-1.25.0 \
+    --prefix "$PWD/build/host-wayland" -Dlibraries=false -Dtests=false \
+    -Ddocumentation=false -Ddtd_validation=false
+ninja -C build/host-wayland-build -j"$(nproc)" install
+export PATH="$PWD/build/host-wayland/bin:$PATH"
+```
+
+Build `libwayland-dev` for headers, the client and server libraries, and native
+developer tools. `wayland-protocols` installs the XML. The `tunix-compositor`
+and `weston-simple-shm` opt-in packages provide a runnable software window
+example. See the [Wayland implementation and commands](graphics-render-plan.md#wayland-software-window-implementation).
+
+The libffi port supports native foreign calls. Allocating an executable
+closure trampoline returns `ENOTSUP` until the port has a Tunix W^X allocator.

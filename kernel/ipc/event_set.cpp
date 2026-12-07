@@ -78,6 +78,7 @@ struct EventSet {
     unsigned count = 0;
     uint64_t next_version = 1;
     thread::WaitQueue ready;
+    PollSource events;
     bool closed = false;
 };
 
@@ -129,8 +130,10 @@ void notify(void* raw) {
             ++set.count;
         }
     }
-    if (wake)
+    if (wake) {
         set.ready.wake_all();
+        set.events.notify();
+    }
 }
 
 // Source unsubscription joins any callback before the watch is freed.
@@ -154,6 +157,7 @@ void close_set(vfs::File& file) {
         set.closed = true;
     }
     set.ready.wake_all();
+    set.events.notify();
 }
 
 void release_set(vfs::File& file) {
@@ -168,9 +172,33 @@ void release_set(vfs::File& file) {
     uncharge(sizeof(vfs::File));
 }
 
+bool owns_set(const EventSet& set, const user::Process& process) {
+    return set.owner == process.incarnation &&
+           set.domain == __atomic_load_n(&process.files->event_domain, __ATOMIC_ACQUIRE);
+}
+
+unsigned set_ready(vfs::File& file) {
+    auto& set = *static_cast<EventSet*>(file.context);
+    auto* task = user::current_task();
+    if (!task || !owns_set(set, *task->process))
+        return TU_POLLNVAL;
+    LockedIrq guard(set.ready_lock);
+    if (set.closed)
+        return TU_POLLHUP;
+    // A candidate can lose readiness before collection. Only the event-set
+    // wait consumes candidates and revalidates the watched file's state.
+    return set.head ? TU_POLLIN : 0;
+}
+
+PollSource* set_source(vfs::File& file) {
+    auto& set = *static_cast<EventSet*>(file.context);
+    auto* task = user::current_task();
+    return task && owns_set(set, *task->process) ? &set.events : nullptr;
+}
+
 const vfs::Operations operations{
     .read = nullptr, .write = nullptr, .ioctl = nullptr, .release = release_set,
-    .ready = nullptr, .source = nullptr, .stat = nullptr, .close_last = close_set,
+    .ready = set_ready, .source = set_source, .stat = nullptr, .close_last = close_set,
     .mandatory_cloexec = true};
 
 struct Pin {
@@ -184,8 +212,7 @@ long get_set(vfs::Files& files, int fd, Pin& pin, EventSet*& set) {
     if (pin.file->operations != &operations)
         return -TU_EINVAL;
     set = static_cast<EventSet*>(pin.file->context);
-    if (set->owner != user::current_task()->process->incarnation ||
-        set->domain != __atomic_load_n(&files.event_domain, __ATOMIC_ACQUIRE))
+    if (!owns_set(*set, *user::current_task()->process))
         return -TU_EPERM;
     return 0;
 }
@@ -306,7 +333,7 @@ long event_set_create(unsigned flags) {
     file->context = set;
     file->operations = &operations;
     file->flags = TU_O_RDWR;
-    vfs::Descriptor description{file, TU_RIGHT_IOCTL | TU_RIGHT_STAT, true};
+    vfs::Descriptor description{file, TU_RIGHT_IOCTL | TU_RIGHT_STAT | TU_RIGHT_POLL, true};
     vfs::Reservation slot;
     auto result = vfs::reserve_descriptors(files, 1, slot);
     if (!result) {
@@ -341,6 +368,10 @@ long event_set_control(int fd, unsigned operation, int source, uintptr_t address
         return -TU_EBADF;
     if (const auto error = vfs::get(files, source, TU_RIGHT_POLL, target.file))
         return error;
+    // Expose outer poll/select readiness without creating a recursive wake
+    // graph between persistent sets.
+    if (target.file->operations == &operations)
+        return target.file == instance.file ? -TU_EINVAL : -TU_ENOTSUP;
     auto* poll_source = target.file->operations->source ?
                             target.file->operations->source(*target.file) : nullptr;
     if (!poll_source)

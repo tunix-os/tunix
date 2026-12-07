@@ -34,6 +34,9 @@ extern "C" void user_service_tests();
 #if TUNIX_GPU_CONSOLE_TEST
 #include "console_qualification.hpp"
 #endif
+#if TUNIX_WAYLAND_OUTPUT_TEST
+#include "wayland_qualification.hpp"
+#endif
 extern "C" void pthread_tests();
 extern "C" void mount_namespace_tests();
 extern "C" void mount_capability_tests();
@@ -1792,6 +1795,9 @@ extern "C" int main(int argc, char** argv, char**) {
     if (!filesystems_ready)
         print("init: required fstab mounts failed; optional services skipped, using recovery console\n");
     const int gpu_scope = graphics.primary_scope();
+#if TUNIX_WAYLAND_OUTPUT_TEST
+    qualify_wayland_output(gpu_scope);
+#endif
     auto terminal_pid = gpu_scope >= 0 ? tunix_start_display_terminal(gpu_scope) :
                                         tunix_service_start(TU_ROLE_TERMINAL);
     if (terminal_pid < 0 && gpu_scope >= 0)

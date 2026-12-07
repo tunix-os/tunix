@@ -1,5 +1,6 @@
 #include <kernel/disk_driver.hpp>
 #include <kernel/display_surface.hpp>
+#include <tunix/display_inventory.h>
 #include <kernel/cap_profile.hpp>
 #include <kernel/random.hpp>
 #include <kernel/record_locks.hpp>
@@ -2553,6 +2554,40 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         if (service_role(caller) != Role::init || capability_mode(caller)) return -TU_EPERM;
         ImageGuard image(caller);
         return image ? terminal::service::rebind_display(int(scope)) : -TU_EAGAIN;
+    }
+    if (operation == TU_SERVICE_DELEGATE_DISPLAY) {
+        if (!target || target > INT32_MAX || scope >= vfs::max_descriptors || output)
+            return -TU_EINVAL;
+        auto& caller = *current_task()->process;
+        ImageGuard image(caller);
+        if (!image)
+            return -TU_EAGAIN;
+        if (service_role(caller) != Role::init || capability_mode(caller) || target == unsigned(caller.pid))
+            return -TU_EPERM;
+        struct Pin {
+            Process* process;
+            ~Pin() { if (process) put(*process); }
+        } child{lookup(int32_t(target))};
+        if (!child.process)
+            return -TU_ESRCH;
+        auto& recipient = *child.process;
+        Pin parent{lookup_parent(recipient)};
+        if (parent.process != &caller)
+            return -TU_EPERM;
+        ImageGuard child_image(recipient);
+        if (!child_image)
+            return -TU_EAGAIN;
+        if (__atomic_load_n(&recipient.dying, __ATOMIC_ACQUIRE) ||
+            __atomic_load_n(&recipient.files->process_owners, __ATOMIC_ACQUIRE) != 1 ||
+            __atomic_load_n(&recipient.space->process_owners, __ATOMIC_ACQUIRE) != 1)
+            return -TU_EBUSY;
+        vfs::File* file = nullptr;
+        if (auto error = ipc::create_compositor_delegation(recipient, int(scope), file))
+            return error;
+        const auto descriptor =
+            vfs::install_reference(*recipient.files, *file, true, TU_RIGHT_LOOKUP | TU_RIGHT_STAT);
+        vfs::put(file);
+        return descriptor;
     }
     if (operation == TU_SERVICE_DISPLAY_ATTACH) {
         if (scope || target)

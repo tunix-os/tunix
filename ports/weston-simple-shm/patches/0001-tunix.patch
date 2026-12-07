@@ -1,0 +1,93 @@
+--- /dev/null
++++ b/Makefile.tunix
+@@ -0,0 +1,10 @@
++XDG = $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml
++
++weston-simple-shm: clients/simple-shm.c xdg-shell-client-protocol.h xdg-shell-protocol.c
++	$(CC) $(CFLAGS) $(LDFLAGS) -I. -Iinclude -o $@ clients/simple-shm.c xdg-shell-protocol.c -lwayland-client
++
++xdg-shell-client-protocol.h: $(XDG)
++	wayland-scanner client-header $< $@
++
++xdg-shell-protocol.c: $(XDG)
++	wayland-scanner private-code $< $@
+--- a/clients/simple-shm.c
++++ b/clients/simple-shm.c
+@@ -22,7 +22,6 @@
+  * DEALINGS IN THE SOFTWARE.
+  */
+ 
+-#include "config.h"
+ 
+ #include <stdint.h>
+ #include <stdio.h>
+@@ -34,11 +33,14 @@
+ #include <sys/mman.h>
+ #include <signal.h>
+ #include <errno.h>
+-
+-#include <linux/input.h>
++#include <fcntl.h>
++
++#include <tunix/ipc.h>
++
++/* Wayland carries the evdev key number independently of the host kernel. */
++#define KEY_ESC 1
+ 
+ #include <wayland-client.h>
+-#include "shared/os-compatibility.h"
+ #include <libweston/zalloc.h>
+ #include "xdg-shell-client-protocol.h"
+ 
+@@ -82,6 +84,7 @@
+ };
+ 
+ static int running = 1;
++static unsigned frames_left;
+ 
+ static void
+ redraw(void *data, struct wl_callback *callback, uint32_t time);
+@@ -165,7 +168,8 @@
+ 	size = stride * height;
+ 	display = window->display;
+ 
+-	fd = os_create_anonymous_file(size);
++	const size_t page = getpagesize();
++	fd = tunix_shm_create(((size_t)size + page - 1) / page * page, O_CLOEXEC);
+ 	if (fd < 0) {
+ 		fprintf(stderr, "creating a buffer file for %d B failed: %s\n",
+ 			size, strerror(errno));
+@@ -481,6 +485,13 @@
+ redraw(void *data, struct wl_callback *callback, uint32_t time)
+ {
+ 	struct window *window = data;
++	if (callback && frames_left && --frames_left == 0) {
++		wl_callback_destroy(callback);
++		window->callback = NULL;
++		running = 0;
++		return;
++	}
++
+ 	struct buffer *buffer;
+ 
+ 	prune_old_released_buffers(window);
+@@ -676,6 +687,11 @@
+ 	struct window *window;
+ 	int ret = 0;
+ 
++	if (argc == 2)
++		frames_left = strtoul(argv[1], NULL, 10);
++	else if (argc != 1)
++		return 2;
++
+ 	display = create_display();
+ 	window = create_window(display, 250, 250);
+ 	if (!window)
+@@ -701,5 +717,5 @@
+ 	destroy_window(window);
+ 	destroy_display(display);
+ 
+-	return 0;
+-}
++	return ret < 0 ? 1 : 0;
++}

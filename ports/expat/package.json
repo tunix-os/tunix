@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "name": "expat",
+  "package_version": "2.7.4",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/libexpat/libexpat/releases/download/R_2_7_4/expat-2.7.4.tar.xz",
+    "sha256": "9e9cabb457c1e09de91db2706d8365645792638eb3be1f94dbb2149301086ac0"
+  },
+  "host_tools": ["make", "patch", "install"],
+  "build_system": "configure",
+  "configure_args": [
+    "--without-xmlwf", "--without-docbook", "--without-examples", "--without-tests",
+    "--with-getrandom", "--without-sys-getrandom"
+  ],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/COPYING", "{destdir}/usr/share/licenses/expat/COPYING"]
+  ],
+  "package_name": "libexpat1",
+  "subpackages": {
+    "libexpat1-dev": {
+      "paths": ["usr/include", "usr/lib/libexpat.so", "usr/lib/libexpat.a", "usr/lib/pkgconfig/expat.pc"],
+      "runtime_dependencies": ["libexpat1"]
+    }
+  }
+}

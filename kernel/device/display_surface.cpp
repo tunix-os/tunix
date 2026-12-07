@@ -2,6 +2,7 @@
 #include <kernel/debug.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/object_index.hpp>
+#include <tunix/display_inventory.h>
 #include "../proc/user_internal.hpp"
 #include <new>
 
@@ -63,7 +64,8 @@ long offer(Offer*& first, user::Process& driver, const uint64_t* frames, size_t 
         return error;
     const bool supervisor = peer.role == TU_ROLE_INIT && peer.flags == TUNIX_SERVICE_PEER_SUPERVISOR;
     const bool terminal = peer.role == TU_ROLE_TERMINAL && peer.flags == TUNIX_SERVICE_PEER_DELEGATED;
-    if ((!supervisor && !terminal) ||
+    const bool compositor = peer.role == TU_ROLE_NONE && peer.flags == TUNIX_SERVICE_PEER_DISPLAY;
+    if ((!supervisor && !terminal && !compositor) ||
         !peer.incarnation || !peer.image || peer.provider != driver.incarnation)
         return -TU_EPERM;
     {
@@ -115,11 +117,10 @@ long attach(user::Process& p, uintptr_t request) {
     if (r.version != 1 || r.size != sizeof(r) || (r.operation != TU_DISPLAY_ATTACH && r.operation != TU_DISPLAY_DETACH) ||
         r.peer != -1 || !r.identity || r.offset || r.bytes || r.address)
         return -TU_EINVAL;
-    const auto role = user::active_service_role(p);
-    if (role != service_image::Role::init && role != service_image::Role::terminal) return -TU_EPERM;
     Guard lock;
     auto* node = identities.find(r.identity);
-    if (!node) return -TU_ENOENT;
+    if (!node)
+        return user::active_service_role(p) == service_image::Role::none ? -TU_EPERM : -TU_ENOENT;
     auto& o = *static_cast<Offer*>(node->object);
     if (o.receiver != p.incarnation || o.image != p.image_epoch) return -TU_EPERM;
     if (r.operation == TU_DISPLAY_DETACH) {

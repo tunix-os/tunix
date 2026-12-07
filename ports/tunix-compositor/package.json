@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "name": "tunix-compositor",
+  "package_version": "0.1",
+  "source": {"kind": "local", "path": "userspace/programs/compositor"},
+  "host_tools": ["make", "gcc", "wayland-scanner"],
+  "build_system": "make",
+  "build_dependencies": ["libwayland-dev", "wayland-protocols", "libpixman-1-dev"],
+  "runtime_dependencies": ["libwayland-server0", "libpixman-1-0"],
+  "install_files": [
+    {"from": "tunix-compositor", "to": "usr/bin/tunix-compositor", "mode": "755"}
+  ]
+}

@@ -721,11 +721,14 @@ class Ports:
         if 'TUNIX_CC' in os.environ:
             sdk_tools['cc'] = os.environ['TUNIX_CC']
         tool_inputs = {'HOST_CC': host_cc, **sdk_tools}
-        if recipe.get('cxx'):
+        if recipe.get('cxx') or recipe.get('build_system') == 'meson':
             # Use a matched pair: mixing the C SDK wrapper and target G++
             # makes CMake propagate host GCC's implicit search paths to C++.
             target = sdk['profile']['target']
-            for role, suffix in [('CROSS_CC', 'gcc'), ('CROSS_CXX', 'g++')]:
+            cross_tools = [('CROSS_CC', 'gcc')]
+            if recipe.get('cxx'):
+                cross_tools.append(('CROSS_CXX', 'g++'))
+            for role, suffix in cross_tools:
                 name_on_path = target + '-' + suffix
                 tool_inputs[role] = (os.environ.get('TUNIX_' + role) or shutil.which(name_on_path)
                                      or str(ROOT / 'build/gnu-cross/prefix/bin' / name_on_path))
@@ -843,11 +846,12 @@ class Ports:
                  '-DCMAKE_INSTALL_PREFIX=/usr', '-DCMAKE_INSTALL_LIBDIR=lib',
                  *recipe.get('configure_args', [])])
         elif system == 'meson':
-            if not recipe.get('cxx'):
-                raise ValueError('Meson ports require the paired Tunix C and C++ compilers')
             target = sdk['profile']['target']
             compilers = {}
-            for role, language in [('CROSS_CC', 'c'), ('CROSS_CXX', 'cpp')]:
+            languages = [('CROSS_CC', 'c')]
+            if recipe.get('cxx'):
+                languages.append(('CROSS_CXX', 'cpp'))
+            for role, language in languages:
                 compiler = tool_inputs[role]['path']
                 if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != target:
                     raise ValueError('a Tunix-targeting compiler is required; set TUNIX_' + role)

@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "libffi",
+  "package_version": "3.5.2",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/libffi/libffi/releases/download/v3.5.2/libffi-3.5.2.tar.gz",
+    "sha256": "f3a3082a23b37c293a4fcd1053147b371f2ff91fa7ea1b2a52e335676bac82dc"
+  },
+  "host_tools": ["make", "patch", "install"],
+  "build_system": "configure",
+  "configure_args": ["--disable-docs", "--disable-symvers"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/LICENSE", "{destdir}/usr/share/licenses/libffi/LICENSE"]
+  ],
+  "package_name": "libffi8",
+  "subpackages": {
+    "libffi-dev": {
+      "paths": ["usr/include", "usr/lib/libffi.so", "usr/lib/libffi.a", "usr/lib/pkgconfig/libffi.pc"],
+      "runtime_dependencies": ["libffi8"]
+    }
+  }
+}

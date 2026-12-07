@@ -1,20 +1,17 @@
 --- a/include/drm-uapi/drm.h
 +++ b/include/drm-uapi/drm.h
-@@ -44,7 +44,11 @@
- #else /* One of the BSDs */
+@@ -45,7 +45,7 @@
  
  #include <stdint.h>
-+#ifdef __tunix__
-+#include <sys/ioctl.h>
-+#else
- #include <sys/ioccom.h>
-+#endif
  #include <sys/types.h>
- typedef int8_t   __s8;
- typedef uint8_t  __u8;
+-#if defined(__GNU__)
++#if defined(__GNU__) || defined(__tunix__)
+ #include <sys/ioctl.h>
+ #else
+ #include <sys/ioccom.h>
 --- a/meson.build
 +++ b/meson.build
-@@ -143,6 +143,10 @@
+@@ -156,6 +156,10 @@
  pre_args += '-DHAVE_OPENGL_ES_2=@0@'.format(with_gles2.to_int())
  
  with_any_opengl = with_opengl or with_gles1 or with_gles2
@@ -25,16 +22,16 @@
  
  system_has_kms_drm = ['openbsd', 'netbsd', 'freebsd', 'gnu/kfreebsd', 'dragonfly', 'linux', 'sunos', 'android', 'managarm'].contains(host_machine.system())
  
-@@ -325,7 +329,7 @@
- ].contains(true)
+@@ -369,7 +373,7 @@
+ endif
  
  with_dri = false
--if with_gallium and system_has_kms_drm
-+if with_gallium and (system_has_kms_drm or host_machine.system() == 'tunix')
+-if with_gallium and (system_has_kms_drm or (with_gallium_zink and (freedreno_kmds.contains('kgsl') or host_machine.system() == 'darwin')))
++if with_gallium and (system_has_kms_drm or host_machine.system() == 'tunix' or (with_gallium_zink and (freedreno_kmds.contains('kgsl') or host_machine.system() == 'darwin')))
    _glx = get_option('glx')
    _egl = get_option('egl')
    if _glx == 'dri' or _egl.enabled() or (_glx == 'disabled' and _egl.allowed())
-@@ -1512,7 +1516,7 @@
+@@ -1807,7 +1811,7 @@
  
  # Check for some linker flags
  ld_args_bsymbolic = []
@@ -43,7 +40,7 @@
    ld_args_bsymbolic += '-Wl,-Bsymbolic'
  endif
  with_ld_version_script = false
-@@ -1597,7 +1601,7 @@
+@@ -1892,7 +1896,7 @@
    # kernel32 is enough for c11/threads.h and it's already linked by meson by default
    dep_thread = null_dep
  else
@@ -54,16 +51,18 @@
    pre_args += '-DHAVE_PTHREAD'
 --- a/src/egl/drivers/dri2/egl_dri2.c
 +++ b/src/egl/drivers/dri2/egl_dri2.c
-@@ -46,6 +46,8 @@
+@@ -47,6 +47,10 @@
  #include <sys/stat.h>
  #include <sys/types.h>
  #include "dri_screen.h"
++#ifdef __tunix__
 +#include "frontend/winsys_handle.h"
 +#include "pipe/p_screen.h"
++#endif
  
  #ifdef HAVE_WAYLAND_PLATFORM
- #include "linux-dmabuf-unstable-v1-client-protocol.h"
-@@ -2063,6 +2065,24 @@
+ #include "linux-dmabuf-v1-client-protocol.h"
+@@ -2093,6 +2097,24 @@
  
     return ret;
  }
@@ -88,7 +87,7 @@
  
  #ifdef HAVE_LIBDRM
  static EGLBoolean
-@@ -2482,6 +2502,8 @@
+@@ -2512,6 +2534,8 @@
   * basically any reason, but doesn't specify any particular error cases.  For
   * now, we just fail if we don't have a DRM fourcc for the format.
   */
@@ -131,7 +130,7 @@
                           EGLint *strides, EGLint *offsets)
 --- a/src/gallium/auxiliary/driver_ddebug/dd_draw.c
 +++ b/src/gallium/auxiliary/driver_ddebug/dd_draw.c
-@@ -737,7 +737,9 @@
+@@ -664,7 +664,9 @@
  dd_kill_process(void)
  {
  #if DETECT_OS_POSIX
@@ -397,26 +396,6 @@
  
  int virgl_vtest_connect(struct virgl_vtest_winsys *vws);
  int virgl_vtest_send_get_caps(struct virgl_vtest_winsys *vws,
---- a/src/loader/loader.c
-+++ b/src/loader/loader.c
-@@ -139,6 +139,9 @@
- bool
- nouveau_zink_predicate(int fd, const char *driver)
- {
-+#ifndef HAVE_LIBDRM
-+   return false;
-+#else
-    /* Never load on nv proprietary driver */
-    if (!drm_fd_is_nouveau(fd))
-       return false;
-@@ -191,6 +194,7 @@
-    if (!use_zink && !strcmp(driver, "nouveau"))
-       return true;
-    return false;
-+#endif
- }
- 
- 
 --- a/src/util/detect_os.h
 +++ b/src/util/detect_os.h
 @@ -86,6 +86,13 @@
@@ -435,7 +414,7 @@
  #define DETECT_OS_POSIX 1
 --- a/src/util/libsync.h
 +++ b/src/util/libsync.h
-@@ -74,6 +74,11 @@
+@@ -75,6 +75,11 @@
  #else
  
  #ifndef SYNC_IOC_MERGE
@@ -447,7 +426,7 @@
  /* duplicated from linux/sync_file.h to avoid build-time dependency
   * on new (v4.7) kernel headers.  Once distro's are mostly using
   * something newer than v4.7 drop this and #include <linux/sync_file.h>
-@@ -143,6 +148,10 @@
+@@ -150,6 +155,10 @@
  
  static inline int sync_merge(const char *name, int fd1, int fd2)
  {
@@ -458,7 +437,7 @@
  	struct sync_merge_data data = {{0}};
  	int ret;
  
-@@ -157,6 +166,7 @@
+@@ -164,6 +173,7 @@
  		return ret;
  
  	return data.fence;
@@ -466,7 +445,7 @@
  }
  
  /**
-@@ -165,12 +175,20 @@
+@@ -172,12 +182,20 @@
  static inline bool
  sync_valid_fd(int fd)
  {
@@ -487,7 +466,7 @@
      struct sync_file_info local_info;
      struct sync_file_info *info;
      int err;
-@@ -195,6 +213,7 @@
+@@ -202,6 +220,7 @@
      }
  
      return info;
@@ -506,7 +485,22 @@
  #include <syslog.h>
  #include "util/u_process.h"
  #endif
-@@ -138,7 +138,7 @@
+@@ -150,9 +150,14 @@
+          char log_file[512];
+          int fd;
+ 
++#if DETECT_OS_TUNIX
++         snprintf(log_file, sizeof(log_file), "/tmp/mesa_%d_XXXXXX", getpid());
++         fd = mkstemp(log_file);
++#else
+          snprintf(log_file, sizeof(log_file), "/tmp/mesa_%s_%d_XXXXXX.log", util_get_process_name(),
+                   getpid());
+          fd = mkstemps(log_file, 4);
++#endif
+          if (fd >= 0)
+             fp = fdopen(fd, "w");
+       } else {
+@@ -168,7 +173,7 @@
     }
  #endif
  
@@ -515,7 +509,7 @@
     if (mesa_log_control & MESA_LOG_CONTROL_SYSLOG)
        openlog(util_get_process_name(), LOG_NDELAY | LOG_PID, LOG_USER);
  #endif
-@@ -293,7 +293,7 @@
+@@ -316,7 +321,7 @@
        free(msg);
  }
  
@@ -524,7 +518,7 @@
  
  static inline int
  level_to_syslog(enum mesa_log_level l)
-@@ -429,7 +429,7 @@
+@@ -452,7 +457,7 @@
                    va_list va);
     } loggers[] = {
        { MESA_LOG_CONTROL_FILE, logger_file },
@@ -535,10 +529,10 @@
  #if DETECT_OS_ANDROID
 --- a/src/util/os_misc.c
 +++ b/src/util/os_misc.c
-@@ -58,7 +58,7 @@
+@@ -60,7 +60,7 @@
  #  include <unistd.h>
- #  include <log/log.h>
- #  include <cutils/properties.h>
+ #  include <android/log.h>
+ #  include <sys/system_properties.h>
 -#elif DETECT_OS_LINUX || DETECT_OS_CYGWIN || DETECT_OS_SOLARIS || DETECT_OS_HURD || DETECT_OS_MANAGARM
 +#elif DETECT_OS_TUNIX || DETECT_OS_LINUX || DETECT_OS_CYGWIN || DETECT_OS_SOLARIS || DETECT_OS_HURD || DETECT_OS_MANAGARM
  #  include <unistd.h>
@@ -576,7 +570,7 @@
  
 --- a/src/util/u_thread.c
 +++ b/src/util/u_thread.c
-@@ -55,7 +55,9 @@
+@@ -77,7 +77,9 @@
     sigset_t saved_set, new_set;
  
     sigfillset(&new_set);
@@ -872,3 +866,24 @@
 +}
 +#endif
 +#endif
+--- a/src/util/os_memory_fd.c
++++ b/src/util/os_memory_fd.c
+@@ -112,6 +112,7 @@
+ os_map_memory_fd_placed(int fd, void *addr, uint64_t size, uint64_t offset,
+                         char const *driver_id)
+ {
++#ifdef MAP_FIXED
+    struct memory_header header;
+ 
+    if (!get_fd_header(fd, &header, driver_id))
+@@ -122,6 +123,10 @@
+ 
+    return mmap(addr, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd,
+                offset + header.offset) != MAP_FAILED;
++#else
++   /* A mapping hint cannot guarantee the requested address. */
++   return false;
++#endif
+ }
+ 
+ /**
