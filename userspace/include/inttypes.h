@@ -164,6 +164,7 @@ extern "C" {
 #endif
 intmax_t strtoimax(const char*, char**, int);
 uintmax_t strtoumax(const char*, char**, int);
+intmax_t imaxabs(intmax_t);
 imaxdiv_t imaxdiv(intmax_t, intmax_t);
 #ifdef __cplusplus
 }

@@ -168,6 +168,11 @@ RetiredEvents discard_events() {
     return registry.retired_events();
 }
 
+uint64_t last_event_sequence() {
+    LockedIrq held(lock);
+    return registry.last_sequence();
+}
+
 thread::WaitQueue& waiters() {
     return changed;
 }

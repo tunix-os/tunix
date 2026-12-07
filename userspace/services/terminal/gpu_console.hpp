@@ -71,9 +71,13 @@ class GpuConsole {
         return front.cache ? 0 : ENOMEM;
     }
 
-    bool readable() const {
+    bool readable(bool retiring = false) const {
         pollfd ready{fd_, POLLIN, 0};
-        return poll(&ready, 1, 5000) == 1 && (ready.revents & POLLIN);
+        int result;
+        do {
+            result = poll(&ready, 1, 5000);
+        } while (result < 0 && errno == EINTR);
+        return result == 1 && (ready.revents & (POLLIN | (retiring ? POLLHUP : 0)));
     }
 
 public:
@@ -109,6 +113,18 @@ public:
         if (fd_ >= 0) close(fd_);
         fd_ = -1;
         sequence_ = 0;
+    }
+
+    bool park() {
+        if (!active())
+            return false;
+        release(front_);
+        const char stop = 0;
+        char ack;
+        const bool retired = service::control::send(fd_, &stop, 1) == 1 && readable(true) &&
+                             recv(fd_, &ack, 1, 0) == 0;
+        close_session();
+        return retired;
     }
 
     bool enroll(int scope) {

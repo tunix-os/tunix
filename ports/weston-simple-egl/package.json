@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "name": "weston-simple-egl",
+  "package_version": "14.0.2",
+  "source": {
+    "kind": "archive",
+    "url": "https://gitlab.freedesktop.org/wayland/weston/-/releases/14.0.2/downloads/weston-14.0.2.tar.xz",
+    "sha256": "b47216b3530da76d02a3a1acbf1846a9cd41d24caa86448f9c46f78f20b6e0ac"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "wayland-scanner",
+    "patch"
+  ],
+  "build_system": "make",
+  "build_dependencies": [
+    "libwayland-dev",
+    "wayland-protocols",
+    "mesa-dev",
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libwayland-client0",
+    "libwayland-egl1",
+    "libwayland-cursor0",
+    "libegl-mesa0",
+    "libgles2",
+    "libm"
+  ],
+  "make_args": [
+    "-f",
+    "Makefile.tunix"
+  ],
+  "install_files": [
+    {
+      "from": "weston-simple-egl",
+      "to": "usr/bin/weston-simple-egl",
+      "mode": "755"
+    },
+    {
+      "from": "COPYING",
+      "to": "usr/share/licenses/weston-simple-egl/COPYING",
+      "mode": "644"
+    }
+  ]
+}

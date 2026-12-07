@@ -313,14 +313,15 @@ and test-terminal-gpu. With a populated AHCI demo root, test-terminal-gpu-apps
 uses a disposable snapshot for Vim and htop. See docs/terminal-screen.md for
 the launch and resize contracts. QEMU_GPU=0 selects firmware output in demo.
 
-The optional Wayland ports use a native soft compositor with Pixman, a
-private session runtime directory and one output. Read
+The optional Wayland ports use Pixman or VirGL composition, a private
+session runtime directory and one output. Read
 docs/graphics-render-plan.md before changing the wire, buffer or output path.
-Run test-wayland-wire, test-wayland-scene and test-wayland-output. The last
-target qualifies both virtual IOMMUs with actual 2D scanout and VT restoration.
-Keep init's display grant scoped to the nominated process image and provider.
-Apply damage through owned pixels after checked copies and release the client
-buffer only after the last source read.
+Run test-wayland-wire, test-wayland-scene and test-wayland-output for wire,
+software composition and 2D scanout. Run test-wayland-seat and test-wayland-egl
+sequentially on both virtual IOMMUs for input, output switching, mixed EGL/SHM
+and restart. Keep seat and display grants scoped to the nominated image and
+provider. Preserve checked SHM copies and the immutable render-allocation
+contract when changing buffer release or scanout.
 
 ## USB input and storage
 

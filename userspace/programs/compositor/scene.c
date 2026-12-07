@@ -1,4 +1,7 @@
 #include "scene.h"
+#include "gpu.h"
+#include "seat.h"
+#include <stdio.h>
 #include "xdg-shell-server.h"
 
 #include <errno.h>
@@ -33,12 +36,15 @@ struct Surface {
     int pending_x, pending_y;
 
     pixman_image_t *image;
+    struct GraphicsBuffer *gpu_buffer;
+    unsigned gpu_texture;
     int x, y, width, height;
     int normal_x, normal_y;
     int popup_origin_x, popup_origin_y;
     enum WindowMode mode;
     enum WindowMode requested;
     bool initial_configure, configured, configure_pending;
+    bool activated;
     struct Configure accepted;
     int geometry_x, geometry_y;
     int next_geometry_x, next_geometry_y;
@@ -55,7 +61,7 @@ struct Positioner {
 };
 
 static void schedule(struct Scene *scene) {
-    if (scene->repaint_pending)
+    if (scene->suspended || scene->repaint_pending)
         return;
     /* Align the software repaint interval to the advertised output refresh. */
     unsigned delay = (1000000u + scene->output->refresh_mhz - 1) / scene->output->refresh_mhz;
@@ -80,26 +86,76 @@ static void damage(struct Scene *scene, int x, int y, int width, int height) {
                                                                   scene->output->height});
 }
 
+static bool mapped(const struct Surface *surface) {
+    return surface->image || surface->gpu_buffer;
+}
+
+static void draw_gpu(struct Scene *scene) {
+    struct Graphics *gpu = scene->output->gpu;
+    int count;
+    const pixman_box32_t *boxes = pixman_region32_rectangles(&scene->damage, &count);
+    for (int i = 0; i < count; ++i) {
+        const pixman_box32_t box = boxes[i];
+        graphics_begin(&box);
+        struct Surface *surface;
+        wl_list_for_each(surface, &scene->surfaces, link) {
+            if (!mapped(surface) || surface->x >= box.x2 || surface->y >= box.y2 ||
+                surface->x + (int64_t)surface->width <= box.x1 ||
+                surface->y + (int64_t)surface->height <= box.y1)
+                continue;
+            const bool opaque = surface->image && pixman_image_get_format(surface->image) == PIXMAN_x8r8g8b8;
+            graphics_draw(gpu, surface->gpu_buffer, surface->gpu_texture, opaque,
+                          surface->x, surface->y, surface->width, surface->height);
+        }
+        if (scene->cursor_visible)
+            graphics_cursor(&box, scene->cursor_x, scene->cursor_y);
+    }
+}
+
+static bool draw_software(struct Scene *scene) {
+    struct Output *output = scene->output;
+    struct Surface *item;
+    const pixman_color_t background = {0x1818, 0x2020, 0x3030, 0xffff};
+    const pixman_box32_t bounds = {0, 0, output->width, output->height};
+    if (!pixman_image_set_clip_region32(output->pixels, &scene->damage) ||
+        !pixman_image_fill_boxes(PIXMAN_OP_SRC, output->pixels, &background, 1, &bounds))
+        return false;
+    wl_list_for_each(item, &scene->surfaces, link) {
+        if (!item->image)
+            continue;
+        const pixman_op_t op = pixman_image_get_format(item->image) == PIXMAN_x8r8g8b8
+                              ? PIXMAN_OP_SRC : PIXMAN_OP_OVER;
+        pixman_image_composite32(op, item->image, NULL, output->pixels, 0, 0, 0, 0,
+                                 item->x, item->y, item->width, item->height);
+    }
+    if (scene->cursor_visible) {
+        const int x = scene->cursor_x, y = scene->cursor_y;
+        const pixman_color_t edge = {0, 0, 0, 0xffff};
+        const pixman_color_t light = {0xf2f2, 0xf2f2, 0xf2f2, 0xffff};
+        const pixman_box32_t outline[] = {{x, y, x + 3, y + 14}, {x, y + 4, x + 10, y + 7}};
+        const pixman_box32_t middle[] = {{x + 1, y + 1, x + 2, y + 13},
+                                       {x + 1, y + 5, x + 9, y + 6}};
+        if (!pixman_image_fill_boxes(PIXMAN_OP_SRC, output->pixels, &edge, 2, outline) ||
+            !pixman_image_fill_boxes(PIXMAN_OP_SRC, output->pixels, &light, 2, middle))
+            return false;
+    }
+    pixman_image_set_clip_region32(output->pixels, NULL);
+    return true;
+}
+
 static int paint(void *opaque) {
     struct Scene *scene = opaque;
     struct Output *output = scene->output;
     struct Surface *item;
     scene->repaint_pending = false;
+    if (scene->suspended)
+        return 0;
     if (pixman_region32_not_empty(&scene->damage)) {
-        const pixman_color_t background = {0x1818, 0x2020, 0x3030, 0xffff};
-        const pixman_box32_t bounds = {0, 0, output->width, output->height};
-        if (!pixman_image_set_clip_region32(output->pixels, &scene->damage) ||
-            !pixman_image_fill_boxes(PIXMAN_OP_SRC, output->pixels, &background, 1, &bounds))
+        if (output->gpu) {
+            draw_gpu(scene);
+        } else if (!draw_software(scene)) {
             goto failed;
-        wl_list_for_each(item, &scene->surfaces, link) {
-            if (!item->image)
-                continue;
-            const pixman_op_t op = pixman_image_get_format(item->image) == PIXMAN_x8r8g8b8
-                                  ? PIXMAN_OP_SRC : PIXMAN_OP_OVER;
-            pixman_image_composite32(op, item->image, NULL, output->pixels, 0, 0, 0, 0,
-                                     item->x, item->y, item->width, item->height);
         }
-        pixman_image_set_clip_region32(output->pixels, NULL);
         if (output->present && output->present(output, &scene->damage))
             goto failed;
         pixman_region32_clear(&scene->damage);
@@ -109,7 +165,7 @@ static int paint(void *opaque) {
     clock_gettime(CLOCK_MONOTONIC, &time);
     uint32_t ms = (uint64_t)time.tv_sec * 1000 + time.tv_nsec / 1000000;
     wl_list_for_each(item, &scene->surfaces, link) {
-        if (!item->image)
+        if (!mapped(item))
             continue;
         struct wl_resource *callback, *next;
         wl_resource_for_each_safe(callback, next, &item->frames) {
@@ -119,6 +175,7 @@ static int paint(void *opaque) {
     }
     return 0;
 failed:
+    perror("tunix-compositor: repaint");
     scene->failed = true;
     wl_display_terminate(scene->display);
     return 0;
@@ -171,12 +228,17 @@ static void announce_output(struct Surface *surface, bool enter) {
 }
 
 static void unmap(struct Surface *surface) {
-    if (!surface->image)
+    if (!mapped(surface))
         return;
     damage(surface->scene, surface->x, surface->y, surface->width, surface->height);
     announce_output(surface, false);
-    pixman_image_unref(surface->image);
+    if (surface->image)
+        pixman_image_unref(surface->image);
     surface->image = NULL;
+    graphics_buffer_put(surface->gpu_buffer);
+    surface->gpu_buffer = NULL;
+    graphics_free_texture(&surface->gpu_texture);
+    seat_surface_gone(surface->scene->seat, surface->surface);
 }
 
 static void detach_popup(struct Surface *surface) {
@@ -215,9 +277,10 @@ static void release_surface(struct Surface *surface) {
 
 static void surface_destroyed(struct wl_resource *resource) {
     struct Surface *surface = wl_resource_get_user_data(resource);
-    surface->surface = NULL;
     unregister_buffer(surface);
     unmap(surface);
+    surface->surface = NULL;
+    seat_scene_changed(surface->scene->seat);
     destroy_frames(&surface->pending_frames);
     destroy_frames(&surface->frames);
     release_surface(surface);
@@ -301,14 +364,17 @@ static void configure_window(struct Surface *surface, enum WindowMode mode, int 
     struct wl_array states;
     wl_array_init(&states);
     uint32_t *state = mode == WINDOW_NORMAL ? NULL : wl_array_add(&states, sizeof(*state));
-    if (!entry || (mode != WINDOW_NORMAL && !state)) {
+    if (state)
+        *state = mode == WINDOW_FULLSCREEN ? XDG_TOPLEVEL_STATE_FULLSCREEN : XDG_TOPLEVEL_STATE_MAXIMIZED;
+    uint32_t *active = surface->activated ? wl_array_add(&states, sizeof(*active)) : NULL;
+    if (!entry || (mode != WINDOW_NORMAL && !state) || (surface->activated && !active)) {
         free(entry);
         wl_array_release(&states);
         wl_client_post_no_memory(wl_resource_get_client(surface->role));
         return;
     }
-    if (state)
-        *state = mode == WINDOW_FULLSCREEN ? XDG_TOPLEVEL_STATE_FULLSCREEN : XDG_TOPLEVEL_STATE_MAXIMIZED;
+    if (active)
+        *active = XDG_TOPLEVEL_STATE_ACTIVATED;
     entry->mode = mode;
     entry->x = x;
     entry->y = y;
@@ -345,25 +411,63 @@ static bool copy_box(struct Surface *surface, struct wl_shm_buffer *buffer,
 static bool import_buffer(struct Surface *surface, struct wl_resource *resource) {
     struct wl_shm_buffer *buffer = wl_shm_buffer_get(resource);
     if (!buffer) {
-        wl_resource_post_error(surface->surface, WL_DISPLAY_ERROR_INVALID_OBJECT,
-                               "only wl_shm buffers are supported");
-        return false;
+        int width, height;
+        struct GraphicsBuffer *snapshot = graphics_buffer(resource, surface->scene->output->gpu,
+                                                           &width, &height);
+        if (!snapshot) {
+            wl_resource_post_error(surface->surface, WL_DISPLAY_ERROR_INVALID_OBJECT,
+                                   "unsupported window buffer");
+            return false;
+        }
+        const bool visible = mapped(surface);
+        if (visible)
+            damage(surface->scene, surface->x, surface->y, surface->width, surface->height);
+        if (surface->image) {
+            pixman_image_unref(surface->image);
+            surface->image = NULL;
+            graphics_free_texture(&surface->gpu_texture);
+        }
+        graphics_buffer_put(surface->gpu_buffer);
+        surface->gpu_buffer = snapshot;
+        surface->width = width;
+        surface->height = height;
+        surface->x = clipped_coordinate((int64_t)surface->x + surface->pending_x);
+        surface->y = clipped_coordinate((int64_t)surface->y + surface->pending_y);
+        damage(surface->scene, surface->x, surface->y, width, height);
+        if (!visible)
+            announce_output(surface, true);
+        /* An immutable device reference now owns the imported storage. */
+        wl_buffer_send_release(resource);
+        return true;
     }
     const int width = wl_shm_buffer_get_width(buffer);
     const int height = wl_shm_buffer_get_height(buffer);
     const int stride = wl_shm_buffer_get_stride(buffer);
     const uint32_t format = wl_shm_buffer_get_format(buffer);
+    struct Graphics *gpu = surface->scene->output->gpu;
+    if (gpu && !graphics_fits_texture(gpu, width, height)) {
+        wl_resource_post_error(surface->surface, WL_SURFACE_ERROR_INVALID_SIZE,
+                               "software buffer exceeds the render provider's texture dimensions");
+        return false;
+    }
     pixman_format_code_t pixel_format = format == WL_SHM_FORMAT_ARGB8888
                                         ? PIXMAN_a8r8g8b8 : PIXMAN_x8r8g8b8;
     const bool fresh = !surface->image || surface->width != width || surface->height != height ||
                        pixman_image_get_format(surface->image) != pixel_format;
+    const bool visible = mapped(surface);
     if (fresh) {
-        unmap(surface);
-        surface->image = pixman_image_create_bits_no_clear(pixel_format, width, height, NULL, 0);
-        if (!surface->image) {
+        pixman_image_t *replacement = pixman_image_create_bits_no_clear(pixel_format, width, height, NULL, 0);
+        if (!replacement) {
             wl_client_post_no_memory(wl_resource_get_client(resource));
             return false;
         }
+        if (visible)
+            damage(surface->scene, surface->x, surface->y, surface->width, surface->height);
+        if (surface->image)
+            pixman_image_unref(surface->image);
+        graphics_buffer_put(surface->gpu_buffer);
+        surface->gpu_buffer = NULL;
+        surface->image = replacement;
         surface->width = width;
         surface->height = height;
     }
@@ -388,11 +492,16 @@ static bool import_buffer(struct Surface *surface, struct wl_resource *resource)
             unmap(surface);
             return false;
         }
+        if (gpu && !graphics_upload(gpu, &surface->gpu_texture, surface->image, &rect, fresh && !i)) {
+            unmap(surface);
+            wl_client_post_no_memory(wl_resource_get_client(resource));
+            return false;
+        }
         damage(surface->scene, clipped_coordinate((int64_t)surface->x + rect.x1),
                clipped_coordinate((int64_t)surface->y + rect.y1),
                rect.x2 - rect.x1, rect.y2 - rect.y1);
     }
-    if (fresh)
+    if (!visible)
         announce_output(surface, true);
     wl_buffer_send_release(resource);
     return true;
@@ -404,6 +513,87 @@ static void update_mode(struct Surface *surface) {
     const bool expanded = mode != WINDOW_NORMAL;
     configure_window(surface, mode, expanded ? 0 : surface->normal_x, expanded ? 0 : surface->normal_y,
                      expanded ? (int)output->width : 0, expanded ? (int)output->height : 0);
+}
+
+static struct Surface *toplevel(struct wl_resource *resource) {
+    struct Surface *surface = resource ? wl_resource_get_user_data(resource) : NULL;
+    while (surface && surface->assigned == ROLE_POPUP)
+        surface = surface->popup_parent ? wl_resource_get_user_data(surface->popup_parent) : NULL;
+    return surface;
+}
+
+void scene_activate(struct wl_resource *previous, struct wl_resource *next) {
+    struct Surface *old = toplevel(previous), *active = toplevel(next);
+    if (old != active) {
+        if (old) {
+            old->activated = false;
+            if (mapped(old) && old->role)
+                update_mode(old);
+        }
+        if (active) {
+            active->activated = true;
+            if (active->role)
+                update_mode(active);
+        }
+    }
+}
+
+struct wl_resource *scene_pick(struct Scene *scene, int x, int y) {
+    struct Surface *surface;
+    wl_list_for_each_reverse(surface, &scene->surfaces, link) {
+        int64_t sx = x - (int64_t)surface->x, sy = y - (int64_t)surface->y;
+        if (mapped(surface) && sx >= 0 && sy >= 0 && sx < surface->width && sy < surface->height &&
+            pixman_region32_contains_point(&surface->input, sx, sy, NULL))
+            return surface->surface;
+    }
+    return NULL;
+}
+
+struct wl_resource *scene_top(struct Scene *scene) {
+    struct Surface *surface;
+    wl_list_for_each_reverse(surface, &scene->surfaces, link)
+        if (mapped(surface) && surface->assigned == ROLE_TOPLEVEL)
+            return surface->surface;
+    return NULL;
+}
+
+void scene_surface_position(struct wl_resource *resource, int *x, int *y) {
+    const struct Surface *surface = wl_resource_get_user_data(resource);
+    *x = surface->x;
+    *y = surface->y;
+}
+
+bool scene_raise(struct wl_resource *resource) {
+    const struct Surface *focused = wl_resource_get_user_data(resource);
+    /* An xdg popup already sits above its toplevel. Keep the family in its
+     * existing order when promoting it past another window. */
+    const struct Surface *root = toplevel(resource);
+    if (!root || !mapped(root))
+        return false;
+    struct Scene *scene = root->scene;
+    struct wl_list raised;
+    wl_list_init(&raised);
+    struct Surface *surface, *next;
+    wl_list_for_each_safe(surface, next, &scene->surfaces, link) {
+        if (!surface->surface || toplevel(surface->surface) != root)
+            continue;
+        wl_list_remove(&surface->link);
+        wl_list_insert(raised.prev, &surface->link);
+        if (mapped(surface))
+            damage(scene, surface->x, surface->y, surface->width, surface->height);
+    }
+    wl_list_insert_list(scene->surfaces.prev, &raised);
+    return mapped(focused);
+}
+
+void scene_cursor(struct Scene *scene, int x, int y, bool visible) {
+    if (scene->cursor_visible)
+        damage(scene, scene->cursor_x, scene->cursor_y, 10, 14);
+    scene->cursor_x = x;
+    scene->cursor_y = y;
+    scene->cursor_visible = visible;
+    if (visible)
+        damage(scene, x, y, 10, 14);
 }
 
 static void commit(struct wl_client *client, struct wl_resource *resource) {
@@ -449,20 +639,20 @@ static void commit(struct wl_client *client, struct wl_resource *resource) {
         surface->geometry_y = surface->next_geometry_y;
         surface->geometry_changed = false;
     }
-    if (surface->image && surface->configure_pending)
+    if (mapped(surface) && surface->configure_pending)
         damage(scene, surface->x, surface->y, surface->width, surface->height);
     if (surface->configure_pending) {
         surface->mode = surface->accepted.mode;
         surface->x = clipped_coordinate((int64_t)surface->accepted.x - surface->geometry_x);
         surface->y = clipped_coordinate((int64_t)surface->accepted.y - surface->geometry_y);
         surface->configure_pending = false;
-        if (surface->image)
+        if (mapped(surface))
             damage(scene, surface->x, surface->y, surface->width, surface->height);
     }
     if (surface->pending_attachment) {
         surface->pending_attachment = false;
         if (!surface->pending) {
-            if (surface->image && surface->role) {
+            if (mapped(surface) && surface->role) {
                 surface->configured = surface->initial_configure = false;
                 free_configs(surface);
             }
@@ -482,9 +672,10 @@ static void commit(struct wl_client *client, struct wl_resource *resource) {
         wl_list_insert_list(surface->frames.prev, &surface->pending_frames);
         wl_list_init(&surface->pending_frames);
     }
-    if (surface->image && !wl_list_empty(&surface->frames))
+    if (mapped(surface) && !wl_list_empty(&surface->frames))
         schedule(scene);
     pixman_region32_clear(&surface->pending_damage);
+    seat_scene_changed(scene->seat);
 }
 
 static const struct wl_surface_interface surface_api = {
@@ -521,6 +712,7 @@ static void new_surface(struct wl_client *client, struct wl_resource *request, u
     wl_list_init(&surface->frames);
     pixman_region32_init(&surface->pending_damage);
     pixman_region32_init(&surface->input);
+    pixman_region32_reset(&surface->input, &(pixman_box32_t){INT32_MIN, INT32_MIN, INT32_MAX, INT32_MAX});
     pixman_region32_init(&surface->opaque);
     pixman_region32_init(&surface->next_input);
     pixman_region32_init(&surface->next_opaque);
@@ -606,7 +798,7 @@ static void bind_output(struct wl_client *client, void *opaque, uint32_t version
         wl_output_send_done(resource);
     struct Surface *surface;
     wl_list_for_each(surface, &scene->surfaces, link) {
-        if (surface->image && surface->surface && wl_resource_get_client(surface->surface) == client)
+        if (mapped(surface) && surface->surface && wl_resource_get_client(surface->surface) == client)
             wl_surface_send_enter(surface->surface, resource);
     }
 }
@@ -618,6 +810,7 @@ static void role_destroyed(struct wl_resource *resource) {
     surface->initial_configure = surface->configured = surface->configure_pending = false;
     free_configs(surface);
     unmap(surface);
+    seat_scene_changed(surface->scene->seat);
     release_surface(surface);
 }
 
@@ -979,6 +1172,7 @@ bool scene_start(struct Scene *scene, struct wl_display *display, struct Output 
     struct wl_event_loop *loop = wl_display_get_event_loop(display);
     scene->repaint = wl_event_loop_add_timer(loop, paint, scene);
     if (!scene->repaint || wl_display_init_shm(display) ||
+        (output->gpu && !graphics_protocol(display, output->gpu)) ||
         !wl_global_create(display, &wl_compositor_interface, 1, scene, bind_compositor) ||
         !wl_global_create(display, &wl_output_interface, 2, scene, bind_output) ||
         !wl_global_create(display, &xdg_wm_base_interface, 1, scene, bind_wm)) {
@@ -993,4 +1187,22 @@ void scene_stop(struct Scene *scene) {
     if (scene->repaint)
         wl_event_source_remove(scene->repaint);
     pixman_region32_fini(&scene->damage);
+}
+
+bool scene_present_initial(struct Scene *scene) {
+    scene->suspended = false;
+    if (!pixman_region32_union_rect(&scene->damage, &scene->damage, 0, 0,
+                                   scene->output->width, scene->output->height))
+        pixman_region32_reset(&scene->damage, &(pixman_box32_t){0, 0, scene->output->width,
+                                                               scene->output->height});
+    if (wl_event_source_timer_update(scene->repaint, 0) < 0)
+        return false;
+    paint(scene);
+    return !scene->failed;
+}
+
+void scene_suspend(struct Scene *scene) {
+    scene->suspended = true;
+    scene->repaint_pending = false;
+    wl_event_source_timer_update(scene->repaint, 0);
 }

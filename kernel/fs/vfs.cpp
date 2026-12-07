@@ -46,6 +46,7 @@ extern "C" const uint8_t tunix_stream_start[], tunix_stream_end[];
 extern "C" const uint8_t tunix_network_start[], tunix_network_end[];
 extern "C" const uint8_t tunix_user_start[], tunix_user_end[];
 extern "C" const uint8_t tunix_storage_start[], tunix_storage_end[];
+extern "C" const uint8_t tunix_display_policy_start[], tunix_display_policy_end[];
 extern "C" const uint8_t tunix_virtio_net_elf_start[], tunix_virtio_net_elf_end[], tunix_virtio_net_record_start[], tunix_virtio_net_record_end[];
 extern "C" const uint8_t tunix_rtl8169_elf_start[], tunix_rtl8169_elf_end[], tunix_rtl8169_record_start[], tunix_rtl8169_record_end[];
 extern "C" const uint8_t tunix_gpu_start[], tunix_gpu_end[];

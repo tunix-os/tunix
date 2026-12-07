@@ -6,7 +6,9 @@
 
 namespace kernel::service_policy {
 namespace {
-constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::terminal, Role::input, Role::compatibility, Role::stream, Role::network, Role::users, Role::storage, Role::gpu_driver};
+constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::terminal, Role::input,
+    Role::compatibility, Role::stream, Role::network, Role::users, Role::storage,
+    Role::gpu_driver, Role::display_policy};
 constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.limits}};
 constexpr DeviceRule gpu_devices[]{{&device::gpu::virtio_policy, device::gpu::virtio_policy.limits}};
 constexpr Budget gpu_budget{1, device::gpu::arena_ceiling, 1, 1, 0};
@@ -23,6 +25,8 @@ constexpr uint64_t nic_dma_max = [] {
 }();
 constexpr Budget nic_budget{1, nic_dma_max, 1, 1, 0};
 constexpr Launch launches[]{
+    {Role::display_policy, 0, 0, 0077, "/sbin/display-srv", "--service-display-policy",
+     "--no-device", "display-policy", 0},
     {Role::gpu_driver, 9, 9, 0077, "/usr/libexec/drivers/virtio-gpu-drv", "--service-bootstrap",
      "--service-device", "display", device::gpu::virtio_policy.id},
     {Role::storage, 8, 8, 0077, "/sbin/storage-srv", "--service-bootstrap", "--service-provider",
@@ -50,6 +54,7 @@ constexpr Launch launches[]{
 #endif
 };
 constexpr Profile profiles[]{
+    {Role::display_policy, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::gpu_driver, service_image::policy_abi, 1, gpu_budget, gpu_budget,
      nullptr, 0, gpu_devices, 1, nullptr, 0},
     // No ambient UID0, MMIO/DMA, device, launch or mount authority. Disk grants
@@ -313,9 +318,10 @@ bool valid_launch(const Profile& profile, const Launch& entry) {
     for (size_t i = 0; i < sizeof(endpoint.name); ++i) {
         endpoint.name[i] = entry.endpoint[i];
     }
+    const bool account_owner = profile.role == Role::users || profile.role == Role::display_policy;
     if (!valid_profile(profile) || entry.role != profile.role || entry.role == Role::init ||
         entry.uid == UINT32_MAX || entry.gid == UINT32_MAX ||
-        (profile.role == Role::users ? (entry.uid || entry.gid) : (!entry.uid || !entry.gid)) ||
+        (account_owner ? (entry.uid || entry.gid) : (!entry.uid || !entry.gid)) ||
         (entry.umask & ~0777u) || entry.executable[0] != '/' ||
         !text(entry.executable, sizeof(entry.executable)) ||
         !text(entry.bootstrap, sizeof(entry.bootstrap)) ||
@@ -326,7 +332,8 @@ bool valid_launch(const Profile& profile, const Launch& entry) {
     if (!entry.device_policy)
         return !profile.device_count && (profile.role == Role::terminal || profile.role == Role::input ||
                                          profile.role == Role::compatibility || profile.role == Role::stream ||
-                                         profile.role == Role::network || profile.role == Role::users || profile.role == Role::storage);
+                                         profile.role == Role::network || profile.role == Role::users ||
+                                         profile.role == Role::storage || profile.role == Role::display_policy);
     for (size_t i = 0; i < profile.device_count; ++i) {
         if (profile.devices[i].policy->id == entry.device_policy) {
             return true;

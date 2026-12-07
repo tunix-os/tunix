@@ -143,6 +143,25 @@ int main() {
     unsafe_led[23] = 0x4c; // System Suspend is not a generic status lamp.
     assert(keyboard->parse(unsafe_led.data(), unsafe_led.size()));
     assert(!keyboard->leds(0, 7, led, sizeof(led)));
+
+    // Numbered mouse report with three buttons, padding, relative X/Y and wheel.
+    constexpr uint8_t mouse[]{
+        0x05, 1, 0x09, 2, 0xa1, 1, 0x85, 9, 0x09, 1, 0xa1, 0,
+        0x05, 9, 0x19, 1, 0x29, 3, 0x15, 0, 0x25, 1, 0x75, 1,
+        0x95, 3, 0x81, 2, 0x95, 5, 0x81, 1, 0x05, 1, 0x09, 0x30,
+        0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 8,
+        0x95, 3, 0x81, 6, 0xc0, 0xc0,
+    };
+    assert(keyboard->parse(mouse, sizeof(mouse)) && keyboard->has_pointer() && !keyboard->has_keyboard());
+    PointerReport pointer;
+    uint8_t motion[]{9, 0x05, 0xfc, 0x7f, 0xff};
+    assert(keyboard->pointer(motion, sizeof(motion), pointer) == Result::changed &&
+           pointer.buttons == 5 && pointer.x == -4 && pointer.y == 127 && pointer.wheel == -1);
+    assert(keyboard->pointer(motion, sizeof(motion) - 1, pointer) == Result::malformed);
+    motion[2] = 0x80;
+    assert(keyboard->pointer(motion, sizeof(motion), pointer) == Result::malformed);
+    motion[0] = 8;
+    assert(keyboard->pointer(motion, sizeof(motion), pointer) == Result::unrelated);
     // Every one-byte mutation must remain bounded even when it is valid HID.
     for (unsigned i = 0; i < sizeof(boot); ++i)
         for (unsigned value = 0; value < 256; ++value) {
@@ -152,5 +171,5 @@ int main() {
                 keyboard->report(report, 8, keys);
         }
     puts(
-        "PASS: HID keyboard arrays, modifiers, bitmap offsets, IDs, rollover and malformed bounds");
+        "PASS: HID keyboard and pointer reports, IDs, signed motion, rollover and malformed bounds");
 }

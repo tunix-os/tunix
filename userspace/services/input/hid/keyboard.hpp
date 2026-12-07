@@ -14,9 +14,19 @@ struct Keys {
         if (usage < 256)
             words[usage / 64] |= 1ull << (usage % 64);
     }
+
+    void unset(unsigned usage) {
+        if (usage < 256)
+            words[usage / 64] &= ~(1ull << (usage % 64));
+    }
 };
 
 enum class Result { changed, unchanged, rollover, unrelated, malformed };
+
+struct PointerReport {
+    int32_t x = 0, y = 0, wheel = 0;
+    uint8_t buttons = 0;
+};
 
 // Bounded HID report interpreter for keyboard usage page 7. Other collections
 // remain opaque; no descriptor-provided offset is trusted before bit bounds.
@@ -28,6 +38,9 @@ public:
     ~Keyboard();
     bool parse(const uint8_t*, size_t);
     Result report(const uint8_t*, size_t, Keys&);
+    bool has_keyboard() const { return valid_ && count_; }
+    bool has_pointer() const { return valid_ && pointer_count_; }
+    Result pointer(const uint8_t*, size_t, PointerReport&);
     void reset();
     size_t leds_size(uint8_t id) const;
     // Return the complete output report size (including a nonzero report ID),
@@ -67,5 +80,16 @@ private:
     Keys* states_ = nullptr;
     size_t state_count_ = 0, state_capacity_ = 0;
     Keys combined_{};
+
+    // One descriptor may contain both mouse and keyboard collections. Only
+    // relative Mouse application collections reach the pointer path.
+    struct PointerField {
+        uint32_t offset;
+        int32_t minimum, maximum;
+        uint8_t bits, id, usage;
+    };
+    PointerField* pointer_ = nullptr;
+    size_t pointer_count_ = 0, pointer_capacity_ = 0;
+    uint8_t pointer_buttons_[256]{};
 };
 }

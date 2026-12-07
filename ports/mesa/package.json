@@ -7,14 +7,14 @@
     "url": "https://archive.mesa3d.org/mesa-26.3.1.tar.xz",
     "sha256": "4e4e438eac7b840a9383988cbb7c08dad8041da544b9319fc26d319fa7348961"
   },
-  "host_tools": ["meson", "ninja", "python3", "bison", "flex", "pkg-config", "patch", "install"],
+  "host_tools": ["meson", "ninja", "python3", "bison", "flex", "wayland-scanner", "pkg-config", "patch", "install"],
   "build_system": "meson",
   "cxx": true,
-  "build_dependencies": ["libstdc++-15-dev", "libm-dev", "zlib1g-dev"],
+  "build_dependencies": ["libstdc++-15-dev", "libm-dev", "zlib1g-dev", "libwayland-dev", "tunix-wayland-protocols"],
   "runtime_dependencies": ["libgcc", "libstdcxx", "libm", "zlib1g"],
   "configure_args": [
     "--buildtype=release",
-    "-Dplatforms=",
+    "-Dplatforms=wayland",
     "-Dgallium-drivers=softpipe,virgl",
     "-Dvulkan-drivers=",
     "-Degl=enabled",
@@ -38,7 +38,7 @@
   "subpackages": {
     "libegl-mesa0": {
       "globs": ["usr/lib/libEGL.so.*"],
-      "runtime_dependencies": ["mesa-libgallium"]
+      "runtime_dependencies": ["mesa-libgallium", "libwayland-client0"]
     },
     "libgles2": {
       "globs": ["usr/lib/libGLESv2.so.*"],

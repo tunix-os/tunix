@@ -93,8 +93,9 @@ template <class Driver> bool serve_render(Driver& driver, int listener, uint64_t
                 ++client.sequence;
                 tunix_render_completion done{request.sequence, EINVAL, 0};
                 int reply_fd = -1;
-                if (!request.reserved &&
-                    received.count == (request.operation == TU_RENDER_BIND_TEXTURE ? 1u : 0u)) {
+                const bool imports = request.operation == TU_RENDER_BIND_TEXTURE ||
+                                     request.operation == TU_RENDER_VIRGL_IMPORT;
+                if (!request.reserved && received.count == unsigned(imports)) {
                     QueueLock lock(registry);
                     switch (request.operation) {
                     case TU_RENDER_LANE: {
@@ -184,6 +185,10 @@ template <class Driver> bool serve_render(Driver& driver, int listener, uint64_t
                     }
                     case TU_RENDER_VIRGL_RELEASE:
                         done.error = objects.release_private(client.context, request.arguments.name);
+                        break;
+                    case TU_RENDER_VIRGL_IMPORT:
+                        done.error = objects.import_private(client.context, client.names,
+                                                            received.descriptors[0], done.name);
                         break;
                     case TU_RENDER_VIRGL_COMMAND: {
                         const auto& batch = request.arguments.batch;

@@ -58,7 +58,11 @@ enum {
     TU_RENDER_VIRGL_COMMAND,
     TU_RENDER_VIRGL_UPLOAD,
     TU_RENDER_VIRGL_DOWNLOAD,
-    TU_RENDER_VIRGL_EXPORT
+    TU_RENDER_VIRGL_EXPORT,
+    /** Attach a fenced, immutable allocation for sampling with VirGL. The
+     * request carries one sample-only leaf. Release uses the usual VirGL
+     * resource release operation. */
+    TU_RENDER_VIRGL_IMPORT
 };
 
 struct tunix_render_rect {

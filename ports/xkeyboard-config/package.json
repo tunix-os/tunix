@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "xkeyboard-config",
+  "package_version": "2.46",
+  "source": {
+    "kind": "archive",
+    "url": "https://xorg.freedesktop.org/archive/individual/data/xkeyboard-config/xkeyboard-config-2.46.tar.xz",
+    "sha256": "10c58218fb60d08fb1f7b30304deb3ba47613195aa8a08a81f1972775ccc3640"
+  },
+  "host_tools": ["meson", "ninja", "pkg-config", "python3", "install"],
+  "build_system": "meson",
+  "configure_args": ["-Dnls=false"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/COPYING", "{destdir}/usr/share/licenses/xkeyboard-config/COPYING"]
+  ],
+  "package_name": "xkb-data"
+}

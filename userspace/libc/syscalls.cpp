@@ -1,5 +1,6 @@
 #include <tunix/display_surface.h>
 #include <tunix/display_inventory.h>
+#include <tunix/seat.h>
 #include <tunix/scheduling.h>
 #include <net/if.h>
 #include <signal.h>
@@ -1817,6 +1818,18 @@ extern "C" int tunix_rebind_display_terminal(int scope) {
 
 extern "C" int tunix_delegate_display(int scope, int32_t child) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_DELEGATE_DISPLAY, child, 0, scope));
+}
+
+extern "C" int tunix_seat_control(unsigned operation, int32_t child) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_SEAT_CONTROL, child, 0, operation));
+}
+
+extern "C" int tunix_park_display_terminal(void) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_PARK_DISPLAY_TERMINAL));
+}
+
+extern "C" int tunix_start_display_policy(int gpu_scope) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_DISPLAY_POLICY, TU_ROLE_DISPLAY_POLICY, 0, gpu_scope));
 }
 
 extern "C" int tunix_start_display_terminal(int scope) {

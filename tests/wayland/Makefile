@@ -2,9 +2,13 @@ wayland-smoke: wire.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wall -Wextra -Werror -o $@ wire.c -lwayland-client -lwayland-server
 
 XDG = $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)/stable/xdg-shell/xdg-shell.xml
+MICROUI = $(shell $(PKG_CONFIG) --variable=pc_sysrootdir wayland-client)/usr/share/microui
 
-wayland-scene-test: windows.c xdg-shell-client.h xdg-shell-protocol.c
-	$(CC) $(CFLAGS) $(LDFLAGS) -Wall -Wextra -Werror -o $@ windows.c xdg-shell-protocol.c -lwayland-client
+wayland-scene-test: windows.c seat_events.h toolkit.h xdg-shell-client.h xdg-shell-protocol.c microui.o
+	$(CC) $(CFLAGS) $(LDFLAGS) -I$(MICROUI) -Wall -Wextra -Werror -o $@ windows.c xdg-shell-protocol.c microui.o -lwayland-client -lxkbcommon -lwayland-egl -lEGL -lGLESv2
+
+microui.o: $(MICROUI)/microui.c
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 xdg-shell-client.h: $(XDG)
 	wayland-scanner client-header $< $@

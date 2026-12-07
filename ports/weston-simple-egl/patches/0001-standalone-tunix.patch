@@ -1,0 +1,121 @@
+--- /dev/null
++++ b/Makefile.tunix
+@@ -0,0 +1,23 @@
++# Build the standalone upstream demo against the Tunix SDK.
++XDG = $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)
++PROTO = xdg-shell fractional-scale-v1 viewporter tearing-control-v1
++xdg-shell_XML = $(XDG)/stable/xdg-shell/xdg-shell.xml
++fractional-scale-v1_XML = $(XDG)/staging/fractional-scale/fractional-scale-v1.xml
++viewporter_XML = $(XDG)/stable/viewporter/viewporter.xml
++tearing-control-v1_XML = $(XDG)/staging/tearing-control/tearing-control-v1.xml
++
++all: weston-simple-egl
++
++define generate_protocol
++$(1)-client-protocol.h: $$($(1)_XML)
++	wayland-scanner client-header $$< $$@
++$(1)-protocol.c: $$($(1)_XML)
++	wayland-scanner private-code $$< $$@
++endef
++$(foreach protocol,$(PROTO),$(eval $(call generate_protocol,$(protocol))))
++
++config.h:
++	printf '%s\n' '#define ENABLE_EGL 1' > $@
++
++weston-simple-egl: clients/simple-egl.c shared/matrix.c config.h $(addsuffix -client-protocol.h,$(PROTO)) $(addsuffix -protocol.c,$(PROTO))
++	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -D_GNU_SOURCE -I. -Iinclude -o $@ $(filter %.c,$^) -lwayland-client -lwayland-egl -lwayland-cursor -lEGL -lGLESv2 -lm
+--- a/clients/simple-egl.c
++++ b/clients/simple-egl.c
+@@ -32,7 +32,9 @@
+ #include <assert.h>
+ #include <signal.h>
+ 
+-#include <linux/input.h>
++/* Wayland input events use evdev's wire numbering. */
++#include <sys/time.h>
++enum { KEY_ESC = 1, KEY_F11 = 87, BTN_LEFT = 0x110 };
+ 
+ #include <wayland-client.h>
+ #include <wayland-egl.h>
+@@ -723,7 +724,10 @@
+ 						  window->egl_surface,
+ 						  rect, 1);
+ 	} else {
+-		eglSwapBuffers(display->egl.dpy, window->egl_surface);
++		if (!eglSwapBuffers(display->egl.dpy, window->egl_surface)) {
++			fprintf(stderr, "simple-egl: swap failed: %#x\n", eglGetError());
++			exit(EXIT_FAILURE);
++		}
+ 	}
+ }
+ 
+@@ -775,7 +779,10 @@
+ 		wl_surface_set_opaque_region(window->surface, NULL);
+ 	}
+ 
+-	eglSwapBuffers(display->egl.dpy, window->egl_surface);
++	if (!eglSwapBuffers(display->egl.dpy, window->egl_surface)) {
++			fprintf(stderr, "simple-egl: swap failed: %#x\n", eglGetError());
++			exit(EXIT_FAILURE);
++		}
+ }
+ 
+ static void
+@@ -1379,6 +1386,7 @@
+ usage(int error_code)
+ {
+ 	fprintf(stderr, "Usage: simple-egl [OPTIONS]\n\n"
++		"  -n <frames>\tExit after rendering this many frames\n"
+ 		"  -d <us>\tBuffer swap delay in microseconds\n"
+ 		"  -f\tRun in fullscreen mode\n"
+ 		"  -r\tUse fixed width/height ratio when run in fullscreen mode\n"
+@@ -1405,6 +1413,7 @@
+ 	struct display display = { 0 };
+ 	struct window  window  = { 0 };
+ 	int i, ret = 0;
++	unsigned limit = 0;
+ 
+ 	window.display = &display;
+ 	display.window = &window;
+@@ -1423,7 +1432,9 @@
+ 	wl_list_init(&window.window_output_list);
+ 
+ 	for (i = 1; i < argc; i++) {
+-		if (strcmp("-d", argv[i]) == 0 && i+1 < argc)
++		if (strcmp("-n", argv[i]) == 0 && i+1 < argc)
++			limit = strtoul(argv[++i], NULL, 10);
++		else if (strcmp("-d", argv[i]) == 0 && i+1 < argc)
+ 			window.delay = atoi(argv[++i]);
+ 		else if (strcmp("-f", argv[i]) == 0)
+ 			window.fullscreen = 1;
+@@ -1492,11 +1503,16 @@
+ 	sigint.sa_flags = SA_RESETHAND;
+ 	sigaction(SIGINT, &sigint, NULL);
+ 
+-	while (running && ret != -1) {
++	while (running && ret != -1 && (!limit || window.frames < limit)) {
+ 		ret = wl_display_dispatch_pending(display.display);
+ 		redraw(&window);
+ 	}
+ 
++	if (limit) {
++		if (wl_display_roundtrip(display.display) < 0 || window.frames != limit)
++			return EXIT_FAILURE;
++		printf("Weston simple-egl rendered %u frames\n", limit);
++	}
+ 	fprintf(stderr, "simple-egl exiting\n");
+ 
+ 	destroy_surface(&window);
+--- a/shared/xalloc.h
++++ b/shared/xalloc.h
+@@ -45,8 +45,8 @@
+ 	if (p)
+ 		return p;
+ 
+-	written = write(STDERR_FILENO, program_invocation_short_name,
+-		        strlen(program_invocation_short_name));
++	const char *name = getprogname();
++	written = write(STDERR_FILENO, name, strlen(name));
+ 	written = write(STDERR_FILENO, oommsg, strlen(oommsg));
+ 
+ 	abort();

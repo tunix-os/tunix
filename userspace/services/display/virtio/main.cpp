@@ -778,13 +778,16 @@ public:
     };
 
     int accelerated_frame(unsigned output, uint32_t context, int fd, tunix_render_point point,
-                          ScanoutFront& back, ScanoutSource& attached) {
+                          ScanoutFront& back, ScanoutSource& attached,
+                          const tunix_display_open* fixed_mode) {
         // Fix the source content from validation through the blit fence.
         QueueLock registry(render_lock_);
         RenderView source{};
         bool immutable = false;
         if (const auto error = render_objects_.present_source(fd, point, source, immutable))
             return error;
+        if (fixed_mode && (source.width != fixed_mode->width || source.height != fixed_mode->height))
+            return EINVAL;
         if (immutable) {
             // An exported EGL snapshot has no writable allocation leaves.
             // Its lease can pin the renderer texture directly through scanout.
@@ -849,7 +852,8 @@ public:
         return 0;
     }
 
-    void accelerated_session(int fd, unsigned output) {
+    void accelerated_session(int fd, const tunix_display_open& open, bool may_resize) {
+        const unsigned output = open.connector;
         const uint32_t context = first_scanout_context + output;
         ScanoutFront fronts[2];
         ScanoutSource attached;
@@ -872,7 +876,8 @@ public:
                     packet.count != 1)
                     break;
                 error = accelerated_frame(output, context, packet.descriptors[0],
-                                          {frame.context, frame.sequence}, fronts[next], attached);
+                                          {frame.context, frame.sequence}, fronts[next], attached,
+                                          may_resize ? nullptr : &open);
                 if (!error) {
                     next ^= 1;
                     visible = true;
@@ -928,7 +933,7 @@ public:
         } else
 #endif
         if (open.version == TU_DISPLAY_GPU_SESSION)
-            driver.accelerated_session(fd, open.connector);
+            driver.accelerated_session(fd, open, may_modeset);
         else
             run_session(driver, fd, open, driver.arena_, driver.queue_lock_,
                         driver.occupied_[open.connector], driver.iova_, may_modeset);
@@ -953,9 +958,10 @@ public:
 #else
         constexpr bool fixture = false;
 #endif
+        const bool compositor = peer.role == TU_ROLE_NONE && peer.flags == TUNIX_SERVICE_PEER_DISPLAY;
+        const bool supervisor = peer.role == TU_ROLE_INIT && peer.flags == TUNIX_SERVICE_PEER_SUPERVISOR;
         const bool accelerated = open.version == TU_DISPLAY_GPU_SESSION && render_scratch_ &&
-                                 peer.role == TU_ROLE_INIT && peer.flags == TUNIX_SERVICE_PEER_SUPERVISOR &&
-                                 !open.command_pages;
+                                 (supervisor || compositor) && !open.command_pages;
         if ((!fixture && !accelerated && (open.version != 1 || !open.command_pages)) ||
             open.provider != inventory_.header.provider || open.connector >= inventory_.header.count) {
             refuse_open(fd, EINVAL);
@@ -971,7 +977,7 @@ public:
             refuse_open(fd, ENOMEM);
             return false;
         }
-        *connection = {this, fd, open, may_modeset};
+        *connection = {this, fd, open, may_modeset || (accelerated && supervisor)};
         // One worker per admitted output, including competing open attempts
         // which arrive before the first worker gets scheduled.
         {

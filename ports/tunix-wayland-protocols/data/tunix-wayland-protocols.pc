@@ -1,0 +1,6 @@
+prefix=/usr
+pkgdatadir=${prefix}/share/tunix-wayland
+
+Name: tunix-wayland-protocols
+Description: Tunix Wayland platform integration protocols
+Version: 1.0

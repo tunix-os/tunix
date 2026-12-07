@@ -103,7 +103,7 @@ long nic_queue_control(unsigned, uintptr_t);
 void nic_queues_retire(user::Process&);
 long service_peer(int descriptor, tunix_service_peer&);
 void set_login_peer(vfs::File& unpublished, const tunix_login_peer&);
-void set_service_peer(vfs::File& unpublished, const tunix_service_peer& peer);
+void set_service_peer(vfs::File& unpublished, const tunix_service_peer& peer, uint64_t display_grant = 0);
 // Before publication only. Server endpoints of a controlled service cannot
 // survive exec; anonymous transports already prohibit descriptor transfer.
 uint64_t account_incarnation();
@@ -112,12 +112,14 @@ void bind_display_transport(vfs::File& unpublished, user::Process& owner, unsign
 void retire_render_transports(user::Process& owner);
 void bind_profile_transport(vfs::File& unpublished, uint64_t process, uint64_t image);
 void bind_service_transport(vfs::File& unpublished);
+void revoke_private_transport(vfs::File&);
 long create_service_scope(user::Process& publisher, vfs::File*& publication,
                           vfs::File*& connection);
 // Trusted launch only: snapshot an original supervisor's NIC scope for one
 // unpublished network recipient. No authority to publish, restart or redelegate.
 bool snapshot_service_peer(const vfs::File&, tunix_login_peer&, tunix_service_peer&);
 long create_gpu_delegation(user::Process&, int source, vfs::File*& result);
+long create_display_policy_delegation(user::Process&, int source, vfs::File*& result);
 long create_compositor_delegation(user::Process&, int source, vfs::File*& result);
 long create_user_delegation(user::Process&, int source, vfs::File*& result);
 long create_nic_delegation(user::Process& recipient, int source, vfs::File*& result,

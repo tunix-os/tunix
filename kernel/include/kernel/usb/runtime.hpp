@@ -16,6 +16,7 @@ bool next_interface(unsigned& cursor, Description&);
 Fetch next(Event&, size_t capacity);
 void release_event(Event&);
 RetiredEvents discard_events();
+uint64_t last_event_sequence();
 void release_events(RetiredEvents);
 long output_submit(uint64_t owner, Outputs::Slot&, uint64_t& ticket);
 bool output_take(unsigned controller, Output&);

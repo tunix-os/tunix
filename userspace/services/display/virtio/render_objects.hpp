@@ -51,7 +51,7 @@ public:
     explicit RenderObjects(Driver& driver) : driver_(driver) {}
 
     int bind(uint32_t context, uint64_t sequence, uint32_t& issued, int fd, bool create,
-             uint32_t& name, int& watch, uint64_t& identity) {
+             uint32_t& name, int& watch, uint64_t& identity, bool immutable = false) {
         tunix_render_import request{fd, 0, {}};
         if (ioctl(0, TU_RENDER_IMPORT, &request))
             return errno;
@@ -90,6 +90,8 @@ public:
             }
         } else if (!texture)
             error = ESTALE;
+        else if (immutable && (!texture->immutable || info.layout.rights != TU_RENDER_SAMPLE))
+            error = EPERM;
         if (error) {
             close(entry->leaf);
             free(entry);
@@ -214,7 +216,7 @@ public:
 
     int release_private(uint32_t context, uint32_t name) {
         auto* node = private_.find(key(context, name));
-        if (!node) return ENOENT;
+        if (!node) return drop(context, name);
         auto* resource = static_cast<Private*>(node->object);
         driver_.render_resource(0x203, context, resource->handle);
         driver_.render_resource(0x102, 0, resource->handle);
@@ -222,6 +224,12 @@ public:
         close(resource->reservation);
         free(resource);
         return 0;
+    }
+
+    int import_private(uint32_t context, uint32_t& issued, int fd, uint32_t& name) {
+        int unused_watch = -1;
+        uint64_t unused_identity{};
+        return bind(context, 0, issued, fd, false, name, unused_watch, unused_identity, true);
     }
 
     int transfer_private(uint32_t context, const tunix_render_request& req, void* lane, size_t span) {
@@ -250,7 +258,16 @@ public:
             uint32_t invalid;
             const bool valid = translate_virgl(words, count, [&](uint32_t& id, VirglUse use) {
                 auto* node = private_.find(key(context, id));
-                if (!node) return false;
+                if (!node) {
+                    auto* shared = names_.find(key(context, id));
+                    if (!shared || use != VirglUse::sample)
+                        return false;
+                    const auto& binding = *static_cast<const Binding*>(shared->object);
+                    if (!binding.texture->immutable || binding.layout.rights != TU_RENDER_SAMPLE)
+                        return false;
+                    id = binding.texture->handle;
+                    return true;
+                }
                 const auto& r = *static_cast<const Private*>(node->object);
                 if (use == VirglUse::target || use == VirglUse::sample) {
                     const unsigned bind = use == VirglUse::target ? 2 : 8;

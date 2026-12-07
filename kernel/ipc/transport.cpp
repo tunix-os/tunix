@@ -6,6 +6,7 @@
 #include <kernel/ram_copy.hpp>
 #include <kernel/frame_cache.hpp>
 #include <kernel/tuning.hpp>
+#include <kernel/usb/seat.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
 
@@ -439,6 +440,7 @@ struct Endpoint {
     Queue* output;
     tunix_ucred peer{};
     tunix_service_peer service_peer{};
+    uint64_t display_grant = 0;
     tunix_login_peer login_peer{};
     uint64_t bound_process = 0, bound_image = 0;
     RenderLease render{};
@@ -1270,6 +1272,12 @@ void bind_service_transport(vfs::File& file) {
     file.operations = &service_operations;
 }
 
+void revoke_private_transport(vfs::File& file) {
+    if (file.operations != &service_operations)
+        debug::panic("ipc", "invalid private transport retirement");
+    close_endpoint(*static_cast<Endpoint*>(file.context));
+}
+
 long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2],
                       SocketMemoryBudget* accounting) {
     files[0] = files[1] = nullptr;
@@ -1383,8 +1391,10 @@ bool snapshot_service_peer(const vfs::File& file, tunix_login_peer& login, tunix
     return true;
 }
 
-void set_service_peer(vfs::File& file, const tunix_service_peer& peer) {
-    static_cast<Endpoint*>(file.context)->service_peer = peer;
+void set_service_peer(vfs::File& file, const tunix_service_peer& peer, uint64_t display_grant) {
+    auto& endpoint = *static_cast<Endpoint*>(file.context);
+    endpoint.service_peer = peer;
+    endpoint.display_grant = display_grant;
 }
 
 long create_pair(uintptr_t address, unsigned flags, TransportKind kind) {
@@ -1473,8 +1483,13 @@ long service_peer(int descriptor, tunix_service_peer& result) {
         return error;
     long status = -TU_ENOTSOCK;
     if (transport_file(*file)) {
-        result = static_cast<Endpoint*>(file->context)->service_peer;
-        status = 0;
+        const auto& endpoint = *static_cast<Endpoint*>(file->context);
+        if (!endpoint.display_grant || usb::seat::current_display_grant(endpoint.display_grant)) {
+            result = endpoint.service_peer;
+            status = 0;
+        } else {
+            status = -TU_ESTALE;
+        }
     }
     vfs::put(file);
     return status;

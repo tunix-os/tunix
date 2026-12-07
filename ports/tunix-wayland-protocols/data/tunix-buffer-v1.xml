@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="tunix_buffer_v1">
+  <copyright>SPDX-License-Identifier: MIT</copyright>
+  <interface name="tunix_buffer_manager_v1" version="1">
+    <description summary="import a Tunix render allocation">
+      Private Mesa/compositor protocol for fenced, immutable BGRA8 render
+      snapshots. The platform's allocation descriptor identifies the provider,
+      geometry, and sampling rights. Pixel channels use premultiplied alpha.
+      The resulting wl_buffer has ordinary attachment and release semantics.
+    </description>
+    <enum name="error">
+      <entry name="invalid_allocation" value="0" summary="the allocation cannot be sampled on this device"/>
+    </enum>
+    <request name="destroy" type="destructor">
+      <description summary="release the manager object">
+        Previously created wl_buffers remain valid.
+      </description>
+    </request>
+    <request name="create_buffer">
+      <arg name="buffer" type="new_id" interface="wl_buffer"/>
+      <arg name="allocation" type="fd" summary="immutable sample-only render allocation"/>
+    </request>
+  </interface>
+</protocol>

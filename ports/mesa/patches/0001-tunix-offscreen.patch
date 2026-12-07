@@ -31,7 +31,15 @@
    _glx = get_option('glx')
    _egl = get_option('egl')
    if _glx == 'dri' or _egl.enabled() or (_glx == 'disabled' and _egl.allowed())
-@@ -1807,7 +1811,7 @@
+@@ -497,6 +501,7 @@
+ with_platform_android = _platforms.contains('android')
+ with_platform_x11 = _platforms.contains('x11')
+ with_platform_wayland = _platforms.contains('wayland')
++with_tunix_wayland = with_platform_wayland and host_machine.system() == 'tunix'
+ with_platform_haiku = _platforms.contains('haiku')
+ with_platform_windows = _platforms.contains('windows')
+ with_platform_macos = _platforms.contains('macos')
+@@ -1807,7 +1812,7 @@
  
  # Check for some linker flags
  ld_args_bsymbolic = []
@@ -40,7 +48,7 @@
    ld_args_bsymbolic += '-Wl,-Bsymbolic'
  endif
  with_ld_version_script = false
-@@ -1892,7 +1896,7 @@
+@@ -1892,7 +1897,7 @@
    # kernel32 is enough for c11/threads.h and it's already linked by meson by default
    dep_thread = null_dep
  else
@@ -49,25 +57,100 @@
  endif
  if dep_thread.found()
    pre_args += '-DHAVE_PTHREAD'
+@@ -2250,7 +2255,13 @@
+ # TODO: symbol mangling
+ 
+ with_wayland_bind_display = with_platform_wayland and get_option('legacy-wayland').contains('bind-wayland-display')
+-if with_platform_wayland
++if with_tunix_wayland
++  dep_wayland_client = dependency('wayland-client', version : '>=1.25')
++  dep_wayland_egl_headers = dependency('wayland-egl-backend', version : '>=3')
++  dep_tunix_wayland = dependency('tunix-wayland-protocols')
++  tunix_wayland_xml = dep_tunix_wayland.get_variable(pkgconfig : 'pkgdatadir') / 'tunix-buffer-v1.xml'
++  tunix_wayland_scanner = find_program('wayland-scanner', native : true)
++elif with_platform_wayland
+   dep_wl_protocols = dependency('wayland-protocols', version : '>= 1.49', default_options: [ 'tests=false' ])
+   dep_wayland_client = dependency('wayland-client', version : '>=1.18')
+   dep_wayland_server = dependency('wayland-server', version : '>=1.18')
 --- a/src/egl/drivers/dri2/egl_dri2.c
 +++ b/src/egl/drivers/dri2/egl_dri2.c
-@@ -47,6 +47,10 @@
+@@ -47,8 +47,12 @@
  #include <sys/stat.h>
  #include <sys/types.h>
  #include "dri_screen.h"
+-
+-#ifdef HAVE_WAYLAND_PLATFORM
 +#ifdef __tunix__
 +#include "frontend/winsys_handle.h"
 +#include "pipe/p_screen.h"
 +#endif
- 
- #ifdef HAVE_WAYLAND_PLATFORM
++
++#if defined(HAVE_WAYLAND_PLATFORM) && !defined(__tunix__)
  #include "linux-dmabuf-v1-client-protocol.h"
-@@ -2093,6 +2097,24 @@
+ #if HAVE_BIND_WL_DISPLAY
+ #include "wayland-drm-client-protocol.h"
+@@ -999,7 +1003,7 @@
+ 
+    free(dri2_dpy->driver_name);
+ 
+-#ifdef HAVE_WAYLAND_PLATFORM
++#if defined(HAVE_WAYLAND_PLATFORM) && !defined(__tunix__)
+    free(dri2_dpy->device_name);
+ #endif
+ 
+@@ -2093,6 +2097,71 @@
  
     return ret;
  }
 +
 +#ifdef __tunix__
++#include <tunix/render.h>
++#include <sys/ioctl.h>
++
++_EGLImage *dri2_import_tunix_image(_EGLDisplay *disp, EGLint fd);
++
++_EGLImage *
++dri2_import_tunix_image(_EGLDisplay *disp, EGLint fd)
++{
++   struct tunix_render_allocation allocation;
++   if (ioctl(fd, TU_RENDER_DESCRIBE, &allocation) || allocation.layout.rights != TU_RENDER_SAMPLE) {
++      _eglError(EGL_BAD_PARAMETER, "eglImportTunixImageTUNIX");
++      return NULL;
++   }
++   struct dri2_egl_display *dpy = dri2_egl_display_lock(disp);
++   struct dri_screen *screen = dpy->dri_screen_render_gpu;
++   struct pipe_screen *pipe = screen->base.screen;
++   struct dri_image *image = NULL;
++   if (pipe->caps.tunix_render && pipe->resource_from_handle) {
++      const struct pipe_resource layout = {
++         .target = PIPE_TEXTURE_2D, .format = PIPE_FORMAT_B8G8R8A8_UNORM,
++         .width0 = allocation.layout.width, .height0 = allocation.layout.height,
++         .depth0 = 1, .array_size = 1, .bind = PIPE_BIND_SAMPLER_VIEW,
++      };
++      struct winsys_handle handle = {.type = WINSYS_HANDLE_TYPE_TUNIX_LEAF, .handle = fd};
++      image = calloc(1, sizeof *image);
++      if (image) {
++         image->screen = screen;
++         image->dri_format = PIPE_FORMAT_B8G8R8A8_UNORM;
++         image->in_fence_fd = -1;
++         image->texture = pipe->resource_from_handle(pipe, &layout, &handle, PIPE_HANDLE_USAGE_EXPLICIT_FLUSH);
++         if (!image->texture) {
++            free(image);
++            image = NULL;
++         }
++      }
++   }
++   mtx_unlock(&dpy->lock);
++   if (!image) {
++      _eglError(EGL_BAD_MATCH, "eglImportTunixImageTUNIX");
++      return NULL;
++   }
++   _EGLImage *result = dri2_create_image_from_dri(disp, image);
++   if (!result)
++      dri2_destroy_image(image);
++   return result;
++}
++
 +EGLint dri2_export_tunix_image(_EGLDisplay *disp, _EGLImage *img);
 +
 +EGLint
@@ -87,7 +170,7 @@
  
  #ifdef HAVE_LIBDRM
  static EGLBoolean
-@@ -2512,6 +2534,8 @@
+@@ -2512,6 +2581,8 @@
   * basically any reason, but doesn't specify any particular error cases.  For
   * now, we just fail if we don't have a DRM fourcc for the format.
   */
@@ -98,13 +181,28 @@
  {
 --- a/src/egl/main/eglapi.c
 +++ b/src/egl/main/eglapi.c
-@@ -2401,6 +2401,29 @@
+@@ -2401,6 +2401,44 @@
     RETURN_EGL_EVAL(disp, ret);
  }
  
 +#ifdef __tunix__
 +#include <EGL/egltunix.h>
 +extern EGLint dri2_export_tunix_image(_EGLDisplay *disp, _EGLImage *image);
++extern _EGLImage *dri2_import_tunix_image(_EGLDisplay *disp, EGLint fd);
++
++PUBLIC EGLImage EGLAPIENTRY
++eglImportTunixImageTUNIX(EGLDisplay dpy, EGLint fd)
++{
++   _EGLDisplay *disp = _eglLockDisplay(dpy);
++   _EGLImage *image = NULL;
++   _EGL_FUNC_START(disp, EGL_NONE, NULL);
++   _EGL_CHECK_DISPLAY(disp, EGL_NO_IMAGE);
++   egl_relax (disp, NULL) {
++      image = dri2_import_tunix_image(disp, fd);
++   }
++   EGLImage result = image ? _eglLinkImage(image) : EGL_NO_IMAGE;
++   RETURN_EGL_EVAL(disp, result);
++}
 +
 +PUBLIC EGLint EGLAPIENTRY
 +eglExportTunixImageTUNIX(EGLDisplay dpy, EGLImage image)
@@ -222,15 +320,19 @@
    gnu_symbol_visibility : 'hidden',
 --- a/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
 +++ b/src/gallium/winsys/virgl/vtest/virgl_vtest_winsys.c
-@@ -31,6 +31,7 @@
+@@ -31,6 +31,11 @@
  #include "util/os_mman.h"
  
  #include "virgl_vtest_winsys.h"
++#ifdef __tunix__
++#include <tunix/render.h>
++#include <sys/ioctl.h>
++#endif
 +#include "frontend/winsys_handle.h"
  #include "virgl_vtest_public.h"
  #include "virtio-gpu/virgl_protocol.h"
  
-@@ -83,6 +84,13 @@
+@@ -83,6 +88,13 @@
                           uint32_t stride, uint32_t layer_stride,
                           uint32_t buf_offset, uint32_t level)
  {
@@ -244,7 +346,7 @@
     struct virgl_vtest_winsys *vtws = virgl_vtest_winsys(vws);
     uint32_t size;
     void *ptr;
-@@ -102,6 +110,7 @@
+@@ -102,6 +114,7 @@
     virgl_vtest_send_transfer_put_data(vtws, ptr + buf_offset, size);
     virgl_vtest_resource_unmap(vws, res);
     return 0;
@@ -252,7 +354,7 @@
  }
  
  static int
-@@ -112,6 +121,13 @@
+@@ -112,6 +125,13 @@
                                    uint32_t buf_offset, uint32_t level,
                                    bool flush_front_buffer)
  {
@@ -266,7 +368,7 @@
     struct virgl_vtest_winsys *vtws = virgl_vtest_winsys(vws);
     uint32_t size;
     void *ptr;
-@@ -159,6 +175,7 @@
+@@ -159,6 +179,7 @@
     }
  
     return 0;
@@ -274,7 +376,21 @@
  }
  
  static int
-@@ -277,8 +294,13 @@
+@@ -211,7 +232,12 @@
+    struct virgl_vtest_winsys *vtws = virgl_vtest_winsys(vws);
+    struct virgl_hw_res *old = *dres;
+ 
+-   if (pipe_reference(&(*dres)->reference, &sres->reference)) {
++   if (pipe_reference(old ? &old->reference : NULL, sres ? &sres->reference : NULL)) {
++#ifdef __tunix__
++      if (old->imported)
++         virgl_hw_res_destroy(vtws, old);
++      else
++#endif
+       if (!can_cache_resource_with_bind(old->bind)) {
+          virgl_hw_res_destroy(vtws, old);
+       } else {
+@@ -277,8 +303,13 @@
  {
     struct virgl_vtest_winsys *vtws = virgl_vtest_winsys(vws);
     struct virgl_hw_res *res;
@@ -288,7 +404,7 @@
     int fd = -1;
     struct virgl_resource_params params = { .size = size,
                                             .bind = bind,
-@@ -331,7 +353,9 @@
+@@ -331,7 +362,9 @@
        return NULL;
     }
  
@@ -298,7 +414,7 @@
     res->bind = bind;
     res->format = format;
     res->height = height;
-@@ -382,7 +406,9 @@
+@@ -382,7 +415,9 @@
  
  out:
     virgl_resource_cache_entry_init(&res->cache_entry, params);
@@ -308,7 +424,7 @@
     pipe_reference_init(&res->reference, 1);
     p_atomic_set(&res->num_cs_references, 0);
     return res;
-@@ -722,6 +748,11 @@
+@@ -722,6 +757,11 @@
     virgl_resource_cache_flush(&vtws->cache);
  
     mtx_destroy(&vtws->mutex);
@@ -320,11 +436,54 @@
     FREE(vtws);
  }
  
-@@ -745,6 +776,22 @@
+@@ -745,6 +785,65 @@
     virgl_hw_res_destroy(vtws, res);
  }
  
 +#ifdef __tunix__
++static struct virgl_hw_res *
++virgl_tunix_from_handle(struct virgl_winsys *ws, struct winsys_handle *handle,
++                        struct pipe_resource *image, uint32_t *plane,
++                        uint32_t *stride, uint32_t *offset, uint64_t *modifier,
++                        uint32_t *blob)
++{
++   struct tunix_render_allocation allocation;
++   if (handle->type != WINSYS_HANDLE_TYPE_TUNIX_LEAF || !image ||
++       ioctl(handle->handle, TU_RENDER_DESCRIBE, &allocation) ||
++       allocation.layout.rights != TU_RENDER_SAMPLE ||
++       allocation.layout.width != image->width0 ||
++       allocation.layout.height != image->height0 ||
++       image->format != PIPE_FORMAT_B8G8R8A8_UNORM)
++      return NULL;
++
++   struct virgl_hw_res *res = CALLOC_STRUCT(virgl_hw_res);
++   if (!res)
++      return NULL;
++   res->res_handle = virgl_tunix_import(virgl_vtest_winsys(ws), handle->handle);
++   if (!res->res_handle) {
++      FREE(res);
++      return NULL;
++   }
++   res->format = image->format;
++   res->width = image->width0;
++   res->height = image->height0;
++   res->stride = *stride = image->width0 * 4;
++   res->bind = image->bind;
++   res->imported = true;
++   *plane = *offset = 0;
++   *modifier = 0;
++   *blob = false;
++   pipe_reference_init(&res->reference, 1);
++   p_atomic_set(&res->num_cs_references, 0);
++   return res;
++}
++
++static uint32_t
++virgl_tunix_storage_size(struct virgl_winsys *ws, struct virgl_hw_res *res)
++{
++   return res->imported ? res->stride * res->height : res->size;
++}
++
 +static bool
 +virgl_tunix_get_handle(struct virgl_winsys *ws, struct virgl_hw_res *res, uint32_t stride,
 +                       struct winsys_handle *handle)
@@ -343,7 +502,7 @@
  struct virgl_winsys *
  virgl_vtest_winsys_wrap(struct sw_winsys *sws)
  {
-@@ -755,7 +802,10 @@
+@@ -755,7 +854,10 @@
     if (!vtws)
        return NULL;
  
@@ -355,13 +514,15 @@
     vtws->sws = sws;
  
     virgl_resource_cache_init(&vtws->cache, CACHE_TIMEOUT_USEC,
-@@ -787,7 +837,12 @@
+@@ -787,7 +889,14 @@
     vtws->base.fence_reference = virgl_fence_reference;
     vtws->base.supports_fences =  0;
     vtws->base.supports_encoded_transfers = (vtws->protocol_version >= 2);
 +#ifdef __tunix__
 +   vtws->base.supports_coherent = 0;
 +   vtws->base.resource_get_handle = virgl_tunix_get_handle;
++   vtws->base.resource_create_from_handle = virgl_tunix_from_handle;
++   vtws->base.resource_get_storage_size = virgl_tunix_storage_size;
 +#else
     vtws->base.supports_coherent = 1;
 +#endif
@@ -383,13 +544,24 @@
  
     struct virgl_resource_cache cache;
     mtx_t mutex;
-@@ -100,6 +106,12 @@
+@@ -55,6 +61,9 @@
+ 
+ struct virgl_hw_res {
+    struct pipe_reference reference;
++#ifdef __tunix__
++   bool imported;
++#endif
+    uint32_t res_handle;
+    int num_cs_references;
+ 
+@@ -100,6 +109,13 @@
     return (struct virgl_vtest_cmd_buf *)cbuf;
  }
  
 +
 +#ifdef __tunix__
 +int virgl_tunix_export(struct virgl_vtest_winsys *, uint32_t name);
++uint32_t virgl_tunix_import(struct virgl_vtest_winsys *, int leaf);
 +int virgl_tunix_transfer(struct virgl_vtest_winsys *, struct virgl_hw_res *,
 +                        const struct pipe_box *, uint32_t, uint32_t, uint32_t, void *, bool);
 +#endif
@@ -582,7 +754,7 @@
      * accesses in device memory mapped to user space. Blocking the signal hinders
 --- /dev/null
 +++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,282 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + *
@@ -620,23 +792,33 @@
 +
 +static int
 +exchange(struct virgl_vtest_winsys *ws, struct tunix_render_request *req,
-+        unsigned *result, int *fd)
++        unsigned *result, int *fd, int input)
 +{
 +   req->sequence = ++ws->sequence;
-+   if (!ready(ws->sock_fd, POLLOUT) ||
-+       send(ws->sock_fd, req, sizeof(*req), MSG_NOSIGNAL) != sizeof(*req) ||
-+       !ready(ws->sock_fd, POLLIN))
-+      return -EIO;
-+   struct tunix_render_completion reply;
-+   struct iovec data = {&reply, sizeof(reply)};
 +   union {
 +      struct cmsghdr align;
 +      char raw[CMSG_SPACE(sizeof(int))];
-+   } control;
-+   struct msghdr message = {
-+      .msg_iov = &data, .msg_iovlen = 1,
-+      .msg_control = control.raw, .msg_controllen = sizeof(control.raw),
-+   };
++   } control = {0};
++   struct iovec data = {req, sizeof(*req)};
++   struct msghdr message = {.msg_iov = &data, .msg_iovlen = 1};
++   if (input >= 0) {
++      message.msg_control = control.raw;
++      message.msg_controllen = sizeof(control.raw);
++      struct cmsghdr *cmsg = CMSG_FIRSTHDR(&message);
++      cmsg->cmsg_level = SOL_SOCKET;
++      cmsg->cmsg_type = SCM_RIGHTS;
++      cmsg->cmsg_len = CMSG_LEN(sizeof(input));
++      memcpy(CMSG_DATA(cmsg), &input, sizeof(input));
++   }
++
++   if (!ready(ws->sock_fd, POLLOUT) ||
++       sendmsg(ws->sock_fd, &message, MSG_NOSIGNAL) != sizeof(*req) ||
++       !ready(ws->sock_fd, POLLIN))
++      return -EIO;
++   struct tunix_render_completion reply;
++   data = (struct iovec){&reply, sizeof(reply)};
++   message.msg_control = control.raw;
++   message.msg_controllen = sizeof(control.raw);
 +   if (recvmsg(ws->sock_fd, &message, MSG_CMSG_CLOEXEC | MSG_TRUNC) != sizeof(reply) ||
 +       reply.sequence != req->sequence || (message.msg_flags & (MSG_TRUNC | MSG_CTRUNC)))
 +      return -EIO;
@@ -669,7 +851,7 @@
 +        unsigned *result, int *fd)
 +{
 +   mtx_lock(&ws->wire_mutex);
-+   int error = exchange(ws, req, result, fd);
++   int error = exchange(ws, req, result, fd, -1);
 +   mtx_unlock(&ws->wire_mutex);
 +   return error;
 +}
@@ -681,6 +863,17 @@
 +   req.arguments.name = name;
 +   int leaf = -1;
 +   return request(ws, &req, NULL, &leaf) ? -1 : leaf;
++}
++
++uint32_t
++virgl_tunix_import(struct virgl_vtest_winsys *ws, int leaf)
++{
++   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_IMPORT};
++   unsigned name = 0;
++   mtx_lock(&ws->wire_mutex);
++   int error = exchange(ws, &req, &name, NULL, leaf);
++   mtx_unlock(&ws->wire_mutex);
++   return error ? 0 : name;
 +}
 +
 +int
@@ -721,7 +914,7 @@
 +   struct tunix_render_request req = {.operation = TU_RENDER_VIRGL_CAPS};
 +   unsigned bytes;
 +   mtx_lock(&ws->wire_mutex);
-+   int error = exchange(ws, &req, &bytes, NULL);
++   int error = exchange(ws, &req, &bytes, NULL, -1);
 +   if (!error && (bytes < sizeof(caps->caps.v1) || bytes > ws->lane_bytes))
 +      error = -EINVAL;
 +   if (!error)
@@ -782,7 +975,7 @@
 +   req.arguments.batch.count = count * sizeof(*words);
 +   mtx_lock(&ws->wire_mutex);
 +   memcpy(ws->lane, words, req.arguments.batch.count);
-+   int result = exchange(ws, &req, NULL, NULL);
++   int result = exchange(ws, &req, NULL, NULL, -1);
 +   mtx_unlock(&ws->wire_mutex);
 +   return result;
 +}
@@ -820,7 +1013,7 @@
 +         for (unsigned i = 0; i < n; ++i)
 +            memcpy((char*)ws->lane + i * row, memory + (i + y) * stride, row);
 +      }
-+      int error = exchange(ws, &req, NULL, NULL);
++      int error = exchange(ws, &req, NULL, NULL, -1);
 +      if (!error && !upload) {
 +         for (unsigned i = 0; i < n; ++i)
 +            memcpy(memory + (i + y) * stride, (char*)ws->lane + i * row, row);
@@ -846,7 +1039,7 @@
 +}
 --- /dev/null
 +++ b/include/EGL/egltunix.h
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,22 @@
 +/* SPDX-License-Identifier: MIT */
 +#ifndef EGLTUNIX_H
 +#define EGLTUNIX_H
@@ -860,6 +1053,9 @@
 +/* Export a fenced single-plane texture snapshot. The caller must flush all GL
 + * writes before export. The returned descriptor grants sample access only and
 + * must be closed by the caller. Failure returns -1 and an EGL error. */
++/* Import a fenced sample-only snapshot for EGLImage texture binding.
++ * The caller keeps ownership of the input descriptor. */
++EGLAPI EGLImage EGLAPIENTRY eglImportTunixImageTUNIX(EGLDisplay display, EGLint fd);
 +EGLAPI EGLint EGLAPIENTRY eglExportTunixImageTUNIX(EGLDisplay display, EGLImage image);
 +
 +#ifdef __cplusplus
@@ -887,3 +1083,507 @@
  }
  
  /**
+--- a/src/loader/meson.build
++++ b/src/loader/meson.build
+@@ -3,7 +3,7 @@
+ 
+ inc_loader = include_directories('.')
+ 
+-if with_platform_wayland
++if with_platform_wayland and not with_tunix_wayland
+   wp_protos = {
+     'fifo-v1': mod_wl.find_protocol('fifo', state : 'staging', version : 1),
+     'commit-timing-v1': mod_wl.find_protocol('commit-timing', state : 'staging', version : 1),
+--- a/src/egl/meson.build
++++ b/src/egl/meson.build
+@@ -104,7 +104,16 @@
+     incs_for_egl += [include_directories('../gbm/backends/dri')]
+     deps_for_egl += [dep_libdrm, dep_gbm]
+   endif
+-  if with_platform_wayland
++  if with_tunix_wayland
++    deps_for_egl += [dep_wayland_client, dep_wayland_egl_headers]
++    files_egl += files('drivers/dri2/platform_tunix_wayland.c')
++    files_egl += custom_target('tunix-buffer-v1-client-header',
++      input : tunix_wayland_xml, output : 'tunix-buffer-v1-client.h',
++      command : [tunix_wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
++    files_egl += custom_target('tunix-buffer-v1-code',
++      input : tunix_wayland_xml, output : 'tunix-buffer-v1-protocol.c',
++      command : [tunix_wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
++  elif with_platform_wayland
+     deps_for_egl += [dep_wayland_client, dep_wayland_server, dep_wayland_egl_headers]
+     link_for_egl += libloader_wayland_helper
+     files_egl += files('drivers/dri2/platform_wayland.c')
+--- /dev/null
++++ b/src/egl/drivers/dri2/platform_tunix_wayland.c
+@@ -0,0 +1,338 @@
++/* SPDX-License-Identifier: MIT */
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++#include <wayland-client.h>
++#include <wayland-egl-backend.h>
++
++#include "dri_drawable.h"
++#include "dri_screen.h"
++#include "dri_util.h"
++#include "egl_dri2.h"
++#include "pipe/p_screen.h"
++#include "tunix-buffer-v1-client.h"
++
++struct tunix_window {
++   struct dri2_egl_surface egl;
++   struct wl_event_queue *queue;
++   struct tunix_buffer_manager_v1 *manager;
++   struct wl_surface *surface;
++   struct wl_callback *frame;
++   struct wl_buffer *submitted;
++   struct dri_image *back;
++};
++
++static void
++window_geometry(struct dri_drawable *drawable, int *x, int *y, int *w,
++                int *h, void *opaque)
++{
++   struct tunix_window *window = opaque;
++   *x = *y = 0;
++   *w = window->egl.base.Width;
++   *h = window->egl.base.Height;
++}
++
++static int
++get_buffers(struct dri_drawable *drawable, unsigned format, uint32_t *stamp,
++            void *opaque, uint32_t mask, struct __DRIimageList *images)
++{
++   struct tunix_window *window = opaque;
++   struct dri_screen *screen = drawable->screen;
++   images->image_mask = 0;
++   images->front = images->back = NULL;
++
++   if (mask & __DRI_IMAGE_BUFFER_BACK) {
++      if (!window->back)
++         window->back = dri_create_image(screen, window->egl.base.Width, window->egl.base.Height,
++                                         window->egl.visual, NULL, 0, 0, NULL);
++      if (!window->back)
++         return 0;
++      images->image_mask = __DRI_IMAGE_BUFFER_BACK;
++      images->back = window->back;
++   }
++   return 1;
++}
++
++static const __DRIimageLoaderExtension image_loader = {
++   .getBuffers = get_buffers,
++};
++
++static const __DRIswrastLoaderExtension geometry_loader = {
++   .getDrawableInfo = window_geometry,
++};
++
++static const struct dri_loader_funcs loader = {
++   .image_lookup = &image_lookup_extension,
++   .image = &image_loader,
++   .swrast = &geometry_loader,
++};
++
++static void
++resized(struct wl_egl_window *native, void *opaque)
++{
++   struct tunix_window *window = opaque;
++   if (native->width == window->egl.base.Width && native->height == window->egl.base.Height)
++      return;
++   window->egl.base.Width = native->width;
++   window->egl.base.Height = native->height;
++   if (window->back)
++      dri2_destroy_image(window->back);
++   window->back = NULL;
++   dri_invalidate_drawable(window->egl.dri_drawable);
++}
++
++static void
++native_destroyed(void *opaque)
++{
++   struct tunix_window *window = opaque;
++   window->egl.wl_win = NULL;
++}
++
++static _EGLSurface *
++create_window(_EGLDisplay *disp, _EGLConfig *config, void *native,
++              const EGLint *attributes)
++{
++   struct wl_egl_window *handle = native;
++   if (!handle || !handle->surface || handle->driver_private ||
++       handle->width <= 0 || handle->height <= 0) {
++      _eglError(EGL_BAD_NATIVE_WINDOW, "eglCreateWindowSurface");
++      return NULL;
++   }
++   struct tunix_window *window = calloc(1, sizeof *window);
++   if (!window) {
++      _eglError(EGL_BAD_ALLOC, "eglCreateWindowSurface");
++      return NULL;
++   }
++   struct dri2_egl_display *dpy = dri2_egl_display(disp);
++   if (!dri2_init_surface(&window->egl.base, disp, EGL_WINDOW_BIT, config,
++                          attributes, false, native))
++      goto fail;
++   const struct dri_config *dri = dri2_get_dri_config(dri2_egl_config(config),
++                                     EGL_WINDOW_BIT, window->egl.base.GLColorspace);
++   if (!dri)
++      goto fail;
++
++   window->egl.base.Width = handle->width;
++   window->egl.base.Height = handle->height;
++   window->egl.visual = ((const struct gl_config *)dri)->color_format;
++   window->queue = wl_display_create_queue(dpy->wl_dpy);
++   window->surface = wl_proxy_create_wrapper(handle->surface);
++   window->manager = wl_proxy_create_wrapper(dpy->tunix_buffer_manager);
++   if (!window->queue || !window->surface || !window->manager)
++      goto fail;
++   wl_proxy_set_queue((struct wl_proxy *)window->surface, window->queue);
++   wl_proxy_set_queue((struct wl_proxy *)window->manager, window->queue);
++
++   if (!dri2_create_drawable(dpy, dri, &window->egl, window))
++      goto fail;
++
++   window->egl.wl_win = handle;
++   handle->driver_private = window;
++   handle->resize_callback = resized;
++   handle->destroy_window_callback = native_destroyed;
++   return &window->egl.base;
++
++fail:
++   if (window->surface)
++      wl_proxy_wrapper_destroy(window->surface);
++   if (window->manager)
++      wl_proxy_wrapper_destroy(window->manager);
++   if (window->queue)
++      wl_event_queue_destroy(window->queue);
++   free(window);
++   _eglError(EGL_BAD_ALLOC, "eglCreateWindowSurface");
++   return NULL;
++}
++
++static EGLBoolean
++destroy(_EGLDisplay *disp, _EGLSurface *surface)
++{
++   struct tunix_window *window = (struct tunix_window *)dri2_egl_surface(surface);
++   if (window->egl.wl_win) {
++      window->egl.wl_win->driver_private = NULL;
++      window->egl.wl_win->resize_callback = NULL;
++      window->egl.wl_win->destroy_window_callback = NULL;
++   }
++   if (window->frame)
++      wl_callback_destroy(window->frame);
++   if (window->submitted)
++      wl_buffer_destroy(window->submitted);
++   if (window->back)
++      dri2_destroy_image(window->back);
++   wl_proxy_wrapper_destroy(window->surface);
++   wl_proxy_wrapper_destroy(window->manager);
++   wl_event_queue_destroy(window->queue);
++   driDestroyDrawable(window->egl.dri_drawable);
++   dri2_fini_surface(surface);
++   free(window);
++   return EGL_TRUE;
++}
++
++static void
++frame_done(void *opaque, struct wl_callback *frame, uint32_t time)
++{
++   struct tunix_window *window = opaque;
++   wl_callback_destroy(frame);
++   window->frame = NULL;
++}
++
++static const struct wl_callback_listener frame_listener = {frame_done};
++
++static void
++buffer_released(void *opaque, struct wl_buffer *buffer)
++{
++   struct tunix_window *window = opaque;
++   wl_buffer_destroy(buffer);
++   window->submitted = NULL;
++}
++
++static const struct wl_buffer_listener buffer_listener = {buffer_released};
++
++static EGLBoolean
++swap(_EGLDisplay *disp, _EGLSurface *surface, const EGLint *damage, EGLint count)
++{
++   struct dri2_egl_display *dpy = dri2_egl_display(disp);
++   struct tunix_window *window = (struct tunix_window *)dri2_egl_surface(surface);
++   if (!window->egl.wl_win)
++      return _eglError(EGL_BAD_NATIVE_WINDOW, "eglSwapBuffers");
++
++   /* One immutable snapshot may be awaiting release. Interval one also
++    * awaits the compositor's frame invitation before submitting another. */
++   while (window->submitted || window->frame) {
++      if (wl_display_dispatch_queue(dpy->wl_dpy, window->queue) < 0)
++         return _eglError(EGL_BAD_NATIVE_WINDOW, "Wayland connection lost");
++   }
++
++   struct dri2_egl_context *ctx = dri2_egl_context(_eglGetCurrentContext());
++   dri_flush(ctx->dri_context, window->egl.dri_drawable, __DRI2_FLUSH_DRAWABLE |
++             __DRI2_FLUSH_INVALIDATE_ANCILLARY, __DRI2_NOTHROTTLE_SWAPBUFFER);
++   if (!window->back)
++      return _eglError(EGL_BAD_SURFACE, "Wayland back buffer has no contents");
++
++   struct pipe_resource *resource = window->back->texture;
++   struct winsys_handle handle = {.type = WINSYS_HANDLE_TYPE_TUNIX_LEAF};
++   struct pipe_screen *screen = resource->screen;
++   if (!screen->resource_get_handle(screen, NULL, resource, &handle, 0))
++      return _eglError(EGL_BAD_ALLOC, "Wayland allocation export");
++
++   window->submitted = tunix_buffer_manager_v1_create_buffer(window->manager,
++                                                              handle.handle);
++   close(handle.handle);
++   if (!window->submitted)
++      return _eglError(EGL_BAD_ALLOC, "Wayland buffer");
++   wl_buffer_add_listener(window->submitted, &buffer_listener, window);
++
++   if (surface->SwapInterval > 0) {
++      window->frame = wl_surface_frame(window->surface);
++      if (!window->frame) {
++         wl_buffer_destroy(window->submitted);
++         window->submitted = NULL;
++         return _eglError(EGL_BAD_ALLOC, "Wayland frame callback");
++      }
++      wl_callback_add_listener(window->frame, &frame_listener, window);
++   }
++   struct wl_egl_window *native = window->egl.wl_win;
++   if (wl_surface_get_version(window->surface) >= WL_SURFACE_OFFSET_SINCE_VERSION) {
++      wl_surface_offset(window->surface, native->dx, native->dy);
++      wl_surface_attach(window->surface, window->submitted, 0, 0);
++   } else {
++      wl_surface_attach(window->surface, window->submitted, native->dx, native->dy);
++   }
++   wl_surface_damage(window->surface, 0, 0, surface->Width, surface->Height);
++   wl_surface_commit(window->surface);
++   native->attached_width = surface->Width;
++   native->attached_height = surface->Height;
++   native->dx = native->dy = 0;
++   if (wl_display_flush(dpy->wl_dpy) < 0 && wl_display_get_error(dpy->wl_dpy))
++      return _eglError(EGL_BAD_NATIVE_WINDOW, "Wayland connection lost");
++   return EGL_TRUE;
++}
++
++static const struct dri2_egl_display_vtbl vtbl = {
++   .create_window_surface = create_window,
++   .destroy_surface = destroy,
++   .create_image = dri2_create_image_khr,
++   .swap_buffers = swap,
++};
++
++static void
++global(void *opaque, struct wl_registry *registry, uint32_t name, const char *interface,
++       uint32_t version)
++{
++   struct dri2_egl_display *dpy = opaque;
++   if (!dpy->tunix_buffer_manager && !strcmp(interface, tunix_buffer_manager_v1_interface.name))
++      dpy->tunix_buffer_manager = wl_registry_bind(registry, name, &tunix_buffer_manager_v1_interface, 1);
++}
++
++static void
++global_removed(void *opaque, struct wl_registry *registry, uint32_t name)
++{
++}
++
++static const struct wl_registry_listener registry_listener = {global, global_removed};
++
++EGLBoolean
++dri2_initialize_wayland(_EGLDisplay *disp)
++{
++   struct dri2_egl_display *dpy = dri2_egl_display(disp);
++   dpy->wl_dpy = disp->PlatformDisplay;
++   if (!dpy->wl_dpy) {
++      dpy->wl_dpy = wl_display_connect(NULL);
++      dpy->own_device = dpy->wl_dpy != NULL;
++   }
++   if (!dpy->wl_dpy || !(dpy->wl_queue = wl_display_create_queue(dpy->wl_dpy)))
++      return _eglError(EGL_NOT_INITIALIZED, "Wayland connection required");
++
++   struct wl_display *wrapper = wl_proxy_create_wrapper(dpy->wl_dpy);
++   if (!wrapper)
++      return _eglError(EGL_BAD_ALLOC, "Wayland display wrapper");
++   wl_proxy_set_queue((struct wl_proxy *)wrapper, dpy->wl_queue);
++   struct wl_registry *registry = wl_display_get_registry(wrapper);
++   wl_proxy_wrapper_destroy(wrapper);
++   if (!registry)
++      return _eglError(EGL_BAD_ALLOC, "Wayland registry");
++   wl_registry_add_listener(registry, &registry_listener, dpy);
++   const int result = wl_display_roundtrip_queue(dpy->wl_dpy, dpy->wl_queue);
++   wl_registry_destroy(registry);
++   if (result < 0 || !dpy->tunix_buffer_manager)
++      return _eglError(EGL_NOT_INITIALIZED, "Tunix allocation protocol required");
++
++   dpy->loader_funcs = &loader;
++   dpy->swrast_not_kms = true;
++   dpy->multibuffers_available = true;
++   if (disp->Options.ForceSoftware || !dri2_create_screen(disp) ||
++       !dpy->dri_screen_render_gpu->base.screen->caps.tunix_render)
++      return _eglError(EGL_NOT_INITIALIZED, "Tunix render provider required");
++   dri2_setup_screen(disp);
++   dpy->min_swap_interval = 0;
++   dpy->max_swap_interval = 1;
++   dpy->default_swap_interval = 1;
++
++   unsigned configs = 0;
++   for (unsigned i = 0; dpy->driver_configs[i]; ++i) {
++      const struct gl_config *gl = (const struct gl_config *)dpy->driver_configs[i];
++      if ((gl->color_format != PIPE_FORMAT_B8G8R8A8_UNORM &&
++           gl->color_format != PIPE_FORMAT_B8G8R8X8_UNORM) ||
++          gl->depthBits || gl->stencilBits || gl->samples ||
++          !gl->doubleBufferMode)
++         continue;
++      const EGLint attributes[] = {EGL_NATIVE_VISUAL_ID, gl->color_format, EGL_NONE};
++      if (dri2_add_config(disp, dpy->driver_configs[i], EGL_WINDOW_BIT, attributes))
++         ++configs;
++   }
++   if (!configs)
++      return _eglError(EGL_NOT_INITIALIZED, "No supported Wayland EGL configs");
++   dpy->vtbl = &vtbl;
++   return EGL_TRUE;
++}
++
++void
++dri2_teardown_wayland(struct dri2_egl_display *dpy)
++{
++   if (dpy->tunix_buffer_manager)
++      tunix_buffer_manager_v1_destroy(dpy->tunix_buffer_manager);
++   if (dpy->wl_queue)
++      wl_event_queue_destroy(dpy->wl_queue);
++   if (dpy->own_device)
++      wl_display_disconnect(dpy->wl_dpy);
++}
+--- a/src/egl/drivers/dri2/egl_dri2.h
++++ b/src/egl/drivers/dri2/egl_dri2.h
+@@ -44,7 +44,9 @@
+ #endif
+ 
+ #ifdef HAVE_WAYLAND_PLATFORM
++#ifndef __tunix__
+ #include "loader_wayland_helper.h"
++#endif
+ 
+ /* forward declarations to avoid pulling wayland headers everywhere */
+ struct wl_egl_window;
+@@ -171,7 +173,7 @@
+                                   bool mode);
+ };
+ 
+-#ifdef HAVE_WAYLAND_PLATFORM
++#if defined(HAVE_WAYLAND_PLATFORM) && !defined(__tunix__)
+ struct dri2_wl_formats {
+    unsigned int num_formats;
+ 
+@@ -260,7 +262,11 @@
+ #endif
+ #endif
+ 
+-#ifdef HAVE_WAYLAND_PLATFORM
++#if defined(HAVE_WAYLAND_PLATFORM) && defined(__tunix__)
++   struct wl_display *wl_dpy;
++   struct wl_event_queue *wl_queue;
++   struct tunix_buffer_manager_v1 *tunix_buffer_manager;
++#elif defined(HAVE_WAYLAND_PLATFORM)
+    struct wl_display *wl_dpy;
+    struct wl_display *wl_dpy_wrapper;
+    struct wl_registry *wl_registry;
+@@ -312,7 +318,9 @@
+    xcb_gcontext_t swapgc;
+ #endif
+ 
+-#ifdef HAVE_WAYLAND_PLATFORM
++#if defined(HAVE_WAYLAND_PLATFORM) && defined(__tunix__)
++   struct wl_egl_window *wl_win;
++#elif defined(HAVE_WAYLAND_PLATFORM)
+    struct wl_egl_window *wl_win;
+    int dx;
+    int dy;
+@@ -335,7 +343,7 @@
+    unsigned excess_bo_frames;
+ #endif
+ 
+-#if defined(HAVE_WAYLAND_PLATFORM) || defined(HAVE_DRM_PLATFORM)
++#if (defined(HAVE_WAYLAND_PLATFORM) && !defined(__tunix__)) || defined(HAVE_DRM_PLATFORM)
+    struct dri2_egl_buffer {
+ #ifdef HAVE_WAYLAND_PLATFORM
+       struct loader_wayland_buffer wayland_buffer;
+--- a/src/gallium/include/pipe/p_defines.h
++++ b/src/gallium/include/pipe/p_defines.h
+@@ -892,6 +892,10 @@
+ };
+ 
+ struct pipe_caps {
++#ifdef __tunix__
++   /* Winsys supports Tunix sample-only allocation leaves. */
++   bool tunix_render;
++#endif
+    bool graphics;
+    bool npot_textures;
+    bool anisotropic_filter;
+--- a/src/gallium/drivers/virgl/virgl_screen.c
++++ b/src/gallium/drivers/virgl/virgl_screen.c
+@@ -1148,6 +1148,9 @@
+    virgl_init_shader_caps(screen);
+    virgl_init_compute_caps(screen);
+    virgl_init_screen_caps(screen);
++#ifdef __tunix__
++   ((struct pipe_caps *)&screen->base.caps)->tunix_render = true;
++#endif
+ 
+    /* Set up the NIR shader compiler options now that we've figured out the caps. */
+    screen->compiler_options = nir_to_tgsi_compiler_options;
+--- a/src/gallium/auxiliary/target-helpers/sw_helper.h
++++ b/src/gallium/auxiliary/target-helpers/sw_helper.h
+@@ -47,7 +47,8 @@
+    if (screen == NULL && strcmp(driver, "virpipe") == 0) {
+       struct virgl_winsys *vws;
+       vws = virgl_vtest_winsys_wrap(winsys);
+-      screen = virgl_create_screen(vws, NULL);
++      if (vws)
++         screen = virgl_create_screen(vws, NULL);
+    }
+ #endif
+ 
+@@ -75,6 +76,9 @@
+    UNUSED bool only_sw = debug_get_bool_option("LIBGL_ALWAYS_SOFTWARE", false);
+    const char *drivers[] = {
+       (sw_vk ? "" : debug_get_option("GALLIUM_DRIVER", "")),
++#if defined(__tunix__) && defined(GALLIUM_VIRGL)
++      (sw_vk || only_sw) ? "" : "virpipe",
++#endif
+ #if defined(GALLIUM_D3D12)
+       (sw_vk || only_sw) ? "" : "d3d12",
+ #endif
+--- a/src/egl/drivers/dri2/platform_surfaceless.c
++++ b/src/egl/drivers/dri2/platform_surfaceless.c
+@@ -246,7 +246,7 @@
+       if (dri2_dpy->fd_render_gpu < 0)
+          goto next;
+ 
+-#ifdef HAVE_WAYLAND_PLATFORM
++#if defined(HAVE_WAYLAND_PLATFORM) && !defined(__tunix__)
+       loader_get_user_preferred_fd(&dri2_dpy->fd_render_gpu,
+                                    &dri2_dpy->fd_display_gpu);
+ 
+@@ -400,7 +400,7 @@
+    }
+ 
+    dri2_setup_screen(disp);
+-#ifdef HAVE_WAYLAND_PLATFORM
++#if defined(HAVE_WAYLAND_PLATFORM) && !defined(__tunix__)
+    if (dri2_dpy->fd_render_gpu >= 0) {
+       dri2_dpy->device_name =
+          loader_get_device_name_for_fd(dri2_dpy->fd_render_gpu);
+--- a/src/egl/drivers/dri2/platform_device.c
++++ b/src/egl/drivers/dri2/platform_device.c
+@@ -348,7 +348,7 @@
+    }
+ 
+    dri2_setup_screen(disp);
+-#ifdef HAVE_WAYLAND_PLATFORM
++#if defined(HAVE_WAYLAND_PLATFORM) && !defined(__tunix__)
+    if (dri2_dpy->fd_render_gpu >= 0) {
+       dri2_dpy->device_name =
+          loader_get_device_name_for_fd(dri2_dpy->fd_render_gpu);

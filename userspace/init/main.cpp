@@ -18,6 +18,8 @@ extern "C" void user_service_tests();
 #include <tunix/ipc.h>
 #include <sys/socket.h>
 #include <tunix/input_service.h>
+#include <tunix/seat.h>
+#include <tunix/display_inventory.h>
 #include <tunix/power.h>
 #include <tunix/process_info.h>
 #include <tunix/sync.h>
@@ -34,8 +36,8 @@ extern "C" void user_service_tests();
 #if TUNIX_GPU_CONSOLE_TEST
 #include "console_qualification.hpp"
 #endif
-#if TUNIX_WAYLAND_OUTPUT_TEST
-#include "wayland_qualification.hpp"
+#if TUNIX_WAYLAND_OUTPUT_TEST == 1
+#include "../services/display/policy/qualification.hpp"
 #endif
 extern "C" void pthread_tests();
 extern "C" void mount_namespace_tests();
@@ -1795,7 +1797,7 @@ extern "C" int main(int argc, char** argv, char**) {
     if (!filesystems_ready)
         print("init: required fstab mounts failed; optional services skipped, using recovery console\n");
     const int gpu_scope = graphics.primary_scope();
-#if TUNIX_WAYLAND_OUTPUT_TEST
+#if TUNIX_WAYLAND_OUTPUT_TEST == 1
     qualify_wayland_output(gpu_scope);
 #endif
     auto terminal_pid = gpu_scope >= 0 ? tunix_start_display_terminal(gpu_scope) :
@@ -1839,6 +1841,22 @@ extern "C" int main(int argc, char** argv, char**) {
 #endif
     };
     input_ready();
+#if TUNIX_WAYLAND_OUTPUT_TEST >= 2
+    if (gpu_scope >= 0) {
+        const auto display = tunix_start_display_policy(gpu_scope);
+        int status = 0;
+        if (display <= 0 || waitpid(display, &status, 0) != display ||
+            !WIFEXITED(status) || WEXITSTATUS(status)) {
+            dprintf(2, "init: display policy qualification failed (pid=%d, status=%x, errno=%d)\n",
+                    display, status, errno);
+            // The policy owner may have stopped with the input route paused.
+            // A successful rebind or the existing live terminal acknowledges
+            // that the text VT can accept input again.
+            if (!tunix_rebind_display_terminal(gpu_scope) || errno == EBUSY)
+                tunix_seat_control(TU_SEAT_TEXT, 0);
+        }
+    }
+#endif
 #if TUNIX_USB_RUNTIME_TEST
     check(kill(input_pid, SIGKILL) == 0, "input service retirement");
     int input_status;

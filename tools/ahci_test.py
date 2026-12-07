@@ -498,10 +498,14 @@ def run(args):
                    '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
-        if args.wayland_output:
+        if args.wayland_output or args.wayland_seat:
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', 'virtio-vga,bus=gpurp,iommu_platform=on,xres=1280,yres=800']
-        if args.mesa_virgl:
+        if args.wayland_seat:
+            command += ['-device', 'pcie-root-port,id=usbrp,bus=pcie.0,addr=6,chassis=6',
+                        '-device', 'qemu-xhci,id=usb,bus=usbrp,addr=0,msi=on,msix=off',
+                        '-device', 'usb-mouse,bus=usb.0,port=1']
+        if args.mesa_virgl or args.wayland_egl:
             command[command.index('-display') + 1] = 'egl-headless'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', 'virtio-vga-gl,bus=gpurp,iommu_platform=on,xres=1920,yres=1080',
@@ -566,7 +570,12 @@ def run(args):
             if guest:
                 guest.close()
             try:
-                evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied', ports=((2,) if args.mesa_virgl or args.wayland_output else ()) + ((3,) if args.nic else ()) + ((5, 6) if args.multi_controller else (5,)))
+                gpu_port = (2,) if args.mesa_virgl or args.wayland_output or args.wayland_egl or args.wayland_seat else ()
+                nic_port = (3,) if args.nic else ()
+                storage_ports = (5, 6) if args.multi_controller else (5,)
+                usb_port = (6,) if args.wayland_seat else ()
+                evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied',
+                                                       ports=gpu_port + nic_port + storage_ports + usb_port)
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
                 affinity = None
                 if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
@@ -590,9 +599,48 @@ def run(args):
                 login = LoginFixture(qmp, serial, args.uefi) if args.login_fixture else None
                 exercised_busybox = False
                 exercised_compatibility = False
+                seat_steps = set()
                 marker = expected_marker(args)
                 while time.monotonic() < deadline:
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
+                    if args.wayland_seat:
+                        from terminal_fixture import Keyboard
+                        for uid in (65534, 65533):
+                            for step, mark in enumerate(('ready', 'first key', 'click', 'VT away', 'VT returned')):
+                                if (uid, step) in seat_steps or f'Wayland live seat {mark} uid={uid}' not in text:
+                                    continue
+                                if step == 1:
+                                    events = [
+                                        {'type': 'rel', 'data': {'axis': 'x', 'value': -98}},
+                                        {'type': 'rel', 'data': {'axis': 'y', 'value': -56}},
+                                    ]
+                                    # Drive the virtual USB mouse through actual HID
+                                    # reports. Start at the center of 1280x800.
+                                    for _ in range(6):
+                                        qmp_commands(qmp, [('input-send-event', {'events': events})])
+                                        time.sleep(.015)
+                                    qmp_commands(qmp, [('input-send-event', {'events': [
+                                        {'type': 'btn', 'data': {'button': 'left', 'down': True}},
+                                    ]})])
+                                    time.sleep(.05)
+                                    qmp_commands(qmp, [('input-send-event', {'events': [
+                                        {'type': 'btn', 'data': {'button': 'left', 'down': False}},
+                                    ]})])
+                                elif step in (2, 3):
+                                    if step == 3:
+                                        if f'Wayland live text VT active uid={uid}' not in text:
+                                            continue
+                                        capture = work / 'seat-text.ppm'
+                                        qmp_commands(qmp, [('screendump', {'filename': str(capture.resolve())})])
+                                        _, size, _, pixels = capture.read_bytes().split(b'\n', 3)
+                                        width, height = map(int, size.split())
+                                        at = (height // 2 * width + width // 2) * 3
+                                        if len(set(pixels)) < 3 or pixels[at:at + 3] == bytes((24, 32, 48)):
+                                            raise RuntimeError('text VT pixels absent during Wayland suspend')
+                                    Keyboard(qmp).key('ctrl-alt-f12')
+                                else:
+                                    Keyboard(qmp).type_text('a' if step == 0 else 'b')
+                                seat_steps.add((uid, step))
                     if args.wayland_output and not captured_wayland and 'Wayland native pixels visible' in text:
                         capture = work / 'wayland.ppm'
                         qmp_commands(qmp, [('screendump', {'filename': str(capture.resolve())})])
@@ -605,6 +653,28 @@ def run(args):
                         if pixels[at:at + 3] != bytes((170, 255, 85)) or pixels[background:background + 3] != bytes((24, 32, 48)):
                             raise RuntimeError('shared pixel lease did not reach Wayland scanout')
                         print('PASS: Wayland software pixels on the 2D scanout')
+                        captured_wayland = True
+                    if args.wayland_egl and not captured_wayland and 'Wayland GPU pixels visible' in text:
+                        png = work / 'wayland-egl.png'
+                        subprocess.run(['vncdo', '-t', '10', '--nocursor', '-s', str(work / 'graphics.sock'),
+                                        'capture', str(png)], check=True)
+                        ppm = subprocess.check_output(['convert', str(png), '-depth', '8', 'ppm:-'])
+                        magic, size, maximum, pixels = ppm.split(b'\n', 3)
+                        width, height = map(int, size.split())
+                        if magic != b'P6' or maximum != b'255' or len(pixels) != width * height * 3:
+                            raise RuntimeError('invalid Wayland EGL capture')
+                        def pixel(x, y):
+                            offset = (y * width + x) * 3
+                            return tuple(pixels[offset:offset + 3])
+
+                        checks = {(16, 16): (170, 0, 16), (40, 40): (85, 128, 8),
+                                  (40, 105): (85, 0, 136), (135, 40): (170, 0, 16),
+                                  (280, 220): (24, 32, 48)}
+                        for point, expected in checks.items():
+                            actual = pixel(*point)
+                            if any(abs(a - b) > 1 for a, b in zip(actual, expected)):
+                                raise RuntimeError(f'Wayland EGL pixel {point}: expected {expected}, got {actual}')
+                        print('PASS: mixed Wayland EGL and SHM pixels on the VirGL scanout')
                         captured_wayland = True
                     if args.mesa_virgl and egl_trace_start is None and 'init: accelerated GPU front visible ' in text:
                         egl_trace_start = (args.output / (label + '.stderr')).stat().st_size
@@ -878,8 +948,15 @@ def run(args):
                 (args.output / (label + '.hardware.json')).write_text(json.dumps(hardware, indent=2))
                 assert bool(hardware['pci_command'] & 4) == (args.profile in ('normal', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery')), 'incorrect hardware BME'
                 if clean_shutdown:
+                    if args.wayland_seat:
+                        for uid in (65534, 65533):
+                            if f'Wayland live keyboard, pointer and isolation passed uid={uid}' not in text:
+                                raise RuntimeError(f'missing active Wayland seat coverage for UID {uid}')
+                        if text.count('Wayland output lease released') != 2:
+                            raise RuntimeError('missing seat logout or text VT restoration')
+                        print('PASS: two isolated Wayland sessions with protected keyboard and USB mouse routing')
                     if args.wayland_output:
-                        if not captured_wayland or 'init: Wayland output lease released' not in text:
+                        if not captured_wayland or 'Wayland output lease released' not in text:
                             raise RuntimeError('missing Wayland scanout or lease retirement')
                         capture = work / 'restored.ppm'
                         qmp_commands(qmp, [('screendump', {'filename': str(capture.resolve())})])
@@ -887,6 +964,18 @@ def run(args):
                         if len(set(restored)) < 3 or restored[at:at + 3] == bytes((170, 255, 85)):
                             raise RuntimeError('text VT was not restored after the Wayland lease')
                         print('PASS: text VT restored with a working shell')
+                    if args.wayland_egl:
+                        if not captured_wayland or 'Wayland output lease released' not in text:
+                            raise RuntimeError('missing Wayland EGL scanout or lease retirement')
+                        for marker in ('Wayland microui toolkit frame presented through EGL',
+                                       'Upstream Weston SHM and EGL windows ran together',
+                                       'Wayland compositor crash disconnected its client and restored the text VT'):
+                            if marker not in text:
+                                raise RuntimeError(f'missing Wayland client coverage: {marker}')
+                        trace = (args.output / (label + '.stderr')).read_bytes()
+                        if b'virtio_gpu_cmd_ctx_submit' not in trace or b'res_xfer_fromh_3d' in trace:
+                            raise RuntimeError('Wayland EGL did not present entirely on the GPU')
+                        print('PASS: VirGL command submission without guest pixel readback')
                     # Source builds leave unrelated buffered metadata dirty.
                     # Qualify their installed files across a normal guest shutdown.
                     from terminal_fixture import Keyboard
@@ -1155,6 +1244,8 @@ if __name__ == '__main__':
     parser.add_argument('--dg-run', action='store_true')
     parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene'))
     parser.add_argument('--wayland-output', action='store_true')
+    parser.add_argument('--wayland-seat', action='store_true')
+    parser.add_argument('--wayland-egl', action='store_true')
     parser.add_argument('--mesa-virgl', action='store_true')
     parser.add_argument('--maintainer-tools', action='store_true')
     parser.add_argument('--compiler-install', action='store_true')

@@ -5,11 +5,12 @@
 #include <pixman.h>
 #include <wayland-server-core.h>
 
-/* The output owns its CPU buffer and the presentation lease. The scene calls
- * present after composing; the pixels may be reused when present returns. */
+/* The output owns its rendering storage and presentation lease. Successful
+ * presentation leaves the scene free to update its local render target. */
 struct Output {
     unsigned width, height, refresh_mhz;
     pixman_image_t *pixels;
+    struct Graphics *gpu;
     int (*present)(struct Output *, const pixman_region32_t *);
     void *backend;
 };
@@ -21,9 +22,24 @@ struct Scene {
     struct wl_list outputs;
     struct wl_event_source *repaint;
     pixman_region32_t damage;
+    struct Seat *seat;
+    int cursor_x, cursor_y;
+    bool cursor_visible;
+    bool suspended;
     bool repaint_pending;
     bool failed;
 };
 
 bool scene_start(struct Scene *, struct wl_display *, struct Output *);
 void scene_stop(struct Scene *);
+/** Commit the initial background before reporting readiness. */
+bool scene_present_initial(struct Scene *);
+void scene_suspend(struct Scene *);
+
+/* Seat queries use committed geometry and top-to-bottom input hit testing. */
+struct wl_resource *scene_pick(struct Scene *, int x, int y);
+struct wl_resource *scene_top(struct Scene *);
+void scene_surface_position(struct wl_resource *, int *x, int *y);
+void scene_activate(struct wl_resource *previous, struct wl_resource *next);
+bool scene_raise(struct wl_resource *);
+void scene_cursor(struct Scene *, int x, int y, bool visible);

@@ -5,6 +5,9 @@
 /** Delegated userspace compositor. Only the display endpoint is visible. */
 #define TUNIX_SERVICE_PEER_DISPLAY 32u
 #define TU_SERVICE_DELEGATE_DISPLAY 20u
+#define TU_SERVICE_PARK_DISPLAY_TERMINAL 22u
+#define TU_SERVICE_START_DISPLAY_POLICY 23u
+#define TU_ROLE_DISPLAY_POLICY 12u
 
 #ifdef __cplusplus
 extern "C" {
@@ -12,6 +15,13 @@ extern "C" {
 /** Signed init may install an image-bound display lookup descriptor in a
  * live child. Returns its close-on-exec descriptor number in the child. */
 int tunix_delegate_display(int gpu_scope, int32_t child);
+/** Withdraw the text scanout after fencing its last submission. Terminal
+ * descriptors and the text renderer's cells survive the handoff. */
+int tunix_park_display_terminal(void);
+/** Signed init starts display-srv with re-delegation authority on exactly
+ * the selected GPU generation. Neither device access nor launch authority
+ * for another controlled service is carried by this descriptor. */
+int tunix_start_display_policy(int gpu_scope);
 #ifdef __cplusplus
 }
 #endif
@@ -60,6 +70,14 @@ struct tunix_display_gpu_frame {
     uint64_t context, sequence;
 };
 
+/** Synchronous fenced scanout with an image-bound output lease. Delegated
+ * compositors present at the dimensions admitted by begin. */
+struct tunix_gpu_output {
+    int fd;
+    uint32_t width, height;
+    uint64_t provider;
+};
+
 /** Software composition directly into an authorized XRGB8888 surface. Keep
  * the owner serialized and cease drawing if the presentation call fails. */
 struct tunix_pixel_output {
@@ -81,6 +99,9 @@ int tunix_display_begin(int scope, unsigned connector, struct tunix_pixel_output
 int tunix_display_present(struct tunix_pixel_output*, const struct tunix_display_damage*, size_t);
 /** Withdraw the surface and wait for the driver to release the output. */
 int tunix_display_end(struct tunix_pixel_output*);
+int tunix_display_begin_gpu(int scope, unsigned connector, struct tunix_gpu_output*);
+int tunix_display_present_gpu(const struct tunix_gpu_output*, int allocation);
+int tunix_display_end_gpu(struct tunix_gpu_output*);
 #ifdef __cplusplus
 }
 #endif

@@ -275,13 +275,13 @@ void initialize(void*) {
     if (TUNIX_AHCI_BOOT && !ahci::enroll(engines, count, takeover, config)) {
         return;
     }
-    bool (*open_usb_path)(Engine&, pci::Config, size_t) = nullptr;
-    if (physical_amd || native_dmar)
-        open_usb_path = enable_usb_path;
+    // USB and delegated devices get independent requester domains under the
+    // same remapper. Enroll the kernel DMA owner before enabling any routes.
     if ((TUNIX_USB_START_TEST || TUNIX_USB_BOOT) &&
-        ((bindings && !native_dmar) ||
-         !usb::xhci::enroll(engines, count, takeover, config)))
+        !usb::xhci::enroll(engines, count, takeover, config)) {
+        KLOG(error, "iommu", "xHCI enrollment refused");
         return;
+    }
     // AMD interrupt tables are provisioned for the boot-enrolled DMA domains.
     // Complete enrollment before making any remapped IRQ source visible.
     if (!initialize_interrupts(engines, count, takeover, native_dmar || physical_amd)) {
@@ -322,7 +322,7 @@ void initialize(void*) {
     if (TUNIX_AHCI_TEST) {
         ahci::test();
     }
-    if ((TUNIX_USB_START_TEST || TUNIX_USB_BOOT) && !usb::xhci::startup_test(config, open_usb_path)) {
+    if ((TUNIX_USB_START_TEST || TUNIX_USB_BOOT) && !usb::xhci::startup_test(config, enable_usb_path)) {
         KLOG(error, "xhci", "protected controller startup or device enumeration failed");
         return;
     }

@@ -57,27 +57,36 @@ bool readable(int fd) {
     return false;
 }
 
-int prepare(Lease& lease, unsigned connector, tunix_pixel_output& output) {
-    if (!readable(lease.fd))
+int select_connector(int fd, unsigned connector, tunix_display_connector& chosen, uint64_t& provider) {
+    if (!readable(fd))
         return -1;
     tunix_display_inventory header{};
-    const auto bytes = recv(lease.fd, &header, sizeof(header), MSG_PEEK | MSG_TRUNC);
+    const auto bytes = recv(fd, &header, sizeof(header), MSG_PEEK | MSG_TRUNC);
     if (header.version != 1 || !header.provider || connector >= header.count ||
         bytes < 0 || size_t(bytes) != sizeof(header) + size_t(header.count) * sizeof(tunix_display_connector))
         return fail(EPROTO);
     auto* inventory = static_cast<char*>(malloc(bytes));
     if (!inventory)
         return fail(ENOMEM);
-    if (recv(lease.fd, inventory, bytes, MSG_TRUNC) != bytes) {
+    if (recv(fd, inventory, bytes, MSG_TRUNC) != bytes) {
         free(inventory);
         return fail(EPROTO);
     }
-    auto chosen = reinterpret_cast<const tunix_display_connector*>(inventory + sizeof(header))[connector];
+    chosen = reinterpret_cast<const tunix_display_connector*>(inventory + sizeof(header))[connector];
     free(inventory);
     if (!chosen.enabled || !chosen.width || !chosen.height || chosen.width > UINT32_MAX / 4)
         return fail(ENODEV);
 
-    const tunix_display_open open{1, connector, chosen.width, chosen.height, header.provider, 1};
+    provider = header.provider;
+    return 0;
+}
+
+int prepare(Lease& lease, unsigned connector, tunix_pixel_output& output) {
+    tunix_display_connector chosen;
+    uint64_t provider;
+    if (select_connector(lease.fd, connector, chosen, provider))
+        return -1;
+    const tunix_display_open open{1, connector, chosen.width, chosen.height, provider, 1};
     if (service::control::send(lease.fd, &open, sizeof(open)) != sizeof(open) ||
         !readable(lease.fd))
         return -1;
@@ -125,6 +134,62 @@ int prepare(Lease& lease, unsigned connector, tunix_pixel_output& output) {
               chosen.width * 4, &lease};
     return 0;
 }
+}
+
+extern "C" int tunix_display_begin_gpu(int scope, unsigned connector, tunix_gpu_output* output) {
+    if (!output)
+        return fail(EINVAL);
+    *output = {-1, 0, 0, 0};
+    const int fd = tunix_service_connect(scope, "display", SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    tunix_display_connector chosen{};
+    uint64_t provider{};
+    int result = select_connector(fd, connector, chosen, provider);
+    if (!result) {
+        const tunix_display_open open{TU_DISPLAY_GPU_SESSION, connector, chosen.width,
+                                      chosen.height, provider, 0};
+        uint32_t error;
+        if (service::control::send(fd, &open, sizeof(open)) != sizeof(open) || !readable(fd) ||
+            recv(fd, &error, sizeof(error), MSG_TRUNC) != sizeof(error))
+            result = fail(EPROTO);
+        else if (error)
+            result = fail(error);
+    }
+    if (result) {
+        const int error = errno;
+        close(fd);
+        return fail(error);
+    }
+    *output = {fd, chosen.width, chosen.height, provider};
+    return 0;
+}
+
+extern "C" int tunix_display_present_gpu(const tunix_gpu_output* output, int leaf) {
+    if (!output || output->fd < 0 || leaf < 0)
+        return fail(EINVAL);
+    const tunix_display_gpu_frame request{};
+    uint32_t error;
+    if (service::control::send(output->fd, &request, sizeof(request), leaf) != sizeof(request) ||
+        !readable(output->fd) || recv(output->fd, &error, sizeof(error), MSG_TRUNC) != sizeof(error))
+        return fail(EIO);
+    return error ? fail(error) : 0;
+}
+
+extern "C" int tunix_display_end_gpu(tunix_gpu_output* output) {
+    if (!output || output->fd < 0)
+        return fail(EINVAL);
+    // An empty control record would be indistinguishable from peer closure.
+    // Send a one-byte stop packet and wait for the driver's final close after
+    // it releases the scanout and retained allocation pins.
+    const char stop = 0;
+    char byte;
+    const int fd = output->fd;
+    const bool retired = service::control::send(fd, &stop, 1) == 1 && readable(fd) &&
+                         recv(fd, &byte, 1, 0) == 0;
+    close(fd);
+    *output = {-1, 0, 0, 0};
+    return retired ? 0 : fail(EIO);
 }
 
 extern "C" int tunix_display_begin(int scope, unsigned connector, tunix_pixel_output* output) {

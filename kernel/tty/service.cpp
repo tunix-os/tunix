@@ -314,6 +314,12 @@ long rebind_display(int scope) {
     return error;
 }
 
+long park_display() {
+    tunix_terminal_message message{};
+    message.operation = TU_TERMINAL_PARK_DISPLAY;
+    return call(message);
+}
+
 void retire(user::Process& process) {
     uint64_t generation;
     Request* retired;

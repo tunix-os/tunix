@@ -50,6 +50,11 @@ uint32_t bits(const uint8_t* data, unsigned offset, unsigned size) {
     return value;
 }
 
+int32_t add(int32_t a, int32_t b) {
+    const auto value = int64_t(a) + b;
+    return value > INT32_MAX ? INT32_MAX : value < INT32_MIN ? INT32_MIN : int32_t(value);
+}
+
 bool same(const Keys& a, const Keys& b) {
     for (unsigned i = 0; i < 4; ++i)
         if (a.words[i] != b.words[i])
@@ -62,6 +67,8 @@ void Keyboard::reset() {
     for (size_t i = 0; i < state_count_; ++i)
         states_[i] = {};
     combined_ = {};
+    for (auto& state : pointer_buttons_)
+        state = 0;
 }
 
 Keyboard::~Keyboard() {
@@ -70,6 +77,7 @@ Keyboard::~Keyboard() {
     free(fields_);
     free(leds_);
     free(states_);
+    free(pointer_);
 }
 
 bool Keyboard::parse(const uint8_t* data, size_t bytes) {
@@ -79,7 +87,7 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
         return false;
     Global global, stack[limits::global_stack];
     Local local;
-    unsigned saved = 0, collections = 0;
+    unsigned saved = 0, collections = 0, mouse = 0;
     for (size_t at = 0; at < bytes;) {
         const uint8_t prefix = data[at++];
         // Long items and delimiters are outside this bounded keyboard grammar.
@@ -151,9 +159,13 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
         } else if (type == 0) {
             if (tag == 10) {
                 ++collections; // One increment per item in the validated descriptor extent.
+                if (!mouse && value == 1 && global.page == 1 && local.count == 1 && local.usages[0] == 2)
+                    mouse = collections; // Generic Desktop Mouse application collection.
             } else if (tag == 12) {
                 if (!collections || size)
                     return false;
+                if (mouse == collections)
+                    mouse = 0;
                 --collections;
             } else if (tag == 8) {
                 if (!collections || !global.size || global.size > limits::item_bits ||
@@ -191,6 +203,28 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                         field.usages = local.usages;
                         local.usages = nullptr;
                         local.capacity = 0;
+                    }
+                }
+                if (mouse && (value == 2 || value == 6) &&
+                    (global.page == 1 || global.page == 9) &&
+                    local.range == local.have_maximum &&
+                    (!local.range || (!local.count && local.maximum >= local.minimum))) {
+                    for (unsigned i = 0; i < global.count; ++i) {
+                        const unsigned usage = local.range ? local.minimum + i :
+                            i < local.count ? local.usages[i] : 0;
+                        if (local.range && usage > local.maximum)
+                            break;
+                        const bool button = global.page == 9 && value == 2 &&
+                            global.size == 1 && global.minimum == 0 && global.maximum == 1 &&
+                            usage >= 1 && usage <= 8;
+                        const bool axis = global.page == 1 && value == 6 && global.minimum < 0 &&
+                            global.maximum > 0 && (usage == 0x30 || usage == 0x31 || usage == 0x38);
+                        if (!axis && !button)
+                            continue;
+                        if (!reserve_next(pointer_, pointer_capacity_, pointer_count_))
+                            return false;
+                        pointer_[pointer_count_++] = {offset + i * global.size, global.minimum,
+                            global.maximum, uint8_t(global.size), global.id, uint8_t(usage)};
                     }
                 }
                 offset = end;
@@ -238,7 +272,7 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
         } else
             return false;
     }
-    if (!count_ || collections || saved)
+    if ((!count_ && !pointer_count_) || collections || saved)
         return false;
     // A descriptor either uses ID zero alone or nonzero IDs throughout.
     // Thus one-based indices fit in the byte table even with every ID in use.
@@ -310,6 +344,45 @@ Result Keyboard::report(const uint8_t* data, size_t bytes, Keys& output) {
             output.words[w] |= states_[i].words[w];
     combined_ = output;
     return same(previous, output) ? Result::unchanged : Result::changed;
+}
+
+Result Keyboard::pointer(const uint8_t* data, size_t bytes, PointerReport& output) {
+    if (!data || !bytes || !valid_)
+        return Result::malformed;
+    const unsigned id = ids_ ? *data++ : 0;
+    bytes -= ids_;
+    if (!input_bits_[id])
+        return Result::unrelated;
+    if (bytes != (input_bits_[id] + 7) / 8)
+        return Result::malformed;
+    PointerReport next;
+    bool relevant = false;
+    for (size_t i = 0; i < pointer_count_; ++i) {
+        const auto& field = pointer_[i];
+        if (field.id != id)
+            continue;
+        relevant = true;
+        const auto raw = bits(data, field.offset, field.bits);
+        const unsigned shift = 32 - field.bits;
+        const auto value = field.minimum < 0 ? int32_t(raw << shift) >> shift : int32_t(raw);
+        if (value < field.minimum || value > field.maximum)
+            return Result::malformed;
+        if (field.usage == 0x30)
+            next.x = add(next.x, value);
+        else if (field.usage == 0x31)
+            next.y = add(next.y, value);
+        else if (field.usage == 0x38)
+            next.wheel = add(next.wheel, value);
+        else if (value)
+            next.buttons |= 1u << (field.usage - 1);
+    }
+    if (!relevant)
+        return Result::unrelated;
+    pointer_buttons_[id] = next.buttons;
+    for (const auto buttons : pointer_buttons_)
+        next.buttons |= buttons;
+    output = next;
+    return Result::changed;
 }
 }
 

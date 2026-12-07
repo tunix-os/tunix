@@ -1,0 +1,11 @@
+--- a/meson.build
++++ b/meson.build
+@@ -396,7 +396,7 @@
+ ]
+ libxkbcommon_link_args = []
+ libxkbcommon_link_deps = []
+-if have_version_script
++if have_version_script and host_machine.system() != 'tunix'
+     libxkbcommon_link_args += f'-Wl,--version-script=@xkbcommon_map@'
+     libxkbcommon_link_deps += 'xkbcommon.map'
+ elif cc.get_argument_syntax() == 'msvc'

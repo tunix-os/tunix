@@ -209,6 +209,17 @@ tunix_service_gpu_record_start:
 .incbin TUNIX_SERVICE_GPU_RECORD
 tunix_service_gpu_record_end:
 
+.balign 16
+.global tunix_display_policy_start, tunix_display_policy_end
+tunix_display_policy_start:
+.incbin TUNIX_DISPLAY_POLICY_ELF
+tunix_display_policy_end:
+.balign 16
+.global tunix_service_display_policy_record_start, tunix_service_display_policy_record_end
+tunix_service_display_policy_record_start:
+.incbin TUNIX_SERVICE_DISPLAY_POLICY_RECORD
+tunix_service_display_policy_record_end:
+
 #if TUNIX_ROOT_DISK
 .section .rodata.user_images,"a"
 .balign 16

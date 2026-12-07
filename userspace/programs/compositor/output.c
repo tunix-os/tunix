@@ -93,7 +93,9 @@ bool output_start(struct Output *output, struct OutputBackend *backend, int scop
 }
 
 int output_stop(struct Output *output, struct OutputBackend *backend) {
-    pixman_image_unref(output->pixels);
+    if (output->pixels)
+        pixman_image_unref(output->pixels);
+    output->pixels = NULL;
     int result = backend->lease.lease ? tunix_display_end(&backend->lease) : 0;
     return result || backend->failed ? -1 : 0;
 }

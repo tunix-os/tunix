@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "name": "microui-dev",
+  "package_version": "2.02",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/rxi/microui/tar.gz/0850aba860959c3e75fb3e97120ca92957f9d057",
+    "sha256": "9e20a6185d6b36c77f450954ae4a7f238f5b422883dbb79aaf11dbb4ce107936"
+  },
+  "build_system": "data",
+  "install_files": [
+    {"source": true, "from": "src/microui.h", "to": "usr/share/microui/microui.h"},
+    {"source": true, "from": "src/microui.c", "to": "usr/share/microui/microui.c"},
+    {"source": true, "from": "demo/atlas.inl", "to": "usr/share/microui/atlas.inl"},
+    {"source": true, "from": "LICENSE", "to": "usr/share/licenses/microui/LICENSE"}
+  ]
+}

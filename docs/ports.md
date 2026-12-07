@@ -302,7 +302,9 @@ export PATH="$PWD/build/host-wayland/bin:$PATH"
 Build `libwayland-dev` for headers, the client and server libraries, and native
 developer tools. `wayland-protocols` installs the XML. The `tunix-compositor`
 and `weston-simple-shm` opt-in packages provide a runnable software window
-example. See the [Wayland implementation and commands](graphics-render-plan.md#wayland-software-window-implementation).
+example. `libxkbcommon0` and `xkb-data` supply seat mapping. `weston-simple-egl`
+adds an accelerated example for the native Mesa Wayland platform.
+See the [Wayland implementation and commands](graphics-render-plan.md#wayland-software-window-implementation).
 
 The libffi port supports native foreign calls. Allocating an executable
 closure trampoline returns `ENOTSUP` until the port has a Tunix W^X allocator.

@@ -189,6 +189,10 @@ long long atoll(const char* text) {
     return strtoll(text, nullptr, 10);
 }
 
+intmax_t imaxabs(intmax_t value) {
+    return value < 0 ? -value : value;
+}
+
 imaxdiv_t imaxdiv(intmax_t n, intmax_t d) {
     return {n / d, n % d};
 }

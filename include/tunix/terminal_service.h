@@ -51,6 +51,7 @@ enum {
     TU_TERMINAL_RESIZE = 17,
     TU_TERMINAL_NEW_DISPLAY = 18, // argument is a fresh process-bound GPU lookup FD.
     TU_TERMINAL_MODE = 19, // Physical output control via TU_DISPLAY_CONSOLE_IOCTL.
+    TU_TERMINAL_PARK_DISPLAY = 20, // Retire the scanout at a trusted policy handoff.
     TU_TERMINAL_TRANSFER = 256
 };
 

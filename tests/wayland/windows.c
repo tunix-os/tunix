@@ -1,5 +1,8 @@
 #include "xdg-shell-client.h"
 
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GLES2/gl2.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -9,9 +12,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
+#include <tunix/seat.h>
 #include <unistd.h>
 #include <wayland-client.h>
+#include <wayland-egl.h>
+#include <xkbcommon/xkbcommon.h>
 
 #define CHECK(expression) do { \
     if (!(expression)) { \
@@ -19,6 +26,9 @@
         exit(1); \
     } \
 } while (0)
+
+#include "seat_events.h"
+#include "toolkit.h"
 
 struct Window {
     struct wl_display *display;
@@ -28,6 +38,7 @@ struct Window {
     struct wl_surface *surface;
     struct xdg_surface *xdg;
     struct xdg_toplevel *toplevel;
+    struct SeatEvents input;
     int width, height;
     unsigned configs, frames, released;
 };
@@ -42,6 +53,8 @@ static void global(void *opaque, struct wl_registry *registry, uint32_t id, cons
         window->shm = wl_registry_bind(registry, id, &wl_shm_interface, 1);
     else if (!strcmp(name, xdg_wm_base_interface.name))
         window->shell = wl_registry_bind(registry, id, &xdg_wm_base_interface, 1);
+    else if (!strcmp(name, wl_seat_interface.name) && version >= 5)
+        bind_seat_events(&window->input, registry, id);
 }
 static void removed(void *opaque, struct wl_registry *registry, uint32_t id) {
     (void)opaque; (void)registry; (void)id;
@@ -108,6 +121,7 @@ static void create_window(struct Window *window, int width, int height) {
 }
 
 static void destroy_window(struct Window *window) {
+    release_seat_events(&window->input);
     xdg_toplevel_destroy(window->toplevel);
     xdg_surface_destroy(window->xdg);
     wl_surface_destroy(window->surface);
@@ -210,7 +224,44 @@ static void popup_test(struct Window *parent, const char *capture) {
     CHECK(wl_display_roundtrip(child.display) >= 0);
 }
 
-static void run_clients(const char *capture, bool native) {
+static void inject(int fd, uint32_t kind, int a, int b) {
+    const struct tunix_seat_event event = {kind, 1, a, b};
+    CHECK(send(fd, &event, sizeof(event), MSG_NOSIGNAL) == sizeof(event));
+}
+
+static void check_seat(int fd, struct Window *first, struct Window *second) {
+    struct SeatEvents *a = &first->input, *b = &second->input;
+    CHECK(a->keys && b->keys && a->repeat > 0 && b->repeat > 0 && a->delay > 0);
+    CHECK(a->keyboard_focus && !b->keyboard_focus && !a->key_presses && !b->key_presses);
+    inject(fd, TU_SEAT_MOTION, -144, -104); /* (16,16) lies in the first window only. */
+    inject(fd, TU_SEAT_BUTTON, 0x110, 1);
+    inject(fd, TU_SEAT_MOTION, 160, 100); /* Keep pointer focus while outside the grabbed window. */
+    inject(fd, TU_SEAT_BUTTON, 0x110, 0);
+    inject(fd, TU_SEAT_MOTION, -52, -16); /* (124,100) now lies under the raised first window. */
+    inject(fd, TU_SEAT_KEY, 42, 1);
+    inject(fd, TU_SEAT_KEY, 30, 1);
+    for (unsigned i = 0; i < 30 && a->key_presses < 2; ++i)
+        CHECK(wl_display_roundtrip(first->display) >= 0);
+    CHECK(a->key_presses == 2 && a->last_symbol == XKB_KEY_A &&
+          a->clicks == 2 && a->last_motion_x >= 124 && !b->key_presses);
+    inject(fd, TU_SEAT_KEY, 30, 0);
+    inject(fd, TU_SEAT_KEY, 42, 0);
+    inject(fd, TU_SEAT_MOTION, 20, 0); /* x=144 lies in the second window only. */
+    inject(fd, TU_SEAT_BUTTON, 0x110, 1);
+    inject(fd, TU_SEAT_BUTTON, 0x110, 0);
+    inject(fd, TU_SEAT_SCROLL, 0, 1);
+    inject(fd, TU_SEAT_KEY, 30, 1);
+    inject(fd, TU_SEAT_RESET, 0, 0);
+    for (unsigned i = 0; i < 30 && !b->key_presses; ++i)
+        CHECK(wl_display_roundtrip(second->display) >= 0);
+    CHECK(wl_display_roundtrip(first->display) >= 0);
+    CHECK(!a->keyboard_focus && a->key_presses == 2 && b->keyboard_focus &&
+          b->key_presses == 1 && b->key_releases == 1 && b->last_symbol == XKB_KEY_a &&
+          b->scrolls == 1);
+    puts("Wayland seat focus, XKB, repeat policy, pointer grab and reset passed");
+}
+
+static void run_clients(const char *capture, bool native, int injection) {
     struct Window first = {.display = wl_display_connect(NULL)};
     CHECK(first.display);
     create_window(&first, 140, 110);
@@ -223,6 +274,8 @@ static void run_clients(const char *capture, bool native) {
     render(&second, 0x80008000, WL_SHM_FORMAT_ARGB8888, false);
     CHECK(pixel(capture, 40, 40) == 0x558008 && pixel(capture, 16, 16) == 0xaa0010);
     popup_test(&second, capture);
+    if (injection >= 0)
+        check_seat(injection, &first, &second);
 
     unsigned previous = second.configs;
     xdg_toplevel_set_maximized(second.toplevel);
@@ -257,9 +310,193 @@ static void run_clients(const char *capture, bool native) {
     puts("Wayland scene qualification passed");
 }
 
+static void swap_and_wait(struct Window *window, EGLDisplay display, EGLSurface surface) {
+    const unsigned target = window->frames + 1;
+    wl_callback_add_listener(wl_surface_frame(window->surface), &frame_events, window);
+    if (!eglSwapBuffers(display, surface)) {
+        fprintf(stderr, "Wayland EGL swap failed (EGL %#x, GL %#x)\n", eglGetError(), glGetError());
+        exit(1);
+    }
+    while (window->frames < target)
+        CHECK(wl_display_dispatch(window->display) >= 0);
+}
+
+static void upstream_clients(void) {
+    pid_t software = fork();
+    CHECK(software >= 0);
+    if (!software) {
+        execl("/usr/bin/weston-simple-shm", "weston-simple-shm", "90", NULL);
+        _exit(127);
+    }
+    pid_t accelerated = fork();
+    CHECK(accelerated >= 0);
+    if (!accelerated) {
+        execl("/usr/bin/weston-simple-egl", "weston-simple-egl", "-n", "12", NULL);
+        _exit(127);
+    }
+    int status;
+    CHECK(waitpid(accelerated, &status, 0) == accelerated && WIFEXITED(status) && !WEXITSTATUS(status));
+    CHECK(waitpid(software, &status, 0) == software && WIFEXITED(status) && !WEXITSTATUS(status));
+    puts("Upstream Weston SHM and EGL windows ran together");
+}
+
+static void reject_oversized_shm(void) {
+    GLint limit;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &limit);
+    CHECK(limit > 0 && limit < 0x1fffffff);
+    struct Window bad = {.display = wl_display_connect(NULL)};
+    CHECK(bad.display);
+    create_window(&bad, 64, 64);
+    bad.width = limit + 1;
+    bad.height = 1;
+    int fd = backing(&bad, 0x2299ff);
+    const int stride = bad.width * 4;
+    struct wl_shm_pool *pool = wl_shm_create_pool(bad.shm, fd, stride);
+    close(fd);
+    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, bad.width, 1, stride,
+                                                       WL_SHM_FORMAT_XRGB8888);
+    wl_shm_pool_destroy(pool);
+    wl_surface_attach(bad.surface, buffer, 0, 0);
+    wl_surface_commit(bad.surface);
+    CHECK(wl_display_roundtrip(bad.display) < 0 && wl_display_get_error(bad.display) == EPROTO);
+    wl_display_disconnect(bad.display);
+}
+
+static void run_egl(int crash_ready) {
+    if (crash_ready < 0) {
+        EGLDisplay probe = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, EGL_DEFAULT_DISPLAY, NULL);
+        CHECK(probe != EGL_NO_DISPLAY && eglInitialize(probe, NULL, NULL) && eglTerminate(probe));
+    }
+    struct Window software = {.display = wl_display_connect(NULL)};
+    CHECK(software.display);
+    create_window(&software, 140, 110);
+    render(&software, 0xaa0010, WL_SHM_FORMAT_XRGB8888, false);
+
+    struct Window window = {.display = wl_display_connect(NULL)};
+    CHECK(window.display);
+    create_window(&window, 120, 100);
+    EGLDisplay display = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, window.display, NULL);
+    CHECK(display != EGL_NO_DISPLAY);
+    if (!eglInitialize(display, NULL, NULL)) {
+        fprintf(stderr, "Wayland EGL initialization failed (EGL %#x)\n", eglGetError());
+        exit(1);
+    }
+    CHECK(eglBindAPI(EGL_OPENGL_ES_API));
+    const EGLint attributes[] = {EGL_SURFACE_TYPE, EGL_WINDOW_BIT, EGL_ALPHA_SIZE, 8,
+                                 EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE};
+    EGLConfig config;
+    EGLint count;
+    CHECK(eglChooseConfig(display, attributes, &config, 1, &count) && count);
+    struct wl_egl_window *native = wl_egl_window_create(window.surface, window.width, window.height);
+    CHECK(native);
+    EGLSurface surface = eglCreateWindowSurface(display, config, (EGLNativeWindowType)native, NULL);
+    CHECK(surface != EGL_NO_SURFACE);
+    const EGLint options[] = {EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE};
+    EGLContext context = eglCreateContext(display, config, EGL_NO_CONTEXT, options);
+    CHECK(context != EGL_NO_CONTEXT && eglMakeCurrent(display, surface, surface, context));
+    CHECK(eglSwapInterval(display, 1));
+    glViewport(0, 0, window.width, window.height);
+    glClearColor(0, 0.5f, 0, 0.5f); /* Premultiplied green at 50% coverage. */
+    glClear(GL_COLOR_BUFFER_BIT);
+    swap_and_wait(&window, display, surface);
+    if (crash_ready >= 0) {
+        CHECK(write(crash_ready, "r", 1) == 1);
+        close(crash_ready);
+        while (wl_display_dispatch(window.display) >= 0) {}
+        return;
+    }
+    puts("Wayland EGL first frame passed");
+    fflush(stdout);
+
+    wl_egl_window_resize(native, 92, 76, 0, 0);
+    EGLint width, height;
+    CHECK(eglQuerySurface(display, surface, EGL_WIDTH, &width) && width == 92 &&
+          eglQuerySurface(display, surface, EGL_HEIGHT, &height) && height == 76);
+    glViewport(0, 0, width, height);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, width, height / 2);
+    glClearColor(0, 0, 0.5f, 0.5f);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    swap_and_wait(&window, display, surface);
+    wl_egl_window_get_attached_size(native, &width, &height);
+    CHECK(width == 92 && height == 76 && glGetError() == GL_NO_ERROR);
+    puts("Wayland GPU pixels visible");
+    fflush(stdout);
+    sleep(3);
+    reject_oversized_shm();
+    wl_egl_window_resize(native, 240, 144, 0, 0);
+    toolkit_frame(240, 144);
+    swap_and_wait(&window, display, surface);
+    puts("Wayland microui toolkit frame presented through EGL");
+    CHECK(eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT));
+    CHECK(eglDestroySurface(display, surface) && eglDestroyContext(display, context) && eglTerminate(display));
+    wl_egl_window_destroy(native);
+    destroy_window(&window);
+    destroy_window(&software);
+    upstream_clients();
+    puts("Wayland EGL resize, mixed composition, frame callbacks and release passed");
+}
+
+static void run_live_seat(void) {
+    CHECK(tunix_seat_control(TU_SEAT_PAUSE, 0) < 0 && errno == EPERM);
+    struct Window first = {.display = wl_display_connect(NULL)};
+    struct Window second = {.display = wl_display_connect(NULL)};
+    CHECK(first.display && second.display);
+    create_window(&first, 140, 110);
+    render(&first, 0xaaff55, WL_SHM_FORMAT_XRGB8888, false);
+    create_window(&second, 120, 100);
+    render(&second, 0x80008000, WL_SHM_FORMAT_ARGB8888, false);
+    CHECK(first.input.keys && second.input.keys && first.input.keyboard_focus &&
+          !second.input.keyboard_focus);
+    printf("Wayland live seat ready uid=%u\n", (unsigned)getuid());
+    fflush(stdout);
+    while (!first.input.key_releases)
+        CHECK(wl_display_dispatch(first.display) >= 0);
+    CHECK(first.input.key_presses == 1 && first.input.last_symbol == XKB_KEY_a);
+    printf("Wayland live seat first key uid=%u\n", (unsigned)getuid());
+    fflush(stdout);
+    while (second.input.clicks < 2)
+        CHECK(wl_display_dispatch(second.display) >= 0);
+    CHECK(second.input.keyboard_focus && second.input.last_motion_x > 0);
+    printf("Wayland live seat click uid=%u\n", (unsigned)getuid());
+    fflush(stdout);
+    while (second.input.capabilities)
+        CHECK(wl_display_dispatch(second.display) >= 0);
+    CHECK(!second.input.keyboard_focus);
+    printf("Wayland live seat VT away uid=%u\n", (unsigned)getuid());
+    fflush(stdout);
+    while (!second.input.keyboard_focus)
+        CHECK(wl_display_dispatch(second.display) >= 0);
+    printf("Wayland live seat VT returned uid=%u\n", (unsigned)getuid());
+    fflush(stdout);
+    const unsigned keys = second.input.key_presses, releases = second.input.key_releases;
+    while (second.input.key_releases == releases)
+        CHECK(wl_display_dispatch(second.display) >= 0);
+    CHECK(wl_display_roundtrip(first.display) >= 0);
+    CHECK(!first.input.keyboard_focus && first.input.key_presses == 1 &&
+          second.input.key_presses == keys + 1 && second.input.last_symbol == XKB_KEY_b);
+    destroy_window(&second);
+    destroy_window(&first);
+    printf("Wayland live keyboard, pointer and isolation passed uid=%u\n", (unsigned)getuid());
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--egl")) {
+        run_egl(-1);
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "--egl-crash")) {
+        run_egl(atoi(argv[2]));
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--native-seat")) {
+        run_live_seat();
+        return 0;
+    }
     if (argc == 2) {
-        run_clients(argv[1], true);
+        run_clients(argv[1], true, -1);
         return 0;
     }
     CHECK(argc == 1);
@@ -269,20 +506,27 @@ int main(int argc, char **argv) {
     char capture[128];
     CHECK(snprintf(capture, sizeof(capture), "%s/capture", runtime) < (int)sizeof(capture));
 
+    int channel[2];
+    CHECK(!socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, channel));
     pid_t server = fork();
     CHECK(server >= 0);
     if (!server) {
+        char fd[16];
+        CHECK(!fcntl(channel[1], F_SETFD, 0));
+        CHECK(snprintf(fd, sizeof(fd), "%d", channel[1]) < (int)sizeof(fd));
         execl("/usr/bin/tunix-compositor", "tunix-compositor", "--socket", "scene-test", "--size", "320x240",
-              "--capture", capture, NULL);
+              "--capture", capture, "--seat-fd", fd, NULL);
         _exit(127);
     }
+    close(channel[1]);
     bool ready = false;
     for (unsigned attempt = 0; attempt < 300 && !ready; ++attempt) {
         ready = access(capture, R_OK) == 0;
         if (!ready) usleep(10000);
     }
     CHECK(ready);
-    run_clients(capture, false);
+    run_clients(capture, false, channel[0]);
+    close(channel[0]);
     int status;
     CHECK(!kill(server, SIGTERM) && waitpid(server, &status, 0) == server &&
           WIFEXITED(status) && !WEXITSTATUS(status));

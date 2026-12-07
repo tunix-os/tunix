@@ -1,6 +1,8 @@
 #include "../build_version.hpp"
 #include "layout.hpp"
 #include "link.hpp"
+#include "seat_link.hpp"
+#include "hid/evdev.hpp"
 #include <tunix/service.h>
 #include <tunix/internal/hid_limits.hpp>
 #include <stdio.h>
@@ -19,6 +21,7 @@ struct Device {
     uint64_t output = 0;
     uint16_t led_bytes = 0;
     uint8_t applied_leds = 255, pending_leds = 0, led_id = 0;
+    uint8_t buttons = 0;
     bool active = false;
 };
 
@@ -32,6 +35,10 @@ Device*& device_link(unsigned index) {
 }
 input::Layout layout;
 input::Link terminal_link;
+input::SeatLink seat_link;
+input::hid::Keys pressed;
+bool switch_chord;
+uint8_t buttons;
 bool had_peer = false;
 struct PendingOutput {
     PendingOutput* next;
@@ -64,19 +71,24 @@ uint64_t now() {
 
 bool switch_console(void*, unsigned index) {
     const uint8_t value = index;
-    return terminal_link.emit(&value, 1, TU_INPUT_VT_SELECT);
+    return !seat_link.text() || terminal_link.emit(&value, 1, TU_INPUT_VT_SELECT);
 }
 
 bool emit(void*, const uint8_t* data, size_t bytes) {
-    return terminal_link.emit(data, bytes);
+    return !seat_link.text() || terminal_link.emit(data, bytes);
 }
 
 void lose() {
     layout.reset();
     for (auto* device = devices; device; device = device->next) {
         device->keys = {};
+        device->buttons = 0;
         device->keyboard.reset();
     }
+    pressed = {};
+    buttons = 0;
+    switch_chord = false;
+    seat_link.emit(TU_SEAT_RESET, now() / 1000000);
     terminal_link.lost();
 }
 
@@ -92,9 +104,9 @@ void attach(const tunix_input_description& description) {
     devices = &d;
     d.handle = description.handle;
     d.active = d.keyboard.parse(description.descriptor, description.report_bytes);
-    printf("input: interface=%u generation=%llu descriptor-bytes=%u keyboard=%u\n",
+    printf("input: interface=%u generation=%llu descriptor-bytes=%u keyboard=%u pointer=%u\n",
            description.handle.index, (unsigned long long)description.handle.generation,
-           description.report_bytes, unsigned(d.active));
+           description.report_bytes, unsigned(d.keyboard.has_keyboard()), unsigned(d.keyboard.has_pointer()));
     if (!d.active)
         return;
     for (unsigned id = 0; id < 256; ++id) {
@@ -119,15 +131,77 @@ void inventory() {
         attach(description);
 }
 
-void merge() {
+void merge(bool deliver = true) {
     input::hid::Keys keys;
     for (auto* d = devices; d; d = d->next)
         if (d->active)
             for (unsigned i = 0; i < 4; ++i)
                 keys.words[i] |= d->keys.words[i];
+    const auto time = now();
+    const bool f12 = keys.contains(69);
+    if (!f12)
+        switch_chord = false;
+    if (!deliver) {
+        pressed = keys;
+        layout.synchronize(keys);
+        return;
+    }
+    if (f12 && !pressed.contains(69) && !switch_chord &&
+        (keys.contains(0xe0) || keys.contains(0xe4)) && (keys.contains(0xe2) || keys.contains(0xe6))) {
+        switch_chord = !tunix_input_service(TU_INPUT_SWITCH_GRAPHICAL, nullptr);
+    }
+    if (switch_chord)
+        keys.unset(69);
+    if (seat_link.active()) {
+        // Publish modifier transitions first when the hardware reports a
+        // modifier and ordinary key in the same sample.
+        for (unsigned phase = 0; phase < 2; ++phase) {
+            const unsigned first = phase ? 0 : 0xe0, end = phase ? 256 : 0xe8;
+            for (unsigned usage = first; usage < end; ++usage) {
+                if (phase && usage >= 0xe0 && usage < 0xe8)
+                    continue;
+                const auto code = input::hid::evdev_key[usage];
+                if (code && pressed.contains(usage) != keys.contains(usage))
+                    seat_link.emit(TU_SEAT_KEY, time / 1000000, code, keys.contains(usage));
+            }
+        }
+    }
+    pressed = keys;
     layout.switch_console = switch_console;
-    if (!layout.update(keys, now(), emit, nullptr))
+    if (!layout.update(keys, time, emit, nullptr))
         lose();
+}
+
+void merge_pointer(uint64_t time, bool deliver = true) {
+    uint8_t current = 0;
+    for (auto* device = devices; device; device = device->next)
+        current |= device->buttons;
+    const unsigned changed = current ^ buttons;
+    for (unsigned button = 0; button < 8; ++button) {
+        const unsigned mask = 1u << button;
+        if (deliver && (changed & mask))
+            seat_link.emit(TU_SEAT_BUTTON, time / 1000000, 0x110 + button, bool(current & mask));
+    }
+    buttons = current;
+}
+
+void pointer_report(Device& device, const uint8_t* report, unsigned bytes, bool deliver) {
+    input::hid::PointerReport event;
+    const auto result = device.keyboard.pointer(report, bytes, event);
+    if (result == input::hid::Result::malformed) {
+        lose();
+        return;
+    }
+    if (result != input::hid::Result::changed)
+        return;
+    const auto time = now();
+    if (deliver && (event.x || event.y))
+        seat_link.emit(TU_SEAT_MOTION, time / 1000000, event.x, event.y);
+    if (deliver && event.wheel)
+        seat_link.emit(TU_SEAT_SCROLL, time / 1000000, 0, event.wheel == INT32_MIN ? INT32_MAX : -event.wheel);
+    device.buttons = event.buttons;
+    if (event.buttons != buttons)
+        merge_pointer(time, deliver);
 }
 
 bool outputs() {
@@ -239,8 +313,14 @@ extern "C" int main(int argc, char** argv) {
     unsigned report_capacity = TUNIX_USB_RUNTIME_TEST ? 1 : sizeof(inline_report);
     for (;;) {
         tunix_input_wait observation{};
-        if (tunix_input_service(TU_INPUT_OBSERVE, &observation))
+        const auto previous_route = seat_link.route.generation;
+        if (!seat_link.observe(observation)) {
+            if (errno == EAGAIN || errno == EINTR)
+                continue;
             return 2;
+        }
+        if (seat_link.route.generation != previous_route)
+            layout.synchronize(pressed);
         if (!terminal_link.connect())
             return 7;
         __atomic_store_n(&terminal_link.producer->wake_capable, 1u, __ATOMIC_RELEASE);
@@ -271,6 +351,7 @@ extern "C" int main(int argc, char** argv) {
 #if TUNIX_SCHED_WAKE_PROFILE
             terminal_link.trace_id = event.sequence;
 #endif
+            const bool deliver = event.sequence > seat_link.route.discard_through;
             if (event.kind == TU_INPUT_LOST) {
                 lose();
                 inventory();
@@ -287,7 +368,8 @@ extern "C" int main(int argc, char** argv) {
             } else if (event.kind == TU_INPUT_DETACHED) {
                 if (link && link->handle.generation == event.handle.generation) {
                     forget(link);
-                    merge();
+                    merge(deliver);
+                    merge_pointer(now(), deliver);
                 }
 #if TUNIX_USB_RUNTIME_TEST
                 tunix_input_description stale{};
@@ -302,9 +384,11 @@ extern "C" int main(int argc, char** argv) {
                 auto& d = *link;
                 const auto result = d.keyboard.report(report, event.bytes, d.keys);
                 if (result == input::hid::Result::changed)
-                    merge();
+                    merge(deliver);
                 else if (result == input::hid::Result::malformed)
                     lose();
+                if (d.keyboard.has_pointer())
+                    pointer_report(d, report, event.bytes, deliver);
 #if TUNIX_USB_RUNTIME_TEST
                 printf("input-test: report generation=%llu bytes=%u\n",
                        (unsigned long long)event.handle.generation, event.bytes);
@@ -318,9 +402,17 @@ extern "C" int main(int argc, char** argv) {
             return 6;
         if (!layout.tick(now(), emit, nullptr))
             lose();
+        if (seat_link.active() && seat_link.resync && !seat_link.count)
+            seat_link.emit(TU_SEAT_RESET, now() / 1000000);
+        seat_link.flush();
         if (drained == 64)
             continue;
         observation.deadline_ns = layout.repeat_deadline();
+        if (seat_link.active() && seat_link.resync) {
+            const auto retry = now() + 4000000; // Recover a full event queue even if the device falls quiet.
+            if (retry < observation.deadline_ns)
+                observation.deadline_ns = retry;
+        }
         if (tunix_input_service(TU_INPUT_WAIT, &observation) && errno != EINTR)
             return 2;
     }

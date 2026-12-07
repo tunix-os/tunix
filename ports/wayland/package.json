@@ -34,7 +34,7 @@
       "runtime_dependencies": ["libexpat1"]
     },
     "libwayland-dev": {
-      "paths": ["usr/include", "usr/lib/libwayland-client.so", "usr/lib/libwayland-server.so", "usr/lib/libwayland-cursor.so", "usr/lib/libwayland-egl.so", "usr/lib/pkgconfig/wayland-client.pc", "usr/lib/pkgconfig/wayland-server.pc", "usr/lib/pkgconfig/wayland-cursor.pc", "usr/lib/pkgconfig/wayland-egl.pc"],
+      "paths": ["usr/include", "usr/lib/libwayland-client.so", "usr/lib/libwayland-server.so", "usr/lib/libwayland-cursor.so", "usr/lib/libwayland-egl.so", "usr/lib/pkgconfig/wayland-client.pc", "usr/lib/pkgconfig/wayland-server.pc", "usr/lib/pkgconfig/wayland-cursor.pc", "usr/lib/pkgconfig/wayland-egl.pc", "usr/lib/pkgconfig/wayland-egl-backend.pc"],
       "runtime_dependencies": ["libwayland-client0", "libwayland-server0", "libwayland-cursor0", "libwayland-egl1", "libwayland-bin"]
     }
   }

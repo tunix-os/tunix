@@ -1,6 +1,8 @@
 #include <kernel/disk_driver.hpp>
 #include <kernel/display_surface.hpp>
 #include <tunix/display_inventory.h>
+#include <tunix/seat.h>
+#include <kernel/usb/seat.hpp>
 #include <kernel/cap_profile.hpp>
 #include <kernel/random.hpp>
 #include <kernel/record_locks.hpp>
@@ -132,6 +134,9 @@ service_image::Role service_role(Process& p) {
 }
 
 void revoke_service(Process& p) {
+    // A graphical session consumer is an ordinary image, even though its
+    // seat can only have been enrolled by signed policy.
+    usb::seat::retire(p);
     if (!p.service.held()) {
         return;
     }
@@ -2548,22 +2553,41 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         ImageGuard image(process);
         return image ? ipc::network_delegate(output) : -TU_EAGAIN;
     }
+    if (operation == TU_SERVICE_PARK_DISPLAY_TERMINAL) {
+        if (scope || output || target)
+            return -TU_EINVAL;
+        auto& caller = *current_task()->process;
+        const auto role = service_role(caller);
+        if ((role != Role::init && role != Role::display_policy) || capability_mode(caller))
+            return -TU_EPERM;
+        ImageGuard image(caller);
+        return image ? terminal::service::park_display() : -TU_EAGAIN;
+    }
     if (operation == TU_SERVICE_REBIND_DISPLAY_TERMINAL) {
         if (scope >= vfs::max_descriptors || output || target != TU_ROLE_TERMINAL) return -TU_EINVAL;
         auto& caller = *current_task()->process;
-        if (service_role(caller) != Role::init || capability_mode(caller)) return -TU_EPERM;
+        const auto role = service_role(caller);
+        if ((role != Role::init && role != Role::display_policy) || capability_mode(caller)) return -TU_EPERM;
         ImageGuard image(caller);
         return image ? terminal::service::rebind_display(int(scope)) : -TU_EAGAIN;
     }
-    if (operation == TU_SERVICE_DELEGATE_DISPLAY) {
-        if (!target || target > INT32_MAX || scope >= vfs::max_descriptors || output)
+    if (operation == TU_SERVICE_DELEGATE_DISPLAY || operation == TU_SERVICE_SEAT_CONTROL) {
+        const bool seat_control = operation == TU_SERVICE_SEAT_CONTROL;
+        if (target > INT32_MAX || scope >= vfs::max_descriptors || output ||
+            (!seat_control && !target))
             return -TU_EINVAL;
         auto& caller = *current_task()->process;
         ImageGuard image(caller);
         if (!image)
             return -TU_EAGAIN;
-        if (service_role(caller) != Role::init || capability_mode(caller) || target == unsigned(caller.pid))
+        const auto role = service_role(caller);
+        if ((role != Role::init && role != Role::display_policy) ||
+            capability_mode(caller) || target == unsigned(caller.pid))
             return -TU_EPERM;
+        if (seat_control && !target && (scope == TU_SEAT_PAUSE || scope == TU_SEAT_TEXT))
+            return usb::seat::set_idle(caller, scope == TU_SEAT_TEXT);
+        if (seat_control && (!target || (scope != TU_SEAT_PREPARE && scope != TU_SEAT_ACTIVATE)))
+            return -TU_EINVAL;
         struct Pin {
             Process* process;
             ~Pin() { if (process) put(*process); }
@@ -2581,6 +2605,13 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             __atomic_load_n(&recipient.files->process_owners, __ATOMIC_ACQUIRE) != 1 ||
             __atomic_load_n(&recipient.space->process_owners, __ATOMIC_ACQUIRE) != 1)
             return -TU_EBUSY;
+        if (seat_control) {
+            if (active_service_role(recipient) != Role::none)
+                return -TU_EPERM;
+            if (scope == TU_SEAT_ACTIVATE)
+                return usb::seat::activate(caller, recipient);
+            return usb::seat::prepare(caller, recipient);
+        }
         vfs::File* file = nullptr;
         if (auto error = ipc::create_compositor_delegation(recipient, int(scope), file))
             return error;
@@ -2657,7 +2688,10 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     }
     auto& parent = *current_task()->process;
     const bool display_terminal = operation == TU_SERVICE_START_DISPLAY_TERMINAL;
+    const bool display_policy = operation == TU_SERVICE_START_DISPLAY_POLICY;
     if (display_terminal && (target != TU_ROLE_TERMINAL || scope >= vfs::max_descriptors))
+        return -TU_EINVAL;
+    if (display_policy && (target != TU_ROLE_DISPLAY_POLICY || scope >= vfs::max_descriptors))
         return -TU_EINVAL;
     const bool storage_start = operation == TU_SERVICE_START_STORAGE;
     tunix_storage_launch storage{};
@@ -2679,7 +2713,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     const bool hardware =
         operation == TU_SERVICE_START_DEVICE || operation == TU_SERVICE_RESTART_DEVICE;
     const bool endpoint = hardware || provider;
-    if ((!restart && !network_start && !storage_start && !display_terminal && scope) ||
+    if ((!restart && !network_start && !storage_start && !display_terminal && !display_policy && scope) ||
         (restart && (restart_scope < 0 || unsigned(restart_scope) >= vfs::max_descriptors))) {
         return -TU_EINVAL;
     }
@@ -2692,7 +2726,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     if (operation == TU_SERVICE_SELF) {
         return target ? -TU_EINVAL : long(service_role(parent));
     }
-    if ((operation != TU_SERVICE_START && !display_terminal && !endpoint) || target > UINT32_MAX ||
+    if ((operation != TU_SERVICE_START && !display_terminal && !display_policy && !endpoint) || target > UINT32_MAX ||
         (endpoint && !valid_range(output, sizeof(tunix_service_launch)))) {
         return -TU_EINVAL;
     }
@@ -2711,7 +2745,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     if (!entry || (hardware && !entry->device_policy) || (network_start && role != Role::network) || (storage_start && role != Role::storage) ||
         (provider && !network_start && !storage_start && role != Role::compatibility && role != Role::stream && role != Role::users) ||
         (role == Role::gpu_driver && !hardware) ||
-        (role == Role::users && !provider) || (role == Role::storage && !storage_start)) {
+        (role == Role::users && !provider) || (role == Role::storage && !storage_start) ||
+        (role == Role::display_policy && !display_policy)) {
         return -TU_EPERM;
     }
 
@@ -2869,11 +2904,12 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         remove_process(*child);
         return -TU_EAGAIN;
     }
-    if (display_terminal) {
+    if (display_terminal || display_policy) {
         // Fresh service images start with slot zero vacant. Install only
         // lookup on the selected incarnation before publishing the first task.
         vfs::File* delegation = nullptr;
-        auto error = ipc::create_gpu_delegation(*child, int(scope), delegation);
+        auto error = display_terminal ? ipc::create_gpu_delegation(*child, int(scope), delegation)
+                                      : ipc::create_display_policy_delegation(*child, int(scope), delegation);
         if (!error) {
             const vfs::Descriptor descriptor{delegation, TU_RIGHT_LOOKUP | TU_RIGHT_STAT, true};
             vfs::Reservation slot;

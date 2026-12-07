@@ -5,6 +5,7 @@
 #include <kernel/cap_profile.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/ipc_name.hpp>
+#include <kernel/usb/seat.hpp>
 #include "../proc/user_internal.hpp"
 #include <new>
 #include <tunix/service.h>
@@ -49,6 +50,7 @@ struct Directory {
     int32_t recipient = 0;
     service_image::Role recipient_role = service_image::Role::none;
     uint64_t recipient_incarnation = 0, recipient_image = 0;
+    uint64_t display_grant = 0;
 };
 
 constexpr size_t directory_charge = sizeof(Directory) + sizeof(vfs::File);
@@ -226,7 +228,7 @@ long make_directory(const vfs::Operations& operations, vfs::File*& file) {
 }
 
 long get_scope(int descriptor, uint64_t rights, vfs::File*& file,
-               tunix_service_peer* delegated = nullptr) {
+               tunix_service_peer* delegated = nullptr, uint64_t* display_grant = nullptr) {
     if (delegated) *delegated = {};
     auto error = vfs::get(*user::current_task()->process->files, descriptor, rights, file);
     if (error)
@@ -242,6 +244,12 @@ long get_scope(int descriptor, uint64_t rights, vfs::File*& file,
                 vfs::put(file); file = nullptr;
                 return -TU_EPERM;
             }
+            if (directory.display_grant && !usb::seat::current_display_grant(directory.display_grant)) {
+                vfs::put(file); file = nullptr;
+                return -TU_ESTALE;
+            }
+            if (display_grant)
+                *display_grant = directory.display_grant;
             if (delegated) {
                 const auto flags = directory.recipient_role == service_image::Role::none
                     ? TUNIX_SERVICE_PEER_DISPLAY : TUNIX_SERVICE_PEER_DELEGATED;
@@ -341,19 +349,35 @@ static long create_delegation(user::Process& recipient, int descriptor, vfs::Fil
     result = nullptr;
     if (device) *device = {};
     auto& caller = *user::current_task()->process;
-    if (user::active_service_role(caller) != service_image::Role::init ||
+    const auto caller_role = user::active_service_role(caller);
+    const bool policy = caller_role == service_image::Role::display_policy &&
+                        provider_role == service_image::Role::gpu_driver &&
+                        (recipient_role == service_image::Role::terminal ||
+                         recipient_role == service_image::Role::none);
+    if ((!policy && caller_role != service_image::Role::init) ||
         user::active_service_role(recipient) != recipient_role)
         return -TU_EPERM;
+    uint64_t display_grant = 0;
+    if (policy && recipient_role == service_image::Role::none) {
+        display_grant = usb::seat::display_grant(caller, recipient);
+        if (!display_grant)
+            return -TU_EPERM;
+    }
     vfs::File* source = nullptr;
     if (auto error = vfs::get(*caller.files, descriptor, TU_RIGHT_LOOKUP, source))
         return error;
-    if (source->operations != &directory_operations) {
+    if (source->operations != (policy ? &delegation_operations : &directory_operations)) {
         vfs::put(source);
         return -TU_EPERM;
     }
     auto& original = *static_cast<Directory*>(source->context);
-    if (original.supervisor != caller.pid || original.incarnation != caller.incarnation ||
-        original.image != caller.image_epoch ||
+    const bool owner = policy ? original.recipient == caller.pid &&
+                                original.recipient_incarnation == caller.incarnation &&
+                                original.recipient_image == caller.image_epoch &&
+                                original.recipient_role == caller_role
+                              : original.supervisor == caller.pid && original.incarnation == caller.incarnation &&
+                                original.image == caller.image_epoch;
+    if (!owner ||
         ((provider_role == service_image::Role::nic_driver || provider_role == service_image::Role::gpu_driver) ? !original.device.valid() : !original.device.empty())) {
         vfs::put(source);
         return -TU_EPERM;
@@ -378,6 +402,7 @@ static long create_delegation(user::Process& recipient, int descriptor, vfs::Fil
     directory->recipient_role = recipient_role;
     directory->recipient_incarnation = recipient.incarnation;
     directory->recipient_image = recipient.image_epoch;
+    directory->display_grant = display_grant;
     // No supervisor fields: this snapshot cannot replace or follow its provider.
     vfs::put(source);
     result = file;
@@ -392,6 +417,11 @@ long create_nic_delegation(user::Process& recipient, int descriptor, vfs::File*&
 
 long create_gpu_delegation(user::Process& recipient, int descriptor, vfs::File*& result) {
     return create_delegation(recipient, descriptor, result, service_image::Role::terminal,
+                             service_image::Role::gpu_driver, nullptr);
+}
+
+long create_display_policy_delegation(user::Process& recipient, int descriptor, vfs::File*& result) {
+    return create_delegation(recipient, descriptor, result, service_image::Role::display_policy,
                              service_image::Role::gpu_driver, nullptr);
 }
 
@@ -729,6 +759,7 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
     long error = 0;
     vfs::File* scope_file;
     tunix_service_peer delegated{};
+    uint64_t display_grant = 0;
     if (descriptor == TU_RENDER_SCOPE) {
         if (user::capability_mode(process) || user::active_service_role(process) != service_image::Role::none)
             return -TU_EPERM;
@@ -752,7 +783,7 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
             ((grant->spec.service_flags & TU_CAP_SESSION_MONITOR) ? TUNIX_SERVICE_PEER_SESSION_MONITOR : 0u);
         delegated = {0, peer_flags, caller.incarnation, caller.image_epoch, 0};
     } else
-        error = get_scope(descriptor, TU_RIGHT_LOOKUP, scope_file, &delegated);
+        error = get_scope(descriptor, TU_RIGHT_LOOKUP, scope_file, &delegated, &display_grant);
     if (error)
         return error;
     if (delegated.flags == TUNIX_SERVICE_PEER_DISPLAY &&
@@ -821,7 +852,7 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
             // Keep the accepted transport private. Storage snapshots these
             // immutable identities into a transferable leaf proof for user-srv;
             // the endpoint itself never enters the account-service FD graph.
-            set_service_peer(*endpoints[1], delegated);
+            set_service_peer(*endpoints[1], delegated, display_grant);
             if (delegated.flags)
                 bind_service_transport(*endpoints[0]);
             if (delegated.flags == TUNIX_SERVICE_PEER_RENDER)

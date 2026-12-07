@@ -644,6 +644,9 @@ int run(int argc, char** argv) {
             close(scope);
             break;
         }
+        case TU_TERMINAL_PARK_DISPLAY:
+            m.result = graphics.park() ? 0 : -TU_EIO;
+            break;
         case TU_TERMINAL_MODE: {
             if (!graphics.active()) { m.result = -TU_ENOTSUP; break; }
             tunix_display_console request{};

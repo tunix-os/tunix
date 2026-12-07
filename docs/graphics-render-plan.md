@@ -26,8 +26,8 @@ Keep application-facing Wayland protocols faithful to upstream. Place Tunix-spec
 | --- | --- |
 | W0 — Libraries and wire | Port libwayland-client/server, scanner and pinned protocol XML. Exercise pathname Unix streams, FD ordering across short writes and coalesced messages, CLOEXEC, disconnect, backpressure and event-loop readiness. Check each advertised FD type against Tunix transfer rights. |
 | W1 — Software windows | Evaluate Weston/libweston with a headless software renderer, then a native output backend. Implement core surfaces, regions, outputs, wl_shm and xdg-shell with a protected per-user runtime directory. Run upstream SHM clients, overlap windows, configure/resize/repaint and survive a client truncating its pool. Require output leasing and VT restoration before physical presentation. |
-| W2 — Interactive seat | Start with injected input. Delegate an active session's seat, add keyboard and pointer delivery from input-srv, and port libxkbcommon and keymaps. Verify focus, modifiers, repeat, mouse input, VT switching and logout with two windows and separate sessions. |
-| W3 — Accelerated windows | Connect Mesa Wayland EGL and wl_egl_window to the shared allocation/fence path. Prototype upstream import first. Use a standard protocol if Tunix can honor its format, device identity and synchronization semantics; otherwise document a small private Mesa/compositor import extension producing ordinary wl_buffers. Run upstream simple-shm and simple-egl together, then a toolkit app. Verify alpha, occlusion, resize, frame callbacks, release and restart. |
+| W2 — Interactive seat | [Interactive seat](#interactive-seat) covers injected and hardware-routed input, keymaps, focus, VT switching and session teardown. |
+| W3 — Accelerated windows | [Accelerated EGL windows](#accelerated-egl-windows) covers Mesa EGL, the private allocation import, mixed windows and compositor recovery. |
 
 Keep render completion, safe buffer reuse, presentation submission and measured display time distinct. A frame callback invites more work. It cannot release storage that a compositor or scanout still reads. The later Intel driver can reuse these contracts and tests; GPU address spaces, command isolation, modesetting and reset require independent physical qualification.
 
@@ -147,14 +147,13 @@ Wayland packages are opt-in.
 | Connection | Pathname Unix streams under a directory owned by the session user with mode 0700. Message and FD framing use upstream libwayland. The kernel checks rights on each transferred descriptor. |
 | Event loop | Upstream epoll scheduling and timer heap. A lazy monotonic helper wakes its loop's pollable FD at the current heap deadline. A POSIX signal watcher parks in sigwait and forwards the notification through a socket. Out-of-loop poll wakes may need revalidation. |
 | Software buffers | ARGB8888 and XRGB8888. The compositor uses checked copies from untrusted SHM into an owned image, then releases the client buffer. The standard libwayland access API exposes a temporary checked snapshot. Native compositors can use the checked copy directly and handle an invalidated backing store before composition. |
-| Compositor | One migratable process with a Pixman scene, one output and xdg-shell v1 toplevels. Windows and regions allocate on demand. Damage limits the buffer copy and repaint. Input and interactive policy belong to W2. |
+| Compositor | One migratable process with a Pixman scene, one output and xdg-shell v1 toplevels. Windows and regions allocate on demand. Damage limits the buffer copy and repaint. The same scene can use the accelerated backend. |
 | Output | The headless backend owns CPU pixels. The native backend writes to the driver's scoped pixel mapping and submits damage through its shared event lane. Init participates in enrollment and VT restoration. Fenced completion releases pixels for reuse. |
 | Weston evaluation | Weston 14 ran its simple-shm client with the headless Pixman backend on Linux. Its build requires libdrm, libinput and libevdev even in that profile. The Tunix compositor uses native output authorization and accepts the same upstream client's software buffers. |
 
 The compositor advertises `wl_compositor` v1, `wl_output` v2, `wl_shm` v2
-and xdg-shell v1. It supports software toplevels and ungrabbed popups. The
-seat and interactive window management are W2. Native presentation currently
-waits for one fenced submission before reusing the software surface.
+and xdg-shell v1. It supports software toplevels and ungrabbed popups. Native
+presentation waits for one fenced submission before reusing the software surface.
 
 For a headless session, create a private runtime directory and use the same
 environment for the server and client. Install `tunix-compositor` and
@@ -176,3 +175,57 @@ captures native scanout pixels, retires the lease and checks the restored VT.
 The wire and headless scene tests passed under KVM on Ryzen. The output test
 passed with virtual AMD-Vi and VT-d, including captured software scanout,
 restored terminal input and clean ext2 shutdown in each guest.
+
+## Interactive seat
+
+One physical seat can switch between terminal-srv and an unprivileged Wayland
+session. The signed display-srv supervises the switch. Init admits its GPU
+scope. A directly launched compositor receives its own image-bound output
+scope and a receive-only input endpoint. Ordinary clients receive standard
+Wayland objects through the private runtime directory.
+
+| Operation | Contract |
+| --- | --- |
+| Grant | Pause input before parking the text scanout. Prepare a fresh endpoint for the compositor and activate it after the first frame is accepted. The provider rejects old seat epochs at display-session admission. |
+| Input | Input-srv batches decoded PS/2 and relative USB mouse records through a private Unix packet endpoint. The kernel binds each direction to the enrolled process image. Display-srv is outside the event path. |
+| Focus | The compositor exposes `wl_seat` v5 and uses xkbcommon with the packaged XKB data. Click-to-focus raises the surface family. Pointer motion uses an implicit grab while a button is held. Releases and modifiers follow focus and event serials. Clients repeat keys at the advertised 30 Hz after 400 ms. |
+| Switch | Ctrl+Alt+F12 pauses delivery and restores text after the compositor acknowledges output retirement. The same chord restores the graphical session. The compositor retains its clients and scene, receives fresh endpoint descriptors, and repaints before resuming input. |
+| Retirement | Both old endpoints are explicitly revoked. The incoming route discards queued input through the transition's report sequence while accounting for physical key and button state. Disconnect clears the Wayland devices' held state and focus. |
+
+`test-wayland-seat` exercises real PS/2 keyboard and xHCI relative USB mouse
+reports with separate virtual GPU and xHCI requesters. It switches away and
+back while two windows remain connected, checks the text pixels during the
+switch, and repeats the session under a different unprivileged UID. Both virtual
+IOMMU vendors passed on the Ryzen KVM host, including the mixed USB/PS/2 hotplug
+regression.
+
+The interactive fixture currently starts through signed init. Default boots
+still enter the text login. Graphical login integration, absolute pointing
+devices and client-defined cursor images are later work.
+
+## Accelerated EGL windows
+
+Mesa 26.3.1 implements `EGL_PLATFORM_WAYLAND_KHR` using `wl_egl_window` and the
+qualified native VirGL transport. Tunix advertises `tunix_buffer_manager_v1`
+from `tunix-wayland-protocols`. It receives an immutable sample-only allocation
+descriptor and creates a normal `wl_buffer`. The descriptor must match the
+compositor's render provider. This protocol exposes Tunix allocation and
+lifetime semantics. A compositor must implement it to accept these EGL buffers.
+
+| Stage | Ownership and cost |
+| --- | --- |
+| Client swap | Mesa makes a fenced GPU snapshot from the writable drawable. A client can have one submitted snapshot per window pending release. Frame callbacks pace swap interval 1. Interval 0 skips callback pacing and still respects buffer release. |
+| Compositor import | The compositor imports a sample-only texture. Each committed surface retains its immutable sample independently of the Wayland buffer object. The provider checks device incarnation and import rights. |
+| Composition | GLES blends premultiplied XRGB8888 and ARGB8888 windows. Damage limits repaint. Software buffers upload changed rectangles. Native EGL windows need no CPU pixel copies. |
+| Output | The compositor exports a fenced snapshot of its composition target. The output lease selects the snapshot for scanout. This first path uses two GPU snapshots per composited EGL frame. Completion tracks device command retirement. It supplies no vblank timestamp. |
+
+`test-wayland-egl` checks compositor crash and replacement, then captures a
+mixed 1920×1080 scene with independently colored client, overlap and exposed
+regions. It rejects a software client buffer beyond the provider's texture
+dimensions and verifies that other clients continue. It also runs Weston's
+SHM and EGL examples together and renders microui through EGL. The host trace
+checks GPU submissions and zero guest pixel readback.
+The fixture passed on the Ryzen KVM host with both virtual AMD-Vi and VT-d.
+Run it sequentially with each vendor on a VirGL-enabled QEMU build.
+The fixture qualifies one GPU and one output. Multi-GPU buffer negotiation,
+additional formats and a matched Linux frame-time comparison are future work.

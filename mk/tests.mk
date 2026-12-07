@@ -3189,7 +3189,7 @@ test-wayland-wire: check-qemu
 	+$(MAKE) disk disk-uefi root-reset BUILD_DIR="$(BUILD_DIR)/wayland" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PORTS=wayland-smoke
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product wayland-wire --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wayland/root.img" --disk "$(BUILD_DIR)/wayland/images/tunix-uefi.img" --executables "$(BUILD_DIR)/wayland/userspace" --output "$(BUILD_DIR)/wayland/results"
 
-.PHONY: test-wayland-scene test-wayland-output
+.PHONY: test-wayland-scene test-wayland-output test-wayland-seat test-wayland-egl
 test-wayland-scene: check-qemu
 	+$(MAKE) disk disk-uefi root-reset BUILD_DIR="$(BUILD_DIR)/wayland" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PORTS=wayland-scene-test
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product wayland-scene --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wayland/root.img" --disk "$(BUILD_DIR)/wayland/images/tunix-uefi.img" --executables "$(BUILD_DIR)/wayland/userspace" --output "$(BUILD_DIR)/wayland/scene-results"
@@ -3198,3 +3198,13 @@ test-wayland-output: check-qemu
 	+$(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/wayland" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 WAYLAND_OUTPUT_TEST=1 PORTS="wayland-scene-test wayland-smoke"
 	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/wayland/kernel/tunix.elf" --output "$(BUILD_DIR)/wayland/images/wayland-output.img" --virtio-gpu
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product wayland-wire --wayland-output --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wayland/root.img" --disk "$(BUILD_DIR)/wayland/images/wayland-output.img" --executables "$(BUILD_DIR)/wayland/userspace" --output "$(BUILD_DIR)/wayland/output-results"
+
+test-wayland-seat: check-qemu
+	+$(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/wayland-seat" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland-seat/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 WAYLAND_OUTPUT_TEST=3 PORTS="wayland-scene-test wayland-smoke"
+	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/wayland-seat/kernel/tunix.elf" --output "$(BUILD_DIR)/wayland-seat/images/wayland-seat.img" --virtio-gpu
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product wayland-wire --wayland-seat --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wayland-seat/root.img" --disk "$(BUILD_DIR)/wayland-seat/images/wayland-seat.img" --executables "$(BUILD_DIR)/wayland-seat/userspace" --output "$(BUILD_DIR)/wayland-seat/output-results"
+
+test-wayland-egl: check-qemu
+	+$(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/wayland-egl" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland-egl/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 MESA_VIRGL=1 WAYLAND_OUTPUT_TEST=2 PORTS="wayland-scene-test wayland-smoke weston-simple-egl"
+	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/wayland-egl/kernel/tunix.elf" --output "$(BUILD_DIR)/wayland-egl/images/wayland-egl.img" --virtio-gpu
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product wayland-wire --wayland-egl --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wayland-egl/root.img" --disk "$(BUILD_DIR)/wayland-egl/images/wayland-egl.img" --executables "$(BUILD_DIR)/wayland-egl/userspace" --output "$(BUILD_DIR)/wayland-egl/output-results"

@@ -5,8 +5,8 @@
   "source": {"kind": "local", "path": "userspace/programs/compositor"},
   "host_tools": ["make", "gcc", "wayland-scanner"],
   "build_system": "make",
-  "build_dependencies": ["libwayland-dev", "wayland-protocols", "libpixman-1-dev"],
-  "runtime_dependencies": ["libwayland-server0", "libpixman-1-0"],
+  "build_dependencies": ["libwayland-dev", "wayland-protocols", "libpixman-1-dev", "libxkbcommon-dev", "mesa-dev", "tunix-wayland-protocols"],
+  "runtime_dependencies": ["libwayland-server0", "libpixman-1-0", "libxkbcommon0", "libegl-mesa0", "libgles2"],
   "install_files": [
     {"from": "tunix-compositor", "to": "usr/bin/tunix-compositor", "mode": "755"}
   ]

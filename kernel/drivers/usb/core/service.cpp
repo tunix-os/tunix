@@ -4,10 +4,12 @@
 #include <kernel/interactive_profile.hpp>
 #include <kernel/usb/input_link.hpp>
 #include <kernel/usb/runtime.hpp>
+#include <kernel/usb/seat.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/spinlock.hpp>
 #include <kernel/terminal_service.hpp>
 #include <tunix/input_service.h>
+#include <tunix/seat.h>
 #include "../../../proc/user_internal.hpp"
 
 namespace kernel::usb::service {
@@ -75,6 +77,10 @@ long control(unsigned operation, uintptr_t pointer) {
         runtime::release_events(discarded);
         return 0;
     }
+    if (operation == TU_INPUT_GRAPHICAL_SEAT)
+        return seat::take(process, pointer);
+    if (operation == TU_INPUT_SWITCH_GRAPHICAL)
+        return pointer ? -TU_EINVAL : seat::request_switch();
 #if TUNIX_SCHED_WAKE_PROFILE
     if (operation == TU_INPUT_TRACE_PUBLISH) {
         thread::interactive::event(pointer, thread::interactive::publication);

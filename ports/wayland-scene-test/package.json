@@ -5,8 +5,8 @@
   "source": {"kind": "local", "path": "tests/wayland"},
   "host_tools": ["make", "gcc", "wayland-scanner"],
   "build_system": "make",
-  "build_dependencies": ["libwayland-dev", "wayland-protocols"],
-  "runtime_dependencies": ["libwayland-client0", "tunix-compositor", "weston-simple-shm"],
+  "build_dependencies": ["libwayland-dev", "wayland-protocols", "libxkbcommon-dev", "mesa-dev", "microui-dev"],
+  "runtime_dependencies": ["libwayland-client0", "libwayland-egl1", "libxkbcommon0", "libegl-mesa0", "libgles2", "tunix-compositor", "weston-simple-shm"],
   "make_args": ["wayland-scene-test"],
   "install_files": [
     {"from": "wayland-scene-test", "to": "usr/bin/wayland-scene-test", "mode": "755"}

@@ -30,7 +30,7 @@ def exercise(qmp, serial):
     version = re.search(r'^0\.0\.1(?:-[0-9a-f]{7,})?$', identity, re.M)
     assert version, identity
     for service in ('terminal-srv', 'input-srv', 'network-srv', 'stream-srv',
-                    'user-srv', 'storage-srv', 'compat-srv'):
+                    'user-srv', 'storage-srv', 'compat-srv', 'display-srv'):
         assert f'\n{service} {version[0]}\n' in command(f'/sbin/{service} --version')
     for driver in ('e1000e-drv', 'virtio-net-drv', 'edu-drv', 'rtl8169-drv'):
         assert f'\n{driver} {version[0]}\n' in command(f'/usr/libexec/drivers/{driver} --version')

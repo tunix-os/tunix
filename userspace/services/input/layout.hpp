@@ -12,6 +12,10 @@ public:
     uint64_t repeat_deadline() const { return repeat_ ? next_ : UINT64_MAX; }
     bool tick(uint64_t now, Emit, void*);
     void reset();
+    void synchronize(const hid::Keys& keys) {
+        keys_ = keys;
+        repeat_ = 0;
+    }
     // Optional trusted seat action; applications never receive this chord.
     bool (*switch_console)(void*, unsigned) = nullptr;
 
