@@ -3090,6 +3090,14 @@ $(BUILD_DIR)/tests/display_contract_test: tests/display_contract_test.cpp usersp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. "$<" -o "$@"
 
+.PHONY: test-display-handoff
+test: test-display-handoff
+test-display-handoff: $(BUILD_DIR)/tests/display_policy_handoff_test
+	$<
+$(BUILD_DIR)/tests/display_policy_handoff_test: tests/display_policy_handoff_test.cpp userspace/services/display/policy/handoff.hpp kernel/proc/seat_offer.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. -Iinclude "$<" -o "$@"
+
 .PHONY: test-virtio-gpu-control
 test: test-virtio-gpu-control
 test-virtio-gpu-control: $(BUILD_DIR)/tests/virtio_gpu_control_test
@@ -3204,7 +3212,38 @@ test-wayland-seat: check-qemu
 	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/wayland-seat/kernel/tunix.elf" --output "$(BUILD_DIR)/wayland-seat/images/wayland-seat.img" --virtio-gpu
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product wayland-wire --wayland-seat --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wayland-seat/root.img" --disk "$(BUILD_DIR)/wayland-seat/images/wayland-seat.img" --executables "$(BUILD_DIR)/wayland-seat/userspace" --output "$(BUILD_DIR)/wayland-seat/output-results"
 
+.PHONY: test-wayland-login test-wayland-greeter
+WAYLAND_LOGIN_POLICY ?= firstboot
+test-wayland-greeter: WAYLAND_LOGIN_POLICY=graphical
+test-wayland-greeter: test-wayland-login
+test-wayland-login: check-qemu test-display-handoff
+	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/wayland-login" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland-login/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=768 ROOT_LOGIN_POLICY=$(WAYLAND_LOGIN_POLICY) ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 PORTS="wayland-scene-test"
+	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/wayland-login/kernel/tunix.elf" --output "$(BUILD_DIR)/wayland-login/images/wayland-login.img" --virtio-gpu
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture --wayland-login $(if $(filter graphical,$(WAYLAND_LOGIN_POLICY)),--wayland-greeter) --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wayland-login/root.img" --disk "$(BUILD_DIR)/wayland-login/images/wayland-login.img" --executables "$(BUILD_DIR)/wayland-login/userspace" --output "$(BUILD_DIR)/wayland-login/results"
+
 test-wayland-egl: check-qemu
 	+$(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/wayland-egl" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland-egl/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 MESA_VIRGL=1 WAYLAND_OUTPUT_TEST=2 PORTS="wayland-scene-test wayland-smoke weston-simple-egl"
 	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/wayland-egl/kernel/tunix.elf" --output "$(BUILD_DIR)/wayland-egl/images/wayland-egl.img" --virtio-gpu
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product wayland-wire --wayland-egl --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wayland-egl/root.img" --disk "$(BUILD_DIR)/wayland-egl/images/wayland-egl.img" --executables "$(BUILD_DIR)/wayland-egl/userspace" --output "$(BUILD_DIR)/wayland-egl/output-results"
+
+WAYLAND_LATENCY_DIR := $(BUILD_DIR)/wayland-latency
+WAYLAND_LATENCY_TRACE ?= 0
+WAYLAND_LATENCY_RESULTS ?= $(WAYLAND_LATENCY_DIR)/$(if $(filter 1,$(WAYLAND_LATENCY_TRACE)),trace-results,output-results)
+
+.PHONY: benchmark-wayland-interactive
+benchmark-wayland-interactive: check-qemu
+	+GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset \
+	  BUILD_DIR="$(WAYLAND_LATENCY_DIR)" ROOT_IMAGE="$(abspath $(WAYLAND_LATENCY_DIR)/root.img)" \
+	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin \
+	  ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 \
+	  SCHED_WAKE_PROFILE=$(WAYLAND_LATENCY_TRACE) LTO_DEFAULT=1 MESA_VIRGL=1 WAYLAND_OUTPUT_TEST=4 \
+	  PORTS="wayland-scene-test wayland-smoke $(if $(filter 1,$(WAYLAND_LATENCY_TRACE)),tunix-compositor-trace)"
+	$(PYTHON) tools/make_uefi.py --kernel "$(WAYLAND_LATENCY_DIR)/kernel/tunix.elf" \
+	  --output "$(WAYLAND_LATENCY_DIR)/images/wayland-latency.img" --virtio-gpu
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke \
+	  --native-product wayland-wire --wayland-latency $(if $(filter 1,$(WAYLAND_LATENCY_TRACE)),--wayland-latency-trace) \
+	  --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(WAYLAND_LATENCY_DIR)/root.img" \
+	  --disk "$(WAYLAND_LATENCY_DIR)/images/wayland-latency.img" --executables "$(WAYLAND_LATENCY_DIR)/userspace" \
+	  --output "$(WAYLAND_LATENCY_RESULTS)"
+	$(PYTHON) tools/wayland_latency_summary.py "$(WAYLAND_LATENCY_RESULTS)/latency.jsonl" \
+	  $(if $(filter 1,$(WAYLAND_LATENCY_TRACE)),--guest-frames "$(WAYLAND_LATENCY_RESULTS)/guest-frames.json")

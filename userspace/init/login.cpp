@@ -2,6 +2,10 @@
 #include "storage.hpp"
 #include "../services/user/client.hpp"
 #include <tunix/login.h>
+#include <tunix/greeter.h>
+#include <tunix/seat.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <tunix/terminal_service.h>
 #include <tunix/process_info.h>
 #include <tunix.h>
@@ -23,7 +27,7 @@ uint64_t now() {
     return uint64_t(value.tv_sec) * 1000000000 + value.tv_nsec;
 }
 
-int policy(bool& autologin) {
+int policy(bool& autologin, bool& graphical) {
     int fd = open("/etc/login.conf", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0 && errno == ENOENT) {
         struct stat info{};
@@ -61,19 +65,20 @@ int policy(bool& autologin) {
         autologin = true;
         return 0;
     }
-    if (!strcmp(text, "mode=firstboot\n") || !strcmp(text, "mode=login\n")) {
+    graphical = !strcmp(text, "mode=graphical\n");
+    if (graphical || !strcmp(text, "mode=firstboot\n") || !strcmp(text, "mode=login\n")) {
         autologin = false;
         return 0;
     }
     return EINVAL;
 }
 
-[[noreturn]] void worker(int scope, int nic, int compatibility, bool autologin, unsigned index, int storage, int admission) {
+[[noreturn]] void worker(int scope, int nic, int compatibility, bool autologin, unsigned index, int storage, int admission, int greeter, int dialog) {
     // Duplicate all inputs before closing or renumbering: source numbers may
     // overlap the destination layout. Only connect-only directories survive.
-    const int sources[]{nic, compatibility, scope, storage, admission};
-    int saved[5]{-1, -1, -1, -1, -1};
-    for (unsigned i = 0; i < 5; ++i)
+    const int sources[]{nic, compatibility, scope, storage, admission, greeter, dialog};
+    int saved[7]{-1, -1, -1, -1, -1, -1, -1};
+    for (unsigned i = 0; i < 7; ++i)
         if (sources[i] >= 0 && (saved[i] = fcntl(sources[i], F_DUPFD_CLOEXEC, 32)) < 0)
             _exit(1);
     char device[sizeof("/dev/tty62")] = "/dev/";
@@ -95,7 +100,7 @@ int policy(bool& autologin) {
     }
     if (close_range(first, UINT32_MAX, 0))
         _exit(1);
-    for (unsigned i = 0; i < 5; ++i)
+    for (unsigned i = 0; i < 7; ++i)
         if (saved[i] >= 0 &&
             (dup2(saved[i], int(i + 3)) != int(i + 3) || fcntl(int(i + 3), F_SETFD, 0)))
             _exit(1);
@@ -106,8 +111,11 @@ int policy(bool& autologin) {
     char users[] = "TUNIX_USER_FD=5", ethernet[] = "TUNIX_ETHERNET_FD=3",
          compat[] = "TUNIX_COMPAT_FD=4", disk[] = "TUNIX_STORAGE_FD=6";
     char admitted[] = "TUNIX_LOGIN_NOTIFY_FD=7";
-    char* environment[8]{path, term, users, admitted};
+    char graphics[] = "TUNIX_GREETER_FD=8";
+    char* environment[9]{path, term, users, admitted};
     unsigned count = 4;
+    if (greeter >= 0)
+        environment[count++] = graphics;
     if (nic >= 0)
         environment[count++] = ethernet;
     if (compatibility >= 0)
@@ -128,7 +136,7 @@ bool Manager::start(int nic, int compatibility) {
     managed_ = true;
     nic_ = nic;
     compatibility_ = compatibility;
-    const int error = policy(autologin_);
+    const int error = policy(autologin_, graphical_);
     if (error) {
         printf("init: invalid login policy error=%d; authenticated console waiting\n", error);
         return true;
@@ -147,9 +155,41 @@ void Manager::spawn(unsigned index) {
         console.retry = now() + 1000000000;
         return;
     }
+    // Connect before fork so display policy sees PID 1 as the immutable peer.
+    // Each fresh login gets a new endpoint. Other VTs remain text consoles.
+    static uint64_t serial;
+    int greeter = -1, dialog = -1;
+    if (graphical_ && index == 0 && !console.text_once && serial != UINT64_MAX) {
+        ++serial;
+        auto connect_endpoint = [](uint64_t tag) {
+            sockaddr_un address{};
+            address.sun_family = AF_UNIX;
+            strcpy(address.sun_path, TUNIX_DISPLAY_CONTROL_PATH);
+            const int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+            if (fd < 0)
+                return -1;
+            const tunix_greeter_endpoint hello{serial, tag};
+            if (!connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) &&
+                send(fd, &hello, sizeof(hello), MSG_NOSIGNAL) == sizeof(hello))
+                return fd;
+            close(fd);
+            return -1;
+        };
+        greeter = connect_endpoint(TU_GREETER_POLICY);
+        if (greeter >= 0 && (dialog = connect_endpoint(TU_GREETER_DIALOG)) < 0) {
+            close(greeter);
+            greeter = -1;
+        }
+    }
+    console.greeter_attempt = greeter >= 0;
+    console.text_once = false;
     console.child = fork();
     if (!console.child)
-        worker(users_.scope(), nic_, compatibility_, autologin_, index, storage_running_ ? storage_.scope() : -1, endpoints[1]);
+        worker(users_.scope(), nic_, compatibility_, autologin_, index, storage_running_ ? storage_.scope() : -1, endpoints[1], greeter, dialog);
+    if (dialog >= 0)
+        close(dialog);
+    if (greeter >= 0)
+        close(greeter);
     close(endpoints[1]);
     if (console.child < 0) {
         close(endpoints[0]);
@@ -236,6 +276,9 @@ void Manager::collected(int pid, int status) {
         if (!entry || pid != entry->child)
             continue;
         auto& console = *entry;
+        // A failed or dismissed greeter yields one full text login. A
+        // successful graphical logout starts a fresh greeter on this VT.
+        console.text_once = console.greeter_attempt && (!WIFEXITED(status) || WEXITSTATUS(status));
         console.closing = console.incarnation;
         console.reconcile_after = 0;
         console.admitted = {};

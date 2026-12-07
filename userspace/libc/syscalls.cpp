@@ -1824,6 +1824,18 @@ extern "C" int tunix_seat_control(unsigned operation, int32_t child) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_SEAT_CONTROL, child, 0, operation));
 }
 
+extern "C" int tunix_offer_seat(tunix_seat_offer* ticket) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_SEAT_OFFER, 0, uintptr_t(ticket)));
+}
+
+extern "C" int tunix_redeem_seat(int socket, const tunix_seat_offer* ticket) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_SEAT_REDEEM, socket, uintptr_t(ticket)));
+}
+
+extern "C" int tunix_release_seat(int socket, const tunix_seat_offer* ticket) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_SEAT_RELEASE, socket, uintptr_t(ticket)));
+}
+
 extern "C" int tunix_park_display_terminal(void) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_PARK_DISPLAY_TERMINAL));
 }

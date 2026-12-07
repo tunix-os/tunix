@@ -12,6 +12,7 @@ long rebind_display(int scope);
 long park_display();
 void lost_input();
 bool online();
+bool selected(unsigned vt, uint64_t& generation);
 bool readable(unsigned vt = 0);
 bool stop_output(unsigned vt = 0);
 bool diagnostic();

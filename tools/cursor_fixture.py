@@ -8,7 +8,7 @@ from iommu_test import qmp_commands
 
 def exercise(qmp, serial, keyboard, wait, *, uefi=False):
     capture = serial.resolve().with_suffix('.cursor.ppm' if uefi else '.cursor.bin')
-    font = Path(__file__).resolve().parents[1] / 'kernel/drivers/font8x8.hpp'
+    font = Path(__file__).resolve().parents[1] / 'include/tunix/font8x8.h'
     glyphs = []
     for line in font.read_text().splitlines():
         values = re.findall(r'0x([0-9A-Fa-f]{2})', line.split('//')[0])

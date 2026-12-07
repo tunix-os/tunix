@@ -5,6 +5,7 @@
 #include <kernel/terminal_direct.hpp>
 #include <kernel/terminal_service.hpp>
 #include <kernel/terminal.hpp>
+#include <kernel/usb/seat.hpp>
 #include <kernel/pty.hpp>
 #include <kernel/userspace.hpp>
 #include <kernel/user_memory.hpp>
@@ -49,6 +50,7 @@ uint64_t incarnation = 0;
 // The published epoch is the count of transitions plus the initial epoch.
 uint64_t access_epochs[TU_TERMINAL_VT_COUNT]{};
 unsigned active_vt = 0;
+uint64_t selection_generation = 1;
 static_assert(TU_TERMINAL_VT_COUNT <= 63); // Syscall returns a nonnegative long on success.
 uint64_t visited_vts = 1;
 bool direct_kicked[lanes]{};
@@ -153,6 +155,12 @@ void authority_changed(unsigned vt) {
     __atomic_add_fetch(&access_epochs[vt], uint64_t(1), __ATOMIC_ACQ_REL);
     completions.wake_all();
     polls[vt].notify();
+}
+
+bool selected(unsigned vt, uint64_t& generation) {
+    LockedIrq guard(lock);
+    generation = selection_generation;
+    return connected && active_vt == vt;
 }
 
 void discard_input_loss(unsigned vt) {
@@ -364,11 +372,19 @@ long control(uint64_t operation, uintptr_t buffer) {
             return -TU_EFAULT;
         if (selection.argument >= TU_TERMINAL_VT_COUNT)
             return -TU_EINVAL;
-        LockedIrq guard(lock);
-        if (owner != &process || !connected)
-            return -TU_EIO;
-        active_vt = selection.argument;
-        __atomic_fetch_or(&visited_vts, UINT64_C(1) << active_vt, __ATOMIC_RELEASE);
+        {
+            LockedIrq guard(lock);
+            if (owner != &process || !connected)
+                return -TU_EIO;
+            if (active_vt != selection.argument) {
+                if (selection_generation == UINT64_MAX)
+                    return -TU_EOVERFLOW;
+                ++selection_generation;
+                active_vt = selection.argument;
+            }
+            __atomic_fetch_or(&visited_vts, UINT64_C(1) << active_vt, __ATOMIC_RELEASE);
+        }
+        usb::seat::revalidate_login();
         return 0;
     }
     if (operation == TU_TERMINAL_PTY_REGISTER)

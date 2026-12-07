@@ -6,6 +6,8 @@
 
 #if TUNIX_WAYLAND_OUTPUT_TEST >= 2
 #include "qualification.hpp"
+#else
+#include "session.hpp"
 #endif
 
 extern "C" int main(int argc, char** argv) {
@@ -20,16 +22,19 @@ extern "C" int main(int argc, char** argv) {
         return 1;
     // The signed launcher installs the scoped GPU directory as descriptor 0.
     // The qualification sessions are explicit clients of the same handoff.
-#if TUNIX_WAYLAND_OUTPUT_TEST == 2
+#if TUNIX_WAYLAND_OUTPUT_TEST == 4
+    return qualify_wayland_output(0, 65534) ? 0 : 1;
+#elif TUNIX_WAYLAND_OUTPUT_TEST == 2
     const bool first = qualify_wayland_output(0, 65534, true);
     const bool second = qualify_wayland_output(0, 65534);
 #else
     const bool first = qualify_wayland_output(0, 65534);
     const bool second = qualify_wayland_output(0, 65533);
 #endif
+#if TUNIX_WAYLAND_OUTPUT_TEST != 4
     return first && second ? 0 : 1;
+#endif
 #else
-    fputs("display-srv: no graphical session requested\n", stderr);
-    return 0;
+    return tunix::display::policy::serve(0);
 #endif
 }

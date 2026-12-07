@@ -192,6 +192,7 @@ test-keyboard-uefi: check-qemu disk-uefi
 # User-facing production example. Rebuild its root from current recovery contents
 # on every launch; ordinary root-image/run still preserve their existing disk.
 DEMO_BUILD_DIR ?= $(BUILD_DIR)/demo
+DEMO_LOGIN_POLICY ?= demo
 DEMO_DHCP ?= 1
 DEMO_SSH_PORT ?= 2222
 DEMO_ROOT_IMAGE ?= $(abspath $(DEMO_BUILD_DIR)/data/root.img)
@@ -203,7 +204,7 @@ DEMO_BUILD_OPTIONS = LTO_DEFAULT=1 ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0
 demo:
 	$(MAKE) run-uefi BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)" \
 	  PORTS="$(PORTS)" TPKG_LOCK="$(TPKG_LOCK)" GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" \
-	  QEMU_GPU="$(QEMU_GPU)" QEMU_SSH_PORT="$(DEMO_SSH_PORT)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" ROOT_IMAGE_ACTION=reset ROOT_LOGIN_POLICY=demo $(DEMO_BUILD_OPTIONS)
+	  QEMU_GPU="$(QEMU_GPU)" QEMU_SSH_PORT="$(DEMO_SSH_PORT)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" ROOT_IMAGE_ACTION=reset ROOT_LOGIN_POLICY="$(DEMO_LOGIN_POLICY)" $(DEMO_BUILD_OPTIONS)
 
 LIVE_USB_BUILD_DIR ?= $(BUILD_DIR)/live-usb
 LIVE_USB_IMAGE ?= $(LIVE_USB_BUILD_DIR)/images/tunix-live-usb.img

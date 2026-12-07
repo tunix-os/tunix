@@ -37,8 +37,10 @@ ext2 writes over a reusable 4 MiB file and counts completed writes. Separate pip
 blend a moving 96×64 rectangle into a memory surface under load. QMP keyboard
 injections exercise the PS/2, input service,
 physical VT and echo path with six competitors. Host key-to-serial time includes
-QMP, virtual hardware, serial and host observation. It measures neither panel
-latency nor a graphics compositor.
+QMP, virtual hardware, serial and host observation. For input through a live Wayland client, compositor and VirGL output, use the
+[graphical latency benchmark](graphics-render-plan.md#w4-graphical-latency-baseline).
+It also records the input worker's wake-to-dispatch overlap for the final
+32 isolated keys.
 
 The runner rotates 1/2/5 ms requests, adaptive requests and the untimed
 same-LLC wake experiment. `INTERACTIVE_PLACEMENT=1` selects paired fixed-1-ms

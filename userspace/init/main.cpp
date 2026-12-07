@@ -1856,6 +1856,10 @@ extern "C" int main(int argc, char** argv, char**) {
                 tunix_seat_control(TU_SEAT_TEXT, 0);
         }
     }
+#elif TUNIX_ROOT_DISK && TUNIX_WAYLAND_OUTPUT_TEST == 0
+    if (gpu_scope >= 0 && !access("/usr/bin/startwayland", X_OK) &&
+        tunix_start_display_policy(gpu_scope) < 0)
+        perror("init: start display-srv");
 #endif
 #if TUNIX_USB_RUNTIME_TEST
     check(kill(input_pid, SIGKILL) == 0, "input service retirement");

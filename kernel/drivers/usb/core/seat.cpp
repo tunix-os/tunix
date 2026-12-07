@@ -1,5 +1,6 @@
 #include <kernel/vfs.hpp>
 #include <kernel/ipc.hpp>
+#include <kernel/terminal_service.hpp>
 #include <kernel/usb/runtime.hpp>
 #include <kernel/usb/seat.hpp>
 #include <kernel/user_memory.hpp>
@@ -25,6 +26,18 @@ constinit thread::Mutex gate;
 uint64_t published_generation = 1;
 uint64_t published_controller, published_consumer, published_input;
 uint64_t published_grant;
+int32_t published_session;
+uint64_t watched_controller;
+bool watching_boot_vt;
+uint64_t boot_vt_epoch;
+
+struct LoginWatch {
+    vfs::File* channel = nullptr;
+    uint64_t consumer = 0;
+    user::SeatEpoch epoch{};
+};
+LoginWatch login;
+
 
 struct Guard {
     const bool owns = gate.lock();
@@ -53,6 +66,7 @@ void reset(Route next) {
     const auto controller = seat.controller;
     const auto supervisor = seat.supervisor;
     const auto generation = seat.generation + (seat.generation != UINT64_MAX);
+    __atomic_store_n(&watching_boot_vt, false, __ATOMIC_RELEASE);
     seat = {next, generation, controller, 0, 0, supervisor};
     publish();
 }
@@ -62,7 +76,7 @@ bool controlled_by(const user::Process& controller) {
 }
 }
 
-long prepare(user::Process& controller, user::Process& compositor) {
+long prepare(user::Process& controller, user::Process& compositor, bool session_bound, bool prelogin) {
     Guard guard;
     if (!guard.owns)
         return -TU_EINTR;
@@ -70,6 +84,11 @@ long prepare(user::Process& controller, user::Process& compositor) {
         return -TU_EBUSY;
     if (seat.generation >= UINT64_MAX - 2)
         return -TU_EOVERFLOW;
+    if (session_bound && (!login.channel || login.consumer != compositor.incarnation ||
+                          watched_controller != controller.incarnation))
+        return -TU_ESTALE;
+    if (prelogin && !terminal::service::selected(0, boot_vt_epoch))
+        return -TU_EPERM;
     vfs::File* endpoints[2];
     const auto error = ipc::create_transport(TU_O_NONBLOCK | TU_O_CLOEXEC,
                                               ipc::TransportKind::packet, endpoints);
@@ -85,6 +104,7 @@ long prepare(user::Process& controller, user::Process& compositor) {
         vfs::put(endpoints[1]);
         return descriptor;
     }
+    __atomic_store_n(&watching_boot_vt, prelogin, __ATOMIC_RELEASE);
     seat.route = Route::prepared;
     seat.controller = controller.incarnation;
     seat.supervisor = controller.pid;
@@ -98,12 +118,103 @@ long prepare(user::Process& controller, user::Process& compositor) {
     return descriptor;
 }
 
+// The accepted lane remains pinned independently of inherited socket FDs.
+// Kernel shutdown wakes both policy and compositor, also while suspended.
+static vfs::File* detach_login_locked() {
+    auto* channel = login.channel;
+    login = {};
+    __atomic_store_n(&published_session, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&watched_controller, uint64_t(0), __ATOMIC_RELEASE);
+    return channel;
+}
+
+struct RetiredLogin {
+    vfs::File* channel = nullptr;
+    ~RetiredLogin() {
+        if (channel) {
+            ipc::shutdown_socket(*channel, 2, true);
+            vfs::put(channel);
+        }
+    }
+};
+
+long watch_login(user::Process& controller, user::Process& compositor, vfs::File& channel) {
+    Guard guard;
+    if (!guard.owns)
+        return -TU_EINTR;
+    if (login.channel)
+        return -TU_EBUSY;
+    // Publish interest before sampling authority. Concurrent edits either
+    // precede the snapshot or revalidate after this gate is released.
+    __atomic_store_n(&published_session, compositor.pid, __ATOMIC_RELEASE);
+    __atomic_store_n(&watched_controller, controller.incarnation, __ATOMIC_RELEASE);
+    user::SeatEpoch epoch;
+    if (__atomic_load_n(&compositor.dying, __ATOMIC_ACQUIRE) ||
+        __atomic_load_n(&controller.dying, __ATOMIC_ACQUIRE) ||
+        !user::seat_login_generation(compositor, epoch) || epoch != compositor.seat_offer->terminal_generation) {
+        __atomic_store_n(&published_session, 0, __ATOMIC_RELEASE);
+        __atomic_store_n(&watched_controller, uint64_t(0), __ATOMIC_RELEASE);
+        return -TU_ESTALE;
+    }
+    __atomic_add_fetch(&channel.references, 1u, __ATOMIC_RELAXED);
+    login = {&channel, compositor.incarnation, epoch};
+    return 0;
+}
+
+void end_login(user::Process& controller, vfs::File& channel) {
+    RetiredLogin retired;
+    Guard guard;
+    if (guard.owns && login.channel == &channel && watched_controller == controller.incarnation)
+        retired.channel = detach_login_locked();
+}
+
+void revalidate_login(int32_t changed_process) {
+    if (!changed_process && __atomic_load_n(&watching_boot_vt, __ATOMIC_ACQUIRE)) {
+        bool withdrawn = false;
+        {
+            Guard guard;
+            uint64_t epoch;
+            if (guard.owns && watching_boot_vt &&
+                (!terminal::service::selected(0, epoch) || epoch != boot_vt_epoch)) {
+                reset(Route::paused);
+                withdrawn = true;
+            }
+        }
+        if (withdrawn)
+            ipc::withdraw_stale_scanouts();
+    }
+    const auto watching = __atomic_load_n(&published_session, __ATOMIC_ACQUIRE);
+    if (!watching || (changed_process && watching != changed_process))
+        return;
+    RetiredLogin retired;
+    {
+        Guard guard;
+        if (!guard.owns || !login.channel)
+            return;
+        auto* process = user::lookup(published_session);
+        user::SeatEpoch epoch;
+        const bool valid = process && process->incarnation == login.consumer &&
+            user::seat_login_generation(*process, epoch) && epoch == login.epoch;
+        if (process)
+            user::put(*process);
+        if (valid)
+            return;
+        if (seat.route != Route::text)
+            reset(Route::paused);
+        retired.channel = detach_login_locked();
+    }
+    ipc::withdraw_stale_scanouts();
+}
+
 long activate(user::Process& controller, user::Process& compositor) {
     Guard guard;
     if (!guard.owns)
         return -TU_EINTR;
     if (seat.route != Route::prepared || seat.controller != controller.incarnation ||
         seat.consumer != compositor.incarnation)
+        return -TU_ESTALE;
+    uint64_t epoch;
+    if (watching_boot_vt && (!terminal::service::selected(0, epoch) || epoch != boot_vt_epoch))
         return -TU_ESTALE;
     seat.route = Route::active;
     ++seat.generation;
@@ -222,11 +333,16 @@ void retire(user::Process& process) {
     const auto identity = process.incarnation;
     if (identity != __atomic_load_n(&published_controller, __ATOMIC_ACQUIRE) &&
         identity != __atomic_load_n(&published_consumer, __ATOMIC_ACQUIRE) &&
-        identity != __atomic_load_n(&published_input, __ATOMIC_ACQUIRE))
+        identity != __atomic_load_n(&published_input, __ATOMIC_ACQUIRE) &&
+        identity != __atomic_load_n(&watched_controller, __ATOMIC_ACQUIRE) &&
+        process.pid != __atomic_load_n(&published_session, __ATOMIC_ACQUIRE))
         return;
+    RetiredLogin retired;
     Guard guard;
     if (!guard.owns)
         return;
+    if (login.channel && (login.consumer == identity || watched_controller == identity))
+        retired.channel = detach_login_locked();
     if (seat.controller == process.incarnation || seat.consumer == process.incarnation ||
         seat.input == process.incarnation) {
         // The policy supervisor can only resume input after replacing the old

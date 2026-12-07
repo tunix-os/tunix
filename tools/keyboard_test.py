@@ -126,7 +126,7 @@ def main():
                 width, height = map(int, dimensions.split())
                 if magic != b'P6' or maximum != b'255' or width < 640 or height < 400:
                     raise RuntimeError('unexpected framebuffer screenshot')
-                font = Path(__file__).resolve().parent.parent / 'kernel/drivers/font8x8.hpp'
+                font = Path(__file__).resolve().parent.parent / 'include/tunix/font8x8.h'
                 glyphs = []
                 for line in font.read_text().splitlines():
                     values = re.findall(r'0x([0-9A-Fa-f]{2})', line.split('//')[0])

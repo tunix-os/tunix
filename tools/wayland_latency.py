@@ -1,0 +1,161 @@
+"""Measure single outstanding keystrokes against a private QEMU RFB frontend."""
+import argparse
+import json
+import random
+import re
+import socket
+import struct
+import sys
+import time
+
+
+def renderer_helpers(pins, fallback):
+    """Give LLC-chasing Mesa workers a whole cache domain apart from the vCPUs."""
+    from qemu_affinity import host_topology
+    rows = host_topology()
+    available = {row['cpu'] for row in rows}
+    for row in rows:
+        group = set(row['llc_cpus'])
+        if group <= available and group.isdisjoint(pins):
+            return sorted(group)
+    if set(fallback) <= available:
+        return fallback
+    busy = {cpu for row in rows if row["cpu"] in pins for cpu in row["siblings"]}
+    return sorted(available - busy)
+
+
+def observe(sock, x, y, samples, seed, output, before_tail=None, after_warmup=None):
+    stream = sock.makefile("rb")
+
+    def receive(count):
+        data = stream.read(count)
+        if len(data) != count:
+            raise EOFError("QEMU closed the RFB stream")
+        return data
+
+    def send(fmt, *args):
+        sock.sendall(struct.pack("!" + fmt, *args))
+
+    if receive(12) != b"RFB 003.008\n":
+        raise ValueError("expected QEMU RFB 3.8")
+    sock.sendall(b"RFB 003.008\n")
+    if 1 not in receive(receive(1)[0]):
+        raise ValueError("fixture requires a private local RFB socket without authentication")
+    send("B", 1)
+    if receive(4) != bytes(4):
+        raise ValueError("RFB setup failed")
+    send("B", 1)
+    width, height = struct.unpack("!HH", receive(4))
+    receive(16)
+    receive(int.from_bytes(receive(4), "big"))
+    if not (0 <= x < width and 0 <= y < height):
+        raise ValueError("sample coordinate outside guest display")
+    send("B3xBBBBHHHBBB3x", 0, 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
+    send("BBHi", 2, 0, 1, 0)  # raw pixel encoding
+
+    def update(incremental):
+        send("BBHHHH", 3, incremental, x, y, 1, 1)
+        kind, count = struct.unpack("!BxH", receive(4))
+        if kind != 0:
+            raise ValueError(f"unexpected RFB response {kind}")
+        pixel = None
+        for _ in range(count):
+            left, top, w, h, encoding = struct.unpack("!HHHHi", receive(12))
+            if encoding or left + w > width or top + h > height:
+                raise ValueError("invalid raw rectangle")
+            data = receive(w * h * 4)
+            if left <= x < left + w and top <= y < top + h:
+                offset = ((y - top) * w + x - left) * 4
+                pixel = data[offset:offset + 3]
+        return pixel
+
+    if update(False) != bytes((128, 32, 64)):
+        raise ValueError("coordinate must be inside the initial latency patch")
+    # Forced refresh of unchanged pixels gives a same-frontend observation
+    # control. Its cadence can differ from damage updates; never subtract it.
+    controls = []
+    for _ in range(32):
+        start = time.monotonic_ns()
+        if update(False) != bytes((128, 32, 64)):
+            raise ValueError("patch changed during observer calibration")
+        controls.append(time.monotonic_ns() - start)
+    print(json.dumps(dict(refresh_control_ns=controls)), file=output, flush=True)
+    rng = random.Random(seed)
+    # Exercise a complete color cycle before placing any lazily created
+    # shader workers and opening the measured interval.
+    for ordinal in range(1, 64 + samples + 1):
+        sequence = ordinal - 64
+        if sequence == 1 and after_warmup:
+            after_warmup()
+        if before_tail and sequence == samples - 31:
+            before_tail()
+        time.sleep(rng.uniform(0.01, 0.04))
+        start = time.monotonic_ns()
+        send("BB2xI", 4, 1, ord("a"))
+        send("BB2xI", 4, 0, ord("a"))
+        expected = bytes((128, 32, 64 + ordinal % 64))
+        while update(True) != expected:
+            if time.monotonic_ns() - start > 5_000_000_000:
+                raise TimeoutError(f"missing event {sequence}")
+        elapsed = time.monotonic_ns() - start
+        if sequence <= 0:
+            continue
+        print(json.dumps(dict(sequence=sequence, rfb_ns=elapsed)), file=output, flush=True)
+
+
+def measure_tunix(args, process, affinity, work, qmp, qtest):
+    from qemu_affinity import pin_helpers, verify_affinity
+    def placed():
+        affinity["renderer_warmup_moves"] = pin_helpers(process, affinity)
+        affinity["measurement_start"] = verify_affinity(process, affinity)
+
+    if args.wayland_latency_trace:
+        import interactive_fixture as interactive
+        kernel = args.disk.parent.parent / "kernel/tunix.elf"
+        cursors = []
+
+        def mark_tail():
+            cursors.extend(interactive.key_cursors(qtest, kernel, args.build_cpus))
+
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(5)
+        connection.connect(str(work / 'graphics.sock'))
+        with (args.output / 'latency.jsonl').open('w') as samples:
+            observe(connection, 16, 16, 1000, 1, samples,
+                    mark_tail if args.wayland_latency_trace else None, placed)
+    if args.wayland_latency_trace:
+        trace = interactive.snapshot(qmp, qtest, kernel, args.build_cpus)
+        chains = sorted(interactive.input_chains(cursors, trace["interactive_trace"], 3),
+                        key=lambda row: row["sequence"])
+        if len(chains) != 32:
+            raise RuntimeError("missing input report in 32-key trace tail")
+        (args.output / "input-tail.json").write_text(json.dumps(chains))
+    affinity["measurement_end"] = verify_affinity(process, affinity)
+    (args.output / 'latency-affinity.json').write_text(json.dumps(affinity, indent=2))
+
+
+def collect_guest_frames(text, output):
+    rows = re.findall(r'^FRAME (.*)$', text, re.MULTILINE)
+    samples = [list(map(int, row.split())) for row in rows]
+    if [row[0] for row in samples] != list(range(1, 1065)):
+        raise RuntimeError("incomplete compositor latency trace")
+    clients = [list(map(int, row.split())) for row in re.findall(
+        r'^CLIENT (.*)$', text, re.MULTILINE)]
+    if [row[0] for row in clients] != list(range(1, 1065)):
+        raise RuntimeError("incomplete Wayland client trace")
+    (output / "guest-frames.json").write_text(json.dumps(
+        dict(compositor=samples[64:], client=clients[64:])))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("socket")
+    parser.add_argument("x", type=int)
+    parser.add_argument("y", type=int)
+    parser.add_argument("--samples", type=int, default=1000)
+    parser.add_argument("--seed", type=int, default=1)
+    args = parser.parse_args()
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(5)
+        connection.connect(args.socket)
+        observe(connection, args.x, args.y, args.samples, args.seed, sys.stdout)

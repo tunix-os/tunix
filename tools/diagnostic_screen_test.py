@@ -17,7 +17,7 @@ import uefi
 
 
 def framebuffer_alphabet():
-    font = Path(__file__).resolve().parent.parent / 'kernel/drivers/font8x8.hpp'
+    font = Path(__file__).resolve().parent.parent / 'include/tunix/font8x8.h'
     glyphs = []
     for line in font.read_text().splitlines():
         values = re.findall(r'0x([0-9A-Fa-f]{2})', line.split('//')[0])

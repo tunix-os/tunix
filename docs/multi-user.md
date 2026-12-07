@@ -107,7 +107,7 @@ listing and exact retirement by identity.
 | Legacy disk missing all three account files | Perform the one-time migration with explicit root-console autologin. |
 | Embedded recovery | Provides physical maintenance access. |
 
-`/etc/login.conf` is root-owned, denies group/other writes and accepts exactly one line: `mode=firstboot`, `mode=login` or `mode=autologin`. Autologin also requires service-side policy. A login command-line option cannot grant it.
+`/etc/login.conf` is root-owned, denies group/other writes and accepts exactly one line: `mode=firstboot`, `mode=login`, `mode=graphical` or `mode=autologin`. Autologin also requires service-side policy. A login command-line option cannot grant it.
 
 The provider reads the first-boot marker at startup, rechecks it at setup commit and clears its cached flag on success. Restart it after external provisioning. Status and roster queries can see the preceding complete revision during store I/O.
 

@@ -97,7 +97,7 @@ def key_cursors(qtest, kernel, cpus):
             read_physical(qtest, [(row[0] + 128, 8) for row in pages])]
 
 
-def input_chains(cursors, trace):
+def input_chains(cursors, trace, phases=5):
     events = {}
     for cpu, cursor in enumerate(cursors):
         offset = cpu * 11072
@@ -110,9 +110,9 @@ def input_chains(cursors, trace):
             events.setdefault(key, {})[phase] = [when, cpu, wake, dispatch]
     chains = []
     for key, event in events.items():
-        if len(event) != 5:
+        if any(i not in event for i in range(phases)):
             continue
-        stages = [event[i] for i in range(5)]
+        stages = [event[i] for i in range(phases)]
         if any(b[0] < a[0] for a, b in zip(stages, stages[1:])):
             raise ValueError('nonmonotonic input trace')
         chains.append(dict(sequence=key, stages=stages))

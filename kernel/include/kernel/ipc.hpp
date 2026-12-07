@@ -89,6 +89,7 @@ void set_transport_send_buffer(vfs::File&, unsigned bytes, bool unpublished = fa
 void set_peer(vfs::File& unpublished, const tunix_ucred& peer);
 /// Borrow the immutable peer snapshot while owning the transport file.
 const tunix_ucred& transport_peer(const vfs::File&);
+const tunix_login_peer& transport_login_peer(const vfs::File&);
 /// Private connection handles remain pinned by the public socket wrapper.
 long transfer_socket(vfs::File&, vfs::Transfer&, size_t, unsigned flags, bool send);
 long message_socket(vfs::File&, uintptr_t header, unsigned flags, bool send,
@@ -109,6 +110,8 @@ void set_service_peer(vfs::File& unpublished, const tunix_service_peer& peer, ui
 uint64_t account_incarnation();
 void retire_account_scope(user::Process&);
 void bind_display_transport(vfs::File& unpublished, user::Process& owner, unsigned reply_bytes);
+bool track_scanout(vfs::File& unpublished, uint64_t grant);
+void withdraw_stale_scanouts();
 void retire_render_transports(user::Process& owner);
 void bind_profile_transport(vfs::File& unpublished, uint64_t process, uint64_t image);
 void bind_service_transport(vfs::File& unpublished);

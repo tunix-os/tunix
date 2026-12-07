@@ -312,6 +312,10 @@ For the native text console, run test-terminal-raster, test-terminal-screen
 and test-terminal-gpu. With a populated AHCI demo root, test-terminal-gpu-apps
 uses a disposable snapshot for Vim and htop. See docs/terminal-screen.md for
 the launch and resize contracts. QEMU_GPU=0 selects firmware output in demo.
+Use benchmark-wayland-interactive for isolated key-to-RFB-pixel measurements.
+WAYLAND_LATENCY_TRACE=1 collects guest input, client, compositor and driver
+intervals. Run the Linux/Weston reference sequentially at the same active
+mode. The graphics render plan documents the frontend control and raw results.
 
 The optional Wayland ports use Pixman or VirGL composition, a private
 session runtime directory and one output. Read
@@ -321,7 +325,14 @@ software composition and 2D scanout. Run test-wayland-seat and test-wayland-egl
 sequentially on both virtual IOMMUs for input, output switching, mixed EGL/SHM
 and restart. Keep seat and display grants scoped to the nominated image and
 provider. Preserve checked SHM copies and the immutable render-allocation
-contract when changing buffer release or scanout.
+contract when changing buffer release or scanout. Run test-wayland-login for
+physical foreground login admission, background refusal and graphical logout.
+Keep the login session as the parent of its compositor. Signed display-srv
+redeems the exact-image invitation and handles transitions outside the
+steady-state frame and input paths.
+
+Run `test-wayland-greeter` for graphical first-boot setup, password verification,
+logout and return to text login. The private dialog belongs to init’s login worker.
 
 ## USB input and storage
 

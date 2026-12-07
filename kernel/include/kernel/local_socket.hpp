@@ -2,6 +2,8 @@
 #include <stdint.h>
 #include <stddef.h>
 
+struct tunix_login_peer;
+
 namespace kernel::vfs { struct File; }
 
 /** Pathname AF_UNIX sockets. VFS owns naming and permission checks. Endpoint
@@ -16,6 +18,9 @@ long address(int fd, unsigned operation, uintptr_t address, uintptr_t length);
 long listen(int fd, int backlog);
 long accept(int fd, uintptr_t address, uintptr_t length, unsigned flags);
 long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bool set);
+/** Immutable connecting principal on an accepted local packet transport.
+ * Used only during signed display-policy admission. */
+vfs::File* pin_login_connection(int fd, tunix_login_peer&);
 long shutdown(int fd, int how);
 long buffer(int fd, uintptr_t address, size_t size, unsigned flags, bool send,
             uintptr_t peer, uintptr_t peer_length);

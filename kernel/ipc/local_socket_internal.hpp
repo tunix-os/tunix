@@ -60,7 +60,7 @@ struct Socket {
     // Stream/packet listener and connection state. The public description
     // owns its hidden connection file from publication until final release.
     unsigned backlog = 0, pending_count = 0;
-    bool accepting = false;
+    bool accepting = false, accepted = false;
     tunix_ucred listening_identity{};
     vfs::File* lane = nullptr;
     ipc::PollLink relay;

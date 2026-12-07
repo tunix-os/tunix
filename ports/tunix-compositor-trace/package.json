@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "name": "tunix-compositor-trace",
+  "package_version": "0.1",
+  "source": {
+    "kind": "local",
+    "path": "userspace/programs/compositor"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "wayland-scanner"
+  ],
+  "build_system": "make",
+  "build_dependencies": [
+    "libwayland-dev",
+    "wayland-protocols",
+    "libpixman-1-dev",
+    "libxkbcommon-dev",
+    "mesa-dev",
+    "tunix-wayland-protocols"
+  ],
+  "runtime_dependencies": [
+    "libwayland-server0",
+    "libpixman-1-0",
+    "libxkbcommon0",
+    "libegl-mesa0",
+    "libgles2"
+  ],
+  "install_files": [
+    {
+      "from": "tunix-compositor-trace",
+      "to": "usr/bin/tunix-compositor-trace",
+      "mode": "755"
+    }
+  ],
+  "make_args": [
+    "tunix-compositor-trace"
+  ]
+}

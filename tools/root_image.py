@@ -40,7 +40,7 @@ def debugfs_path(value):
 
 def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated", packages=None, login="firstboot", package_seed=None, *, root_uuid):
     """Populate a fresh OS tree from the shared recovery inventory."""
-    if login not in ("firstboot", "autologin", "demo"):
+    if login not in ("firstboot", "autologin", "demo", "graphical"):
         raise ValueError("unsupported root login policy")
     if network not in ("isolated", "user", "user-dhcp"):
         raise ValueError("unsupported root network profile")
@@ -187,7 +187,7 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
         (tree / 'etc' / name).chmod(0o644)
     (tree / 'etc/tunix-users').mkdir(mode=0o700)
     (tree / 'etc/tunix-users').chmod(0o700)
-    if login == 'firstboot':
+    if login in ('firstboot', 'graphical'):
         (tree / 'etc/tunix-users/firstboot').write_text('tunix first-boot setup v1\n')
         (tree / 'etc/tunix-users/firstboot').chmod(0o600)
     (tree / 'etc/login.conf').write_text('mode=' + ('login' if login == 'demo' else login) + '\n')
@@ -450,7 +450,7 @@ def main():
     parser.add_argument('--include-bash', action='store_true')
     parser.add_argument('--size-mb', type=int, help='explicit volume size; otherwise fit the staged tree')
     parser.add_argument('--network', choices=('isolated', 'user', 'user-dhcp'), default='isolated')
-    parser.add_argument('--login', choices=('firstboot', 'autologin', 'demo'), default='firstboot')
+    parser.add_argument('--login', choices=('firstboot', 'autologin', 'demo', 'graphical'), default='firstboot')
     parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')
     parser.add_argument('--package-seed', type=Path, help='export registration data for a matching root')
     parser.add_argument('--system-packages', type=Path, help='export native tools, drivers and metapackage archives')

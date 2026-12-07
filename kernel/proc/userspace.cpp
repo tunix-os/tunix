@@ -1,5 +1,6 @@
 #include <kernel/disk_driver.hpp>
 #include <kernel/display_surface.hpp>
+#include <kernel/local_socket.hpp>
 #include <tunix/display_inventory.h>
 #include <tunix/seat.h>
 #include <kernel/usb/seat.hpp>
@@ -211,6 +212,7 @@ void destroy_process_storage(Process* process) {
     release_fs_context(process->filesystem);
     process->credentials.clear_groups();
     process->clocks.clear();
+    memory::deallocate(process->seat_offer);
     memory::deallocate(process);
     release_user_process(account);
 }
@@ -2532,6 +2534,79 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
 
 long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint64_t scope) {
     using service_image::Role;
+    if (operation == TU_SERVICE_SEAT_OFFER || operation == TU_SERVICE_SEAT_REDEEM ||
+        operation == TU_SERVICE_SEAT_RELEASE) {
+        if (scope || (operation == TU_SERVICE_SEAT_OFFER ? target != 0 : target >= vfs::max_descriptors))
+            return -TU_EINVAL;
+        auto& caller = *current_task()->process;
+        ImageGuard image(caller);
+        if (!image)
+            return -TU_EAGAIN;
+        if (operation == TU_SERVICE_SEAT_OFFER) {
+            SeatEpoch generation;
+            if (caller.image_epoch == 1 || service_role(caller) != Role::none ||
+                !seat_login_generation(caller, generation))
+                return -TU_EPERM;
+            if (!caller.seat_offer) {
+                caller.seat_offer = object<SeatOffer>();
+                if (!caller.seat_offer)
+                    return -TU_ENOMEM;
+            }
+            auto offer = *caller.seat_offer;
+            if (!offer.issue(caller.image_epoch, generation))
+                return -TU_EOVERFLOW;
+            tunix_seat_offer wire{caller.incarnation, offer.serial, caller.pid, 0};
+            if (!copy_to(*caller.space, output, &wire, sizeof(wire)))
+                return -TU_EFAULT;
+            *caller.seat_offer = offer;
+            return 0;
+        }
+        if (service_role(caller) != Role::display_policy || capability_mode(caller))
+            return -TU_EPERM;
+        tunix_seat_offer wire{};
+        if (!copy_from(*caller.space, &wire, output, sizeof(wire)))
+            return -TU_EFAULT;
+        if (wire.reserved || !wire.serial || wire.pid <= 0 || wire.pid == caller.pid)
+            return -TU_EINVAL;
+        tunix_login_peer peer{};
+        struct ChannelPin {
+            vfs::File* file;
+            ~ChannelPin() { vfs::put(file); }
+        } channel{local_socket::pin_login_connection(int(target), peer)};
+        if (!channel.file || peer.process != wire.process ||
+            peer.pid != wire.pid || !peer.login.identity)
+            return -TU_EPERM;
+        if (operation == TU_SERVICE_SEAT_RELEASE)
+            usb::seat::end_login(caller, *channel.file);
+        auto* recipient = lookup(wire.pid);
+        if (!recipient)
+            return -TU_ESRCH;
+        long result = -TU_ESTALE;
+        if (recipient->incarnation == wire.process) {
+            ImageGuard selected(*recipient);
+            SeatEpoch generation;
+            if (!selected)
+                result = -TU_EAGAIN;
+            else if (!recipient->seat_offer)
+                result = -TU_ESTALE;
+            else if (operation == TU_SERVICE_SEAT_RELEASE) {
+                auto& offer = *recipient->seat_offer;
+                if (offer.serial == wire.serial && offer.supervisor == caller.incarnation) {
+                    offer.supervisor = offer.admitted_image = 0;
+                    result = 0;
+                }
+            } else if (seat_login_generation(*recipient, generation)) {
+                auto offer = *recipient->seat_offer;
+                if (offer.redeem(recipient->image_epoch, generation, wire.serial, caller.incarnation)) {
+                    result = usb::seat::watch_login(caller, *recipient, *channel.file);
+                    if (!result)
+                        *recipient->seat_offer = offer;
+                }
+            }
+        }
+        put(*recipient);
+        return result;
+    }
     if (operation == TU_SERVICE_DEVICE_COUNT) {
         if (scope || output || target > UINT32_MAX)
             return -TU_EINVAL;
@@ -2569,7 +2644,11 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         const auto role = service_role(caller);
         if ((role != Role::init && role != Role::display_policy) || capability_mode(caller)) return -TU_EPERM;
         ImageGuard image(caller);
-        return image ? terminal::service::rebind_display(int(scope)) : -TU_EAGAIN;
+        if (!image)
+            return -TU_EAGAIN;
+        if (role == Role::display_policy)
+            ipc::withdraw_stale_scanouts();
+        return terminal::service::rebind_display(int(scope));
     }
     if (operation == TU_SERVICE_DELEGATE_DISPLAY || operation == TU_SERVICE_SEAT_CONTROL) {
         const bool seat_control = operation == TU_SERVICE_SEAT_CONTROL;
@@ -2586,7 +2665,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             return -TU_EPERM;
         if (seat_control && !target && (scope == TU_SEAT_PAUSE || scope == TU_SEAT_TEXT))
             return usb::seat::set_idle(caller, scope == TU_SEAT_TEXT);
-        if (seat_control && (!target || (scope != TU_SEAT_PREPARE && scope != TU_SEAT_ACTIVATE)))
+        if (seat_control && (!target || (scope != TU_SEAT_PREPARE && scope != TU_SEAT_PREPARE_BOOT_VT && scope != TU_SEAT_ACTIVATE)))
             return -TU_EINVAL;
         struct Pin {
             Process* process;
@@ -2596,8 +2675,6 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             return -TU_ESRCH;
         auto& recipient = *child.process;
         Pin parent{lookup_parent(recipient)};
-        if (parent.process != &caller)
-            return -TU_EPERM;
         ImageGuard child_image(recipient);
         if (!child_image)
             return -TU_EAGAIN;
@@ -2605,12 +2682,25 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             __atomic_load_n(&recipient.files->process_owners, __ATOMIC_ACQUIRE) != 1 ||
             __atomic_load_n(&recipient.space->process_owners, __ATOMIC_ACQUIRE) != 1)
             return -TU_EBUSY;
+        if (parent.process != &caller) {
+            SeatEpoch generation;
+            if (!recipient.seat_offer)
+                return -TU_EPERM;
+            const auto& offer = *recipient.seat_offer;
+            if (role != Role::display_policy || offer.supervisor != caller.incarnation ||
+                offer.admitted_image != recipient.image_epoch ||
+                !seat_login_generation(recipient, generation) || generation != offer.terminal_generation)
+                return -TU_EPERM;
+        }
         if (seat_control) {
             if (active_service_role(recipient) != Role::none)
                 return -TU_EPERM;
             if (scope == TU_SEAT_ACTIVATE)
                 return usb::seat::activate(caller, recipient);
-            return usb::seat::prepare(caller, recipient);
+            const bool prelogin = scope == TU_SEAT_PREPARE_BOOT_VT;
+            if (prelogin && (parent.process != &caller || role != Role::display_policy))
+                return -TU_EPERM;
+            return usb::seat::prepare(caller, recipient, parent.process != &caller, prelogin);
         }
         vfs::File* file = nullptr;
         if (auto error = ipc::create_compositor_delegation(recipient, int(scope), file))

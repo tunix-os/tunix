@@ -5,10 +5,13 @@ CPPFLAGS += $(shell $(PKG_CONFIG) --cflags $(PACKAGES))
 LDLIBS += $(shell $(PKG_CONFIG) --libs $(PACKAGES))
 
 .PHONY: all
-all: tunix-compositor
+all: tunix-compositor tunix-greeter
+
+tunix-greeter: greeter.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Werror $(LDFLAGS) -o $@ $< $(shell $(PKG_CONFIG) --libs xkbcommon)
 
 SOURCES = main.c output.c scene.c seat.c gpu.c xdg-shell-protocol.c tunix-buffer-v1-protocol.c
-HEADERS = scene.h output.h seat.h gpu.h xdg-shell-server.h tunix-buffer-v1-server.h
+HEADERS = latency_trace.h scene.h output.h seat.h gpu.h xdg-shell-server.h tunix-buffer-v1-server.h
 
 tunix-compositor: $(SOURCES) $(HEADERS)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Werror $(LDFLAGS) -o $@ $(SOURCES) $(LDLIBS)
@@ -24,3 +27,6 @@ tunix-buffer-v1-server.h: $(TUNIX_BUFFER)
 
 tunix-buffer-v1-protocol.c: $(TUNIX_BUFFER)
 	wayland-scanner private-code $< $@
+
+tunix-compositor-trace: $(SOURCES) $(HEADERS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DTUNIX_FRAME_TRACE -Wall -Wextra -Werror $(LDFLAGS) -o $@ $(SOURCES) $(LDLIBS)

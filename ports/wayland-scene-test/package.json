@@ -7,8 +7,10 @@
   "build_system": "make",
   "build_dependencies": ["libwayland-dev", "wayland-protocols", "libxkbcommon-dev", "mesa-dev", "microui-dev"],
   "runtime_dependencies": ["libwayland-client0", "libwayland-egl1", "libxkbcommon0", "libegl-mesa0", "libgles2", "tunix-compositor", "weston-simple-shm"],
-  "make_args": ["wayland-scene-test"],
+  "make_args": ["wayland-scene-test", "wayland-latency", "wayland-session-test"],
   "install_files": [
+    {"from": "wayland-session-test", "to": "usr/bin/wayland-session-test", "mode": "755"},
+    {"from": "wayland-latency", "to": "usr/bin/wayland-latency", "mode": "755"},
     {"from": "wayland-scene-test", "to": "usr/bin/wayland-scene-test", "mode": "755"}
   ]
 }

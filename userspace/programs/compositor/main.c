@@ -1,3 +1,7 @@
+#include "latency_trace.h"
+#ifdef TUNIX_FRAME_TRACE
+struct frame_probe probe;
+#endif
 #include "output.h"
 #include "seat.h"
 #include "gpu.h"
@@ -10,6 +14,8 @@
 #include <string.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/wait.h>
 #include <sys/stat.h>
 #include <tunix/seat.h>
 #include <unistd.h>
@@ -17,6 +23,22 @@
 static int stop(int signal, void *display) {
     (void)signal;
     wl_display_terminate(display);
+    return 0;
+}
+
+struct SessionClient {
+    struct wl_display *display;
+    pid_t pid;
+    int status;
+};
+
+static int child_exit(int signo, void *data) {
+    (void)signo;
+    struct SessionClient *client = data;
+    if (client->pid > 0 && waitpid(client->pid, &client->status, WNOHANG) == client->pid) {
+        client->pid = 0;
+        wl_display_terminate(client->display);
+    }
     return 0;
 }
 
@@ -57,11 +79,29 @@ static int descriptor(const char *text) {
     return !errno && end != text && !*end && fd >= 0 && fd <= INT_MAX ? (int)fd : -1;
 }
 
-static int negotiate(int channel, int *seat) {
+static int request_session(void) {
+    struct tunix_seat_offer offer;
+    if (tunix_offer_seat(&offer))
+        return -1;
+    int channel = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (channel < 0)
+        return -1;
+    const struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = TUNIX_DISPLAY_CONTROL_PATH};
+    if (connect(channel, (const struct sockaddr *)&address, sizeof(address)) ||
+        send(channel, &offer, sizeof(offer), MSG_NOSIGNAL) != sizeof(offer)) {
+        const int saved = errno;
+        close(channel);
+        errno = saved;
+        return -1;
+    }
+    return channel;
+}
+
+static int negotiate(int channel, int *seat, bool announce) {
     int descriptors[2];
     const size_t bytes = seat ? sizeof(descriptors) : sizeof(descriptors[0]);
     /* Announce our post-exec identity, then await the supervisor's grant. */
-    if (write(channel, "e", 1) != 1)
+    if (announce && write(channel, "e", 1) != 1)
         return -1;
     for (size_t at = 0; at < bytes;) {
         const ssize_t count = read(channel, (char *)descriptors + at, bytes - at);
@@ -72,6 +112,10 @@ static int negotiate(int channel, int *seat) {
             return -1;
         }
         at += count;
+    }
+    if (descriptors[0] < 0) {
+        errno = descriptors[0] == -EBUSY ? EBUSY : EACCES;
+        return -1;
     }
     if (seat)
         *seat = descriptors[1];
@@ -138,9 +182,14 @@ int main(int argc, char **argv) {
     const char *socket = NULL;
     struct OutputBackend backend = {0};
     bool accelerated = false;
-    bool managed_seat = false;
+    bool managed_seat = false, local_session = false;
+    char **client_argv = NULL;
     int bootstrap = -1, scope = -1, seat_fd = -1, connector = 0;
     for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--") && i + 1 < argc) {
+            client_argv = &argv[i + 1];
+            break;
+        }
         if (!strcmp(argv[i], "--socket") && i + 1 < argc) {
             socket = argv[++i];
             if (!socket[0] || strpbrk(socket, "/\\") || !strcmp(socket, ".") || !strcmp(socket, ".."))
@@ -152,6 +201,8 @@ int main(int argc, char **argv) {
             backend.capture = argv[++i];
         } else if (!strcmp(argv[i], "--gpu")) {
             accelerated = true;
+        } else if (!strcmp(argv[i], "--local-session")) {
+            local_session = true;
         } else if (!strcmp(argv[i], "--managed-seat")) {
             managed_seat = true;
         } else if (!strcmp(argv[i], "--supervisor-fd") && i + 1 < argc) {
@@ -168,7 +219,7 @@ int main(int argc, char **argv) {
                 return 2;
         } else {
             fprintf(stderr, "usage: tunix-compositor [--socket NAME] [--size WIDTHxHEIGHT] "
-                    "[--display-fd FD | --supervisor-fd FD] [--seat-fd FD | --managed-seat] "
+                    "[--display-fd FD | --supervisor-fd FD] [--seat-fd FD | --managed-seat | --local-session] "
                     "[--connector N] [--gpu | --capture PATH]\n");
             return 2;
         }
@@ -178,12 +229,21 @@ int main(int argc, char **argv) {
         fputs("tunix-compositor: XDG_RUNTIME_DIR must be a private directory owned by this user\n", stderr);
         return 1;
     }
+    if (local_session) {
+        if (bootstrap >= 0 || scope >= 0 || seat_fd >= 0 || backend.capture)
+            return 2;
+        managed_seat = true;
+        if ((bootstrap = request_session()) < 0) {
+            perror("tunix-compositor: local seat");
+            return 1;
+        }
+    }
     if (managed_seat && (seat_fd >= 0 || bootstrap < 0))
         return 2;
     if (bootstrap >= 0) {
         if (scope >= 0)
             return 2;
-        if ((scope = negotiate(bootstrap, managed_seat ? &seat_fd : NULL)) < 0 ||
+        if ((scope = negotiate(bootstrap, managed_seat ? &seat_fd : NULL, !local_session)) < 0 ||
             (managed_seat && seat_fd < 0)) {
             perror("tunix-compositor: scope donation");
             return 1;
@@ -196,6 +256,8 @@ int main(int argc, char **argv) {
     sigemptyset(&signals);
     sigaddset(&signals, SIGINT);
     sigaddset(&signals, SIGTERM);
+    if (client_argv)
+        sigaddset(&signals, SIGCHLD);
     if (pthread_sigmask(SIG_BLOCK, &signals, NULL))
         return 1;
     struct wl_display *display = wl_display_create();
@@ -227,6 +289,8 @@ int main(int argc, char **argv) {
     struct wl_event_source *interrupt = wl_event_loop_add_signal(loop, SIGINT, stop, display);
     struct wl_event_source *terminate = wl_event_loop_add_signal(loop, SIGTERM, stop, display);
     struct wl_event_source *supervisor = NULL;
+    struct SessionClient client = {.display = display, .pid = -1};
+    struct wl_event_source *child = client_argv ? wl_event_loop_add_signal(loop, SIGCHLD, child_exit, &client) : NULL;
     struct Control control = {&scene, &backend, connector};
     if (managed_seat)
         supervisor = wl_event_loop_add_fd(loop, bootstrap, WL_EVENT_READABLE, supervisor_event, &control);
@@ -235,15 +299,32 @@ int main(int argc, char **argv) {
         if (!scene.seat)
             perror("tunix-compositor: seat");
     }
-    if (socket && interrupt && terminate && (!managed_seat || supervisor) && (seat_fd < 0 || scene.seat) &&
+    if (socket && interrupt && terminate && (!client_argv || child) && (!managed_seat || supervisor) && (seat_fd < 0 || scene.seat) &&
         (bootstrap < 0 || scene_present_initial(&scene)) &&
         (bootstrap < 0 || write(bootstrap, "r", 1) == 1)) {
         if (bootstrap >= 0 && !managed_seat)
             close(bootstrap);
         printf("Tunix Wayland compositor ready on %s (%ux%u)\n", socket, output.width, output.height);
         fflush(stdout);
-        wl_display_run(display);
-        status = scene.failed ? 1 : 0;
+        if (client_argv) {
+            client.pid = fork();
+            if (!client.pid) {
+                pthread_sigmask(SIG_UNBLOCK, &signals, NULL);
+                execvp(client_argv[0], client_argv);
+                _exit(127);
+            }
+        }
+        if (!client_argv || client.pid > 0) {
+            wl_display_run(display);
+            status = scene.failed ? 1 : (WIFEXITED(client.status) ? WEXITSTATUS(client.status) : 1);
+        }
+    }
+    if (client.pid > 0) {
+        kill(client.pid, SIGHUP);
+        // Session teardown cannot wait for a child that ignores SIGHUP.
+    }
+    if (child) {
+        wl_event_source_remove(child);
     }
     if (interrupt)
         wl_event_source_remove(interrupt);

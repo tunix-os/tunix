@@ -10,6 +10,10 @@ struct tunix_seat_event {
 };
 
 #define TU_SERVICE_SEAT_CONTROL 21u
+#define TUNIX_DISPLAY_CONTROL_PATH "/run/display-srv.sock"
+#define TU_SERVICE_SEAT_OFFER 24u
+#define TU_SERVICE_SEAT_REDEEM 25u
+#define TU_SERVICE_SEAT_RELEASE 26u
 #define TU_INPUT_GRAPHICAL_SEAT 16u
 #define TU_INPUT_SWITCH_GRAPHICAL 17u
 #define TU_SEAT_PACKET_EVENTS 32u ///< Dispatch quantum. Socket buffers have separate accounting.
@@ -18,7 +22,8 @@ enum {
     TU_SEAT_PREPARE = 1, ///< Arm a fresh receive-only endpoint for one post-exec child.
     TU_SEAT_ACTIVATE,    ///< Deliver events only after the child's output is visible.
     TU_SEAT_PAUSE,       ///< End delivery and keep input suppressed during handoff.
-    TU_SEAT_TEXT        ///< Resume delivery to terminal-srv after restoring its output.
+    TU_SEAT_TEXT,       ///< Resume delivery to terminal-srv after restoring its output.
+    TU_SEAT_PREPARE_BOOT_VT ///< Signed policy child, bound to the boot VT selection.
 };
 
 /** The input service supplies its last observation. A changed generation
@@ -53,6 +58,19 @@ enum {
 #ifdef __cplusplus
 extern "C" {
 #endif
+/** An invitation from the foreground compositor. Only signed display-srv may
+ * redeem it, after matching the connection peer to the exact process. */
+struct tunix_seat_offer {
+    uint64_t process, serial;
+    int32_t pid;
+    uint32_t reserved;
+};
+#ifdef __cplusplus
+static_assert(sizeof(tunix_seat_offer) == 24);
+#endif
+int tunix_offer_seat(struct tunix_seat_offer*);
+int tunix_redeem_seat(int accepted_socket, const struct tunix_seat_offer*);
+int tunix_release_seat(int accepted_socket, const struct tunix_seat_offer*);
 /** The trusted display supervisor prepares a session in its live child.
  * PREPARE returns the child descriptor. ACTIVATE confirms that same child.
  * PAUSE and TEXT take a zero child PID. */

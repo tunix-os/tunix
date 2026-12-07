@@ -151,7 +151,11 @@ static void seat_capabilities(void *opaque, struct wl_seat *seat, uint32_t capab
 
 static void seat_name(void *opaque, struct wl_seat *seat, const char *name) {
     (void)opaque; (void)seat;
+#ifdef LATENCY_PROBE
+    (void)name;
+#else
     CHECK(!strcmp(name, "seat0"));
+#endif
 }
 
 static const struct wl_seat_listener seat_events = {seat_capabilities, seat_name};

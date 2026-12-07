@@ -63,7 +63,7 @@ def verify_display(qmp, serial, expected, *, uefi=False, row=2, column=3, attrib
                 magic, dimensions, maximum, pixels = capture.read_bytes().split(b'\n', 3)
                 width, height = map(int, dimensions.split())
                 assert magic == b'P6' and maximum == b'255' and width >= 640 and height >= 400
-                font = Path(__file__).resolve().parents[1] / 'kernel/drivers/font8x8.hpp'
+                font = Path(__file__).resolve().parents[1] / 'include/tunix/font8x8.h'
                 glyphs = {}
                 for line in font.read_text().splitlines():
                     values = re.findall(r'0x([0-9A-Fa-f]{2})', line.split('//')[0])

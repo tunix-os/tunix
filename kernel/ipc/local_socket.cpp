@@ -470,6 +470,7 @@ long connect_stream(vfs::File& file, const Address& address) {
                 result = -TU_EAGAIN;
             else {
                 auto& accepted = of(*child);
+                accepted.accepted = true;
                 accepted.uid = listener.listening_identity.uid;
                 accepted.gid = listener.listening_identity.gid;
                 accepted.address = listener.address;
@@ -771,6 +772,20 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
     return (!size || user::copy_to(space, value, &state, size)) &&
                    user::copy_to(space, length, &size, sizeof(size))
                ? 0 : -TU_EFAULT;
+}
+
+vfs::File* pin_login_connection(int fd, tunix_login_peer& peer) {
+    Pin pin;
+    if (pin.get(fd, TU_RIGHT_SOCKET_CONTROL))
+        return nullptr;
+    auto& socket = pin.socket();
+    if (!socket.accepted || socket.type != TU_SOCK_SEQPACKET)
+        return nullptr;
+    // The connected lane and its peer snapshot are immutable after accept.
+    // A pinned description retains both even if the connecting PID exits.
+    peer = ipc::transport_login_peer(*socket.lane);
+    __atomic_add_fetch(&socket.lane->references, 1u, __ATOMIC_RELAXED);
+    return socket.lane;
 }
 
 long shutdown(int fd, int how) {

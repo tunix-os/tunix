@@ -402,10 +402,15 @@ def readback(qmp, qtest, device_id='storage'):
 
 
 def run(args):
+    if args.wayland_latency:
+        from wayland_latency import renderer_helpers
+        args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
     clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa',
                                                'wayland-wire', 'wayland-scene')
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
+    if args.wayland_greeter:
+        label += '-greeter'
     if args.multi_controller:
         label += "-multi-controller"
     executable_hashes = {}
@@ -498,21 +503,22 @@ def run(args):
                    '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
-        if args.wayland_output or args.wayland_seat:
+        if args.wayland_output or args.wayland_seat or args.wayland_login:
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', 'virtio-vga,bus=gpurp,iommu_platform=on,xres=1280,yres=800']
         if args.wayland_seat:
             command += ['-device', 'pcie-root-port,id=usbrp,bus=pcie.0,addr=6,chassis=6',
                         '-device', 'qemu-xhci,id=usb,bus=usbrp,addr=0,msi=on,msix=off',
                         '-device', 'usb-mouse,bus=usb.0,port=1']
-        if args.mesa_virgl or args.wayland_egl:
+        if args.mesa_virgl or args.wayland_egl or args.wayland_latency:
             command[command.index('-display') + 1] = 'egl-headless'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', 'virtio-vga-gl,bus=gpurp,iommu_platform=on,xres=1920,yres=1080',
-                        '-trace', 'enable=virtio_gpu_cmd_ctx_submit',
-                        '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_2d',
-                        '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_3d',
-                        '-trace', 'enable=virtio_gpu_cmd_res_xfer_fromh_3d',
+                        *([] if args.wayland_latency else [
+                            '-trace', 'enable=virtio_gpu_cmd_ctx_submit',
+                            '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_2d',
+                            '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_3d',
+                            '-trace', 'enable=virtio_gpu_cmd_res_xfer_fromh_3d']),
                         '-vnc', f'unix:{work}/graphics.sock']
         if args.multi_controller:
             command += ['-device', 'pcie-root-port,id=secondport,bus=pcie.0,addr=6,chassis=6',
@@ -553,7 +559,7 @@ def run(args):
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus={port},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
         if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                 args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
-                args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.app_bench):
+                args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.app_bench or args.wayland_latency):
             command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
         network = contextlib.nullcontext((None, None))
         if args.dhcp_peer:
@@ -564,13 +570,17 @@ def run(args):
             if guest:
                 pass_fds = (guest.fileno(),)
                 command[command.index('-netdev') + 1] = f'socket,id=httpwire,fd={guest.fileno()}'
+            if args.wayland_latency:
+                # Disable host Mesa's threaded GL paths equally in both guests.
+                # Radeon worker LLC chasing can otherwise override test affinity.
+                command = ['env', 'GALLIUM_THREAD=0', 'mesa_glthread=false', *command]
             (args.output / (label + '.command.json')).write_text(json.dumps(command, indent=2))
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=error,
                                        stderr=error, pass_fds=pass_fds)
             if guest:
                 guest.close()
             try:
-                gpu_port = (2,) if args.mesa_virgl or args.wayland_output or args.wayland_egl or args.wayland_seat else ()
+                gpu_port = (2,) if args.mesa_virgl or args.wayland_output or args.wayland_egl or args.wayland_seat or args.wayland_login or args.wayland_latency else ()
                 nic_port = (3,) if args.nic else ()
                 storage_ports = (5, 6) if args.multi_controller else (5,)
                 usb_port = (6,) if args.wayland_seat else ()
@@ -580,23 +590,27 @@ def run(args):
                 affinity = None
                 if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                         args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
-                        args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.app_bench):
+                        args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.app_bench or args.wayland_latency):
                     from qemu_affinity import Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins
                     pins, helpers = args.vcpu_pins, args.helper_cpus
                     validate_pins(pins, helpers, host_topology())
                     monitor = Qmp(qmp, process)
-                    affinity = pin_vcpus(monitor, process, pins, helpers)
+                    affinity = pin_vcpus(monitor, process, pins, helpers, place_render_helpers=args.wayland_latency)
                     pin_helpers(process, affinity)
                     monitor.close()
                 qmp_commands(qmp, [('cont', {})])
-                deadline = time.monotonic() + (420 if args.login_fixture else 90)
+                deadline = time.monotonic() + (420 if args.login_fixture or args.wayland_latency else 90)
                 captured_egl = False
                 captured_wayland = False
                 egl_trace_start = None
                 exercised_input = False
                 input_prompt_count = 0
                 from login_fixture import LoginFixture
-                login = LoginFixture(qmp, serial, args.uefi) if args.login_fixture else None
+                if args.wayland_login:
+                    from wayland_login_fixture import GraphicalLoginFixture, BootGreeterFixture
+                    login = (BootGreeterFixture if args.wayland_greeter else GraphicalLoginFixture)(qmp, serial, args.uefi)
+                else:
+                    login = LoginFixture(qmp, serial, args.uefi) if args.login_fixture else None
                 exercised_busybox = False
                 exercised_compatibility = False
                 seat_steps = set()
@@ -641,6 +655,12 @@ def run(args):
                                 else:
                                     Keyboard(qmp).type_text('a' if step == 0 else 'b')
                                 seat_steps.add((uid, step))
+                    if args.wayland_latency and not captured_wayland and 'Wayland latency ready' in text:
+                        from wayland_latency import measure_tunix
+                        from terminal_fixture import Keyboard
+                        measure_tunix(args, process, affinity, work, qmp, qtest)
+                        Keyboard(qmp).type_text('a')
+                        captured_wayland = True
                     if args.wayland_output and not captured_wayland and 'Wayland native pixels visible' in text:
                         capture = work / 'wayland.ppm'
                         qmp_commands(qmp, [('screendump', {'filename': str(capture.resolve())})])
@@ -964,6 +984,11 @@ def run(args):
                         if len(set(restored)) < 3 or restored[at:at + 3] == bytes((170, 255, 85)):
                             raise RuntimeError('text VT was not restored after the Wayland lease')
                         print('PASS: text VT restored with a working shell')
+                    if args.wayland_latency_trace:
+                        from wayland_latency import collect_guest_frames
+                        collect_guest_frames(text, args.output)
+                    if args.wayland_latency and (not captured_wayland or "Wayland output lease released" not in text):
+                        raise RuntimeError("latency run did not release its output")
                     if args.wayland_egl:
                         if not captured_wayland or 'Wayland output lease released' not in text:
                             raise RuntimeError('missing Wayland EGL scanout or lease retirement')
@@ -1055,7 +1080,7 @@ def run(args):
                                     assert "fsck: LABEL=MOUNTFAT repaired" in text
                                     assert "fsck: pass 2 checking tunix:disk0p2" not in text
                                 mount_fixture.verify(path, args.output, args.boot_fsck)
-                            if args.profile == 'root' and not args.openssh_raw_port and not clean_shutdown:
+                            if args.profile == 'root' and not args.openssh_raw_port and not clean_shutdown and not args.wayland_login:
                                 shutil.copyfile(path, args.output / (label + '.data.img'))
                             if login:
                                 assert login.done
@@ -1215,6 +1240,8 @@ if __name__ == '__main__':
     parser.add_argument('--boot-fsck', action='store_true', help='Dirty the mount fixture and exercise embedded checkers')
     parser.add_argument('--user-service', action='store_true')
     parser.add_argument('--login-fixture', action='store_true')
+    parser.add_argument('--wayland-greeter', action='store_true')
+    parser.add_argument('--wayland-login', action='store_true')
     parser.add_argument('--root-count', type=int, default=1)
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
     parser.add_argument('--shell', action='store_true')
@@ -1245,6 +1272,8 @@ if __name__ == '__main__':
     parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene'))
     parser.add_argument('--wayland-output', action='store_true')
     parser.add_argument('--wayland-seat', action='store_true')
+    parser.add_argument('--wayland-latency-trace', action='store_true')
+    parser.add_argument('--wayland-latency', action='store_true')
     parser.add_argument('--wayland-egl', action='store_true')
     parser.add_argument('--mesa-virgl', action='store_true')
     parser.add_argument('--maintainer-tools', action='store_true')

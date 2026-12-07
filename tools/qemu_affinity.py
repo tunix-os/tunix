@@ -158,7 +158,7 @@ def validate_pins(pins, helpers, rows):
         raise ValueError('helper CPUs share a physical core with a vCPU')
 
 
-def pin_vcpus(qmp, process, pins, helpers):
+def pin_vcpus(qmp, process, pins, helpers, *, place_render_helpers=False):
     if qmp.command('query-status')['running']:
         raise RuntimeError('vCPU pinning requires QEMU started with -S')
     cpus = sorted(qmp.command('query-cpus-fast'), key=lambda row: row['cpu-index'])
@@ -173,6 +173,8 @@ def pin_vcpus(qmp, process, pins, helpers):
             raise RuntimeError('vCPU thread does not belong to this QEMU process')
         os.sched_setaffinity(tid, {cpu})
     record = dict(vcpus=cpus, vcpu_cpus=pins, helper_cpus=helpers)
+    if place_render_helpers:
+        record["renderer_setup_moves"] = pin_helpers(process, record)
     record['before'] = verify_affinity(process, record)
     return record
 

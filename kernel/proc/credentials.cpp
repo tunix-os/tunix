@@ -2,6 +2,8 @@
 #include <kernel/debug.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/terminal.hpp>
+#include <kernel/usb/seat.hpp>
+#include <kernel/terminal_service.hpp>
 #include <new>
 
 namespace kernel::user {
@@ -142,6 +144,22 @@ long login_terminal_owner(terminal::Instance& target, const tunix_login_terminal
     return 0;
 }
 
+// The image gate stabilizes credentials and exec. Shell job control and VT
+// selection have separate owners and must be sampled at each admission step.
+bool seat_login_generation(Process& p, SeatEpoch& generation) {
+    tunix_login_identity login;
+    {
+        LockedIrq guard(p.authority_lock);
+        if (!p.login.identity || p.capability_mode || p.credentials.user.real != p.login.uid ||
+            p.credentials.user.effective != p.login.uid)
+            return false;
+        login = p.login;
+    }
+    unsigned vt;
+    return physical_login_foreground(p, login, vt, generation.foreground) &&
+           terminal::service::selected(vt, generation.selection);
+}
+
 void login_peer_snapshot(Process& process, tunix_login_peer& result) {
     result = {};
     result.version = TUNIX_LOGIN_VERSION;
@@ -265,8 +283,10 @@ long credential_syscall(int operation, uint64_t a, uint64_t b, uint64_t c) {
         bool held = false;
 
         ~ImageLock() {
-            if (held)
+            if (held) {
+                usb::seat::revalidate_login(p.pid);
                 p.image_lock.unlock();
+            }
         }
     } image{p};
 

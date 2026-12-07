@@ -857,8 +857,15 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
                 bind_service_transport(*endpoints[0]);
             if (delegated.flags == TUNIX_SERVICE_PEER_RENDER)
                 bind_display_transport(*endpoints[0], process, sizeof(tunix_render_completion));
-            else if (delegated.flags == TUNIX_SERVICE_PEER_DISPLAY)
+            else if (delegated.flags == TUNIX_SERVICE_PEER_DISPLAY) {
                 bind_display_transport(*endpoints[0], process, 0);
+                if (!track_scanout(*endpoints[0], display_grant)) {
+                    vfs::put(endpoints[0]);
+                    vfs::put(endpoints[1]);
+                    result = -TU_ESTALE;
+                    break;
+                }
+            }
             if (delegated.flags & TUNIX_SERVICE_PEER_REMOTE_AUTH)
                 bind_profile_transport(*endpoints[0], delegated.incarnation, delegated.image);
         }

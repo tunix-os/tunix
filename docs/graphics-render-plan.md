@@ -199,9 +199,55 @@ switch, and repeats the session under a different unprivileged UID. Both virtual
 IOMMU vendors passed on the Ryzen KVM host, including the mixed USB/PS/2 hotplug
 regression.
 
-The interactive fixture currently starts through signed init. Default boots
-still enter the text login. Graphical login integration, absolute pointing
-devices and client-defined cursor images are later work.
+The fixture starts through signed init. On an installed graphical system,
+log in on a physical VT and run `startwayland`. Absolute pointing devices
+and client-defined cursor images remain future work.
+
+### Starting and ending a local session
+
+| Action | Result |
+| --- | --- |
+| `startwayland` | Opens a private Wayland display and starts Weston's SHM example. |
+| `startwayland -- program args...` | Starts the named client after the first compositor frame. The client inherits the login environment, private runtime directory and display name. Session exit returns its status to the shell. |
+| `startwayland --gpu -- program` | Selects accelerated composition on a VirGL-capable GPU. |
+| Ctrl+Alt+F12 | Switches between graphics and the retained text console. Switching back requires the original login to hold the foreground VT. |
+| Ctrl+Alt+Backspace | Ends the visible graphical session and returns to text. Exiting the session client also returns to text. |
+
+For a fresh image, `make -j32 demo DEMO_LOGIN_POLICY=graphical` starts the boot
+VT at a graphical prompt and provisions the first administrator there. On an
+existing installation set `mode=graphical` in the root-owned `/etc/login.conf`.
+Other VTs continue to offer text login. The regular demo keeps its text prompt.
+
+| Graphical login phase | Owner and lifetime |
+| --- | --- |
+| Prompt | Init opens separate dialog and policy connections before starting the boot VT login worker. Display-srv recognizes init’s kernel-supplied peer identity and launches an unprivileged single-surface greeter. The greeter has no application socket or account-service handle. |
+| Authentication | The login worker owns the prompt sequence and calls user-srv for first-account setup, password verification and session admission. The greeter draws prompts and returns typed answers on the dialog channel. Only display-srv can acknowledge retirement on the policy channel. Secret fields display no characters. |
+| Transition | Display-srv waits for greeter exit, fences the output, restores the text route and acknowledges retirement. The login worker drops credentials to the authenticated account before launching a fresh graphical session. |
+| Logout and recovery | Graphical logout restarts the boot-VT greeter. Ctrl+Alt+F12 at the greeter dismisses it for one text login. A boot without display policy can still use text login. |
+
+The shell starts the compositor with the account’s groups, limits and mount
+namespace. A one-use kernel invitation names its exact process and image.
+Signed display-srv redeems it on the accepted control connection. The kernel
+checks the live login leader, foreground process group and selected physical
+VT. A new foreground job or a switch away and back invalidates an outstanding
+invitation. Background jobs and remote PTYs cannot claim the seat.
+
+The control connection carries setup, switching and teardown. Input-srv sends
+input directly to the compositor, and the compositor presents directly to
+the GPU driver. The kernel withdraws stale scanout connections when returning
+the output to terminal-srv. Text input resumes after the terminal repaints.
+
+`make -j32 test-wayland-login` provisions a first-boot account on a disposable
+ext2 disk. It launches a client as that user, rejects a background job and
+a detached same-UID process with its own foreground PTY, and forces withdrawal by assigning the foreground
+to another process group. A second login launches Weston’s SHM client as root.
+The fixture checks QEMU scanout pixels on both VT switches, sends the logout
+chord, and checks that the first user's shell still owns its terminal. These
+checks exercise the VirtIO GPU on QEMU/KVM.
+
+`make -j32 test-wayland-greeter` reads the graphical prompts from the scanout,
+types first-account and login responses, checks a rejected password and verifies
+the fresh greeter after graphical logout. It then exercises a text-VT login.
 
 ## Accelerated EGL windows
 
@@ -229,3 +275,96 @@ The fixture passed on the Ryzen KVM host with both virtual AMD-Vi and VT-d.
 Run it sequentially with each vendor on a VirGL-enabled QEMU build.
 The fixture qualifies one GPU and one output. Multi-GPU buffer negotiation,
 additional formats and a matched Linux frame-time comparison are future work.
+
+## W4 graphical latency baseline
+
+The benchmark measures how long an isolated key press takes to change a pixel
+in QEMU's RFB frontend. The same SHM client runs on Linux and Tunix. It
+prepares immutable colored buffers before measurement and commits the next
+color on each press. The host injects one PS/2 key at a randomized phase and
+waits for the corresponding RGB value. After 64 warm-up presses, every trial retains 1,000 matched
+responses. A missing color fails the run. The measurement includes QEMU's
+frontend update cadence; it cannot establish input-to-photon time on a panel.
+
+| Run | Evidence |
+| --- | --- |
+| `make -j32 benchmark-wayland-interactive IOMMU_TEST_VENDOR=amd` | Full-LTO Tunix build, stock compositor, native input and GPU services. Raw observations, affinity and guest logs live in `build/wayland-latency/output-results`. |
+| Same command with `WAYLAND_LATENCY_TRACE=1` | Separate instrumented compositor and client, plus scheduler input trace. `trace-results/guest-frames.json` joins dispatch, commit, paint, presentation call and driver reply by sequence. `input-tail.json` retains the last 32 key-down report/fetch/publication chains and worker wake/dispatch stamps. |
+| Linux comparison | Weston kiosk shell, DRM/KMS, libinput and Mesa VirGL. Use the same QEMU binary, frontend, vCPU placement, memory, guest resolution, input sequence and observer. Record differences in guest compositor and Mesa version. |
+
+Run VMs sequentially with the host idle. The fixture reserves a separate LLC
+for QEMU renderer helpers when available. Radeon Mesa can adjust its own
+worker affinity after launch, so the runners verify placement at the
+measurement boundary. Only host QEMU threads are pinned.
+
+The Linux fixture extends the [R0 Linux initramfs](#r0-and-r1-qualification-on-ryzen).
+Supply an extracted distro Weston/libweston prefix, the matching seatd
+executable, and the module version for the Linux test kernel. The script uses
+the host's udev and XKB data. The Tunix build uses the same Meson, scanner and
+native compiler package inputs as the existing graphics ports.
+
+```sh
+tools/wayland_linux_initrd.sh build/virgl-linux/initrd.zst "$WESTON_PREFIX" \
+    "$SEATD" "$KERNEL_VERSION" build/wayland-latency-linux
+python3 tools/wayland_linux_latency.py "$KERNEL_IMAGE" \
+    build/wayland-latency-linux/initrd.zst build/wayland-latency-linux
+python3 tools/wayland_latency_summary.py build/wayland-latency-linux/linux.jsonl
+python3 tools/wayland_latency_summary.py build/wayland-latency/output-results/latency.jsonl
+python3 tools/wayland_latency_summary.py build/wayland-latency/trace-results/latency.jsonl \
+    --guest-frames build/wayland-latency/trace-results/guest-frames.json
+```
+
+The host also times 32 forced updates of an unchanged pixel. These characterize
+the observer. They use different RFB update semantics and cannot be subtracted
+from input latency. Guest intervals use the guest monotonic clock throughout.
+Driver reply includes the scoped presentation RPC and fenced output work.
+Physical input-to-light measurement belongs with native display qualification.
+
+W5 implements local graphical login and logout, including the optional boot-VT greeter. W6 qualifies interruption and
+restart at seat transitions. W7 upgrades the XML package to wayland-protocols
+1.50 and ports wlroots 0.20.2. W8 exercises toolkit and output interoperability.
+W9 repeats the baseline under CPU, I/O and GPU competition and tests candidate
+scheduler, service and driver changes against the measured slow intervals.
+
+### Guest timing on Ryzen 9950X
+
+The instrumented, unloaded run measured these intervals for a 96×64 SHM
+window on the VirGL compositor. Each row summarizes its own samples.
+
+| Guest interval | Median | p95 | Samples |
+| --- | ---: | ---: | ---: |
+| Kernel report to input-srv fetch | 5.9 µs | 7.4 µs | 32 |
+| Decoded press to compositor dispatch | 9.1 µs | 9.6 µs | 32 |
+| Compositor dispatch to client | 12.8 µs | 21.1 µs | 1,000 |
+| Compositor receives commit to beginning paint | 17.02 ms | 17.04 ms | 1,000 |
+| Composition and GPU snapshot export | 1.79 ms | 2.10 ms | 1,000 |
+| Output request through driver reply | 1.29 ms | 1.56 ms | 1,000 |
+| Kernel report through driver reply | 20.19 ms | 20.76 ms | 32 |
+
+On first damage after idle, `schedule()` in the Tunix compositor arms a
+relative timer for an entire refresh interval, rounded up to milliseconds.
+At 60 Hz this introduces 17 ms even when no frame is in flight. A W9
+experiment should compare immediate repaint after idle with refresh-aware
+pacing during continuous updates. Measure CPU per frame and background
+progress as well as latency. Scheduler request-length experiments address a
+different question: how much extra time runnable tasks wait under competition.
+
+### Host-observed comparison
+
+Three sequential trials per guest used the same 9950X host, QEMU fork,
+virtual AMD IOMMU, two vCPUs on host CPUs 1 and 2, and 8 GiB of guest RAM.
+Renderer helpers used the other LLC. Each entry is the median of the three
+within-trial percentiles. An overlapping run discovered during a separate
+shutdown check was excluded and the pair repeated.
+
+| Guest at 1920×1080, 60 Hz | p50 | p95 | p99 |
+| --- | ---: | ---: | ---: |
+| Tunix | 33.76 ms | 47.67 ms | 49.05 ms |
+| Linux/Weston | 23.54 ms | 39.23 ms | 43.58 ms |
+
+Tunix used its native compositor and Mesa 26.3.1. Linux used Weston 14 DRM
+kiosk and Mesa 26.2.4. Both used VirGL on the host Radeon GPU. The RFB
+forced-refresh control was approximately 30 ms, consistent with this QEMU
+frontend's base refresh interval. These figures describe isolated keystrokes
+through that frontend. Dragging, loaded frame pacing and a physical panel
+require separate measurements.

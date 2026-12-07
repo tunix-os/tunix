@@ -64,7 +64,7 @@ bool qualify_wayland_output(int scope, unsigned uid = 65534, bool crash = false)
             pollfd notify{report[0], POLLIN, 0};
             poll(&notify, 1, 100);
             timespec now{};
-            if (!clock_gettime(CLOCK_MONOTONIC, &now) && now.tv_sec - start.tv_sec >= 20) {
+            if (!clock_gettime(CLOCK_MONOTONIC, &now) && now.tv_sec - start.tv_sec >= (TUNIX_WAYLAND_OUTPUT_TEST == 4 ? 240 : 20)) {
                 kill(process, SIGKILL);
                 waitpid(process, &status, 0);
                 return false;
@@ -79,8 +79,10 @@ bool qualify_wayland_output(int scope, unsigned uid = 65534, bool crash = false)
             _exit(125);
         char fd[16];
         snprintf(fd, sizeof(fd), "%d", channel[1]);
-#if TUNIX_WAYLAND_OUTPUT_TEST == 2
-        execl("/usr/bin/tunix-compositor", "tunix-compositor", "--socket", "scene-test",
+#if TUNIX_WAYLAND_OUTPUT_TEST == 2 || TUNIX_WAYLAND_OUTPUT_TEST == 4
+        const char *program = TUNIX_WAYLAND_OUTPUT_TEST == 4 && !access("/usr/bin/tunix-compositor-trace", X_OK)
+                              ? "/usr/bin/tunix-compositor-trace" : "/usr/bin/tunix-compositor";
+        execl(program, "tunix-compositor", "--socket", "scene-test",
               "--gpu", "--managed-seat", "--supervisor-fd", fd, nullptr);
 #elif TUNIX_WAYLAND_OUTPUT_TEST == 3
         execl("/usr/bin/tunix-compositor", "tunix-compositor", "--socket", "scene-test",
@@ -121,6 +123,12 @@ bool qualify_wayland_output(int scope, unsigned uid = 65534, bool crash = false)
                 char fd[16];
                 snprintf(fd, sizeof(fd), "%d", crash_ready[1]);
                 execl("/usr/bin/wayland-scene-test", "wayland-scene-test", "--egl-crash", fd, nullptr);
+                _exit(127);
+            }
+            if (TUNIX_WAYLAND_OUTPUT_TEST == 4) {
+                if (!access("/usr/bin/tunix-compositor-trace", X_OK))
+                    setenv("TUNIX_LATENCY_TRACE", "1", 1);
+                execl("/usr/bin/wayland-latency", "wayland-latency", nullptr);
                 _exit(127);
             }
             execl("/usr/bin/wayland-scene-test", "wayland-scene-test",

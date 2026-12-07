@@ -693,7 +693,7 @@ int Store::autologin() {
         return -EINVAL;
     if (!strcmp(text, "mode=autologin\n"))
         return 1;
-    if (!strcmp(text, "mode=firstboot\n") || !strcmp(text, "mode=login\n"))
+    if (!strcmp(text, "mode=graphical\n") || !strcmp(text, "mode=firstboot\n") || !strcmp(text, "mode=login\n"))
         return 0;
     return -EINVAL;
 }

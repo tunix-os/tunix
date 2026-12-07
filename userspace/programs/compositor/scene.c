@@ -1,3 +1,4 @@
+#include "latency_trace.h"
 #include "scene.h"
 #include "gpu.h"
 #include "seat.h"
@@ -151,6 +152,7 @@ static int paint(void *opaque) {
     if (scene->suspended)
         return 0;
     if (pixman_region32_not_empty(&scene->damage)) {
+        PROBE_STAMP(paint);
         if (output->gpu) {
             draw_gpu(scene);
         } else if (!draw_software(scene)) {
@@ -158,6 +160,18 @@ static int paint(void *opaque) {
         }
         if (output->present && output->present(output, &scene->damage))
             goto failed;
+#ifdef TUNIX_FRAME_TRACE
+        if (probe.dispatch && probe.commit >= probe.dispatch) {
+            char line[192];
+            const int length = snprintf(line, sizeof(line), "FRAME %u %u %llu %llu %llu %llu %llu\n", probe.sequence, probe.input_ms,
+                   (unsigned long long)probe.dispatch, (unsigned long long)probe.commit,
+                   (unsigned long long)probe.paint, (unsigned long long)probe.submit,
+                   (unsigned long long)probe_now());
+            if (length > 0 && (size_t)length < sizeof(line))
+                (void)write(STDOUT_FILENO, line, (size_t)length);
+            probe.dispatch = 0;
+        }
+#endif
         pixman_region32_clear(&scene->damage);
     }
 
@@ -597,6 +611,7 @@ void scene_cursor(struct Scene *scene, int x, int y, bool visible) {
 }
 
 static void commit(struct wl_client *client, struct wl_resource *resource) {
+    PROBE_STAMP(commit);
     (void)client;
     struct Surface *surface = wl_resource_get_user_data(resource);
     struct Scene *scene = surface->scene;

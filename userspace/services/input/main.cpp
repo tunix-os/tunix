@@ -161,8 +161,16 @@ void merge(bool deliver = true) {
                 if (phase && usage >= 0xe0 && usage < 0xe8)
                     continue;
                 const auto code = input::hid::evdev_key[usage];
-                if (code && pressed.contains(usage) != keys.contains(usage))
+                if (code && pressed.contains(usage) != keys.contains(usage)) {
+#if TUNIX_SCHED_WAKE_PROFILE
+                    // Join the isolated benchmark's key-down transition to the
+                    // original kernel report. No key value is stored.
+                    if (keys.contains(usage))
+                        tunix_input_service(TU_INPUT_TRACE_PUBLISH,
+                                            reinterpret_cast<void*>(terminal_link.trace_id));
+#endif
                     seat_link.emit(TU_SEAT_KEY, time / 1000000, code, keys.contains(usage));
+                }
             }
         }
     }

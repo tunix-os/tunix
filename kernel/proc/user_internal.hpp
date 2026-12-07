@@ -1,4 +1,5 @@
 #pragma once
+#include "seat_offer.hpp"
 #include <tunix/scheduling.h>
 #include <tunix/login.h>
 #include "internal.hpp"
@@ -174,6 +175,7 @@ long open_boot_check_partition(const storage::Volume&);
 long storage_control(uintptr_t request);
 void login_peer_snapshot(Process&, tunix_login_peer&);
 long login_control(uint64_t operation, uintptr_t request);
+bool seat_login_generation(Process&, SeatEpoch&);
 long login_terminal_snapshot(Process&, tunix_login_identity&, bool leader);
 long namespace_control(uint64_t operation, int fd, unsigned flags, uintptr_t output);
 void release_fs_context(FsContext*);
@@ -191,6 +193,7 @@ struct Process {
     UserIdentity identity;
     uint64_t incarnation = 0;
     uint64_t image_epoch = 1;
+    SeatOffer* seat_offer = nullptr; ///< Allocated on first foreground offer, never inherited.
     uint64_t started_ns = 0, started_realtime_ns = 0;
     bool started_realtime_valid = false;
     char observed_name[TU_PROCESS_INFO_NAME] = "userspace"; // image_lock

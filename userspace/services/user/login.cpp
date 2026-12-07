@@ -1,6 +1,8 @@
 #include "client.hpp"
 #include "prompt.hpp"
 #include <tunix/login.h>
+#include <tunix/greeter.h>
+#include <sys/socket.h>
 #include <tunix/capability.h>
 #include <tunix.h>
 #include <errno.h>
@@ -20,7 +22,31 @@
 namespace {
 using service::users::Client;
 using service::users::interrupted;
-using service::users::response;
+bool graphical;
+// Init reserves fd 8 for policy's retirement receipt and fd 9 for the UI.
+constexpr int dialog = 9;
+
+bool response(const char* label, char* output, size_t capacity, bool secret) {
+    if (!graphical)
+        return service::users::response(label, output, capacity, secret);
+    tunix_greeter_prompt question{};
+    question.operation = secret ? TU_GREETER_SECRET : TU_GREETER_PROMPT;
+    question.capacity = capacity;
+    if (strlen(label) >= sizeof(question.label))
+        return false;
+    strcpy(question.label, label);
+    if (send(dialog, &question, sizeof(question), MSG_NOSIGNAL) != sizeof(question)) {
+        errno = EIO;
+        return false;
+    }
+    const auto length = recv(dialog, output, capacity, MSG_TRUNC);
+    if (length > 0 && size_t(length) <= capacity && !output[length - 1] &&
+        strlen(output) == size_t(length - 1))
+        return true;
+    explicit_bzero(output, capacity);
+    errno = EIO;
+    return false;
+}
 using service::users::signals;
 
 bool reset_terminal() {
@@ -164,6 +190,11 @@ bool terminal_owner(const tunix_user_reply& reply) {
     char login_name[258];
     snprintf(login_name, sizeof(login_name), "-%s", name);
     char* arguments[]{login_name, nullptr};
+    if (graphical) {
+        execl("/usr/bin/startwayland", "startwayland", nullptr);
+        perror("graphical login session");
+        _exit(1);
+    }
     execve(account.shell, arguments, environ);
     perror("login shell");
     _exit(1);
@@ -171,6 +202,7 @@ bool terminal_owner(const tunix_user_reply& reply) {
 }
 
 extern "C" int main(int argc, char** argv) {
+    graphical = getenv("TUNIX_GREETER_FD") != nullptr;
     const bool autologin = argc == 2 && !strcmp(argv[1], "--autologin=root");
     if ((argc != 1 && !autologin) || getuid() || geteuid() || getgid() || scope() < 0)
         return 77;
@@ -262,6 +294,15 @@ extern "C" int main(int argc, char** argv) {
             reply.gid == UINT32_MAX) {
             dprintf(1, "Login incorrect.\n");
             continue;
+        }
+        if (graphical) {
+            const char finish = TU_GREETER_FINISH;
+            char ack;
+            if (send(dialog, &finish, 1, MSG_NOSIGNAL) != 1 ||
+                recv(8, &ack, 1, MSG_TRUNC) != 1 || ack != TU_GREETER_RETIRED)
+                return 1;
+            close(dialog);
+            close(8);
         }
         tunix_login_identity identity{};
         identity.version = TUNIX_LOGIN_VERSION;

@@ -6,8 +6,10 @@
   "host_tools": ["make", "gcc", "wayland-scanner"],
   "build_system": "make",
   "build_dependencies": ["libwayland-dev", "wayland-protocols", "libpixman-1-dev", "libxkbcommon-dev", "mesa-dev", "tunix-wayland-protocols"],
-  "runtime_dependencies": ["libwayland-server0", "libpixman-1-0", "libxkbcommon0", "libegl-mesa0", "libgles2"],
+  "runtime_dependencies": ["libwayland-server0", "libpixman-1-0", "libxkbcommon0", "libegl-mesa0", "libgles2", "weston-simple-shm", "coreutils"],
   "install_files": [
+    {"from": "tunix-greeter", "to": "usr/libexec/tunix-greeter", "mode": "755"},
+    {"from": "startwayland", "source": true, "to": "usr/bin/startwayland", "mode": "755"},
     {"from": "tunix-compositor", "to": "usr/bin/tunix-compositor", "mode": "755"}
   ]
 }

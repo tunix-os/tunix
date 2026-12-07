@@ -2,6 +2,7 @@
 #include "user_internal.hpp"
 #include <kernel/heap.hpp>
 #include <kernel/terminal.hpp>
+#include <kernel/usb/seat.hpp>
 #include <kernel/clock.hpp>
 #include <new>
 
@@ -428,6 +429,7 @@ long change_group(Process& caller, Process& process, int32_t number) {
             result = 0;
         }
     }
+    usb::seat::revalidate_login(process.pid);
     drain_orphan_events();
     put_group(retired);
     put_group(candidate);
@@ -471,6 +473,7 @@ long create_session(Process& process) {
             group = nullptr; // Membership now owns both objects.
         }
     }
+    usb::seat::revalidate_login(process.pid);
     drain_orphan_events();
     put_group(retired);
     put_group(group);
@@ -730,6 +733,32 @@ long terminal_acquire(TerminalAuthority& terminal, bool explicit_request) {
     return 0;
 }
 
+bool physical_login_foreground(Process& process, const tunix_login_identity& login,
+                               unsigned& vt, uint64_t& generation) {
+    LockedIrq guard(relationships);
+    auto* group = process.group_owner;
+    auto* session = group ? group->session : nullptr;
+    auto* terminal = session ? session->terminal : nullptr;
+    if (!terminal || session->terminal_hung_up || terminal->owner != session ||
+        terminal->foreground != group || terminal->device_id != login.terminal ||
+        !terminal->endpoint || !kernel::terminal::physical(*terminal->endpoint))
+        return false;
+
+    // Foreground changes during ordinary shell job control advance generation.
+    // Identify the login by its original session leader, then stamp this grant
+    // with the *current* generation so a subsequent foreground change retires it.
+    bool same_login = false;
+    identities.visit(session->identity.number, [&](IdRecord& record) {
+        same_login = record.process && record.process->incarnation == login.identity &&
+                     !__atomic_load_n(&record.process->dying, __ATOMIC_ACQUIRE);
+    });
+    if (!same_login)
+        return false;
+    vt = kernel::terminal::console_index(*terminal->endpoint);
+    generation = terminal->generation;
+    return true;
+}
+
 // The caller retains its process and holds terminal transition admission when
 // establishing identity. This is descriptive login metadata, not an FD grant.
 long login_terminal_snapshot(Process& process, tunix_login_identity& result, bool leader) {
@@ -808,6 +837,7 @@ long terminal_control(TerminalAuthority& terminal, unsigned command, int32_t num
             result = 0;
         }
     }
+    usb::seat::revalidate_login();
     release_terminal_group(retired);
     if (stopped) {
         task->terminal_retry = true;
@@ -849,6 +879,7 @@ void terminal_disconnect(TerminalAuthority& authority) {
         released->hung_up_terminal = authority.device_id;
         advance_terminal(authority);
     }
+    usb::seat::revalidate_login();
     // Association pins keep both objects alive until signal delivery completes.
     terminal::hangup(terminal::instance(authority));
     if (foreground) {

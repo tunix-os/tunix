@@ -17,6 +17,7 @@ struct RenderLease {
 };
 namespace {
 SpinLock render_leases;
+RenderLease* scanout_connections; // Registered only for session-delegated physical outputs.
 void unlink_render(RenderLease& lease) {
     if (!lease.link) return;
     __atomic_store_n(lease.link, lease.next, __ATOMIC_RELEASE);
@@ -443,7 +444,7 @@ struct Endpoint {
     uint64_t display_grant = 0;
     tunix_login_peer login_peer{};
     uint64_t bound_process = 0, bound_image = 0;
-    RenderLease render{};
+    RenderLease render{}, scanout{};
     unsigned reply_bytes{};
     bool needs_profile = false;
     vfs::File* pending_next = nullptr;
@@ -556,6 +557,7 @@ void release_endpoint(Endpoint& endpoint) {
     if (endpoint.bound_process && !endpoint.needs_profile) {
         LockedIrq guard(render_leases);
         unlink_render(endpoint.render);
+        unlink_render(endpoint.scanout);
     }
     close_endpoint(endpoint);
     put_transport(*endpoint.transport);
@@ -1235,6 +1237,50 @@ void bind_display_transport(vfs::File& file, user::Process& owner, unsigned repl
     __atomic_store_n(&owner.render_leases, &lease, __ATOMIC_RELEASE);
 }
 
+// Register before publishing the connected pair. Comparing under the same
+// lock as withdrawal closes the connect-vs-revoke race after directory lookup.
+bool track_scanout(vfs::File& file, uint64_t grant) {
+    if (!grant)
+        return true;
+    auto& endpoint = *static_cast<Endpoint*>(file.context);
+    LockedIrq guard(render_leases);
+    if (!usb::seat::current_display_grant(grant))
+        return false;
+    endpoint.display_grant = grant;
+    auto& lease = endpoint.scanout;
+    lease.next = scanout_connections;
+    lease.link = &scanout_connections;
+    if (lease.next)
+        lease.next->link = &lease.next;
+    scanout_connections = &lease;
+    return true;
+}
+
+// Closing the compositor endpoint wakes the driver worker even when a fork
+// retained an FD. The driver fences scanout before releasing mapping backing.
+void withdraw_stale_scanouts() {
+    for (;;) {
+        Endpoint* retired = nullptr;
+        {
+            LockedIrq guard(render_leases);
+            for (auto* lease = scanout_connections; lease; lease = lease->next) {
+                auto* endpoint = reinterpret_cast<Endpoint*>(
+                    reinterpret_cast<char*>(lease) - offsetof(Endpoint, scanout));
+                if (usb::seat::current_display_grant(endpoint->display_grant))
+                    continue;
+                unlink_render(*lease);
+                __atomic_add_fetch(&endpoint->transport->references, 1u, __ATOMIC_RELAXED);
+                retired = endpoint;
+                break;
+            }
+        }
+        if (!retired)
+            return;
+        close_endpoint(*retired);
+        put_transport(*retired->transport);
+    }
+}
+
 // An inherited FD can keep a file alive after its owner exits. Close the
 // transport on image retirement even in that case. The temporary transport
 // reference keeps the embedded endpoint alive while queued rights are dropped.
@@ -1374,6 +1420,10 @@ void set_peer(vfs::File& file, const tunix_ucred& peer) {
 
 const tunix_ucred& transport_peer(const vfs::File& file) {
     return static_cast<const Endpoint*>(file.context)->peer;
+}
+
+const tunix_login_peer& transport_login_peer(const vfs::File& file) {
+    return static_cast<const Endpoint*>(file.context)->login_peer;
 }
 
 void set_login_peer(vfs::File& file, const tunix_login_peer& peer) {

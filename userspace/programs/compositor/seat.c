@@ -1,3 +1,4 @@
+#include "latency_trace.h"
 #include "seat.h"
 #include "scene.h"
 
@@ -125,6 +126,21 @@ static void keyboard_focus(struct Seat *seat, struct wl_resource *surface) {
 static void key(struct Seat *seat, uint32_t time, unsigned code, bool down) {
     if (code >= seat->key_count || seat->pressed[code] == down)
         return;
+#ifdef TUNIX_FRAME_TRACE
+    if (down) {
+        ++probe.sequence;
+        probe.input_ms = time;
+        PROBE_STAMP(dispatch);
+    }
+#endif
+    // Physical-session logout stays in the compositor event loop. Clients
+    // cannot synthesize events on the receive-only seat descriptor.
+    if (down && code == 14 /* evdev KEY_BACKSPACE */ &&
+        xkb_state_mod_name_is_active(seat->keys, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_DEPRESSED) > 0 &&
+        xkb_state_mod_name_is_active(seat->keys, XKB_MOD_NAME_ALT, XKB_STATE_MODS_DEPRESSED) > 0) {
+        wl_display_terminate(seat->scene->display);
+        return;
+    }
     seat->pressed[code] = down;
     xkb_state_update_key(seat->keys, code + KEYCODE_OFFSET, down ? XKB_KEY_DOWN : XKB_KEY_UP);
     const uint32_t next[] = {

@@ -3,8 +3,10 @@
 #include <errno.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <tunix/display_inventory.h>
 #include <tunix/seat.h>
+#include <tunix/service.h>
 #include <unistd.h>
 
 namespace tunix::display::policy {
@@ -17,18 +19,35 @@ public:
 
     bool expect(char expected) const {
         pollfd watch{control_, POLLIN, 0};
-        int result;
-        do {
-            result = poll(&watch, 1, 5000);
-        } while (result < 0 && errno == EINTR);
-        char byte;
-        return result == 1 && read(control_, &byte, 1) == 1 && byte == expected;
+        auto milliseconds = []() -> int64_t {
+            timespec now{};
+            if (clock_gettime(CLOCK_MONOTONIC, &now))
+                return -1;
+            return int64_t(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
+        };
+        const auto start = milliseconds();
+        if (start < 0)
+            return false;
+        const auto deadline = start + 5000;
+        for (auto now = start; now >= 0 && now < deadline; now = milliseconds()) {
+            const int ready = poll(&watch, 1, int(deadline - now));
+            if (ready < 0 && errno == EINTR)
+                continue;
+            if (ready != 1)
+                return false;
+            char byte;
+            const auto count = recv(control_, &byte, 1, MSG_DONTWAIT | MSG_TRUNC);
+            if (count < 0 && (errno == EINTR || errno == EAGAIN))
+                continue;
+            return count == 1 && byte == expected;
+        }
+        return false;
     }
 
-    bool launch(pid_t child) {
+    bool launch(pid_t child, bool prelogin = false) {
         child_ = child;
         int grants[2];
-        return grant(grants) && send(control_, grants, sizeof(grants), MSG_NOSIGNAL) == sizeof(grants) &&
+        return grant(grants, prelogin) && send(control_, grants, sizeof(grants), MSG_NOSIGNAL) == sizeof(grants) &&
                commit();
     }
 
@@ -51,7 +70,7 @@ public:
     }
 
     void stop_delivery() {
-        if (parked_)
+        if (text_route_pending_)
             tunix_seat_control(TU_SEAT_PAUSE, 0);
     }
 
@@ -62,11 +81,17 @@ public:
     bool visible() const { return visible_; }
 
     bool restore_text() {
-        if (!parked_)
-            return true;
-        if (tunix_rebind_display_terminal(gpu_) || tunix_seat_control(TU_SEAT_TEXT, 0))
-            return false;
-        parked_ = false;
+        if (text_output_pending_) {
+            if (tunix_rebind_display_terminal(gpu_))
+                return false;
+            text_output_pending_ = false;
+        }
+        if (text_route_pending_) {
+            if (tunix_seat_control(TU_SEAT_TEXT, 0))
+                return false;
+            text_route_pending_ = false;
+        }
+        visible_ = false;
         return true;
     }
 
@@ -75,13 +100,15 @@ private:
         return send(control_, &command, sizeof(command), MSG_NOSIGNAL) == sizeof(command);
     }
 
-    bool grant(int (&fds)[2]) {
+    bool grant(int (&fds)[2], bool prelogin = false) {
         if (tunix_seat_control(TU_SEAT_PAUSE, 0))
             return false;
-        parked_ = true;
+        text_route_pending_ = true;
+        // PARK can drop the terminal connection even on a retirement error.
+        text_output_pending_ = true;
         if (tunix_park_display_terminal())
             return false;
-        fds[1] = tunix_seat_control(TU_SEAT_PREPARE, child_);
+        fds[1] = tunix_seat_control(prelogin ? TU_SEAT_PREPARE_BOOT_VT : TU_SEAT_PREPARE, child_);
         if (fds[1] < 0)
             return false;
         fds[0] = tunix_delegate_display(gpu_, child_);
@@ -97,6 +124,7 @@ private:
 
     int gpu_, control_;
     pid_t child_ = -1;
-    bool visible_ = false, parked_ = false;
+    bool visible_ = false;
+    bool text_route_pending_ = false, text_output_pending_ = false;
 };
 }

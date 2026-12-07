@@ -1,3 +1,4 @@
+#include "latency_trace.h"
 #include "gpu.h"
 #include "scene.h"
 #include "tunix-buffer-v1-server.h"
@@ -399,6 +400,7 @@ int graphics_present(struct Output *output, const pixman_region32_t *damage) {
         errno = EIO;
         return -1;
     }
+    PROBE_STAMP(submit);
     const int status = tunix_display_present_gpu(&gpu->scanout, fd);
     close(fd);
     return status;

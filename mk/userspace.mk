@@ -644,7 +644,7 @@ $(BUILD_DIR)/userspace/virtio-gpu-drv.elf: $(BUILD_DIR)/userspace/services/displ
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/display/virtio/main.d
 
-$(BUILD_DIR)/userspace/init/main.o $(BUILD_DIR)/userspace/services/display/policy/main.o: USER_EXTRA_CPPFLAGS += -DTUNIX_WAYLAND_OUTPUT_TEST=$(or $(filter 1 2 3,$(WAYLAND_OUTPUT_TEST)),0) -DTUNIX_MESA_PRESENT_TEST=$(if $(filter 1,$(MESA_PRESENT_TEST)),1,0) -DTUNIX_GPU_CONSOLE_TEST=$(if $(filter 1,$(GPU_CONSOLE_TEST)),1,0) -DTUNIX_GPU_SESSION_TEST=$(if $(filter 1,$(GPU_SESSION_TEST)),1,0)
+$(BUILD_DIR)/userspace/init/main.o $(BUILD_DIR)/userspace/services/display/policy/main.o: USER_EXTRA_CPPFLAGS += -DTUNIX_WAYLAND_OUTPUT_TEST=$(or $(filter 1 2 3 4,$(WAYLAND_OUTPUT_TEST)),0) -DTUNIX_MESA_PRESENT_TEST=$(if $(filter 1,$(MESA_PRESENT_TEST)),1,0) -DTUNIX_GPU_CONSOLE_TEST=$(if $(filter 1,$(GPU_CONSOLE_TEST)),1,0) -DTUNIX_GPU_SESSION_TEST=$(if $(filter 1,$(GPU_SESSION_TEST)),1,0)
 
 TERMINAL_FONT_SIZE ?= 13
 $(BUILD_DIR)/userspace/terminal-srv.elf: $(BUILD_DIR)/userspace/services/terminal/font.o

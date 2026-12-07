@@ -165,8 +165,7 @@ carry no display authority.
 
 EGL export makes one GPU snapshot blit. Scanout of that immutable source uses its existing texture. Mutable sources use one GPU copy per frame. Status acknowledges completed GPU and device commands rather
 than a measured vblank. The mutable path reuses two mode-sized fronts. The snapshot path retains the active leaf and a prepared replacement.
-Wayland's compositor will need its own policy-mediated output lease and
-buffer-release integration before offering windows to applications.
+The Wayland compositor uses the same output lease when presenting EGL windows.
 
 ## Software compositor enrollment
 
@@ -184,5 +183,4 @@ into the mapped surface. The driver performs the device upload, with reuse
 after its completion. PID 1 does not relay pixel data.
 
 The boot fixture holds the output before terminal launch, then waits for
-compositor retirement and opens the regular text VT. Session switching
-between live terminal and graphical owners is part of the later seat policy.
+compositor retirement and opens the regular text VT. For a logged-in session, display-srv redeems the compositor invitation, parks the text VT and restores text at logout. See [local graphical sessions](graphics-render-plan.md#starting-and-ending-a-local-session).

@@ -4,7 +4,7 @@
 #include <kernel/vga.hpp>
 #include <kernel/irq_state.hpp>
 #include <kernel/diagnostic.hpp>
-#include "font8x8.hpp"
+#include <tunix/font8x8.h>
 #include <kernel/virtual_memory.hpp>
 
 namespace kernel::display {

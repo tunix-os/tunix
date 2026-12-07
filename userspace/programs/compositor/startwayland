@@ -1,0 +1,11 @@
+#!/bin/sh
+# Launch in the shell's foreground job so the kernel can check the physical VT.
+set -eu
+umask 077
+runtime=$(mktemp -d /tmp/wayland-session.XXXXXXXX)
+export XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY=wayland-0
+trap 'rmdir "$runtime" 2>/dev/null || :' EXIT
+if [ "$#" -eq 0 ]; then
+    set -- -- /usr/bin/weston-simple-shm
+fi
+/usr/bin/tunix-compositor --local-session --socket "$WAYLAND_DISPLAY" "$@"
