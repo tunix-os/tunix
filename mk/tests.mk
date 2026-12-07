@@ -3112,7 +3112,7 @@ test-virtio-gpu-queue: $(BUILD_DIR)/tests/virtio_gpu_queue_test
 	$<
 $(BUILD_DIR)/tests/virtio_gpu_queue_test: tests/virtio_gpu_queue_test.cpp userspace/services/display/virtio/queue.hpp userspace/services/display/virtio/control.hpp userspace/services/display/contract.hpp userspace/services/virtio/split_queue.hpp include/tunix/virtio_ring_layout.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -I. -Iinclude "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Wl,--wrap=malloc -I. -Iinclude "$<" -o "$@"
 
 .PHONY: test-virtio-gpu-guest
 ifeq ($(SELF_TESTS),1)
@@ -3121,13 +3121,13 @@ endif
 test-virtio-gpu-guest: check-qemu
 	$(if $(filter 1,$(SELF_TESTS)),,$(error test-virtio-gpu-guest needs SELF_TESTS=1 for guest qualification))
 	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/kernel/tunix.elf" --output "$(BUILD_DIR)/images/virtio-gpu.img" --virtio-gpu
-	$(PYTHON) tools/virtio_gpu_guest.py --qemu "$(QEMU)" --image "$(BUILD_DIR)/images/virtio-gpu.img" --code "$(OVMF_CODE)" --vars "$(OVMF_VARS)" --vendor "$(IOMMU_TEST_VENDOR)"
+	$(PYTHON) tools/virtio_gpu_guest.py $(if $(filter 1,$(QEMU_VIRGL)),--virgl) --qemu "$(QEMU)" --image "$(BUILD_DIR)/images/virtio-gpu.img" --code "$(OVMF_CODE)" --vars "$(OVMF_VARS)" --vendor "$(IOMMU_TEST_VENDOR)"
 
 .PHONY: test-virtio-gpu-production
 test-virtio-gpu-production: check-qemu
 	$(MAKE) kernel BUILD_DIR="$(BUILD_DIR)/gpu-production" SELF_TESTS=0 SCHED_DEBUG=0 GPU_SESSION_TEST=1
 	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/gpu-production/kernel/tunix.elf" --output "$(BUILD_DIR)/gpu-production/images/virtio-gpu.img" --virtio-gpu
-	$(PYTHON) tools/virtio_gpu_guest.py --production --qemu "$(QEMU)" --image "$(BUILD_DIR)/gpu-production/images/virtio-gpu.img" --code "$(OVMF_CODE)" --vars "$(OVMF_VARS)" --vendor "$(IOMMU_TEST_VENDOR)"
+	$(PYTHON) tools/virtio_gpu_guest.py $(if $(filter 1,$(QEMU_VIRGL)),--virgl) --production --qemu "$(QEMU)" --image "$(BUILD_DIR)/gpu-production/images/virtio-gpu.img" --code "$(OVMF_CODE)" --vars "$(OVMF_VARS)" --vendor "$(IOMMU_TEST_VENDOR)"
 
 # Build the strike on the host; the renderer needs only the coverage masks.
 FONT_PYTHON ?= /usr/bin/python3

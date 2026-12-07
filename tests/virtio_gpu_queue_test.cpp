@@ -4,6 +4,12 @@
 using namespace tunix::display::virtio;
 using Ring = tunix::virtio::SplitQueue::Ring;
 
+static bool refuse_allocation;
+extern "C" void* __real_malloc(size_t);
+extern "C" void* __wrap_malloc(size_t bytes) {
+    return refuse_allocation ? nullptr : __real_malloc(bytes);
+}
+
 int main() {
     constexpr unsigned depth = 4;
     constexpr uint64_t iova = 0x140000000;
@@ -35,4 +41,63 @@ int main() {
     finish(2, 2, 2, 0x1100); // Old reply in a reused slot.
     assert(queue.collect(consume) == ControlQueue::Result::uncertain && last == 1);
     assert(!submit(4) && !queue.arm_interrupts());
+
+    constexpr size_t offset = ControlQueue::arena_bytes(depth);
+    alignas(16) uint8_t extended[offset + 4096]{};
+    ControlQueue staged;
+    assert(staged.initialize(extended, iova, sizeof(extended), depth, 4096));
+    Ring extended_ring(extended, tunix::virtio::RingLayout::for_depth(depth));
+    struct Command { Header header; uint8_t payload[160]; };
+    Command command{request(0x0207, 1), {}};
+    command.header.context = 7;
+    constexpr unsigned length = sizeof(Header) + 1408;
+    refuse_allocation = true;
+    assert(!staged.submit_staged(offset, &command, sizeof(command), length, 0x1103));
+    assert(staged.published() == 0);
+    refuse_allocation = false;
+    assert(staged.submit_staged(offset, &command, sizeof(command), length, 0x1103));
+    command.header.fence = 2;
+    assert(!staged.submit_staged(offset + 8, &command, sizeof(command), length, 0x1103));
+    assert(staged.submit_staged(offset + 2048, &command, sizeof(command), length, 0x1103));
+    Header response = request(0x1103, 2);
+    response.context = 7;
+    auto* payload = extended + (extended_ring.descriptors[3].address - iova);
+    memcpy(payload, &response, sizeof(response));
+    payload[length - 1] = 42;
+    extended_ring.completed()[0].id = 2;
+    extended_ring.completed()[0].length = length;
+    extended_ring.used[1] = 1;
+    auto check = [&](uint64_t fence, const uint8_t* copy, size_t size) {
+        assert(fence == 2 && size == length && copy != payload && copy[length - 1] == 42);
+    };
+    assert(staged.collect(check) == ControlQueue::Result::done);
+
+    // One slot remains live. Replacing its grant is forbidden until retirement.
+    alignas(16) uint8_t grant[12288]{};
+    constexpr uint64_t grant_iova = iova + 0x200000;
+    assert(!staged.staging_extent(grant, grant_iova, sizeof(grant)));
+    response.fence = 1;
+    memcpy(extended + (extended_ring.descriptors[1].address - iova), &response, sizeof(response));
+    extended_ring.completed()[1].id = 0;
+    extended_ring.completed()[1].length = length;
+    extended_ring.used[1] = 2;
+    assert(staged.collect([](auto...) {}) == ControlQueue::Result::done);
+    assert(staged.staging_extent(grant, grant_iova, sizeof(grant)));
+    command.header.fence = 3;
+    constexpr unsigned large_reply = 8193;
+    assert(staged.submit_staged(0, &command, sizeof(command), large_reply, 0x1103));
+    assert(!staged.staging_extent(nullptr, 0, 0));
+    const auto head = extended_ring.available[2 + 2];
+    const auto& desc = extended_ring.descriptors[head + 1];
+    assert(desc.address == grant_iova + sizeof(command) && desc.length == large_reply);
+    response.fence = 3;
+    memcpy(grant + sizeof(command), &response, sizeof(response));
+    grant[sizeof(command) + large_reply - 1] = 0xa5;
+    extended_ring.completed()[2].id = head;
+    extended_ring.completed()[2].length = large_reply;
+    extended_ring.used[1] = 3;
+    assert(staged.collect([](uint64_t fence, const uint8_t* data, size_t size) {
+        assert(fence == 3 && size == large_reply && data[size - 1] == 0xa5);
+    }) == ControlQueue::Result::done);
+    assert(staged.staging_extent(nullptr, 0, 0));
 }

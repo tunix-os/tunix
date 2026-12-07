@@ -72,6 +72,7 @@ struct DisplayBacking {
     OwnedArray<uint64_t> frames;
     service_instance::Charge charge;
     DisplayBacking* next{};
+    bool driver_private{};
     uint64_t identity{}, offset{}, bytes{};
     uintptr_t address{};
 };
@@ -410,7 +411,7 @@ uint64_t dma_frame(const Grant& g, size_t page) {
 // The GPU writes queue completions, but only reads the linear pixel backing.
 bool device_writable(const Device& d, size_t page) {
     return d.provider->policy != &gpu::virtio_policy ||
-           page * memory::page_size < tunix::virtio_gpu::queue_bytes(d.queues.display.depth);
+           page * memory::page_size < tunix::virtio_gpu::private_bytes(d.queues.display.depth, d.queues.display.capsets != 0);
 }
 
 uint64_t provider_frame(const Device& d, const Grant& g) {
@@ -492,7 +493,7 @@ bool translate_display(Device& d, const DisplayBacking& backing, bool map) {
                 uncertain();
             if (capacity == iommu::QueueSpace::ready) {
                 if (!engine.update_pages(*d.domain, d.limits.iova.begin + backing.offset,
-                                         map ? backing.frames.data : nullptr, backing.frames.size, done)) {
+                                         map ? backing.frames.data : nullptr, backing.frames.size, done, backing.driver_private)) {
                     if (!map || !engine.healthy())
                         uncertain();
                     return false; // No leaf changed on failed map preflight.
@@ -515,7 +516,8 @@ bool translate_display(Device& d, const DisplayBacking& backing, bool map) {
 long allocate_display(Grant& g, Device& d, user::Process& p,
                       vfs::Transfer& transfer, tunix_display_surface& r) {
     const auto aperture = gpu::arena_ceiling;
-    if (r.identity || r.address || r.peer < 0 || !r.bytes || ((r.offset | r.bytes) & 4095) ||
+    const bool driver_private = r.operation == TU_DISPLAY_PRIVATE_ALLOCATE;
+    if (r.identity || r.address || (driver_private ? r.peer != -1 : r.peer < 0) || !r.bytes || ((r.offset | r.bytes) & 4095) ||
         r.offset < driver_bytes(d) || r.offset >= aperture || r.bytes > aperture - r.offset)
         return -TU_EINVAL;
     for (auto* b = g.display_backing; b; b = b->next)
@@ -526,6 +528,7 @@ long allocate_display(Grant& g, Device& d, user::Process& p,
     if (!storage)
         return -TU_ENOMEM;
     auto* backing = new (storage) DisplayBacking{};
+    backing->driver_private = driver_private;
     backing->offset = r.offset;
     backing->bytes = r.bytes;
     const size_t pages = r.bytes / 4096;
@@ -550,9 +553,15 @@ long allocate_display(Grant& g, Device& d, user::Process& p,
         return -TU_ENOMEM;
     }
     // The offer's copyout precedes activation of the prepared driver PTEs.
-    const auto error = display_surface::offer(g.surfaces, p, backing->frames.data, pages,
+    long error;
+    if (driver_private) {
+        r.address = backing->address;
+        error = transfer.out(transfer.context, 0, &r, sizeof(r)) ? 0 : -TU_EFAULT;
+    } else {
+        error = display_surface::offer(g.surfaces, p, backing->frames.data, pages,
                                               driver_bytes(d), transfer, r,
                                               r.offset, backing->address);
+    }
     if (error) {
         if (!user::revoke_device(*g.space, backing->address, backing))
             debug::panic("display", "lost unpublished driver mapping");
@@ -569,10 +578,11 @@ long allocate_display(Grant& g, Device& d, user::Process& p,
     return 0;
 }
 
-long withdraw_display(Grant& g, Device& d, uint64_t identity) {
-    const auto error = display_surface::withdraw(g.surfaces, identity);
+long withdraw_display(Grant& g, Device& d, uint64_t identity, bool driver_private = false) {
+    const auto error = driver_private ? -TU_ENOENT : display_surface::withdraw(g.surfaces, identity);
     auto** link = &g.display_backing;
-    while (*link && (*link)->identity != identity)
+    while (*link && ((*link)->driver_private != driver_private ||
+                     (driver_private ? (*link)->offset : (*link)->identity) != identity))
         link = &(*link)->next;
     if (!*link)
         return error;
@@ -1485,6 +1495,20 @@ long activate(Grant& g, user::Process& p, vfs::File& input) {
             uncertain();
         first += count;
     }
+#if TUNIX_SELF_TESTS
+    if (d.queues.display.capsets && d.provider->policy == &gpu::virtio_policy) {
+        Lock unit(c.engine->submission_mutex());
+        const size_t front = tunix::virtio_gpu::private_bytes(d.queues.display.depth, true) / 4096;
+        // Read the hardware-format entries before BME. Check the writable transfer
+        // page and the adjacent scanout page that must deny device writes.
+        for (size_t page = front - 1; page <= front; ++page) {
+            const auto iova = d.limits.iova.begin + page * 4096;
+            const auto physical = dma_frame(g, page);
+            if (iova == physical || !c.engine->verify_leaf(*d.domain, iova, physical, page < front))
+                debug::panic("display", "render fixture DMA isolation check failed");
+        }
+    }
+#endif
     if (d.provider->policy == &nic::rtl8169_policy &&
         !iommu::dmar::enable_nic_upstream(d.record - 1, *c.engine, *d.domain)) {
         if (!g.lifecycle.finish(g.publication))
@@ -1640,10 +1664,13 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
         if (surface.operation == TU_DISPLAY_WITHDRAW && surface.peer == -1 &&
             surface.identity && !surface.offset && !surface.bytes && !surface.address)
             return withdraw_display(g, d, surface.identity);
-        if (surface.operation == TU_DISPLAY_ALLOCATE)
+        if (surface.operation == TU_DISPLAY_PRIVATE_RELEASE && surface.peer == -1 &&
+            surface.offset && !surface.identity && !surface.bytes && !surface.address)
+            return withdraw_display(g, d, surface.offset, true);
+        if (surface.operation == TU_DISPLAY_ALLOCATE || surface.operation == TU_DISPLAY_PRIVATE_ALLOCATE)
             return allocate_display(g, d, p, transfer, surface);
         if (surface.operation != TU_DISPLAY_OFFER) return -TU_EINVAL;
-        const auto queue = tunix::virtio::align(tunix::virtio_gpu::queue_bytes(d.queues.display.depth), 4096);
+        const auto queue = tunix::virtio_gpu::private_bytes(d.queues.display.depth, d.queues.display.capsets != 0);
         return display_surface::offer(g.surfaces, p, g.dma_frames.data,
                                       driver_bytes(d) / 4096, queue, transfer, surface);
     }
@@ -1719,6 +1746,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 request.sequence = display.doorbell;
                 request.bytes = display.scanouts;
                 request.flags = display.edid;
+                request.mapping[1] = display.capsets;
                 request.mapping[0] = gpu::arena_ceiling;
                 return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0 : -TU_EFAULT;
             }

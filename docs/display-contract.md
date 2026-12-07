@@ -97,3 +97,17 @@ on readiness transitions, with arm/recheck before parking. Schedule runnable
 lanes round-robin with item and time budgets independent of capacity. Drain
 device completions regardless of client progress. A stalled lane cannot block
 another lane's publication or force an allocation during retirement.
+
+### Private DMA for the trusted VirGL fixture
+
+The GPU driver queries `TUNIX_DEVICE_GPU_INFO` after activation. In a render
+fixture, `mapping[1]` gives the number of negotiated capsets. The driver reads
+each capset's version and payload size from the device.
+
+| Operation | Ownership and lifetime |
+| --- | --- |
+| `TU_DISPLAY_PRIVATE_ALLOCATE` | The operating descriptor's owner requests an unoccupied, page-aligned IOVA extent beyond the initial arena with `peer=-1`. Each page is charged to the driver, mapped into its address space and admitted for device reads and writes. The returned address belongs to the driver. |
+| `TU_DISPLAY_PRIVATE_RELEASE` | The owner supplies the offset after the last referring fence. Release revokes the CPU mapping and waits for IOMMU invalidation before reclaiming the pages. An unknown submission outcome requires whole-grant retirement. |
+| `TU_DISPLAY_OFFER` | Renderers can receive eligible pixel pages. Private staging and transfer pages cannot be enrolled with this operation. |
+
+The [rendering plan](graphics-render-plan.md) records the dual-IOMMU tests.

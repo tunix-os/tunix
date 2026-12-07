@@ -15,6 +15,7 @@ struct QueueGeometry {
         unsigned depth{}, doorbell{}, scanouts{};
         bool edid{};
         size_t arena_bytes{};
+        uint32_t capsets{};
     } display{};
 };
 

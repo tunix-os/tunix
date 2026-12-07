@@ -3,19 +3,21 @@
 #include <tunix/virtio_ring_layout.hpp>
 
 namespace kernel::device::virtio::gpu {
+constexpr uint64_t virgl = 1;
 constexpr uint64_t edid = 1u << 1;
 
 struct Control {
     unsigned depth{};
     uint32_t doorbell{}; ///< Byte offset within the validated notify capability.
-    bool has_edid{};
+    bool has_edid{}, has_virgl{};
 };
 
 /** Caller holds the device transition lock, has observed reset complete, and
  * owns the common registers. Refuse DMA without modern protected transport.
  * This initializes controlq only. The software text cursor needs no cursorq. */
 template<class Registers>
-bool prepare(Registers& r, const Layout& layout, unsigned budget_depth, Control& out) {
+bool prepare(Registers& r, const Layout& layout, unsigned budget_depth, Control& out,
+             bool render_fixture = false) {
     if (!tunix::virtio::valid_depth(budget_depth) || budget_depth < 2 || r.read8(20))
         return false;
     r.write8(20, 1);
@@ -27,7 +29,7 @@ bool prepare(Registers& r, const Layout& layout, unsigned budget_depth, Control&
     constexpr auto required = modern | platform;
     if ((offered & required) != required)
         return false;
-    const auto accepted = required | (offered & edid);
+    const auto accepted = required | (offered & (edid | (render_fixture ? virgl : 0)));
     r.write32(8, 0);
     r.write32(12, uint32_t(accepted));
     r.write32(8, 1);
@@ -41,7 +43,8 @@ bool prepare(Registers& r, const Layout& layout, unsigned budget_depth, Control&
     if (!tunix::virtio::valid_depth(maximum) || maximum < 2 || r.read16(28) ||
         !notify_offset(layout, r.read16(30), doorbell))
         return false;
-    out = {maximum < budget_depth ? maximum : budget_depth, doorbell, bool(accepted & edid)};
+    out = {maximum < budget_depth ? maximum : budget_depth, doorbell, bool(accepted & edid),
+           bool(accepted & virgl)};
     return true;
 }
 

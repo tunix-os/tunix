@@ -578,6 +578,16 @@ bool Engine::map(Domain& domain, uint64_t iova, uint64_t physical, bool read, bo
     return invalidate(domain, completion);
 }
 
+#if TUNIX_SELF_TESTS
+bool Engine::verify_leaf(Domain& domain, uint64_t iova, uint64_t physical, bool writable) {
+    auto* entry = translation_entry(domain, iova, false);
+    if (!entry || (*entry & 0x000ffffffffff000ull) != physical)
+        return false;
+    const auto permissions = scope_.vendor == Vendor::intel ? *entry : *entry >> 61;
+    return (permissions & 3) == (writable ? 3u : 1u);
+}
+#endif
+
 bool Engine::unmap(Domain& domain, uint64_t iova, Completion* completion) {
     if (!healthy() || !domain.attached || !iova || iova >= domain.arena_bytes() || (iova & 4095)) {
         return false;
@@ -592,7 +602,7 @@ bool Engine::unmap(Domain& domain, uint64_t iova, Completion* completion) {
 }
 
 bool Engine::update_pages(Domain& domain, uint64_t iova, const uint64_t* frames, size_t count,
-                          Completion& completion) {
+                          Completion& completion, bool writable) {
     if (!healthy() || !domain.attached || !iova || (iova & 4095) ||
         iova >= domain.arena_bytes() || !count || count > (domain.arena_bytes() - iova) / 4096)
         return false;
@@ -604,9 +614,10 @@ bool Engine::update_pages(Domain& domain, uint64_t iova, const uint64_t* frames,
             return false;
     }
     const auto read = scope_.vendor == Vendor::intel ? 1ull : (1ull << 61) | 1;
+    const auto write = scope_.vendor == Vendor::intel ? 2ull : (1ull << 62);
     for (size_t i = 0; i < count; ++i) {
         auto* entry = translation_entry(domain, iova + i * 4096, false);
-        *entry = frames ? frames[i] | read : 0;
+        *entry = frames ? frames[i] | read | (writable ? write : 0) : 0;
         publish(entry, 8);
     }
     return invalidate(domain, &completion) || fail();

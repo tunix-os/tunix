@@ -52,6 +52,18 @@ inline bool valid_display_info(const DisplayInfo& info, size_t written,
     return true;
 }
 
+struct GetCapsetInfo {
+    Header header;
+    uint32_t index, padding;
+};
+
+struct CapsetInfo {
+    Header header;
+    uint32_t id, version, bytes, padding;
+};
+
+static_assert(sizeof(GetCapsetInfo) == 32 && sizeof(CapsetInfo) == 40);
+
 struct GetEdid {
     Header header;
     uint32_t scanout, padding;

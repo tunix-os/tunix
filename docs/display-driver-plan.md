@@ -1,8 +1,7 @@
 # Native display bring-up
 
 The first client is the physical text console. Target Q35/OVMF with the 2D
-virtio-vga device, then the Intel UHD display on the N100. Keep demo, survey
-and recovery boots usable during bring-up.
+virtio-vga device. After G3, follow the @subpage graphics_render_plan "VirGL, EGL and Wayland implementation plan" on QEMU. G4/G5 remain the later Intel UHD display work on the N100. Keep demo, survey and recovery boots usable during bring-up.
 
 | Stage | Deliverable | Gate |
 |---|---|---|

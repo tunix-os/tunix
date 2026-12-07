@@ -52,7 +52,7 @@ public:
 private:
     Ring ring_;
     unsigned depth_{};
-    uint64_t begin_{}, end_{};
+    uint64_t begin_{}, end_{}, extra_begin_{}, extra_end_{};
     uint16_t published_{}, collected_{};
     unsigned live_{};
     bool corrupt_{};
@@ -80,10 +80,21 @@ private:
     }
 
     bool contains(uint64_t address, unsigned bytes) const {
-        return bytes && address >= begin_ && address < end_ && bytes <= end_ - address;
+        return bytes && ((address >= begin_ && address < end_ && bytes <= end_ - address) ||
+                         (address >= extra_begin_ && address < extra_end_ && bytes <= extra_end_ - address));
     }
 
 public:
+    /** Bind one additional owner-private DMA mapping while the queue is drained. */
+    bool staging_extent(uint64_t base, size_t bytes) {
+        if (!leases_ || corrupt_ || live_ || base > UINT64_MAX - bytes ||
+            (bytes && base < end_ && begin_ < base + bytes))
+            return false;
+        extra_begin_ = base;
+        extra_end_ = base + bytes;
+        return true;
+    }
+
     SplitQueue() = default;
     SplitQueue(const SplitQueue&) = delete;
     SplitQueue& operator=(const SplitQueue&) = delete;

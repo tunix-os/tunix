@@ -10,4 +10,9 @@ constexpr size_t queue_bytes(unsigned depth) {
     return depth >= 2 && ring.bytes ? virtio::align(ring.bytes, 8) +
         depth / 2 * (command_bytes + response_bytes) : 0;
 }
+// The trusted render fixture reserves a command page and a separate transfer page beyond the inline slots.
+// Surface offers start after this page-aligned private region.
+constexpr size_t private_bytes(unsigned depth, bool render_fixture) {
+    return virtio::align(queue_bytes(depth), 4096) + (render_fixture ? 8192 : 0);
+}
 }

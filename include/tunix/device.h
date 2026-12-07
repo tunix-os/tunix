@@ -82,7 +82,7 @@ struct tunix_device_request {
     /// ABI version, structure size, operation selector and operation-specific flags.
     uint32_t version, size, operation, flags;
     uint64_t id, argument;
-    uint64_t mapping[2]; ///< PREPARE: MMIO/DMA addresses, inactive until activation. GPU_INFO: aperture bytes in [0].
+    uint64_t mapping[2]; ///< PREPARE: MMIO/DMA addresses, inactive until activation. GPU_INFO: aperture bytes in [0], negotiated render capset count in [1].
     /** MANAGER/CLAIM/SCOPE: [0]; LEASE: supervisor [0], ticket [1]; PREPARE: IRQ [0].
      * Unused output slots remain zero. */
     int32_t descriptors[3];

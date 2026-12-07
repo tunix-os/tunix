@@ -1,5 +1,8 @@
 #include "../../build_version.hpp"
 #include "queue.hpp"
+#if TUNIX_SELF_TESTS
+#include "render_fixture.hpp"
+#endif
 #include "resource.hpp"
 #include "session.hpp"
 #include <new>
@@ -52,6 +55,7 @@ class Driver {
     SurfaceArena arena_;
 #if TUNIX_SELF_TESTS
     SurfaceArena fixture_arena_;
+    size_t render_scratch_{};
 #endif
     uint64_t iova_{};
     pthread_mutex_t queue_lock_ = PTHREAD_MUTEX_INITIALIZER;
@@ -204,6 +208,8 @@ public:
     }
 #endif
 
+
+
     bool start(uint64_t instance) {
         tunix_device_request grant, r;
         if (!operation(0, TUNIX_DEVICE_PREPARE, grant) ||
@@ -218,20 +224,72 @@ public:
         const unsigned depth = r.argument;
         const unsigned outputs = r.bytes;
         const bool edid = r.flags & 1;
+        const auto private_bytes = tunix::virtio_gpu::private_bytes(depth, r.mapping[1] != 0);
         inventory_.header = {1, outputs, instance};
 #if TUNIX_SELF_TESTS
-        if (!fixture_arena_.initialize(tunix::virtio::align(ControlQueue::arena_bytes(depth), 4096),
+        const uint32_t capsets = r.mapping[1];
+        if (!fixture_arena_.initialize(private_bytes,
                                        grant.bytes))
             return false;
 #endif
         if (!arena_.initialize(grant.bytes, r.mapping[0]) || !queue_.initialize(reinterpret_cast<void*>(grant.mapping[1]), grant.argument,
-                               grant.bytes, depth) || !operation(0, TUNIX_DEVICE_START_IO, r))
+                               grant.bytes, depth, private_bytes - (r.mapping[1] ? 4096 : 0) - ControlQueue::arena_bytes(depth)) || !operation(0, TUNIX_DEVICE_START_IO, r))
             return false;
         DisplayInfo info;
         if (!query(get_display_info(++fence_), 0x1101, info) ||
             !valid_display_info(info, sizeof(info), outputs, fence_))
             return false;
 #if TUNIX_SELF_TESTS
+        for (uint32_t i = 0; i < capsets; ++i) {
+            const GetCapsetInfo cmd{request(0x0108, ++fence_), i, 0};
+            CapsetInfo cap{};
+            if (!query(cmd, 0x1102, cap) || !cap.id || !cap.bytes)
+                return false;
+            struct { Header header; uint32_t id, version; } get{
+                request(0x0109, ++fence_), cap.id, cap.version};
+            if (cap.bytes > UINT32_MAX - sizeof(Header))
+                return false;
+            // Reserve precisely the rounded request/reply extent during exclusive startup.
+            // On an uncertain completion, outer grant retirement owns the mapping.
+            tunix_display_surface storage{1, sizeof(storage), TU_DISPLAY_PRIVATE_ALLOCATE,
+                -1, grant.bytes, tunix::virtio::align(sizeof(get) + sizeof(Header) + cap.bytes, 4096), 0, 0};
+            if (ioctl(0, TU_DISPLAY_SURFACE_IOCTL, &storage) ||
+                !queue_.staging_extent(reinterpret_cast<void*>(storage.address),
+                                       grant.argument + storage.offset, storage.bytes))
+                return false;
+            auto before = queue_.published();
+            if (!queue_.submit_staged(0, &get, sizeof(get),
+                                      sizeof(Header) + cap.bytes, 0x1103))
+                return false;
+            kick(before);
+            bool populated = false;
+            if (!drain(1, [&](uint64_t, const uint8_t* data, size_t bytes) {
+                    for (size_t j = sizeof(Header); j < bytes; ++j)
+                        populated |= data[j] != 0;
+                }) || ((cap.id == 1 || cap.id == 2) && !populated))
+                return false;
+            tunix_display_surface release{1, sizeof(release), TU_DISPLAY_PRIVATE_RELEASE,
+                                          -1, storage.offset, 0, 0, 0};
+            if (!queue_.staging_extent(nullptr, 0, 0) || ioctl(0, TU_DISPLAY_SURFACE_IOCTL, &release))
+                return false;
+            dprintf(2, "virtio-gpu: capset=%u version=%u bytes=%u\n",
+                    cap.id, cap.version, cap.bytes);
+        }
+        if (capsets) {
+            auto send = [&](const auto& cmd) {
+                const auto before = queue_.published();
+                if (!queue_.submit_staged(ControlQueue::arena_bytes(depth), &cmd, sizeof(cmd),
+                                          sizeof(Header), 0x1100))
+                    return false;
+                kick(before);
+                return drain(1, [](uint64_t, const uint8_t*, size_t) {});
+            };
+            render_scratch_ = ControlQueue::arena_bytes(depth);
+            const auto offset = private_bytes - 4096;
+            if (!exercise_contexts(send, fence_, iova_ + offset,
+                                   reinterpret_cast<uint8_t*>(grant.mapping[1]) + offset))
+                return false;
+        }
         unsigned first_enabled = outputs;
 #endif
         for (unsigned i = 0; i < outputs; ++i) {
@@ -267,6 +325,13 @@ public:
         using namespace tunix::display;
         constexpr size_t control_bytes = 4096, pixel_bytes = 80 * 48 * 4;
         constexpr size_t extent = 4096;
+        if (render_scratch_) {
+            const auto transfer_page = tunix::virtio::align(render_scratch_, 4096) + 4096;
+            tunix_display_surface denied{1, sizeof(denied), TU_DISPLAY_OFFER, fd,
+                                         transfer_page, 4096, 0, 0};
+            if (ioctl(0, TU_DISPLAY_SURFACE_IOCTL, &denied) != -1 || errno != EINVAL)
+                return false;
+        }
         tunix_display_surface surface{1, sizeof(surface), TU_DISPLAY_OFFER, fd,
                                       replacement_extent_.offset, replacement_extent_.bytes, 0, 0};
         auto forbidden = surface;
@@ -352,12 +417,34 @@ public:
         }
         // Publish a real request and discard its completion. Init kills the
         // owner while the command has an unknown outcome. Never reuse its slot.
-        const auto before = queue_.published();
-        const auto abandoned = fence();
-        if (!queue_.submit(get_display_info(abandoned), abandoned, 0x1101, sizeof(DisplayInfo)))
-            return false;
-        if (queue_.needs_kick(before))
-            *doorbell_ = 0;
+        if (render_scratch_) {
+            // Establish the context before publishing two fenced batches together.
+            // Both slots remain leased when init retires this driver incarnation.
+            Context create{request(0x200, fence()), 5, 0, "reset"};
+            create.header.context = 3;
+            auto before = queue_.published();
+            if (!queue_.submit_staged(render_scratch_, &create, sizeof(create),
+                                      sizeof(Header), 0x1100))
+                return false;
+            kick(before);
+            if (!drain(1, [](uint64_t, const uint8_t*, size_t) {}))
+                return false;
+            before = queue_.published();
+            for (unsigned i = 0; i < 2; ++i) {
+                Submit batch{request(0x207, fence()), 4, 0, 0, 0};
+                batch.header.context = 3;
+                const auto offset = render_scratch_ + i * (sizeof(batch) + sizeof(Header));
+                if (!queue_.submit_staged(offset, &batch, sizeof(batch), sizeof(Header), 0x1100))
+                    return false;
+            }
+            kick(before);
+        } else {
+            const auto before = queue_.published();
+            const auto abandoned = fence();
+            if (!queue_.submit(get_display_info(abandoned), abandoned, 0x1101, sizeof(DisplayInfo)))
+                return false;
+            kick(before);
+        }
         queue_.abandon();
         const bool finished = !event.publish();
         munmap(ack, 4096);

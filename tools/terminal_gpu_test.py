@@ -20,7 +20,7 @@ class ConsoleKeyboard(Keyboard):
         time.sleep(.035)
 
 
-def check_console(serial, control, trace, work, checkpoint, strike, args):
+def check_console(serial, control, trace, work, checkpoint, dump, strike, args):
     apps, production = bool(args.root), args.production
     deadline = time.monotonic() + 60
     keyboard = ConsoleKeyboard(control)
@@ -28,7 +28,7 @@ def check_console(serial, control, trace, work, checkpoint, strike, args):
 
     def capture():
         snapshot = work / 'console.ppm'
-        qmp_commands(control, [('screendump', {'filename': str(snapshot)})])
+        dump(snapshot)
         magic, dimensions, maximum, pixels = snapshot.read_bytes().split(b'\n', 3)
         width, height = map(int, dimensions.split())
         assert magic == b'P6' and maximum == b'255' and len(pixels) == width * height * 3
@@ -150,8 +150,9 @@ def check_console(serial, control, trace, work, checkpoint, strike, args):
             other = (1280, 720) if args.boot_size == (1920, 1080) else (1920, 1080)
             actual = args.boot_size
             expected = []
-            for i, (w, h) in enumerate((other, (3840, 2160), args.boot_size)):
-                refused = i == 1
+            modes = (other, args.boot_size) if args.virgl else (other, (3840, 2160), args.boot_size)
+            for i, (w, h) in enumerate(modes):
+                refused = not args.virgl and i == 1
                 cmd = f'/bin/displayctl set {w}x{h}'
                 keyboard.type_text(f":call system('{cmd}')\n")
                 keyboard.type_text(f":let g:mode_error = v:shell_error\n")
@@ -223,13 +224,14 @@ if __name__ == '__main__':
     parser.add_argument('--modeset', action='store_true', help='test live resolution changes in Vim')
     parser.add_argument('--check-gtk-window', action='store_true', help='also verify GTK client size on X11')
     parser.add_argument('--boot-size', type=lambda size: tuple(map(int, size.split('x'))), default=(1920, 1080))
-    parser.add_argument('--display', default='none', help='QEMU frontend; gtk exercises window-size feedback')
+    parser.add_argument('--virgl', action='store_true')
+    parser.add_argument('--display', help='QEMU frontend; gtk exercises window-size feedback')
     parser.add_argument('--production', action='store_true', help='boot without the qualification init')
     parser.add_argument('--root', help='AHCI demo root with Vim and htop; uses a temporary snapshot')
     args = parser.parse_args()
     if args.modeset and (not args.production or not args.root):
         parser.error('--modeset requires --production and --root')
-    if args.check_gtk_window and not args.display.startswith('gtk'):
+    if args.check_gtk_window and not (args.display or '').startswith('gtk'):
         parser.error('--check-gtk-window requires --display gtk')
     strike = Path(args.strike).read_bytes()
     with tempfile.TemporaryDirectory() as work:

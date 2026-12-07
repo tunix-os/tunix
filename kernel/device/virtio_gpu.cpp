@@ -42,12 +42,13 @@ bool drain(volatile uint32_t* bar) {
 bool discover(volatile uint32_t* bar, QueueGeometry& geometry) {
     Registers r(bar);
     virtio::gpu::Control control;
-    if (!drain(bar) || !virtio::gpu::prepare(r, transport(), tunix::virtio::split_maximum_depth, control))
+    if (!drain(bar) || !virtio::gpu::prepare(r, transport(), tunix::virtio::split_maximum_depth, control, TUNIX_SELF_TESTS))
         return false;
     const auto scanouts = bar[0x2008 / 4];
     if (!scanouts || scanouts > 16)
         return false;
-    const auto queue = tunix::virtio::align(tunix::virtio_gpu::queue_bytes(control.depth), 4096);
+    const uint32_t capsets = control.has_virgl ? bar[0x200c / 4] : 0;
+    const auto queue = tunix::virtio_gpu::private_bytes(control.depth, capsets != 0);
 #if TUNIX_SELF_TESTS
     // G2's private fixed-size test fronts share the initial DMA mapping.
     const auto fixtures = tunix::virtio::align(65 * 64 * 4, 4096) +
@@ -55,7 +56,8 @@ bool discover(volatile uint32_t* bar, QueueGeometry& geometry) {
 #else
     constexpr uint64_t fixtures = 0;
 #endif
-    geometry.display = {control.depth, control.doorbell, scanouts, control.has_edid, queue + fixtures};
+    geometry.display = {control.depth, control.doorbell, scanouts, control.has_edid, queue + fixtures,
+                        capsets};
     return drain(bar);
 }
 
@@ -67,7 +69,8 @@ bool sanitize(volatile uint32_t* bar, uint64_t frame, const QueueGeometry& geome
     Registers r(bar);
     const auto& d = geometry.display;
     virtio::gpu::Control control;
-    return virtio::gpu::prepare(r, transport(), d.depth, control) &&
+    return virtio::gpu::prepare(r, transport(), d.depth, control, TUNIX_SELF_TESTS) &&
+           (control.has_virgl ? bar[0x200c / 4] : 0) == d.capsets &&
            control.depth == d.depth && control.doorbell == d.doorbell && control.has_edid == d.edid &&
            virtio::gpu::bind(r, transport(), control, gpu::virtio_policy.limits.iova.begin,
                              d.arena_bytes, 0);

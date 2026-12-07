@@ -6,7 +6,9 @@
  * transferred. The identity is useful only in the named process and image. */
 #define TU_DISPLAY_SURFACE_IOCTL 0x54554403u
 enum { TU_DISPLAY_OFFER = 1, TU_DISPLAY_WITHDRAW, TU_DISPLAY_ATTACH, TU_DISPLAY_DETACH,
-       TU_DISPLAY_ALLOCATE };
+       TU_DISPLAY_ALLOCATE, TU_DISPLAY_PRIVATE_ALLOCATE, TU_DISPLAY_PRIVATE_RELEASE };
+/** PRIVATE_ALLOCATE takes peer=-1 and an aligned extent. Only the driver gets
+ * a mapping. PRIVATE_RELEASE takes the same offset after fenced retirement. */
 struct tunix_display_surface {
     uint32_t version, size, operation;
     int32_t peer;                  /* OFFER: accepted connection. Otherwise -1. */

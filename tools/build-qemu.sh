@@ -35,7 +35,11 @@ fi
 mkdir -p "$output_dir"
 cd "$output_dir"
 # Reconfiguration is inexpensive; Ninja reuses existing objects on repeated runs.
-"$source_dir/configure" --target-list=x86_64-softmmu --enable-kvm --enable-tcg \
+graphics=()
+if [[ ${QEMU_VIRGL:-0} == 1 ]]; then
+    graphics+=(--enable-opengl --enable-virglrenderer)
+fi
+"$source_dir/configure" "${graphics[@]}" --target-list=x86_64-softmmu --enable-kvm --enable-tcg \
     --enable-gtk --disable-sdl --disable-docs --disable-werror
 ninja -j "$jobs"
 "$output_dir/qemu-system-x86_64" --version

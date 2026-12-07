@@ -69,11 +69,17 @@ QEMU_MACHINE_FLAGS := $(QEMU_MACHINE)
 endif
 
 QEMU_GPU ?= $(if $(and $(filter demo,$(MAKECMDGOALS)),$(filter-out none,$(QEMU_IOMMU_PROFILE))),1,0)
+QEMU_VIRGL ?= 0
+QEMU_GPU_MODEL := $(if $(filter 1,$(QEMU_VIRGL)),virtio-vga-gl,virtio-vga)
+ifeq ($(QEMU_VIRGL),1)
+QEMU_GPU_DISPLAY ?= gtk,zoom-to-fit=off,gl=on
+else
 QEMU_GPU_DISPLAY ?= gtk,zoom-to-fit=off
+endif
 ifeq ($(QEMU_GPU),1)
 QEMU_GPU_WIDTH ?= 1920
 QEMU_GPU_HEIGHT ?= 1080
-QEMU_GPU_FLAGS := -vga none -device pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1,hotplug=off -device virtio-vga,bus=gpurp,iommu_platform=on,max_outputs=1,xres=$(QEMU_GPU_WIDTH),yres=$(QEMU_GPU_HEIGHT)
+QEMU_GPU_FLAGS := -vga none -device pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1,hotplug=off -device $(QEMU_GPU_MODEL),bus=gpurp,iommu_platform=on,max_outputs=1,xres=$(QEMU_GPU_WIDTH),yres=$(QEMU_GPU_HEIGHT)
 endif
 
 # One reviewed NIC; the wrapper enables and reads back port ACS before boot.
@@ -162,7 +168,7 @@ run-uefi run-uefi-headless debug-uefi: check-qemu disk-uefi
 run-uefi run-uefi-headless debug-uefi:
 	$(PYTHON) tools/run_qemu.py --uefi $(if $(filter 1,$(QEMU_GPU)),--gpu) $(QEMU_NIC_SETUP) $(if $(filter debug-uefi,$@),--hold) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" -- \
 	  "$(QEMU)" $(QEMU_COMMON) $(QEMU_GPU_FLAGS) -drive file=$(UEFI_IMAGE),format=raw,if=ide,index=0 -boot c \
-	  -serial mon:stdio $(if $(filter run-uefi-headless debug-uefi,$@),-display none,$(if $(filter 1,$(QEMU_GPU)),-display $(QEMU_GPU_DISPLAY))) \
+	  -serial mon:stdio $(if $(filter run-uefi-headless debug-uefi,$@),-display $(if $(and $(filter 1,$(QEMU_GPU)),$(filter 1,$(QEMU_VIRGL))),egl-headless,none),$(if $(filter 1,$(QEMU_GPU)),-display $(QEMU_GPU_DISPLAY))) \
 	  $(if $(filter debug-uefi,$@),-S -gdb tcp:127.0.0.1:$(GDB_PORT)) $(QEMU_FLAGS)
 
 .PHONY: smoke-uefi test-uefi

@@ -16,13 +16,22 @@ class ControlQueue {
     };
     struct Pending {
         unsigned next;
-        uint32_t reply_type;
+        uint32_t reply_type, context;
+        size_t staging_begin, staging_end;
+        uint8_t* snapshot;
+        const uint8_t* reply;
     };
     Queue queue_;
     Slot* slots_{};
     Pending* pending_{};
     unsigned free_{}, count_{};
     uint64_t slots_iova_{}, last_fence_{};
+    uint8_t* extra_{};
+    uint64_t extra_iova_{};
+    size_t extra_bytes_{};
+    uint8_t* arena_{};
+    size_t extent_{}, staging_start_{};
+    uint64_t base_{};
     bool failed_{};
 
 public:
@@ -35,19 +44,28 @@ public:
         return virtio_gpu::queue_bytes(depth);
     }
 
-    ~ControlQueue() { free(pending_); }
+    ~ControlQueue() {
+        for (unsigned i = 0; i < count_; ++i)
+            free(pending_[i].snapshot);
+        free(pending_);
+    }
 
-    bool initialize(void* memory, uint64_t iova, size_t extent, unsigned depth) {
+    bool initialize(void* memory, uint64_t iova, size_t extent, unsigned depth,
+                    size_t private_staging_bytes = 0) {
         const size_t bytes = arena_bytes(depth);
-        if (pending_ || !bytes || bytes > extent || (iova & 15))
+        if (pending_ || !bytes || bytes > extent || private_staging_bytes > extent - bytes || (iova & 15))
             return false;
         auto* pending = static_cast<Pending*>(calloc(depth / 2, sizeof(Pending)));
         if (!pending)
             return false;
-        if (!queue_.initialize(memory, extent, depth, iova, bytes)) {
+        if (!queue_.initialize(memory, extent, depth, iova, bytes + private_staging_bytes)) {
             free(pending);
             return false;
         }
+        arena_ = static_cast<uint8_t*>(memory);
+        base_ = iova;
+        extent_ = bytes + private_staging_bytes;
+        staging_start_ = bytes;
         count_ = depth / 2;
         pending_ = pending;
         for (unsigned i = 0; i < count_; ++i)
@@ -78,7 +96,56 @@ public:
             return false;
         free_ = pending_[index].next;
         pending_[index].reply_type = reply_type;
+        pending_[index].reply = slots_[index].reply;
+        pending_[index].context = 0;
         last_fence_ = fence;
+        return true;
+    }
+
+    bool staging_extent(void* mapping, uint64_t iova, size_t bytes) {
+        if (failed_ || bool(mapping) != bool(bytes) || !queue_.staging_extent(iova, bytes))
+            return false;
+        extra_ = static_cast<uint8_t*>(mapping);
+        extra_iova_ = iova;
+        extra_bytes_ = bytes;
+        return true;
+    }
+
+    /** Submit from an exclusively leased slice of the driver's private DMA
+     * arena. Keep the slice live through completion or confirmed device reset.
+     * Reserve the private completion snapshot before publication. */
+    bool submit_staged(size_t offset, const void* command, unsigned bytes,
+                       unsigned reply_bytes, uint32_t reply_type) {
+        const auto limit = extra_ ? extra_bytes_ : extent_;
+        auto* memory = extra_ ? extra_ : arena_;
+        const auto iova = extra_ ? extra_iova_ : base_;
+        if (failed_ || free_ == count_ || !command || bytes < sizeof(Header) ||
+            reply_bytes < sizeof(Header) || (!extra_ && offset < staging_start_) ||
+            offset > limit || bytes > limit - offset ||
+            reply_bytes > limit - offset - bytes)
+            return false;
+        Header header;
+        memcpy(&header, command, sizeof(header));
+        if (header.flags != 1 || header.fence <= last_fence_)
+            return false;
+        const size_t end = offset + bytes + reply_bytes;
+        for (unsigned i = 0; i < count_; ++i)
+            if (offset < pending_[i].staging_end && pending_[i].staging_begin < end)
+                return false;
+        auto* snapshot = static_cast<uint8_t*>(malloc(reply_bytes));
+        if (!snapshot)
+            return false;
+        const auto index = free_;
+        memcpy(memory + offset, command, bytes);
+        if (!queue_.submit_command(index * 2, index * 2 + 1, iova + offset, bytes,
+                                   iova + offset + bytes, reply_bytes, header.fence)) {
+            free(snapshot);
+            return false;
+        }
+        free_ = pending_[index].next;
+        pending_[index] = {0, reply_type, header.context, offset, end, snapshot,
+                           memory + offset + bytes};
+        last_fence_ = header.fence;
         return true;
     }
 
@@ -95,19 +162,24 @@ public:
         if (result == Queue::Result::corrupt || c.length < sizeof(Header))
             return abandon();
         const auto index = c.slot / 2;
-        alignas(8) uint8_t snapshot[sizeof(Edid)];
-        memcpy(snapshot, slots_[index].reply, c.length);
+        alignas(8) uint8_t local[sizeof(Edid)];
+        auto& record = pending_[index];
+        auto* snapshot = record.snapshot ? record.snapshot : local;
+        memcpy(snapshot, record.reply, c.length);
         Header h;
         memcpy(&h, snapshot, sizeof(h));
-        if (!completed(h, h.type, c.cookie))
+        if (h.flags != 1 || h.fence != c.cookie || h.context != record.context)
             return abandon();
         const bool rejected = h.type >= 0x1200 && h.type <= 0x1205;
         if ((rejected && c.length != sizeof(Header)) ||
             (!rejected && (h.type != pending_[index].reply_type || c.length != c.submitted)))
             return abandon();
+        auto* allocation = record.snapshot;
+        record = {};
         pending_[index].next = free_;
         free_ = index;
         consume(c.cookie, snapshot, c.length);
+        free(allocation);
         return rejected ? Result::rejected : Result::done;
     }
 
