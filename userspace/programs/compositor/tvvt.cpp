@@ -335,6 +335,7 @@ const tunix_appearance_v1_listener appearance_events{
         static_cast<Terminal*>(data)->reload_pending = true;
     },
     [](void*, tunix_appearance_v1*, const char*) {},
+    [](void*, tunix_appearance_v1*, uint32_t, uint32_t) {},
 };
 
 const wl_registry_listener registry_events{
@@ -696,7 +697,9 @@ void Terminal::reload_appearance() {
                               strcmp(config.fallback, next.fallback) || strcmp(config.emoji, next.emoji);
     if (!font_changed && !memcmp(config.colors, next.colors, sizeof(next.colors)) &&
         config.cursor == next.cursor && config.blink == next.blink &&
-        config.bold == next.bold && config.history_bytes == next.history_bytes)
+        config.bold == next.bold && config.bold_bright == next.bold_bright &&
+        config.antialias == next.antialias &&
+        config.history_bytes == next.history_bytes)
         return;
     if (font_changed) {
         TerminalFont candidate;
@@ -879,8 +882,9 @@ bool Terminal::render(uint64_t now) {
             const unsigned index = first + col;
             const auto cell = cell_at(col);
             displayed[index] = cell;
+            const auto colors = Screen::display_colors(cell, config.bold_bright);
             const bool block = inverted(index, col);
-            const uint32_t bg = rgb(block ? cell.foreground : cell.background);
+            const uint32_t bg = rgb(block ? colors.foreground : colors.background);
             auto* dst = row_pixels + col * font.width;
             for (unsigned y = 0; y < font.height; ++y, dst += width)
                 for (unsigned x = 0; x < font.width; ++x)
@@ -892,17 +896,18 @@ bool Terminal::render(uint64_t now) {
             const auto scalar = Screen::scalar(cell);
             if (scalar == Screen::continuation)
                 continue;
+            const auto colors = Screen::display_colors(cell, config.bold_bright);
             const bool block = inverted(index, col);
-            const uint32_t fg = rgb(block ? cell.background : cell.foreground);
-            const uint32_t bg = rgb(block ? cell.foreground : cell.background);
+            const uint32_t fg = rgb(block ? colors.background : colors.foreground);
+            const uint32_t bg = rgb(block ? colors.foreground : colors.background);
             auto* dst = row_pixels + col * font.width;
             const unsigned columns = col + 1 < screen.width && Screen::scalar(cell_at(col + 1)) == Screen::continuation ? 2 : 1;
             const auto flags = Screen::character(cell) & Screen::presentation_mask;
             const auto presentation = flags == Screen::emoji_presentation ? TerminalFont::Presentation::emoji :
                 flags == Screen::text_presentation ? TerminalFont::Presentation::text : TerminalFont::Presentation::automatic;
             const bool bold = config.bold && (Screen::character(cell) & Screen::bold_glyph);
-            if (!font.paint(scalar, dst, width, columns, fg, bg, presentation, bold))
-                font.paint('?', dst, width, columns, fg, bg);
+            if (!font.paint(scalar, dst, width, columns, fg, bg, presentation, bold, config.antialias))
+                font.paint('?', dst, width, columns, fg, bg, TerminalFont::Presentation::text, bold, config.antialias);
         }
         if (cursor >= first && cursor - first < screen.width &&
             (shape == TU_CURSOR_UNDERLINE || shape == TU_CURSOR_BAR)) {

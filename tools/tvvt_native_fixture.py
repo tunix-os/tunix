@@ -40,13 +40,16 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         width, height = map(int, size.split())
         return width, height, pixels
 
-    def expect(self, rgb, *, visible=True, panel=False, timeout=8, minimum=None):
+    def expect(self, rgb, *, visible=True, panel=False, timeout=8, minimum=None, rows=None):
         deadline = time.monotonic() + timeout
         match = bytes(rgb)
         while time.monotonic() < deadline:
             width, height, pixels = self.frame()
             # Check a substantial solid area, or the top 50 rows for a panel.
-            scope = pixels[:width * 50 * 3] if panel else pixels
+            if rows:
+                scope = pixels[rows[0] * width * 3:rows[1] * width * 3]
+            else:
+                scope = pixels[:width * 50 * 3] if panel else pixels
             pixels_needed = minimum if minimum is not None else width * 4 if panel else width * height // 12
             if (scope.count(match) > pixels_needed) == visible:
                 return time.monotonic()
@@ -123,27 +126,58 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             move(dx, dy)
             x, y = x - dx, y - dy
 
+    def choose_accent(self, rgb):
+        self.keyboard.key('alt-c')
+        swatch = bytes(rgb) * 12
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:
+            width, height, pixels = self.frame()
+            # The stock GTK palette contains this solid swatch. Click the
+            # middle of a run of pixels so borders and hover states do not matter.
+            at = pixels.find(swatch, width * 100 * 3)
+            if at >= 0 and at % 3 == 0:
+                self.move_to(at // 3 % width + 6, at // 3 // width + 5)
+                self.button('left')
+                self.button('left')
+                return
+            time.sleep(.03)
+        self.capture_path.write_bytes(f'P6\n{width} {height}\n255\n'.encode() + pixels)
+        raise RuntimeError('GTK accent picker did not show its color swatch')
+
     def check_appearance(self):
         background = (241, 244, 248)
         midnight = (36, 32, 55)
         default = self.panels['waybar'][1]
-        # The htop fixture leaves cells with explicit RGB backgrounds. Clear
-        # those cells to check the newly selected default background.
+        accent = (192, 97, 203)
+        # Paint an explicit RGB background, then use the installed clear command
+        # so those cells do not obscure the later default-color change.
         self.keyboard.type_text(
             'appearance_shell=alive; /usr/bin/tvvt-desktop-probe --terminal-size > ~/.appearance-before; '
-            "mkdir -p ~/.config/tvvt; printf 'background=#3e204c\\nforeground=#e0e1ff\\n' > ~/.config/tvvt/config; "
-            "printf '\\033[0m\\033[2J\\033[H'\n")
+            "mkdir -p ~/.config/tvvt ~/.config/tunix-desktop; "
+            "printf 'background=#3e204c\\nforeground=#e0e1ff\\n' > ~/.config/tvvt/config; "
+            "printf '\\033[48;2;48;81;113m\\033[2J\\033[H\\033[0m'\n")
+        self.expect((48, 81, 113))
+        self.keyboard.type_text("clear; printf '\\0337\\033[14;5H\\033[1;31;7m      \\033[0m\\0338'\n")
+        self.expect((48, 81, 113), visible=False)
+        self.expect((255, 85, 85), minimum=128)
         before = self.serial.read_bytes().count(b'Desktop panel launched pid=')
         self.move_to(51, 16)
         self.button('left')
         self.expect(background, timeout=15)
+        self.expect((16, 25, 34), minimum=1000, rows=(100, 400))
+        self.choose_accent(accent)
+        self.keyboard.key('alt-f')
+        self.keyboard.key('down')
         self.keyboard.key('alt-w')
         self.keyboard.key('down')
         self.keyboard.key('alt-a')
         self.expect(midnight, panel=True)
+        self.expect(accent, minimum=128, panel=True)
+        self.expect((35, 41, 65), minimum=1000, rows=(100, 400))
+        self.expect(accent, minimum=128, rows=(800, 1030))
         self.keyboard.key('alt-w')
         self.keyboard.key('up')
-        self.keyboard.key('alt-d')
+        self.keyboard.key('alt-p')
         self.keyboard.key('down')
         self.keyboard.key('down')
         self.keyboard.key('ctrl-pgdn')
@@ -151,6 +185,9 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.keyboard.key('ctrl-a')
         self.keyboard.type_text('16')
         self.keyboard.key('alt-b')
+        self.keyboard.key('alt-i')
+        self.keyboard.key('alt-g')
+        self.keyboard.key('down')
         self.keyboard.key('alt-r')
         self.keyboard.key('ctrl-a')
         self.keyboard.type_text('2')
@@ -160,6 +197,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.expect(background, visible=False)
         self.expect((62, 32, 76))
         self.expect((224, 225, 255), minimum=24)
+        self.expect((170, 0, 0), minimum=128)
+        self.expect((255, 85, 85), visible=False, minimum=128)
         if self.serial.read_bytes().count(b'Desktop panel launched pid=') != before:
             raise RuntimeError('Waybar restarted during an appearance change')
         self.keyboard.type_text(
@@ -234,6 +273,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             self.expect(window)
             if self.appearance:
                 self.expect((220, 233, 251), minimum=1800)
+                self.expect((192, 97, 203), minimum=700, rows=(150, 750))
             self.keyboard.key('ctrl-alt-f12')
             self.expect(window, visible=False)
             self.keyboard.key('ctrl-alt-f12')
@@ -285,7 +325,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         elif self.stage == 8 and 'Tunix native desktop ready' in observed:
             if self.appearance:
                 grid = re.search(r'^appearance-grid:(\d+ \d+):(\d+ \d+)$', observed, re.MULTILINE)
-                for value in ('waybar=default', 'decorations=light', 'terminal.pixels=16', 'terminal.bold=0',
+                for value in ('waybar=default', 'decorations=light', 'frame_style=vector', 'accent=#c061cb',
+                              'terminal.antialias=mono', 'terminal.pixels=16', 'terminal.bold=0', 'terminal.bold_bright=0',
                               'terminal.history_bytes=2097152', 'terminal.background=#3e204c',
                               'terminal.foreground=#e0e1ff', 'appearance-shell:alive'):
                     if value not in observed.splitlines():

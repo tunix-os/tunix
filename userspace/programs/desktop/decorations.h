@@ -70,12 +70,25 @@ static void paint_title(struct View *view, int width, int height) {
         return;
     const struct DecorationTheme *theme = &view->desktop->decor_theme;
     const int text_end = button_left(theme, width, 0) - 5;
+    const bool vector = theme->style == APPEARANCE_VECTOR;
+    // Vector adds a slanted lead mark and cut separators beside the controls.
+    if (vector) {
+        const uint32_t accent = 0xff000000 | view->desktop->appearance.accent;
+        for (int y = 4; y < height - 4; ++y) {
+            const int leading = theme->border + 3 + y / 3;
+            const int trailing = text_end - y / 3;
+            if (leading >= start && leading < end)
+                image->pixels[(size_t)y * span + leading - start] = accent;
+            if (trailing >= start && trailing < end)
+                image->pixels[(size_t)y * span + trailing - start] = accent;
+        }
+    }
     FT_Face face = view->desktop->title_font;
     const char *text = view->toplevel->title;
     if (face && text) {
         const int baseline = (height - (face->size->metrics.height >> 6)) / 2 +
                              (face->size->metrics.ascender >> 6);
-        int pen = theme->border + 7;
+        int pen = theme->border + (vector ? 15 : 7);
         mbstate_t state = {0};
         while (*text && pen < text_end) {
             wchar_t code;
@@ -140,11 +153,15 @@ static void paint_frame(struct View *view) {
         view->chrome = wlr_scene_tree_create(view->tree);
         if (!view->chrome)
             return;
-        view->back = wlr_scene_rect_create(view->chrome, 1, 1, theme->inactive);
+        view->back = wlr_scene_rect_create(view->chrome, 1, 1, theme->muted_accent);
+        view->title_fill = wlr_scene_rect_create(view->chrome, 1, 1, theme->inactive);
         view->title_image = wlr_scene_buffer_create(view->chrome, NULL);
-        if (!view->back || !view->title_image) {
+        if (!view->back || !view->title_fill || !view->title_image) {
             wlr_scene_node_destroy(&view->chrome->node);
             view->chrome = NULL;
+            view->back = NULL;
+            view->title_fill = NULL;
+            view->title_image = NULL;
             return;
         }
         wlr_scene_node_lower_to_bottom(&view->chrome->node);
@@ -156,7 +173,12 @@ static void paint_frame(struct View *view) {
     const int height = geometry.height > 0 && geometry.height < INT_MAX - 2 * theme->border - theme->title_height ?
                        geometry.height + 2 * theme->border + theme->title_height : view->box.height;
     wlr_scene_rect_set_size(view->back, width, height);
-    wlr_scene_rect_set_color(view->back, view->desktop->focus == view ? theme->active : theme->inactive);
+    const bool focused = view->desktop->focus == view;
+    wlr_scene_rect_set_color(view->back, focused ? theme->accent : theme->muted_accent);
+    wlr_scene_rect_set_color(view->title_fill, focused ? theme->active : theme->inactive);
+    const int inner = width - 2 * theme->border;
+    wlr_scene_rect_set_size(view->title_fill, inner > 0 ? inner : 0, theme->title_height);
+    wlr_scene_node_set_position(&view->title_fill->node, theme->border, theme->border);
     paint_title(view, width, theme->title_height);
     wlr_scene_node_set_enabled(&view->chrome->node, true);
 }
@@ -271,6 +293,27 @@ static void load_decoration_theme(struct Desktop *desktop) {
             desktop->decor_theme.inactive[channel] = ((presets[preset].inactive >> shift) & 255) / 255.f;
         }
     }
+    struct DecorationTheme *theme = &desktop->decor_theme;
+    theme->style = desktop->appearance.style;
+    if (theme->style == APPEARANCE_TRACE) {
+        theme->border = 1;
+        theme->title_height = 21;
+    } else if (theme->style == APPEARANCE_VECTOR) {
+        theme->border = 2;
+        theme->title_height = 24;
+    }
+    if (theme->style != APPEARANCE_CLASSIC && preset == APPEARANCE_DEFAULT) {
+        const float trace[] = {0.063f, 0.098f, 0.133f, 1};
+        const float vector[] = {0.137f, 0.161f, 0.255f, 1};
+        const float inactive[] = {0.086f, 0.106f, 0.129f, 1};
+        memcpy(theme->active, theme->style == APPEARANCE_VECTOR ? vector : trace, sizeof(theme->active));
+        memcpy(theme->inactive, inactive, sizeof(theme->inactive));
+    }
+    for (unsigned i = 0; i < 3; ++i) {
+        theme->accent[i] = ((desktop->appearance.accent >> (16 - 8 * i)) & 255) / 255.f;
+        theme->muted_accent[i] = theme->accent[i] * 0.46f;
+    }
+    theme->accent[3] = theme->muted_accent[3] = 1;
     if (desktop->title_font) {
         FT_Done_Face(desktop->title_font);
         desktop->title_font = NULL;

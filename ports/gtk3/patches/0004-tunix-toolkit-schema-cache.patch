@@ -1,0 +1,101 @@
+diff --git a/gtk/gtkcolorchooserwidget.c b/gtk/gtkcolorchooserwidget.c
+index 9fca31d..9df6097 100644
+--- a/gtk/gtkcolorchooserwidget.c
++++ b/gtk/gtkcolorchooserwidget.c
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include "config.h"
++#include "gtktunixschemasprivate.h"
+ 
+ #include "gtkcolorchooserprivate.h"
+ #include "gtkcolorchooserwidget.h"
+@@ -545,7 +546,7 @@ gtk_color_chooser_widget_init (GtkColorChooserWidget *cc)
+   gtk_color_swatch_set_selectable (GTK_COLOR_SWATCH (button), FALSE);
+   gtk_container_add (GTK_CONTAINER (box), button);
+ 
+-  cc->priv->settings = g_settings_new ("org.gtk.Settings.ColorChooser");
++  cc->priv->settings = gtk_toolkit_settings_new ("org.gtk.Settings.ColorChooser");
+   variant = g_settings_get_value (cc->priv->settings, "custom-colors");
+   g_variant_iter_init (&iter, variant);
+   i = 0;
+diff --git a/gtk/gtkemojichooser.c b/gtk/gtkemojichooser.c
+index 1ef9e51..732e61f 100644
+--- a/gtk/gtkemojichooser.c
++++ b/gtk/gtkemojichooser.c
+@@ -16,6 +16,7 @@
+  */
+ 
+ #include "config.h"
++#include "gtktunixschemasprivate.h"
+ 
+ #include "gtkemojichooser.h"
+ 
+@@ -851,7 +852,7 @@ gtk_emoji_chooser_init (GtkEmojiChooser *chooser)
+ {
+   GtkAdjustment *adj;
+ 
+-  chooser->settings = g_settings_new ("org.gtk.Settings.EmojiChooser");
++  chooser->settings = gtk_toolkit_settings_new ("org.gtk.Settings.EmojiChooser");
+ 
+   gtk_widget_init_template (GTK_WIDGET (chooser));
+ 
+diff --git a/gtk/gtkfilechooserutils.c b/gtk/gtkfilechooserutils.c
+index 7965ab0..d374842 100644
+--- a/gtk/gtkfilechooserutils.c
++++ b/gtk/gtkfilechooserutils.c
+@@ -18,6 +18,7 @@
+  */
+ 
+ #include "config.h"
++#include "gtktunixschemasprivate.h"
+ #include "gtkfilechooserutils.h"
+ #include "gtkfilechooser.h"
+ #include "gtkfilesystem.h"
+@@ -455,7 +456,7 @@ _gtk_file_chooser_get_settings_for_widget (GtkWidget *widget)
+ 
+   if (G_UNLIKELY (settings == NULL))
+     {
+-      settings = g_settings_new ("org.gtk.Settings.FileChooser");
++      settings = gtk_toolkit_settings_new ("org.gtk.Settings.FileChooser");
+       g_settings_delay (settings);
+ 
+       g_object_set_qdata_full (G_OBJECT (gtksettings),
+diff --git a/gtk/gtktunixschemasprivate.h b/gtk/gtktunixschemasprivate.h
+new file mode 100644
+index 0000000..8d265c3
+--- /dev/null
++++ b/gtk/gtktunixschemasprivate.h
+@@ -0,0 +1,32 @@
++#pragma once
++
++#include <gio/gio.h>
++
++static inline GSettings *
++gtk_toolkit_settings_new (const char *id)
++{
++#ifdef __tunix__
++  /* Prefer system and user-provided schemas. The GTK package also ships its
++   * own cache so installing GTK does not require editing the global cache. */
++  GSettingsSchemaSource *system = g_settings_schema_source_get_default ();
++  GSettingsSchema *schema = system ? g_settings_schema_source_lookup (system, id, TRUE) : NULL;
++  if (!schema)
++    {
++      GSettingsSchemaSource *toolkit =
++        g_settings_schema_source_new_from_directory ("/usr/share/gtk-3.0/schemas",
++                                                     system, TRUE, NULL);
++      if (toolkit)
++        {
++          schema = g_settings_schema_source_lookup (toolkit, id, FALSE);
++          g_settings_schema_source_unref (toolkit);
++        }
++    }
++  if (schema)
++    {
++      GSettings *settings = g_settings_new_full (schema, NULL, NULL);
++      g_settings_schema_unref (schema);
++      return settings;
++    }
++#endif
++  return g_settings_new (id);
++}

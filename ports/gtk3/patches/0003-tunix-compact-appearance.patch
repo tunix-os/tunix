@@ -1,0 +1,252 @@
+diff --git a/gtk/gtksettings.c b/gtk/gtksettings.c
+index 22b1420..6e9dce7 100644
+--- a/gtk/gtksettings.c
++++ b/gtk/gtksettings.c
+@@ -41,6 +41,11 @@
+ 
+ #ifdef GDK_WINDOWING_WAYLAND
+ #include "wayland/gdkwayland.h"
++#ifdef __tunix__
++#include <wayland-client.h>
++#include <tunix/appearance_style.h>
++#include "tunix-appearance-v1-client.h"
++#endif
+ #include <pango/pangofc-fontmap.h>
+ #endif
+ 
+@@ -1911,6 +1916,130 @@ settings_init_style (GtkSettings *settings)
+   settings_update_key_theme (settings);
+ }
+ 
++#if defined(__tunix__) && defined(GDK_WINDOWING_WAYLAND)
++/* The session publishes visual settings on GDK's normal Wayland dispatch.
++ * A GTK application owns one provider per display and no polling source. */
++typedef struct
++{
++  GtkSettings *settings;
++  struct wl_registry *registry;
++  struct tunix_appearance_v1 *proxy;
++  GtkCssProvider *provider;
++} TunixAppearance;
++
++static void
++tunix_apply_style (void *data, struct tunix_appearance_v1 *proxy,
++                   uint32_t frame, uint32_t accent)
++{
++  TunixAppearance *appearance = data;
++  GtkSettings *settings = appearance->settings;
++  if (frame > APPEARANCE_VECTOR || accent > 0xffffff)
++    return;
++
++  gboolean compact = frame != APPEARANCE_CLASSIC;
++  gboolean vector = frame == APPEARANCE_VECTOR;
++  char *css = g_strdup_printf (
++    "%s"
++    "@define-color tunix_accent #%06x; @define-color tunix_accent_ink #%06x;"
++    "@define-color theme_selected_bg_color @tunix_accent;"
++    "@define-color theme_selected_fg_color @tunix_accent_ink;"
++    "selection, treeview.view:selected { background-color: @tunix_accent; color: @tunix_accent_ink; }"
++    "button.suggested-action, switch:checked, progressbar progress {"
++    " background-image: none; background-color: @tunix_accent; color: @tunix_accent_ink;"
++    " border-color: shade(@tunix_accent, 0.75); }"
++    "%s",
++    compact ? "@import url('file:///usr/share/tunix-appearance/tunix-compact.css');" : "",
++    accent, appearance_accent_ink (accent),
++    vector ?
++      "window.csd decoration { border-width: 2px; }"
++      "headerbar, .titlebar { background-color: #232941; }"
++      "headerbar button.titlebutton { border-radius: 4px; }"
++      : "");
++
++  GtkCssProvider *next = gtk_css_provider_new ();
++  GError *error = NULL;
++  if (gtk_css_provider_load_from_data (next, css, -1, &error))
++    {
++      /* The screen's cascade retains the provider. Keep application and user
++       * style priorities above the desktop's overlay. */
++      GtkStyleCascade *cascade = _gtk_settings_get_style_cascade (settings, 1);
++      if (appearance->provider)
++        _gtk_style_cascade_remove_provider (cascade, GTK_STYLE_PROVIDER (appearance->provider));
++      _gtk_style_cascade_add_provider (cascade, GTK_STYLE_PROVIDER (next),
++                                       GTK_STYLE_PROVIDER_PRIORITY_SETTINGS + 1);
++      g_set_object (&appearance->provider, next);
++    }
++  else
++    {
++      g_warning ("Tunix appearance: %s", error ? error->message : "invalid stylesheet");
++      g_clear_error (&error);
++    }
++  g_object_unref (next);
++  g_free (css);
++}
++
++static void
++tunix_terminal_unused (void *data, struct tunix_appearance_v1 *proxy)
++{
++}
++
++static void
++tunix_panel_unused (void *data, struct tunix_appearance_v1 *proxy, const char *path)
++{
++}
++
++static void
++tunix_style_global (void *data, struct wl_registry *registry, uint32_t name,
++                    const char *interface, uint32_t version)
++{
++  TunixAppearance *appearance = data;
++  static const struct tunix_appearance_v1_listener listener = {
++    tunix_terminal_unused, tunix_panel_unused, tunix_apply_style,
++  };
++  if (!appearance->proxy && version >= 2 && strcmp (interface, tunix_appearance_v1_interface.name) == 0)
++    {
++      appearance->proxy = wl_registry_bind (registry, name, &tunix_appearance_v1_interface, 2);
++      if (appearance->proxy)
++        tunix_appearance_v1_add_listener (appearance->proxy, &listener, appearance);
++    }
++}
++
++static void
++tunix_style_removed (void *data, struct wl_registry *registry, uint32_t name)
++{
++}
++
++static void
++tunix_style_free (gpointer data)
++{
++  TunixAppearance *appearance = data;
++  if (appearance->proxy)
++    tunix_appearance_v1_destroy (appearance->proxy);
++  wl_registry_destroy (appearance->registry);
++  g_clear_object (&appearance->provider);
++  g_free (appearance);
++}
++
++static void
++tunix_style_connect (GtkSettings *settings, GdkDisplay *display)
++{
++  static const struct wl_registry_listener listener = { tunix_style_global, tunix_style_removed };
++  if (GDK_IS_WAYLAND_DISPLAY (display))
++    {
++      struct wl_display *wire = gdk_wayland_display_get_wl_display (display);
++      struct wl_registry *registry = wire ? wl_display_get_registry (wire) : NULL;
++      if (registry)
++        {
++          TunixAppearance *appearance = g_new0 (TunixAppearance, 1);
++          appearance->settings = settings;
++          appearance->registry = registry;
++          wl_registry_add_listener (registry, &listener, appearance);
++          g_object_set_data_full (G_OBJECT (settings), "tunix-appearance", appearance, tunix_style_free);
++        }
++    }
++}
++#endif
++
+ static void
+ settings_display_closed (GdkDisplay *display,
+                          gboolean    is_error,
+@@ -1927,6 +2056,10 @@ settings_display_closed (GdkDisplay *display,
+     {
+       if (ds[i].display == display)
+         {
++#if defined(__tunix__) && defined(GDK_WINDOWING_WAYLAND)
++          /* Retire proxies while GDK's wire display is still connected. */
++          g_object_set_data (G_OBJECT (ds[i].settings), "tunix-appearance", NULL);
++#endif
+           g_clear_object (&ds[i].settings);
+           display_settings = g_array_remove_index_fast (display_settings, i);
+           break;
+@@ -2001,6 +2134,9 @@ gtk_settings_create_for_display (GdkDisplay *display)
+   settings_update_resolution (settings);
+   settings_update_font_options (settings);
+   settings_update_font_values (settings);
++#if defined(__tunix__) && defined(GDK_WINDOWING_WAYLAND)
++  tunix_style_connect (settings, display);
++#endif
+ 
+   return settings;
+ }
+diff --git a/gtk/meson.build b/gtk/meson.build
+index ea866d8..9d844dc 100644
+--- a/gtk/meson.build
++++ b/gtk/meson.build
+@@ -860,6 +860,19 @@ endif
+ 
+ if wayland_enabled
+   gtk_sources += gtk_use_wayland_sources
++  if host_machine.system() == 'tunix'
++    tunix_wl = dependency('wayland-client')
++    tunix_appearance = tunix_wl.get_variable(pkgconfig: 'pcfiledir') / '../../share/tunix-wayland/tunix-appearance-v1.xml'
++    foreach kind : ['client-header', 'private-code']
++      suffix = kind == 'client-header' ? '-client.h' : '-protocol.c'
++      gtk_sources += custom_target('tunix-appearance' + suffix,
++        input: tunix_appearance,
++        output: 'tunix-appearance-v1' + suffix,
++        command: [find_program('wayland-scanner'), kind, '@INPUT@', '@OUTPUT@'])
++    endforeach
++    gtk_deps += tunix_wl
++    install_data('tunix-compact.css', install_dir: get_option('datadir') / 'tunix-appearance')
++  endif
+ endif
+ 
+ if win32_enabled
+diff --git a/gtk/tunix-compact.css b/gtk/tunix-compact.css
+new file mode 100644
+index 0000000..31fd69d
+--- /dev/null
++++ b/gtk/tunix-compact.css
+@@ -0,0 +1,54 @@
++window.csd decoration {
++  border-radius: 0;
++  border: 1px solid @tunix_accent;
++  box-shadow: none;
++}
++
++window.csd decoration:backdrop {
++  border-color: shade(@tunix_accent, 0.52);
++}
++
++headerbar, .titlebar {
++  min-height: 0;
++  padding: 1px 6px;
++  margin: 0;
++  border: 0;
++  border-bottom: 1px solid shade(@tunix_accent, 0.62);
++  border-radius: 0;
++  box-shadow: none;
++  text-shadow: none;
++  background-image: none;
++  background-color: #101922;
++  color: #e5eff6;
++}
++
++headerbar .title, headerbar .subtitle { padding: 0; }
++
++headerbar button, headerbar button.titlebutton {
++  min-height: 16px;
++  min-width: 16px;
++  padding: 1px 5px;
++  margin: 1px 0;
++  border: 1px solid #41515c;
++  border-radius: 0;
++  box-shadow: none;
++  text-shadow: none;
++  background-image: none;
++  background-color: #192632;
++  color: #e5eff6;
++}
++
++headerbar button:hover, headerbar button:checked {
++  background-image: none;
++  background-color: @tunix_accent;
++  color: @tunix_accent_ink;
++}
++
++button, entry, spinbutton {
++  min-height: 18px;
++  padding-top: 2px;
++  padding-bottom: 2px;
++  border-radius: 2px;
++}
++
++entry:focus { border-color: @tunix_accent; }

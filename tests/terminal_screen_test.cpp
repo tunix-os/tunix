@@ -166,7 +166,8 @@ int main() {
     assert(indexed.cells[4].foreground == (rgb | 0x040506) &&
            indexed.cells[4].background == (rgb | 0x010203));
     assert(indexed.cells[5].foreground == 7 && indexed.cells[5].background == 0);
-    assert(indexed.character(indexed.cells[4]) == ('B' | TrueColorScreen::bold_glyph));
+    assert(indexed.character(indexed.cells[4]) ==
+           ('B' | TrueColorScreen::bold_glyph | TrueColorScreen::bold_background));
     assert(indexed.character(indexed.cells[5]) == 'C');
     feed_graphical("\033[48:2:3:4:5:6;38;2;256;0;0mD\033[48;2;12;34;56mE\033[38:2:1:2:3mF");
     assert(indexed.cells[6].foreground == 7 && indexed.cells[6].background == 0);
@@ -187,10 +188,22 @@ int main() {
     };
     feed_graphical("\r\n");
     assert(color_history.last->cells[4].background == (rgb | 0x010203) && color_history.last->wrapped);
-    assert(indexed.character(color_history.last->cells[4]) == ('B' | TrueColorScreen::bold_glyph));
+    assert(indexed.character(color_history.last->cells[4]) ==
+           ('B' | TrueColorScreen::bold_glyph | TrueColorScreen::bold_background));
     color_history.move(1);
     color_history.limit(0);
     assert(!color_history.first && !color_history.last && !color_history.view && !color_history.used);
+
+    indexed.initialize(8, 2, indexed_grid, indexed_damage);
+    feed_graphical("\033[1;31mA\033[7mB\033[27;91mC\033[38;2;1;2;3mD\033[22;31mE");
+    const auto display_colors = TrueColorScreen::display_colors;
+    assert(display_colors(indexed.cells[0], false).foreground == 1);
+    assert(display_colors(indexed.cells[0], true).foreground == 9);
+    assert(display_colors(indexed.cells[1], false).background == 1);
+    assert(display_colors(indexed.cells[1], true).background == 9);
+    assert(display_colors(indexed.cells[2], true).foreground == 9);
+    assert(display_colors(indexed.cells[3], true).foreground == (rgb | 0x010203));
+    assert(display_colors(indexed.cells[4], true).foreground == 1);
 
     TerminalHistory<tunix_terminal_cell> history;
     const tunix_terminal_cell line[]{

@@ -11,14 +11,16 @@ enum { MIB = 1024 * 1024 };
 struct Window {
     GtkWidget *window, *pages, *status, *preview;
     GtkWidget *panel, *decoration, *font, *pixels, *foreground, *background;
-    GtkWidget *bold, *history, *cursor, *blink;
+    GtkWidget *bold, *bold_bright, *history, *cursor, *blink;
+    GtkWidget *frame_style, *accent, *antialias;
     size_t history_bytes;
+    uint32_t preview_bright;
 };
 
 static const char appearance_style[] =
     ".appearance-page { background-color: #f1f4f8; }"
     ".settings-card { background-color: #ffffff; border: 1px solid #d4dce7;"
-    " border-radius: 10px; padding: 16px; }"
+    " border-radius: 5px; padding: 12px; }"
     ".settings-heading { color: #192d42; font-weight: bold; font-size: 17px; }"
     ".settings-description { color: #52657a; }"
     ".appearance-error { color: #ae271c; font-weight: bold; }"
@@ -145,12 +147,14 @@ static void update_preview(GtkWidget* widget, gpointer data) {
     struct Window* ui = data;
     const unsigned pixels = gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(ui->pixels));
     const bool bold = gtk_switch_get_active(GTK_SWITCH(ui->bold));
+    const uint32_t foreground = color_value(ui->foreground);
+    const uint32_t emphasis = gtk_switch_get_active(GTK_SWITCH(ui->bold_bright)) ? ui->preview_bright : foreground;
     char preview[512];
     snprintf(preview, sizeof(preview),
              "<span foreground=\"#%06x\" background=\"#%06x\" font_family=\"monospace\" "
-             "size=\"%u\"> %sTunix Virtual VT%s  •  Aa 123  λ </span>",
-             color_value(ui->foreground), color_value(ui->background), (pixels < 32 ? pixels : 32) * PANGO_SCALE,
-             bold ? "<b>" : "", bold ? "</b>" : "");
+             "size=\"%u\"> <span foreground=\"#%06x\">%sTunix Virtual VT%s</span>  •  Aa 123  λ </span>",
+             foreground, color_value(ui->background), (pixels < 32 ? pixels : 32) * PANGO_SCALE,
+             emphasis, bold ? "<b>" : "", bold ? "</b>" : "");
     gtk_label_set_markup(GTK_LABEL(ui->preview), preview);
 }
 
@@ -170,7 +174,7 @@ static void update_status(struct Window* ui, const char* text, bool error) {
 
 static void read_controls(struct Window* ui, bool defaults) {
     struct tvvt_config config = {0};
-    struct appearance_themes themes = {APPEARANCE_DEFAULT, APPEARANCE_DEFAULT};
+    struct appearance_themes themes = appearance_defaults();
     if (defaults)
         tvvt_defaults(&config);
     else {
@@ -179,11 +183,16 @@ static void read_controls(struct Window* ui, bool defaults) {
     }
     gtk_combo_box_set_active(GTK_COMBO_BOX(ui->panel), themes.panel);
     gtk_combo_box_set_active(GTK_COMBO_BOX(ui->decoration), themes.frame);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(ui->frame_style), themes.style);
+    set_color(ui->accent, themes.accent);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(ui->antialias), config.antialias);
     gtk_entry_set_text(GTK_ENTRY(ui->font), config.font);
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(ui->pixels), config.pixels);
     set_color(ui->foreground, config.colors[7]);
     set_color(ui->background, config.colors[0]);
+    ui->preview_bright = config.colors[15];
     gtk_switch_set_active(GTK_SWITCH(ui->bold), config.bold);
+    gtk_switch_set_active(GTK_SWITCH(ui->bold_bright), config.bold_bright);
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(ui->history), (double)config.history_bytes / MIB);
     ui->history_bytes = config.history_bytes;
     gtk_combo_box_set_active_id(GTK_COMBO_BOX(ui->cursor),
@@ -289,10 +298,14 @@ static void apply(GtkButton* button, gpointer data) {
     appearance_read(path, "", remember_value, settings);
     remember_value(settings, "waybar", gtk_combo_box_get_active_id(GTK_COMBO_BOX(ui->panel)));
     remember_value(settings, "decorations", gtk_combo_box_get_active_id(GTK_COMBO_BOX(ui->decoration)));
+    remember_value(settings, "frame_style", gtk_combo_box_get_active_id(GTK_COMBO_BOX(ui->frame_style)));
+    store_color(settings, "accent", ui->accent);
+    remember_value(settings, "terminal.antialias", gtk_combo_box_get_active_id(GTK_COMBO_BOX(ui->antialias)));
     remember_value(settings, "terminal.font", font);
     store_number(settings, "terminal.pixels", pixels);
     store_number(settings, "terminal.history_bytes", ui->history_bytes);
     store_number(settings, "terminal.bold", gtk_switch_get_active(GTK_SWITCH(ui->bold)));
+    store_number(settings, "terminal.bold_bright", gtk_switch_get_active(GTK_SWITCH(ui->bold_bright)));
     store_number(settings, "terminal.blink", gtk_switch_get_active(GTK_SWITCH(ui->blink)));
     remember_value(settings, "terminal.cursor", gtk_combo_box_get_active_id(GTK_COMBO_BOX(ui->cursor)));
     // These names alias the default foreground/background palette slots.
@@ -385,11 +398,20 @@ int main(int argc, char** argv) {
 
     GtkWidget* desktop = page(stack, "desktop", "Desktop");
     GtkWidget* themes = card(desktop, "Desktop themes",
-                             "Choose a style for the panel and for window frames drawn by TVVT.");
+                             "The accent color follows your windows, Waybar, and GTK controls.");
+    ui.frame_style = gtk_combo_box_text_new();
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.frame_style), "classic", "Classic");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.frame_style), "trace", "Trace · hairline");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.frame_style), "vector", "Vector · angled details");
+    ui.accent = gtk_color_button_new();
+    gtk_widget_set_halign(ui.accent, GTK_ALIGN_START);
+    gtk_color_button_set_title(GTK_COLOR_BUTTON(ui.accent), "Desktop Accent Color");
     ui.panel = theme_choice("Follow Waybar");
     ui.decoration = theme_choice("Follow TVVT");
     row(themes, 0, "_Waybar", ui.panel);
-    row(themes, 1, "Window _decorations", ui.decoration);
+    row(themes, 1, "Title bar _palette", ui.decoration);
+    row(themes, 2, "_Frame style", ui.frame_style);
+    row(themes, 3, "A_ccent color", ui.accent);
 
     GtkWidget* terminal = page(stack, "terminal", "Terminal");
     GtkWidget* text = card(terminal, "Text and colors",
@@ -414,15 +436,25 @@ int main(int argc, char** argv) {
     ui.bold = gtk_switch_new();
     gtk_widget_set_halign(ui.bold, GTK_ALIGN_START);
     row(text, 4, "Draw _bold glyphs", ui.bold);
+    ui.bold_bright = gtk_switch_new();
+    gtk_widget_set_halign(ui.bold_bright, GTK_ALIGN_START);
+    row(text, 5, "Show bold text in br_ight color", ui.bold_bright);
+    ui.antialias = gtk_combo_box_text_new();
+    const char* antialias_labels[] = {"Grayscale", "Off · sharp pixels", "Subpixel RGB", "Subpixel BGR"};
+    for (unsigned mode = TVVT_AA_GRAY; mode <= TVVT_AA_BGR; ++mode)
+        gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.antialias),
+                                  tvvt_antialias_id((enum tvvt_antialias)mode), antialias_labels[mode]);
+    row(text, 6, "Antialiasin_g", ui.antialias);
     ui.preview = gtk_label_new(NULL);
     add_class(ui.preview, "terminal-preview");
     gtk_label_set_ellipsize(GTK_LABEL(ui.preview), PANGO_ELLIPSIZE_END);
     gtk_widget_set_margin_top(ui.preview, 4);
-    gtk_grid_attach(GTK_GRID(text), ui.preview, 1, 5, 1, 1);
+    gtk_grid_attach(GTK_GRID(text), ui.preview, 1, 7, 1, 1);
     g_signal_connect(ui.foreground, "color-set", G_CALLBACK(update_preview), &ui);
     g_signal_connect(ui.background, "color-set", G_CALLBACK(update_preview), &ui);
     g_signal_connect(ui.pixels, "value-changed", G_CALLBACK(update_preview), &ui);
     g_signal_connect(ui.bold, "notify::active", G_CALLBACK(update_bold_preview), &ui);
+    g_signal_connect(ui.bold_bright, "notify::active", G_CALLBACK(update_bold_preview), &ui);
 
     GtkWidget* behavior = card(terminal, "Cursor and scrollback",
                                 "Scrollback grows as needed. A limit of zero turns off history.");

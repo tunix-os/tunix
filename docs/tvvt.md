@@ -54,12 +54,24 @@ through its existing PTY. Reducing the scrollback budget evicts the oldest rows.
 
 | Page | Controls |
 | --- | --- |
-| Desktop | Independent Waybar and compositor-drawn frame themes. Midnight, Light and Forest use bundled palettes. Follow Waybar and Follow TVVT use the existing local theme files. |
-| Terminal | Font file and pixel size, foreground and background, bold glyphs, cursor shape and blinking, and the scrollback budget in MiB. Zero disables scrollback. |
+| Desktop | Independent Waybar and title-bar palettes, a window-frame style, and an accent color picker. Midnight, Light and Forest use bundled palettes. Follow Waybar and Follow TVVT use the local theme files. |
+| Terminal | Font file and pixel size, foreground and background, bold glyphs, bright colors for bold text, text antialiasing, cursor shape and blinking, and the scrollback budget in MiB. Zero disables scrollback. |
+
+| Frame style | Appearance |
+| --- | --- |
+| Trace | The default. A one-pixel outline, low-profile title bar, and square GTK controls. |
+| Vector | Two-pixel outlines, angled details on compositor-drawn titles, and compact GTK headers. |
+| Classic | The legacy TVVT frame geometry and GTK control spacing. |
+
+The accent colors active window outlines, Waybar highlights, and GTK 3
+selection, focus and action controls. It updates open windows. GTK 3 applies
+the selected frame style to its own title bars. Other toolkits that draw
+their own title bars control their appearance.
 
 Preferences are stored in `$XDG_CONFIG_HOME/tunix-desktop/appearance.conf` or
-`~/.config/tunix-desktop/appearance.conf`. Terminal settings in that file use a
-`terminal.` prefix and override the corresponding keys below. **Restore Defaults**
+`~/.config/tunix-desktop/appearance.conf`. Set `frame_style=classic`, `trace`,
+or `vector` and use `accent=#RRGGBB` for a custom accent. Terminal settings in
+that file use a `terminal.` prefix and override the corresponding keys below. **Restore Defaults**
 loads the shipped controls so you can review them before applying.
 
 Set defaults in `/etc/tvvt.conf`. The authenticated terminal reads
@@ -73,7 +85,9 @@ A line beginning with `#` is a comment.
 | `pixels` | 13. The default face gives 8×16 cells. |
 | `foreground`, `background` | `#aaaaaa` and `#000000`. |
 | `color0` through `color255` | The xterm palette in ANSI index order. Each override takes `#rrggbb`. |
-| `bold` | `1` enables bold glyphs for SGR 1. ANSI color intensity is retained independently. |
+| `bold` | `1` enables bold glyphs for SGR 1. |
+| `bold_bright` | `1` uses bright palette entries for bold text in the first eight ANSI colors. This works independently of glyph weight and takes effect on existing text and scrollback when applied. Explicit bright colors and RGB colors keep their original values. |
+| `antialias` | `gray` is the default. Use `mono` for hard edges, or `rgb` / `bgr` for a matching horizontal LCD subpixel order. Applying this setting preserves the grid size and scrollback. Color emoji keep their own bitmap rendering. |
 | `cursor`, `blink` | `underline` and `1`. Other shapes are `block` and `bar`. |
 | `history_bytes` | 8 MiB. History grows with use and evicts the oldest rows at this budget. |
 | `greeter_foreground`, `greeter_background` | `#ffffff` and `#000000`. Only the system file defines these values. |
@@ -86,6 +100,12 @@ existing one- or two-cell span, and selection keeps the presentation selector.
 Emoji ligatures such as flags, skin-tone combinations and ZWJ sequences,
 general shaping and bidirectional layout remain future work.
 [Noto Emoji](https://github.com/googlefonts/noto-emoji).
+
+For color-only emphasis, turn off **Draw bold glyphs** and leave **Show bold
+text in bright color** enabled.
+
+Use `clear` to clear the visible terminal and move the cursor home. TVVT
+keeps its scrollback.
 
 The parser composes common Latin sequences such as `e` followed by U+0301.
 Scrollback retains soft-wrap boundaries for selection. Only primary-screen
@@ -190,13 +210,18 @@ clipboard protocols.
 CPU, memory and network sampling run off the GTK thread. The clock's numeric
 format uses the C locale while GTK and TVVT use the account's UTF-8 locale.
 The appearance protocol sends a reload request to the current compositor.
-Only its private background and panel connections receive update events.
+The terminal and panel receive their private updates through their existing
+connections. Version 2 also publishes frame style and accent to local Wayland
+clients that bind the protocol. GTK 3 applies these through its normal Wayland
+event loop. GTK application CSS and user CSS retain priority.
 
 ### Window frame theme
 
 The compositor reads `/etc/tunix-desktop.conf` and then
 `$HOME/.config/tunix-desktop/theme` at session startup. Set one value per line
 with no spaces around `=`. A user's theme overrides individual system defaults.
+Select Classic for custom border and title heights. Trace and Vector supply
+their own dimensions.
 
 | Key | Value | Example |
 | --- | --- | --- |
@@ -221,8 +246,9 @@ Use `test-tvvt-native` to exercise native scanout with an authenticated
 foreground login. `TVVT_NATIVE_PANEL=gtk` selects the GTK window and layer-shell
 probe. `TVVT_NATIVE_PANEL=waybar` selects the packaged applets and Appearance.
 The fixture opens Appearance from Waybar, changes the running panel and frame
-themes, and checks that default terminal colors and the PTY grid update in
-the same shell. It also reads back the saved preferences.
+themes, and checks the accent pixels in Waybar, GTK 3, and a compositor-drawn
+frame. It also checks the terminal palette and PTY grid in the same shell and
+reads back the saved preferences.
 `TVVT_NATIVE_RENDERER=egl` adds an independent VirGL client and the fullscreen
 transition. Add `TVVT_TEST_APPS=1` to check damage when reusing two buffers
 and to repeat the htop alternate-screen transition. Run AMD and Intel virtual

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <tunix/appearance_style.h>
 
 /** A desktop account owns one appearance overlay. The existing terminal and
  * decoration files remain the base configuration. */
@@ -61,9 +62,26 @@ static inline void appearance_read(const char* path, const char* prefix,
     fclose(file);
 }
 
+/** Parse exactly six hexadecimal digits, including black. */
+static inline int appearance_rgb(const char* text, uint32_t* rgb) {
+    if (*text != '#' || strlen(text) != 7 || strspn(text + 1, "0123456789ABCDEFabcdef") != 6)
+        return 0;
+    *rgb = (uint32_t)strtoul(text + 1, NULL, 16);
+    return 1;
+}
+
 struct appearance_themes {
     enum appearance_theme panel, frame;
+    enum appearance_frame_style style;
+    uint32_t accent;
 };
+
+static inline struct appearance_themes appearance_defaults(void) {
+    struct appearance_themes defaults = {
+        APPEARANCE_DEFAULT, APPEARANCE_DEFAULT, APPEARANCE_TRACE, TU_APPEARANCE_ACCENT,
+    };
+    return defaults;
+}
 
 static inline void appearance_set_theme(void* state, const char* key, const char* value) {
     struct appearance_themes* themes = (struct appearance_themes*)state;
@@ -71,10 +89,19 @@ static inline void appearance_set_theme(void* state, const char* key, const char
         themes->panel = appearance_theme_from(value);
     else if (!strcmp(key, "decorations"))
         themes->frame = appearance_theme_from(value);
+    else if (!strcmp(key, "frame_style")) {
+        if (!strcmp(value, "classic"))
+            themes->style = APPEARANCE_CLASSIC;
+        else if (!strcmp(value, "trace"))
+            themes->style = APPEARANCE_TRACE;
+        else if (!strcmp(value, "vector"))
+            themes->style = APPEARANCE_VECTOR;
+    } else if (!strcmp(key, "accent"))
+        appearance_rgb(value, &themes->accent);
 }
 
 static inline struct appearance_themes appearance_get_themes(void) {
-    struct appearance_themes themes = {APPEARANCE_DEFAULT, APPEARANCE_DEFAULT};
+    struct appearance_themes themes = appearance_defaults();
     char path[PATH_MAX];
     if (appearance_path(path, sizeof(path)))
         appearance_read(path, "", appearance_set_theme, &themes);

@@ -1,0 +1,80 @@
+diff --git a/include/client.hpp b/include/client.hpp
+index 4223742..8d78c6f 100644
+--- a/include/client.hpp
++++ b/include/client.hpp
+@@ -77,6 +77,8 @@ class Client {
+   std::string tunix_style_;
+   bool explicit_style_ = false;
+   void applyTunixStyle(const char* path);
++  void applyTunixAccent(uint32_t rgb);
++  Glib::RefPtr<Gtk::CssProvider> tunix_accent_;
+ #endif
+   bool bars_scheduled_ = false;
+ };
+diff --git a/src/client.cpp b/src/client.cpp
+index e09aea2..252d4cb 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -11,6 +11,7 @@
+ #include "ext-idle-notify-v1-client-protocol.h"
+ #ifdef __tunix__
+ #include "tunix-appearance-v1-client-protocol.h"
++#include <tunix/appearance_style.h>
+ #endif
+ #include "idle-inhibit-unstable-v1-client-protocol.h"
+ #include "util/clara.hpp"
+@@ -36,9 +37,12 @@ void waybar::Client::handleGlobal(void* data, struct wl_registry* registry, uint
+         .panel_theme = [](void* context, struct tunix_appearance_v1*, const char* path) {
+           static_cast<Client*>(context)->applyTunixStyle(path);
+         },
++        .desktop_style = [](void* context, struct tunix_appearance_v1*, uint32_t, uint32_t rgb) {
++          static_cast<Client*>(context)->applyTunixAccent(rgb);
++        },
+     };
+     client->appearance_ = static_cast<struct tunix_appearance_v1*>(
+-        wl_registry_bind(registry, name, &tunix_appearance_v1_interface, 1));
++        wl_registry_bind(registry, name, &tunix_appearance_v1_interface, std::min(version, 2u)));
+     if (client->appearance_)
+       tunix_appearance_v1_add_listener(client->appearance_, &listener, client);
+   }
+@@ -296,6 +300,28 @@ auto waybar::Client::setupCss(const std::string& css_file) -> void {
+ }
+ 
+ #ifdef __tunix__
++void waybar::Client::applyTunixAccent(uint32_t rgb) {
++  auto screen = Gdk::Screen::get_default();
++  if (!screen || rgb > 0xffffff)
++    return;
++  try {
++    // Layer the accent over the selected stylesheet. A palette change and a
++    // theme reload keep the taskbar widgets alive.
++    auto provider = Gtk::CssProvider::create();
++    provider->load_from_data(fmt::format(
++        "window#waybar {{ box-shadow: inset 0 -1px #{0:06x}; }}"
++        "#taskbar button.active, #custom-appearance {{ background-image: none;"
++        " background-color: #{0:06x}; color: #{1:06x}; }}",
++        rgb, appearance_accent_ink(rgb)));
++    if (tunix_accent_)
++      Gtk::StyleContext::remove_provider_for_screen(screen, tunix_accent_);
++    Gtk::StyleContext::add_provider_for_screen(screen, provider, GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
++    tunix_accent_ = std::move(provider);
++  } catch (const std::exception& e) {
++    spdlog::warn("Could not apply Tunix accent: {}", e.what());
++  }
++}
++
+ void waybar::Client::applyTunixStyle(const char* path) {
+   if (explicit_style_ || tunix_style_ == path)
+     return;
+@@ -450,6 +476,11 @@ int waybar::Client::main(int argc, char* argv[]) {
+     tunix_appearance_v1_destroy(appearance_);
+     appearance_ = nullptr;
+   }
++  if (tunix_accent_) {
++    if (auto screen = Gdk::Screen::get_default())
++      Gtk::StyleContext::remove_provider_for_screen(screen, tunix_accent_);
++    tunix_accent_.reset();
++  }
+ #endif
+   return 0;
+ }

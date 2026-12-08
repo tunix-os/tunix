@@ -10,12 +10,20 @@
 #include <tunix/terminal_cursor.h>
 #include "appearance_config.h"
 
+enum tvvt_antialias { TVVT_AA_GRAY, TVVT_AA_MONO, TVVT_AA_RGB, TVVT_AA_BGR };
+
+static inline const char* tvvt_antialias_id(enum tvvt_antialias mode) {
+    static const char* const ids[] = {"gray", "mono", "rgb", "bgr"};
+    return ids[(unsigned)mode < sizeof(ids) / sizeof(*ids) ? mode : TVVT_AA_GRAY];
+}
+
 struct tvvt_config {
     uint32_t colors[256];
     uint32_t greeter_fg, greeter_bg;
     char font[PATH_MAX], fallback[PATH_MAX], emoji[PATH_MAX];
     unsigned pixels, cursor;
-    bool blink, bold;
+    bool blink, bold, bold_bright;
+    enum tvvt_antialias antialias;
     size_t history_bytes;
 };
 
@@ -42,6 +50,8 @@ static inline void tvvt_defaults(struct tvvt_config* config) {
     config->cursor = TU_CURSOR_UNDERLINE;
     config->blink = true;
     config->bold = true;
+    config->bold_bright = true;
+    config->antialias = TVVT_AA_GRAY;
     config->history_bytes = 8 * 1024 * 1024;
 }
 
@@ -55,11 +65,7 @@ static inline bool tvvt_number(const char* str, int base, unsigned long maximum,
 }
 
 static inline bool tvvt_color(const char* str, uint32_t* color) {
-    unsigned long value;
-    if (str[0] != '#' || strlen(str) != 7 || !tvvt_number(str + 1, 16, 0xffffff, &value))
-        return false;
-    *color = value;
-    return true;
+    return appearance_rgb(str, color);
 }
 
 /** A malformed assignment leaves its previous value in place. */
@@ -98,6 +104,13 @@ static inline void tvvt_value(struct tvvt_config* config, const char* name, cons
         config->blink = number;
     else if (!strcmp(name, "bold") && tvvt_number(value, 10, 1, &number))
         config->bold = number;
+    else if (!strcmp(name, "bold_bright") && tvvt_number(value, 10, 1, &number))
+        config->bold_bright = number;
+    else if (!strcmp(name, "antialias")) {
+        for (unsigned mode = TVVT_AA_GRAY; mode <= TVVT_AA_BGR; ++mode)
+            if (!strcmp(value, tvvt_antialias_id((enum tvvt_antialias)mode)))
+                config->antialias = (enum tvvt_antialias)mode;
+    }
 }
 
 static inline void tvvt_system_value(void* config, const char* name, const char* value) {

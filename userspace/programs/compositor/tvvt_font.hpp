@@ -7,6 +7,8 @@
 #include <ft2build.h>
 #include FT_CACHE_H
 #include FT_GLYPH_H
+#include FT_LCD_FILTER_H
+#include "tvvt_config.h"
 
 inline bool defaults_to_emoji(uint32_t scalar) {
     static constexpr struct { uint32_t first, last; } ranges[] = {
@@ -100,6 +102,9 @@ public:
             FTC_Manager_New(library_, 0, 0, 2 * 1024 * 1024, face, nullptr, &manager_) ||
             FTC_ImageCache_New(manager_, &images_) || FTC_CMapCache_New(manager_, &maps_))
             return false;
+        // FreeType builds using Harmony can return Unimplemented_Feature here
+        // and still provide horizontal LCD masks.
+        FT_Library_SetLcdFilter(library_, FT_LCD_FILTER_DEFAULT);
         FTC_ScalerRec scale{paths_[0], 0, size, 1, 0, 0};
         FT_Size strike;
         if (FTC_Manager_LookupSize(manager_, &scale, &strike))
@@ -129,7 +134,8 @@ public:
     }
 
     bool paint(uint32_t scalar, uint32_t* cell, unsigned pitch, unsigned columns,
-               uint32_t fg, uint32_t bg, Presentation presentation = Presentation::automatic, bool bold = false) const {
+               uint32_t fg, uint32_t bg, Presentation presentation = Presentation::automatic,
+               bool bold = false, tvvt_antialias antialias = TVVT_AA_GRAY) const {
         if (scalar == ' ')
             return true;
         if (emoji_scale_.face_id &&
@@ -137,6 +143,11 @@ public:
              (presentation == Presentation::automatic && scalar >= 0x80 && defaults_to_emoji(scalar))) &&
             paint_emoji(scalar, cell, pitch, columns))
             return true;
+        const bool subpixel = antialias == TVVT_AA_RGB || antialias == TVVT_AA_BGR;
+        const FT_ULong normal = FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL;
+        const FT_ULong mode = antialias == TVVT_AA_MONO ?
+            FT_LOAD_RENDER | FT_LOAD_TARGET_MONO | FT_LOAD_MONOCHROME :
+            subpixel ? FT_LOAD_RENDER | FT_LOAD_TARGET_LCD : normal;
         for (const char* path : paths_) {
             if (!path || !*path)
                 continue;
@@ -144,22 +155,33 @@ public:
             const auto id = FTC_CMapCache_Lookup(maps_, scale.face_id, -1, scalar);
             FT_Glyph glyph;
             FTC_Node node;
-            if (!id || FTC_ImageCache_LookupScaler(images_, &scale, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL,
-                                                   id, &glyph, &node))
+            if (!id || (FTC_ImageCache_LookupScaler(images_, &scale, mode, id, &glyph, &node) &&
+                        (mode == normal || FTC_ImageCache_LookupScaler(images_, &scale, normal, id, &glyph, &node))))
                 continue;
+            if (glyph->format != FT_GLYPH_FORMAT_BITMAP) {
+                FTC_Node_Unref(node, manager_);
+                continue;
+            }
             const auto image = reinterpret_cast<FT_BitmapGlyph>(glyph);
             const auto& bitmap = image->bitmap;
             const int top = int(ascent) - image->top;
             const int span = width * columns;
+            const bool lcd = bitmap.pixel_mode == FT_PIXEL_MODE_LCD;
+            const unsigned glyph_width = lcd ? bitmap.width / 3 : bitmap.width;
             // The fallback's advance can differ from the primary font. Center
             // the bitmap in its allocated columns and clip it to that cell.
-            const int left = path == paths_[0] ? image->left : (span - int(bitmap.width)) / 2;
+            const int left = path == paths_[0] ? image->left : (span - int(glyph_width)) / 2;
             for (unsigned y = 0; y < bitmap.rows; ++y) {
                 const int row = top + int(y);
                 if (row < 0 || row >= int(height))
                     continue;
                 const auto* source = bitmap.buffer + ptrdiff_t(y) * bitmap.pitch;
                 auto* dst = cell + size_t(row) * pitch;
+                if (lcd) {
+                    paint_lcd_row(source, dst, left, span, glyph_width, fg, bg, bold,
+                                  antialias == TVVT_AA_BGR);
+                    continue;
+                }
                 unsigned previous = 0;
                 // Widen a bold mask by one pixel within its existing cell.
                 // Keeping the cached mask immutable avoids storing a second strike.
@@ -170,8 +192,9 @@ public:
                         bitmap.pixel_mode == FT_PIXEL_MODE_GRAY ? source[x] : 0;
                     const unsigned ink = bold && previous > alpha ? previous : alpha;
                     previous = alpha;
-                    if (ink && column >= 0 && column < span)
-                        dst[column] = blend(fg, bg, ink);
+                    const unsigned coverage = antialias == TVVT_AA_MONO ? (ink >= 128 ? 255 : 0) : ink;
+                    if (coverage && column >= 0 && column < span)
+                        dst[column] = blend(fg, bg, coverage);
                 }
             }
             FTC_Node_Unref(node, manager_);
@@ -181,6 +204,26 @@ public:
     }
 
 private:
+    /** FreeType provides three coverage bytes per LCD pixel. Bold dilation,
+     * clipping and LCD order operate on whole pixels. */
+    static void paint_lcd_row(const uint8_t* source, uint32_t* dest, int left, int span,
+                              unsigned count, uint32_t fg, uint32_t bg, bool bold, bool bgr) {
+        unsigned previous[3]{};
+        for (unsigned x = 0; x < count + unsigned(bold); ++x) {
+            const int column = left + int(x);
+            uint32_t rgb = 0;
+            for (unsigned channel = 0; channel < 3; ++channel) {
+                const unsigned shift = (2 - channel) * 8;
+                const unsigned alpha = x < count ? source[x * 3 + (bgr ? 2 - channel : channel)] : 0;
+                const unsigned ink = bold && previous[channel] > alpha ? previous[channel] : alpha;
+                previous[channel] = alpha;
+                rgb |= blend_channel(fg, bg, shift, ink);
+            }
+            if (column >= 0 && column < span)
+                dest[column] = rgb;
+        }
+    }
+
     bool paint_emoji(uint32_t scalar, uint32_t* cell, unsigned pitch, unsigned columns) const {
         auto scale = emoji_scale_; // FreeType takes a mutable scaler pointer.
         const auto id = FTC_CMapCache_Lookup(maps_, scale.face_id, -1, scalar);
@@ -236,10 +279,12 @@ private:
         }
     }
 
+    static uint32_t blend_channel(uint32_t fg, uint32_t bg, unsigned shift, unsigned alpha) {
+        return ((((fg >> shift) & 255) * alpha + ((bg >> shift) & 255) * (255 - alpha) + 127) / 255) << shift;
+    }
+
     static uint32_t blend(uint32_t fg, uint32_t bg, unsigned alpha) {
-        const auto channel = [&](unsigned shift) {
-            return ((((fg >> shift) & 255) * alpha + ((bg >> shift) & 255) * (255 - alpha) + 127) / 255) << shift;
-        };
-        return channel(16) | channel(8) | channel(0);
+        return blend_channel(fg, bg, 16, alpha) | blend_channel(fg, bg, 8, alpha) |
+               blend_channel(fg, bg, 0, alpha);
     }
 };

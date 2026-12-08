@@ -229,6 +229,14 @@ extern "C" int main(int argc, char** argv) {
         return displayctl_main(argc, argv);
     if (!strcmp(name, "dmesg"))
         return kernel_log_main(argc, argv);
+    if (!strcmp(name, "clear")) {
+        if (argc != 1) {
+            fputs("usage: clear\n", stderr);
+            return 2;
+        }
+        // Home and erase the visible display, preserving saved lines.
+        return fputs("\033[H\033[2J", stdout) == EOF || fflush(stdout) != 0;
+    }
     const bool top = !strcmp(name, "top");
     if (!top)
         return posix_ps(argc, argv);

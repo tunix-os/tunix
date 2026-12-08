@@ -418,7 +418,8 @@ def update_tools(path, programs):
                 raise ValueError('use tpkg add --replace with the exported tunix-tools archive')
         commands = []
         binaries = {name: 'process.elf' for name in
-                    ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg', 'sntp', 'ifquery', 'ip', 'ifup', 'ifdown', 'httpget', 'netcat', 'fsbench', 'sysctl', 'resolve', 'displayctl')}
+                    ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg', 'sntp', 'ifquery', 'ip',
+                     'ifup', 'ifdown', 'httpget', 'netcat', 'fsbench', 'sysctl', 'resolve', 'displayctl', 'clear')}
         binaries.update(reboot='power.elf', shutdown='power.elf')
         for name, source in binaries.items():
             staged = temp / name

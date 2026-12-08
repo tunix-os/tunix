@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="tunix_appearance_v1">
-  <interface name="tunix_appearance_v1" version="1">
+  <interface name="tunix_appearance_v1" version="2">
     <description summary="reload the local desktop appearance file">
       The compositor reloads its account's appearance configuration.
       The request carries no paths or capability grants. Only the desktop's
@@ -16,5 +16,19 @@
       </description>
       <arg name="path" type="string"/>
     </event>
+    <event name="desktop_style" since="2">
+      <description summary="current visual preferences">
+        Sent after binding and when the account changes frame style or accent
+        color. These values are public to the local desktop's clients. The
+        accent is packed as 0xRRGGBB and carries no alpha channel.
+      </description>
+      <arg name="frame" type="uint" enum="frame_style"/>
+      <arg name="accent" type="uint"/>
+    </event>
+    <enum name="frame_style" since="2">
+      <entry name="classic" value="0"/>
+      <entry name="trace" value="1"/>
+      <entry name="vector" value="2"/>
+    </enum>
   </interface>
 </protocol>

@@ -1,2 +1,4 @@
 0001-tunix-wayland-platform.patch
 0002-wait-for-default-seat.patch
+0003-tunix-compact-appearance.patch
+0004-tunix-toolkit-schema-cache.patch

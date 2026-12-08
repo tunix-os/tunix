@@ -8,6 +8,7 @@ export SHELL=/usr/bin/tvvt-desktop-probe TVVT_TEST_DIR="$runtime"
 export HOME="$runtime"
 unset XCURSOR_THEME XCURSOR_SIZE
 mkdir -p "$HOME/.config/tunix-desktop"
+printf 'frame_style=classic\n' > "$HOME/.config/tunix-desktop/appearance.conf"
 cat > "$HOME/.config/tunix-desktop/theme" <<'EOF'
 active=#445566
 inactive=#334455

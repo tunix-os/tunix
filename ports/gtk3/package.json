@@ -17,6 +17,7 @@
     "wayland-scanner",
     "sassc",
     "glib-compile-resources",
+    "glib-compile-schemas",
     "glib-mkenums",
     "glib-genmarshal",
     "msgfmt"
@@ -32,6 +33,7 @@
     "libxkbcommon-dev",
     "libwayland-dev",
     "wayland-protocols",
+    "tunix-appearance-protocol",
     "libfribidi-dev",
     "libharfbuzz-dev",
     "libfreetype-dev",
@@ -70,6 +72,9 @@
     "-Dsysconfdir=/etc"
   ],
   "install_commands": [
+    ["install", "-d", "{destdir}/usr/share/gtk-3.0/schemas"],
+    ["glib-compile-schemas", "--strict", "--targetdir={destdir}/usr/share/gtk-3.0/schemas",
+     "{destdir}/usr/share/glib-2.0/schemas"],
     [
       "install",
       "-Dm644",

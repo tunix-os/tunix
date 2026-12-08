@@ -28,6 +28,7 @@ struct ScreenCells {
     static constexpr uint32_t presentation_mask = emoji_presentation | text_presentation;
     static constexpr uint32_t continuation = 0x110000;
     static constexpr uint32_t bold_glyph = 0x1000000; // Graphical decoration; outside the scalar.
+    static constexpr uint32_t bold_background = 0x2000000; // SGR reverse video moved the logical foreground.
     static constexpr Cell make_cell(uint32_t character, uint64_t attribute) {
         if constexpr (graphical)
             return {character, uint32_t(attribute & color_mask), uint32_t(attribute >> ColorBits)};
@@ -90,11 +91,31 @@ struct ScreenCells {
     constexpr uint64_t cell_attribute() const {
         // Store logical colors separately so repeated SGR 7 is idempotent and
         // later color changes continue to apply while reverse video is active.
-        uint64_t fg = attribute & color_mask;
-        uint64_t bg = attribute >> ColorBits;
-        if constexpr (graphical)
-            if (bold && fg < 8) fg += 8;
+        const uint64_t fg = attribute & color_mask;
+        const uint64_t bg = attribute >> ColorBits;
         return reverse ? (fg << ColorBits) | bg : (bg << ColorBits) | fg;
+    }
+
+    constexpr Cell styled_cell(uint32_t scalar) const {
+        if constexpr (graphical) {
+            if (bold) {
+                scalar |= bold_glyph;
+                if (reverse)
+                    scalar |= bold_background;
+            }
+        }
+        return make_cell(scalar, cell_attribute());
+    }
+
+    /** Apply the current preference at draw time, including to saved cells.
+     * Reverse video moves the logical foreground and its intensity together. */
+    static constexpr Cell display_colors(Cell cell, bool bold_is_bright) requires graphical {
+        if (bold_is_bright && (cell.character & bold_glyph)) {
+            auto& color = cell.character & bold_background ? cell.background : cell.foreground;
+            if (color < 8)
+                color += 8;
+        }
+        return cell;
     }
 
     // Storage belongs to the VT and survives terminal reset and alternate-screen switches.
@@ -130,7 +151,7 @@ struct ScreenCells {
             for (unsigned x = 0; x < w; ++x) {
                 const auto to = size_t(y) * w + x;
                 const auto from = size_t(y) * width + x;
-                const auto blank = make_cell(' ', cell_attribute());
+                const auto blank = styled_cell(' ');
                 grid[to] = y < height && x < width ? cells[from] : blank;
                 grid[area + to] = alternate && y < height && x < width ? saved[from] : blank;
             }
@@ -138,9 +159,9 @@ struct ScreenCells {
         if (wide_cells && w < width) {
             for (unsigned y = 0; y < h && y < height; ++y) {
                 if (scalar(cells[y * width + w]) == continuation)
-                    grid[y * w + w - 1] = make_cell(' ', cell_attribute());
+                    grid[y * w + w - 1] = styled_cell(' ');
                 if (alternate && scalar(saved[y * width + w]) == continuation)
-                    grid[area + y * w + w - 1] = make_cell(' ', cell_attribute());
+                    grid[area + y * w + w - 1] = styled_cell(' ');
             }
         }
         auto clamp = [](unsigned& n, unsigned limit) { if (n >= limit) n = limit - 1; };
@@ -171,7 +192,7 @@ struct ScreenCells {
         if (continued(end))
             ++end;
         for (unsigned i = begin; i < end; ++i) {
-            cells[i] = make_cell(' ', cell_attribute());
+            cells[i] = styled_cell(' ');
             dirty[i / width] = true;
         }
     }
@@ -381,7 +402,7 @@ struct ScreenCells {
                 for (unsigned i = position; i < end - count; ++i)
                     cells[i] = cells[i + count];
                 for (unsigned i = end - count; i < end; ++i)
-                    cells[i] = make_cell(' ', cell_attribute());
+                    cells[i] = styled_cell(' ');
             } else
                 clear(position, position + count);
             dirty[row] = true;
@@ -513,11 +534,7 @@ struct ScreenCells {
         const unsigned at = row * width + column;
         if (wide_cells && (continued(at + 1) || (scalar != continuation && continued(at))))
             clear(at, at + 1);
-        if constexpr (graphical) {
-            if (bold)
-                scalar |= bold_glyph;
-        }
-        cells[at] = make_cell(scalar, cell_attribute());
+        cells[at] = styled_cell(scalar);
         dirty[row] = true;
         wrap = column == width - 1;
         if (!wrap)
@@ -539,7 +556,7 @@ struct ScreenCells {
                             (scalar == 0xfe0f ? emoji_presentation : text_presentation);
                 }
                 if (combined) {
-                    cells[at] = make_cell(combined | (character(cell) & (soft_wrap | bold_glyph)), colors(cell));
+                    cells[at] = make_cell(combined | (character(cell) & (soft_wrap | bold_glyph | bold_background)), colors(cell));
                     dirty[row] = true;
                 }
             }

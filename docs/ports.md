@@ -302,6 +302,10 @@ ninja -C build/host-wayland-build -j"$(nproc)" install
 export PATH="$PWD/build/host-wayland/bin:$PATH"
 ```
 
+GTK 3 ships a private compiled schema cache for its color, emoji and file
+dialogs. Its port uses the host's `glib-compile-schemas` to prepare that cache.
+GTK gives preference to schemas available in the system and user search paths.
+
 Build `libwayland-dev` for headers, the client and server libraries, and native
 developer tools. `wayland-protocols` installs the XML. The `tunix-compositor`
 and `weston-simple-shm` opt-in packages provide a runnable software window
