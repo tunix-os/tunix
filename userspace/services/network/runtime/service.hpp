@@ -894,6 +894,12 @@ class Runtime {
             return true;
         }
 
+        unsigned ipv4_output_owner(unsigned route, uint32_t destination) const {
+            // Loopback select() leaves a placeholder route. Only a physical
+            // route has an entry in the NIC queue-group table.
+            return destination >> 24 == 127 ? index : index % runtime.groups_[route];
+        }
+
         int send(unsigned route, uint32_t source, uint32_t destination, uint16_t source_port,
                  uint16_t destination_port, internet::Bytes bytes,
                  runtime::PacketSendBudget* sender = nullptr, bool atomic = false) {
@@ -909,7 +915,7 @@ class Runtime {
                 if (const int error = pin.account(*sender))
                     return error;
             Output output{source, destination, static_cast<Pool::Pin&&>(pin), 17, route, atomic};
-            const auto owner = index % runtime.groups_[route];
+            const auto owner = ipv4_output_owner(route, destination);
             return queue_output(output, owner) ? 0 : EAGAIN;
         }
 
@@ -997,7 +1003,7 @@ class Runtime {
             // A remote unicast packet owned by this NIC worker needs no
             // handoff pin or self-notification. Keep older queued packets ahead
             // of it; loopback delivery remains deferred to avoid reentrancy.
-            const auto owner = index % runtime.groups_[route];
+            const auto owner = ipv4_output_owner(route, destination);
             if (owner == index && !local(destination) && !pending[index].stream.packet &&
                 runtime.stream_output_[index][index].empty() && links[route].internet &&
                 links[route].internet->send(destination, 6, {packet, size}, true, {}, source,

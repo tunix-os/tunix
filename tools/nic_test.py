@@ -360,6 +360,7 @@ def run(args):
                                          'network-srv: 144 live bundles and stale identity recovery passed',
                                          'network-srv: v1 NIC depth range and wide packet backing passed',
                                          'network TCP: 80 queued loopback connections passed',
+                                         'nic-test: IPv4 TCP and UDP loopback passed with no NICs',
                                          'nic-test: 2304 simultaneous UDP endpoints passed',
                                          'nic-test: 288 pending copied RPCs completed and drained',
                                          'nic-test: 288 pending copied RPCs retired on provider loss',

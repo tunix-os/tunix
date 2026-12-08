@@ -20,6 +20,10 @@ address without allocating or taking a queue-publication lock. The broker
 coalesces direct hints in a provider-local FIFO, with an inline mask return for
 small layouts and batches of owner numbers for larger layouts.
 
+IPv4 loopback output uses the sending owner's deferred queue. Only routes
+through a NIC consult its queue-group table. The NIC delegation fixture checks
+TCP connections and UDP delivery with zero delegated NICs.
+
 The lower-level N1 primitives below live inside one trusted service process.
 They are not the shared NIC wire ABI and must not be mapped writable by an
 untrusted peer. See [UDP](network-udp.md), [TCP](network-tcp.md),

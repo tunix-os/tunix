@@ -126,7 +126,8 @@ ROOT_IMAGE_ACTION ?= create
 ROOT_LOGIN_POLICY ?= firstboot
 ROOT_NETWORK_DHCP ?= 0
 ROOT_NETWORK_PROFILE = $(if $(and $(filter user,$(QEMU_NETWORK)),$(filter 1,$(QEMU_NIC))),$(if $(filter 1,$(ROOT_NETWORK_DHCP)),user-dhcp,user),isolated)
-ROOT_SSH_OPTION = $(if $(and $(filter demo,$(ROOT_LOGIN_POLICY)),$(filter user user-dhcp,$(ROOT_NETWORK_PROFILE)),$(strip $(QEMU_SSH_PORT))),--demo-sshd)
+ROOT_DEMO_SSH ?= 0
+ROOT_SSH_OPTION = $(if $(filter 1,$(ROOT_DEMO_SSH)),--demo-sshd)
 ROOT_SIZE_MB ?= 16384
 ROOT_SYSTEM_PACKAGES ?=
 ROOT_SYSTEM_EXPORT = $(if $(strip $(ROOT_SYSTEM_PACKAGES)),--system-packages "$(ROOT_SYSTEM_PACKAGES)")
@@ -200,6 +201,8 @@ test-keyboard-uefi: check-qemu disk-uefi
 DEMO_BUILD_DIR ?= $(BUILD_DIR)/demo
 DEMO_LOGIN_POLICY ?= demo
 DEMO_DHCP ?= 1
+# Provision the guest daemon independently of host forwarding.
+DEMO_SSH ?= 1
 DEMO_SSH_PORT ?= 2222
 # Normal interactive demos expose a USB mouse alongside the PS/2 keyboard.
 # Honor an explicit USB_BOOT override for launch and diagnostic comparisons.
@@ -213,7 +216,9 @@ DEMO_BUILD_OPTIONS = LTO_DEFAULT=1 ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0
 demo:
 	$(MAKE) run-uefi BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)" \
 	  PORTS="$(PORTS)" TPKG_LOCK="$(TPKG_LOCK)" GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" \
-	  QEMU_GPU="$(QEMU_GPU)" QEMU_SSH_PORT="$(DEMO_SSH_PORT)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" ROOT_IMAGE_ACTION=reset ROOT_LOGIN_POLICY="$(DEMO_LOGIN_POLICY)" $(DEMO_BUILD_OPTIONS)
+	  QEMU_GPU="$(QEMU_GPU)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" \
+	  QEMU_SSH_PORT="$(if $(filter 1,$(DEMO_SSH)),$(DEMO_SSH_PORT))" ROOT_DEMO_SSH="$(DEMO_SSH)" \
+	  ROOT_IMAGE_ACTION=reset ROOT_LOGIN_POLICY="$(DEMO_LOGIN_POLICY)" $(DEMO_BUILD_OPTIONS)
 
 LIVE_USB_BUILD_DIR ?= $(BUILD_DIR)/live-usb
 LIVE_USB_IMAGE ?= $(LIVE_USB_BUILD_DIR)/images/tunix-live-usb.img

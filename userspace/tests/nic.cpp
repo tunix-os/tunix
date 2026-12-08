@@ -387,6 +387,22 @@ void delegation_tests(service::Supervisor& first_driver, service::Supervisor& se
     char byte;
     check(poll(&ready, 1, 10000) == 1 && read(service.ready, &byte, 1) == 1 &&
               byte == 1 && !tunix_network_context(service.scope), "loopback RPC loss fixture ready");
+    tcp_backlog_live();
+    const int datagram = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t bytes = sizeof(address);
+    check(datagram >= 0 && !bind(datagram, reinterpret_cast<sockaddr*>(&address), bytes) &&
+              !getsockname(datagram, reinterpret_cast<sockaddr*>(&address), &bytes),
+          "NIC-free UDP endpoint");
+    pollfd incoming{datagram, POLLIN, 0};
+    check(sendto(datagram, "x", 1, 0, reinterpret_cast<sockaddr*>(&address), bytes) == 1 &&
+              poll(&incoming, 1, 5000) == 1 && (incoming.revents & POLLIN) &&
+              recv(datagram, &byte, 1, 0) == 1 && byte == 'x',
+          "NIC-free UDP loopback transfer");
+    close(datagram);
+    puts("nic-test: IPv4 TCP and UDP loopback passed with no NICs");
     copied_broker_burst(service.pid, true);
     check(waitpid(service.pid, &status, 0) == service.pid && WIFSIGNALED(status) &&
               WTERMSIG(status) == SIGKILL, "collect loopback provider after loss");

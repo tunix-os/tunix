@@ -39,9 +39,12 @@ root image as `root.img.ssh_host_ed25519_key`. Check its fingerprint with
 demo image resets guest accounts and authorized keys. Remote sessions use a
 non-root account; the blank demo root password is for the local console.
 
+Demo starts sshd on both the text-login and graphical-login images.
 Choose a different host port with `make demo DEMO_SSH_PORT=2223`.
-Set `DEMO_SSH_PORT=` to skip SSH provisioning and forwarding. Isolated
-network and NIC-free demos also skip both.
+An empty `DEMO_SSH_PORT` disables host forwarding while leaving sshd
+available inside the guest. Isolated-network and NIC-free demos also
+start sshd without host forwarding. Use `DEMO_SSH=0` to skip both
+daemon provisioning and forwarding.
 
 ### Other installations
 
