@@ -28,7 +28,8 @@ int tunix_start_display_policy(int gpu_scope);
 
 /** Private driver discovery response for the signed supervisor or a terminal
  * holding a delegated lookup scope. One record follows for each wire scanout.
- * Mode changes and renderer enrollment require separate transactions. */
+ * Width and height describe the last committed console mode, or the detected
+ * boot mode before the first commit. Enrollment rechecks these dimensions. */
 struct tunix_display_inventory {
     uint32_t version, count;
     uint64_t provider;

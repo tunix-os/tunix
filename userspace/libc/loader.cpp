@@ -16,6 +16,8 @@ extern "C" tunix::thread::Control* __tunix_loader_current();
 extern "C" void* __tls_get_addr(const size_t*);
 extern "C" void __tunix_adapters_prefork();
 extern "C" void __tunix_adapters_postfork(long);
+extern "C" __attribute__((visibility("hidden")))
+void __tunix_finalize_atexit(bool (*)(uintptr_t, const void*), const void*);
 
 namespace {
 using namespace tunix::loader;
@@ -163,10 +165,24 @@ void release_image(unsigned i) {
     object = {};
 }
 
-void invoke_finalizers(Registry::Module* first) {
+bool owns_callback(uintptr_t address, const void* image) {
+    return range(*static_cast<const Object*>(image), address, 1, 5);
+}
+
+bool cohort_owns_callback(uintptr_t address, const void* first) {
+    for (auto* module = static_cast<const Registry::Module*>(first); module;
+         module = module->retiring)
+        if (owns_callback(address, &module->image))
+            return true;
+    return false;
+}
+
+void invoke_finalizers(Registry::Module* first, bool unloading) {
     for (auto* module = first; module; module = module->retiring) {
         const auto calls = module->finalize;
         unlock();
+        if (unloading)
+            __tunix_finalize_atexit(owns_callback, &module->image);
         invoke(calls, true);
         lock();
     }
@@ -178,7 +194,11 @@ void reclaim() {
     auto* retiring = registry.begin_retirement(self());
     if (!retiring)
         return;
-    invoke_finalizers(retiring);
+    invoke_finalizers(retiring, true);
+    // Finalizers can register callbacks anywhere in this still-mapped cohort.
+    unlock();
+    __tunix_finalize_atexit(cohort_owns_callback, retiring);
+    lock();
     __atomic_add_fetch(&tls_generation, uint64_t(1), __ATOMIC_RELEASE);
     while (auto* module = retiring) {
         retiring = module->retiring;
@@ -193,7 +213,7 @@ void reclaim() {
 void finish_process() {
     lock();
     finishing = true;
-    invoke_finalizers(registry.begin_retirement(self(), true));
+    invoke_finalizers(registry.begin_retirement(self(), true), false);
     // Keep exiting mappings until kernel teardown. Another application thread
     // may still be running while process finalizers are called.
     unlock();

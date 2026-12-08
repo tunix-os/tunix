@@ -1,0 +1,59 @@
+--- a/src/wl_window.c
++++ b/src/wl_window.c
+@@ -43,6 +43,7 @@
+ #include <poll.h>
+ #ifdef __tunix__
+ #include <tunix/ipc.h>
++#include <tunix/checked_copy.h>
+ #include <time.h>
+ #include "tunix-evdev-codes.h"
+ #else
+@@ -1932,17 +1933,38 @@
+         return;
+     }
+ 
++    if (!size)
++    {
++        close(fd);
++        return;
++    }
++#ifdef __tunix__
++    // Keyboard versions before v7 can use a shared read-only mapping.
++    const int flags = wl_keyboard_get_version(keyboard) < 7 ? MAP_SHARED : MAP_PRIVATE;
++    mapStr = mmap(NULL, size, PROT_READ, flags, fd, 0);
++#else
+     mapStr = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
++#endif
+     if (mapStr == MAP_FAILED)
+     {
+         close(fd);
+         return;
+     }
+ 
++#ifdef __tunix__
++    char* snapshot = _glfw_calloc(size, 1);
++    keymap = NULL;
++    if (snapshot && !tunix_copy_checked(snapshot, mapStr, size) && !snapshot[size - 1])
++        keymap = xkb_keymap_new_from_string(_glfw.wl.xkb.context, snapshot,
++                                            XKB_KEYMAP_FORMAT_TEXT_V1,
++                                            XKB_KEYMAP_COMPILE_NO_FLAGS);
++    _glfw_free(snapshot);
++#else
+     keymap = xkb_keymap_new_from_string(_glfw.wl.xkb.context,
+                                         mapStr,
+                                         XKB_KEYMAP_FORMAT_TEXT_V1,
+                                         XKB_KEYMAP_COMPILE_NO_FLAGS);
++#endif
+     munmap(mapStr, size);
+     close(fd);
+ 
+@@ -2053,6 +2075,9 @@
+ {
+     _GLFWwindow* window = _glfw.wl.keyboardFocus;
+     if (!window)
++        return;
++
++    if (!_glfw.wl.xkb.keymap || !_glfw.wl.xkb.state)
+         return;
+ 
+     const int key = translateKey(scancode);

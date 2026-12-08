@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "tvvt-desktop-probe",
+  "package_version": "1",
+  "source": {"kind": "local", "path": "tests/tvvt-desktop"},
+  "host_tools": ["make", "pkg-config", "wayland-scanner"],
+  "build_system": "make",
+  "build_dependencies": ["libwlroots-0.20-dev"],
+  "runtime_dependencies": ["tunix-desktop"],
+  "install_files": [
+    {"from": "tvvt-desktop-probe", "to": "usr/bin/tvvt-desktop-probe", "mode": "755"},
+    {"source": true, "from": "run.sh", "to": "usr/bin/test-tvvt-desktop", "mode": "755"}
+  ]
+}

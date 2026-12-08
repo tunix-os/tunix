@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "tunix-desktop",
+  "package_version": "0.1",
+  "source": {"kind": "local", "path": "userspace/programs/desktop"},
+  "host_tools": ["make", "pkg-config"],
+  "build_system": "make",
+  "build_dependencies": ["libwlroots-0.20-dev"],
+  "runtime_dependencies": ["libwlroots-0.20", "tunix-compositor", "vimix-cursors"],
+  "install_files": [{"from": "tunix-desktop", "to": "usr/bin/tunix-desktop", "mode": "755"}]
+}

@@ -183,7 +183,9 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
     elif native_product == 'wayland-scene':
         commands = [('wayland-scene-test', 'Wayland scene qualification passed')]
     elif native_product == 'wlroots':
-        commands = [('wlroots-smoke', 'wlroots Pixman scene and headless output passed')]
+        commands = [('wlroots-smoke', 'wlroots nested outputs and independent resize passed')]
+    elif native_product == 'tvvt-desktop':
+        commands = [('test-tvvt-desktop', 'TVVT nested terminal, panel geometry, application focus and fullscreen passed')]
     elif native_product == 'driver-sdk':
         commands = [('native-build', 'Native driver SDK qualification passed')]
     elif native_product:
@@ -217,7 +219,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             key = {'/': 'slash', '-': 'minus', ' ': 'spc', '\n': 'ret'}.get(char, char)
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
-        long_native = native_product and native_product not in ('mesa', 'wayland-wire', 'wayland-scene', 'wlroots')
+        long_native = native_product and native_product not in ('mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop')
         deadline = time.monotonic() + (14400 if native_product == "cmake" else 3600 if long_native else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
         cursor = start
         transcript = bytearray()
@@ -408,7 +410,7 @@ def run(args):
         from wayland_latency import renderer_helpers
         args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
     clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa',
-                                               'wayland-wire', 'wayland-scene', 'wlroots')
+                                               'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop')
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
     if args.wayland_greeter:
@@ -506,7 +508,7 @@ def run(args):
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
         if args.wayland_output or args.wayland_seat or args.wayland_login:
-            resolution = 'xres=1920,yres=1080' if args.wayland_greeter else 'xres=1280,yres=800'
+            resolution = 'xres=1920,yres=1080' if args.wayland_login else 'xres=1280,yres=800'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', 'virtio-vga,bus=gpurp,iommu_platform=on,' + resolution]
         if args.wayland_seat or args.wayland_greeter:
@@ -605,6 +607,7 @@ def run(args):
                 deadline = time.monotonic() + (420 if args.login_fixture or args.wayland_latency else 90)
                 captured_egl = False
                 captured_wayland = False
+                captured_glfw = False
                 egl_trace_start = None
                 exercised_input = False
                 input_prompt_count = 0
@@ -702,6 +705,31 @@ def run(args):
                                 raise RuntimeError(f'Wayland EGL pixel {point}: expected {expected}, got {actual}')
                         print('PASS: mixed Wayland EGL and SHM pixels on the VirGL scanout')
                         captured_wayland = True
+                    if args.wayland_egl and not captured_glfw and 'GLFW Wayland fullscreen ready' in text:
+                        png = work / 'glfw.png'
+                        capture_deadline = time.monotonic() + 5
+                        while time.monotonic() < capture_deadline:
+                            subprocess.run(['vncdo', '-t', '5', '--nocursor', '-s', str(work / 'graphics.sock'),
+                                            'capture', str(png)], check=True)
+                            ppm = subprocess.check_output(['convert', str(png), '-depth', '8', 'ppm:-'])
+                            _, size, _, pixels = ppm.split(b'\n', 3)
+                            width, height = map(int, size.split())
+                            # Verify distant points to distinguish the resized scanout from
+                            # a still-windowed or partially painted frame.
+                            points = ((16, 16), (width - 17, 16), (16, height - 17),
+                                      (width - 17, height - 17))
+                            offsets = [(y * width + x) * 3 for x, y in points]
+                            colors = [tuple(pixels[at:at + 3]) for at in offsets]
+                            if all(all(abs(a - b) <= 1 for a, b in zip(color, (19, 149, 223)))
+                                   for color in colors):
+                                break
+                            time.sleep(.02)
+                        else:
+                            raise RuntimeError(f'GLFW fullscreen frame did not fill the {width}x{height} scanout: {colors}')
+                        qmp_commands(qmp, [('send-key', {'keys': [{'type': 'qcode', 'data': 'a'}],
+                                                         'hold-time': 750})])
+                        print('PASS: GLFW fullscreen pixels on the VirGL scanout')
+                        captured_glfw = True
                     if args.mesa_virgl and egl_trace_start is None and 'init: accelerated GPU front visible ' in text:
                         egl_trace_start = (args.output / (label + '.stderr')).stat().st_size
                     if args.mesa_virgl and not captured_egl and 'init: accelerated GPU resized ' in text:
@@ -996,10 +1024,11 @@ def run(args):
                     if args.wayland_latency and (not captured_wayland or "Wayland output lease released" not in text):
                         raise RuntimeError("latency run did not release its output")
                     if args.wayland_egl:
-                        if not captured_wayland or 'Wayland output lease released' not in text:
+                        if not captured_wayland or not captured_glfw or 'Wayland output lease released' not in text:
                             raise RuntimeError('missing Wayland EGL scanout or lease retirement')
                         for marker in ('Wayland microui toolkit frame presented through EGL',
                                        'Upstream Weston SHM and EGL windows ran together',
+                                       'GLFW Wayland output, EGL resize and keyboard passed',
                                        'Wayland compositor crash disconnected its client and restored the text VT'):
                             if marker not in text:
                                 raise RuntimeError(f'missing Wayland client coverage: {marker}')
@@ -1276,7 +1305,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots'))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop'))
     parser.add_argument('--wayland-output', action='store_true')
     parser.add_argument('--wayland-seat', action='store_true')
     parser.add_argument('--wayland-latency-trace', action='store_true')

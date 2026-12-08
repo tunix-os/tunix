@@ -198,7 +198,8 @@ pixel mode of the running console. With GTK's zoom-to-fit disabled, the VM
 window follows the guest scanout in both directions. The virtio backend
 accepts guest-sized resources subject to the screen cell geometry, image
 size, and available guest and host backing. The scanout starts at the
-connector's boot size on each boot.
+connector's boot size. Subsequent text and compositor leases start at the last
+committed console mode for that driver instance.
 
 The console owner allocates replacement cell grids and renders the selected
 VT into a prepared DMA surface. It installs the grids after the driver

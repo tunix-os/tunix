@@ -216,10 +216,11 @@ int add_callback(ExitCallback value) {
     return 0;
 }
 
-bool run_callback(void* dso, bool cxx_only) {
+template <class Match>
+bool run_callback(Match matches) {
     lock_exit();
     ExitCallback** link = &callbacks;
-    while (*link && ((cxx_only && !(*link)->destruct) || (dso && (*link)->dso != dso)))
+    while (*link && !matches(**link))
         link = &(*link)->next;
     ExitCallback* entry = *link;
     if (!entry) {
@@ -485,7 +486,7 @@ int waitid(idtype_t type, id_t id, siginfo_t* info, int options) {
 
 [[noreturn]] void exit(int s) {
     if (__tunix_loader_exit) __tunix_loader_exit();
-    while (run_callback(nullptr, false)) {}
+    while (run_callback([](const ExitCallback&) { return true; })) {}
     if (__tunix_stdio_exit)
         __tunix_stdio_exit();
     _exit(s);
@@ -500,7 +501,18 @@ int __cxa_atexit(void (*destruct)(void*), void* argument, void* dso) {
 }
 
 void __cxa_finalize(void* dso) {
-    while (run_callback(dso, true)) {}
+    while (run_callback([dso](const ExitCallback& entry) {
+        return entry.destruct && (!dso || entry.dso == dso);
+    })) {}
+}
+
+// The runtime loader invokes this while the retiring image is still executable.
+// Plain atexit has no DSO argument, so use the executable address of the callback.
+__attribute__((visibility("hidden")))
+void __tunix_finalize_atexit(bool (*owns)(uintptr_t, const void*), const void* image) {
+    while (run_callback([&](const ExitCallback& entry) {
+        return entry.plain && owns(reinterpret_cast<uintptr_t>(entry.plain), image);
+    })) {}
 }
 
 int execve(const char* p, char* const a[], char* const e[]) {

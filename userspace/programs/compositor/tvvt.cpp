@@ -52,7 +52,26 @@ public:
     uint32_t repeating{};
     int repeat_rate{}, repeat_delay{};
     uint64_t repeat_at = UINT64_MAX;
-    wl_buffer* buffer{};
+    struct Frame {
+        wl_buffer* buffer{};
+        uint32_t* pixels{};
+        Cell* displayed{};
+        bool* stale{};
+        size_t bytes{};
+        unsigned cursor = UINT_MAX, shape = TU_CURSOR_NONE;
+        bool busy{}, fresh = true;
+
+        void discard() {
+            if (buffer)
+                wl_buffer_destroy(buffer);
+            if (pixels)
+                munmap(pixels, bytes);
+            free(displayed);
+            free(stale);
+            *this = {};
+        }
+    } frames[2];
+    unsigned recent{};
     xkb_context* context{};
     xkb_state* keys{};
 
@@ -60,11 +79,9 @@ public:
     TerminalFont font;
     Screen screen{};
     terminal_service::CursorBlink blink;
-    uint32_t* pixels{};
-    Cell* displayed{};
     unsigned width{}, height{}, next_width{}, next_height{};
     unsigned old_cursor = UINT_MAX, old_shape = TU_CURSOR_NONE;
-    bool configured{}, busy{}, full_damage{}, closed{}, ended{}, failed{};
+    bool configured{}, full_damage{}, closed{}, ended{}, failed{};
     int master = -1;
     pid_t child = -1;
 
@@ -77,13 +94,10 @@ public:
             close(master);
         if (child > 0)
             waitpid(child, nullptr, WNOHANG);
-        if (buffer)
-            wl_buffer_destroy(buffer);
-        if (pixels)
-            munmap(pixels, size_t(width) * height * sizeof(*pixels));
+        for (auto& frame : frames)
+            frame.discard();
         free(input);
         free(selection);
-        free(displayed);
         free(screen.cells);
         free(screen.dirty);
         if (keys)
@@ -95,6 +109,11 @@ public:
     }
 
     bool start_window();
+    bool allocate_frame(Frame& frame, unsigned cols, unsigned rows, size_t bytes);
+    bool buffers_busy() const {
+        return frames[recent].busy && (!desktop_background || frames[recent ^ 1].busy);
+    }
+    bool desktop_background{};
     bool start_shell();
     bool resize();
     bool render(uint64_t now);
@@ -344,7 +363,7 @@ const xdg_toplevel_listener toplevel_events{
     nullptr, nullptr,
 };
 const wl_buffer_listener buffer_events{
-    [](void* data, wl_buffer*) { static_cast<Terminal*>(data)->busy = false; },
+    [](void* data, wl_buffer*) { static_cast<Terminal::Frame*>(data)->busy = false; },
 };
 
 Cell Terminal::visible_cell(unsigned row, unsigned col) const {
@@ -567,12 +586,39 @@ bool Terminal::start_window() {
     xdg_toplevel_add_listener(toplevel, &toplevel_events, this);
     xdg_toplevel_set_title(toplevel, "Tunix Virtual VT");
     xdg_toplevel_set_app_id(toplevel, "tvvt");
-    xdg_toplevel_set_fullscreen(toplevel, nullptr);
+    if (!desktop_background)
+        xdg_toplevel_set_fullscreen(toplevel, nullptr);
     wl_surface_commit(surface);
     while (!configured && !closed)
         if (wl_display_dispatch(display) < 0)
             return false;
     return !closed && resize();
+}
+
+bool Terminal::allocate_frame(Frame& frame, unsigned cols, unsigned rows, size_t bytes) {
+    frame.bytes = bytes;
+    frame.displayed = static_cast<Cell*>(malloc(size_t(cols) * rows * sizeof(Cell)));
+    frame.stale = static_cast<bool*>(calloc(rows, sizeof(bool)));
+    if (!frame.displayed || !frame.stale)
+        return false;
+    const int fd = tunix_shm_create((bytes + 4095) & ~uint64_t(4095), O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    void* mapping = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (mapping != MAP_FAILED)
+        frame.pixels = static_cast<uint32_t*>(mapping);
+    auto* pool = frame.pixels ? wl_shm_create_pool(shm, fd, bytes) : nullptr;
+    close(fd);
+    if (!pool)
+        return false;
+    frame.buffer = wl_shm_pool_create_buffer(pool, 0, next_width, next_height,
+                                            next_width * 4, WL_SHM_FORMAT_XRGB8888);
+    wl_shm_pool_destroy(pool);
+    if (!frame.buffer)
+        return false;
+    for (size_t i = 0; i < bytes / sizeof(uint32_t); ++i)
+        frame.pixels[i] = config.colors[0];
+    return true;
 }
 
 bool Terminal::resize() {
@@ -583,34 +629,25 @@ bool Terminal::resize() {
         return false;
     }
     auto* grid = static_cast<Cell*>(calloc(size_t(cols) * rows * 2, sizeof(Cell)));
-    auto* dirty = static_cast<bool*>(calloc(rows, sizeof(bool)));
-    auto* snapshot = static_cast<Cell*>(malloc(size_t(cols) * rows * sizeof(Cell)));
-    const int fd = tunix_shm_create((bytes + 4095) & ~uint64_t(4095), O_CLOEXEC);
-    void* mapping = fd < 0 ? MAP_FAILED : mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (!grid || !dirty || !snapshot || mapping == MAP_FAILED) {
-        if (mapping != MAP_FAILED)
-            munmap(mapping, bytes);
-        if (fd >= 0)
-            close(fd);
-        free(grid);
-        free(dirty);
-        free(snapshot);
-        return false;
-    }
-    auto* pool = wl_shm_create_pool(shm, fd, bytes);
-    auto* replacement = pool ? wl_shm_pool_create_buffer(pool, 0, next_width, next_height,
-                                                           next_width * 4, WL_SHM_FORMAT_XRGB8888) : nullptr;
-    if (pool)
-        wl_shm_pool_destroy(pool);
-    close(fd);
-    if (!replacement) {
-        munmap(mapping, bytes);
-        free(snapshot);
+    auto* dirty = static_cast<bool*>(malloc(rows * sizeof(bool)));
+    Frame prepared[2];
+    const unsigned count = desktop_background ? 2 : 1;
+    bool ready = grid && dirty;
+    for (unsigned i = 0; ready && i < count; ++i)
+        ready = allocate_frame(prepared[i], cols, rows, bytes);
+    if (!ready) {
+        for (auto& frame : prepared)
+            frame.discard();
         free(grid);
         free(dirty);
         return false;
     }
-    wl_buffer_add_listener(replacement, &buffer_events, this);
+    for (unsigned i = 0; i < count; ++i) {
+        frames[i].discard();
+        frames[i] = prepared[i];
+        wl_buffer_add_listener(frames[i].buffer, &buffer_events, &frames[i]);
+    }
+    recent = 0;
 
     auto* old_grid = screen.cells;
     auto* old_dirty = screen.dirty;
@@ -620,22 +657,12 @@ bool Terminal::resize() {
         screen.initialize(cols, rows, grid, dirty);
     free(old_grid);
     free(old_dirty);
-    if (buffer)
-        wl_buffer_destroy(buffer);
-    if (pixels)
-        munmap(pixels, size_t(width) * height * 4);
     width = next_width;
     height = next_height;
-    buffer = replacement;
-    free(displayed);
-    displayed = snapshot;
-    pixels = static_cast<uint32_t*>(mapping);
     selection_start = selection_end = UINT_MAX;
     selecting = false;
     mouse_x = mouse_x < cols ? mouse_x : cols - 1;
     mouse_y = mouse_y < rows ? mouse_y : rows - 1;
-    for (size_t i = 0; i < size_t(width) * height; ++i)
-        pixels[i] = config.colors[0];
     full_damage = true;
     old_cursor = UINT_MAX;
     winsize size{static_cast<unsigned short>(rows), static_cast<unsigned short>(cols),
@@ -658,10 +685,13 @@ bool Terminal::start_shell() {
                        static_cast<unsigned short>(width), static_cast<unsigned short>(height)};
     child = forkpty(&master, nullptr, nullptr, &size);
     if (!child) {
-        // The shell inherits account descriptors, but never the display socket.
+        // The shell opens its own Wayland connection through the desktop socket.
         close(wl_display_get_fd(display));
-        unsetenv("WAYLAND_DISPLAY");
-        unsetenv("XDG_RUNTIME_DIR");
+        unsetenv("WAYLAND_SOCKET");
+        if (!desktop_background) {
+            unsetenv("WAYLAND_DISPLAY");
+            unsetenv("XDG_RUNTIME_DIR");
+        }
         if (!setenv("TERM", "xterm-256color", 1) && !setenv("COLORTERM", "truecolor", 1) &&
             !setenv("TERM_PROGRAM", "tvvt", 1)) {
             char* argv[]{login, nullptr};
@@ -675,7 +705,7 @@ bool Terminal::start_shell() {
 }
 
 bool Terminal::render(uint64_t now) {
-    if (busy)
+    if (buffers_busy())
         return true;
     if ((width != next_width || height != next_height) && !resize())
         return false;
@@ -690,7 +720,19 @@ bool Terminal::render(uint64_t now) {
         if (cursor < screen.width * screen.height)
             screen.dirty[cursor / screen.width] = true;
     }
-    bool changed = full_damage;
+    bool needs_draw = full_damage;
+    for (unsigned row = 0; !needs_draw && row < screen.height; ++row)
+        needs_draw = screen.dirty[row];
+    if (!needs_draw)
+        return true;
+    const unsigned slot = frames[recent].busy ? recent ^ 1 : recent;
+    auto& frame = frames[slot];
+    auto& spare = frames[slot ^ 1];
+    const bool repaint = full_damage || frame.fresh;
+    if (desktop_background && full_damage)
+        spare.fresh = true;
+    auto* const displayed = frame.displayed;
+    bool changed = repaint;
     const unsigned selected_first = selection_start < selection_end ? selection_start : selection_end;
     const unsigned selected_last = selection_start < selection_end ? selection_end : selection_start;
     const auto rgb = [&](uint32_t color) {
@@ -705,8 +747,11 @@ bool Terminal::render(uint64_t now) {
             saved = saved->newer;
         else
             ++live_row;
-        if (!full_damage && !screen.dirty[row])
+        if (!repaint && !screen.dirty[row] && !frame.stale[row])
             continue;
+        if (desktop_background && screen.dirty[row])
+            spare.stale[row] = true;
+        frame.stale[row] = false;
         auto cell_at = [&](unsigned col) {
             if (!history_row)
                 return screen.cells[source_row * screen.width + col];
@@ -725,12 +770,12 @@ bool Terminal::render(uint64_t now) {
                     index + unsigned(wide) >= selected_first);
         };
         unsigned begin = 0, end = screen.width;
-        if (!full_damage) {
-            const bool cursor_changed = cursor != old_cursor || shape != old_shape;
+        if (!repaint) {
+            const bool cursor_changed = cursor != frame.cursor || shape != frame.shape;
             const auto changed_cell = [&](unsigned col) {
                 const unsigned index = row * screen.width + col;
                 return displayed[index] != cell_at(col) ||
-                       (cursor_changed && (index == cursor || index == old_cursor));
+                       (cursor_changed && (index == cursor || index == frame.cursor));
             };
             while (begin < end && !changed_cell(begin))
                 ++begin;
@@ -752,7 +797,7 @@ bool Terminal::render(uint64_t now) {
             if (pair_crosses(end))
                 ++end;
         }
-        auto* row_pixels = pixels + size_t(row) * font.height * width;
+        auto* row_pixels = frame.pixels + size_t(row) * font.height * width;
         const unsigned first = row * screen.width;
         for (unsigned col = begin; col < end; ++col) {
             const unsigned index = first + col;
@@ -791,21 +836,22 @@ bool Terminal::render(uint64_t now) {
                 for (unsigned x = 0; x < span; ++x)
                     dst[y * width + x] = 0xffffff;
         }
-        if (!full_damage)
+        if (!repaint)
             wl_surface_damage(surface, begin * font.width, row * font.height,
                               (end - begin) * font.width, font.height);
         screen.dirty[row] = false;
         changed = true;
     }
-    if (full_damage)
+    if (repaint)
         wl_surface_damage(surface, 0, 0, width, height);
-    full_damage = false;
-    old_cursor = cursor;
-    old_shape = shape;
+    full_damage = frame.fresh = false;
+    old_cursor = frame.cursor = cursor;
+    old_shape = frame.shape = shape;
     if (changed) {
-        wl_surface_attach(surface, buffer, 0, 0);
+        wl_surface_attach(surface, frame.buffer, 0, 0);
         wl_surface_commit(surface);
-        busy = true;
+        frame.busy = true;
+        recent = slot;
     }
     return true;
 }
@@ -828,7 +874,7 @@ int Terminal::run() {
             wl_display_cancel_read(display);
             return 1;
         }
-        if (ended && !busy && !flush_blocked) {
+        if (ended && !flush_blocked && (desktop_background || !buffers_busy())) {
             wl_display_cancel_read(display);
             break;
         }
@@ -836,7 +882,7 @@ int Terminal::run() {
             {wl_display_get_fd(display), short(POLLIN | (flush_blocked ? POLLOUT : 0)), 0},
             {ended ? -1 : master, short(POLLIN | (input_size ? POLLOUT : 0)), 0},
         };
-        const uint64_t deadline = !busy && blink.next_phase < repeat_at ? blink.next_phase : repeat_at;
+        const uint64_t deadline = !buffers_busy() && blink.next_phase < repeat_at ? blink.next_phase : repeat_at;
         const int timeout = deadline == UINT64_MAX ? -1 :
                             deadline <= now ? 0 : (deadline - now + 999999) / 1000000;
         const int ready = poll(fds, 2, timeout);
@@ -891,8 +937,13 @@ int Terminal::run() {
 }
 }
 
-int main() {
+int main(int argc, char** argv) {
     Terminal terminal;
+    terminal.desktop_background = argc == 2 && !strcmp(argv[1], "--desktop-background");
+    if (argc != 1 && !terminal.desktop_background) {
+        fputs("usage: tvvt [--desktop-background]\n", stderr);
+        return 2;
+    }
     if (!terminal.start_window() || !terminal.start_shell()) {
         perror("tvvt");
         return 1;

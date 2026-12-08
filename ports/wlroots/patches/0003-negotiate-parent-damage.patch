@@ -1,0 +1,35 @@
+--- a/backend/wayland/backend.c
++++ b/backend/wayland/backend.c
+@@ -356,7 +356,7 @@
+ 
+ 	if (strcmp(iface, wl_compositor_interface.name) == 0) {
+ 		wl->compositor = wl_registry_bind(registry, name,
+-			&wl_compositor_interface, 4);
++			&wl_compositor_interface, version < 4 ? version : 4);
+ 	} else if (strcmp(iface, wl_seat_interface.name) == 0) {
+ 		uint32_t target_version = version;
+ 		if (version < 5) {
+--- a/backend/wayland/output.c
++++ b/backend/wayland/output.c
+@@ -612,6 +612,12 @@
+ 
+ static void damage_surface(struct wl_surface *surface,
+ 		const pixman_region32_t *damage) {
++	if (wl_surface_get_version(surface) < WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION) {
++		/* The nested primary surface is unscaled. Mark the full surface
++		 * on older compositors, which only take surface-local damage. */
++		wl_surface_damage(surface, 0, 0, INT32_MAX, INT32_MAX);
++		return;
++	}
+ 	if (damage == NULL) {
+ 		wl_surface_damage_buffer(surface,
+ 			0, 0, INT32_MAX, INT32_MAX);
+@@ -925,7 +931,7 @@
+ 		}
+ 
+ 		wl_surface_attach(surface, buffer->wl_buffer, 0, 0);
+-		wl_surface_damage_buffer(surface, 0, 0, INT32_MAX, INT32_MAX);
++		damage_surface(surface, NULL);
+ 		wl_surface_commit(surface);
+ 	} else {
+ 		wl_surface_attach(surface, NULL, 0, 0);

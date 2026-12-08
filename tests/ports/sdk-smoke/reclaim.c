@@ -67,6 +67,9 @@ int main(void) {
     page = (int (*)(unsigned))dlsym(module, "plugin_page");
     bss = (int (*)(int))dlsym(module, "plugin_bss");
     CHECK(page && bss && page(0) == 0x12 && page(255) == 0x34 && bss(7) == 7);
+    static int exit_count;
+    int (*register_exit)(int*) = dlsym(module, "plugin_register_exit");
+    CHECK(register_exit && !register_exit(&exit_count));
     CHECK(!setting("vm.image_reclaim", 1) && !setting("vm.image_reclaim_age", 1));
     uint64_t evictions = metric("vm.image_reclaim_ptes"), faults = metric("vm.image_refaults");
     CHECK(evictions != UINT64_MAX && faults != UINT64_MAX);
@@ -87,6 +90,7 @@ int main(void) {
         CHECK(bss(-1) == 7);
         void* extra = dlopen("/usr/lib/sdk-test/plugin.so", RTLD_NOW);
         CHECK(extra && !dlclose(extra));
+        CHECK(exit_count == 0);
     }
     CHECK(!pthread_join(collector, NULL));
     __atomic_store_n(&stop, 1u, __ATOMIC_RELEASE);
@@ -94,10 +98,14 @@ int main(void) {
     CHECK(!__atomic_load_n(&failed, __ATOMIC_ACQUIRE) && scans == 8 && calls);
     CHECK(metric("vm.image_reclaim_ptes") > evictions && metric("vm.image_refaults") > faults);
     CHECK(!dlclose(module)); /* All callers quiesced before removing their code. */
+    CHECK(exit_count == 1);
     module = dlopen("/usr/lib/sdk-test/plugin.so", RTLD_NOW);
     CHECK(module);
     bss = (int (*)(int))dlsym(module, "plugin_bss");
+    register_exit = dlsym(module, "plugin_register_exit");
+    CHECK(register_exit && !register_exit(&exit_count));
     CHECK(bss && bss(-1) == 0 && !dlclose(module));
+    CHECK(exit_count == 2);
     printf(
         "SDK image reclaim execution fork pins reload passed: evicted=%llu refaults=%llu calls=%u\n",
         (unsigned long long)(metric("vm.image_reclaim_ptes") - evictions),

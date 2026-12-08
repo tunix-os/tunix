@@ -936,7 +936,8 @@ public:
             driver.accelerated_session(fd, open, may_modeset);
         else
             run_session(driver, fd, open, driver.arena_, driver.queue_lock_,
-                        driver.occupied_[open.connector], driver.iova_, may_modeset);
+                        driver.occupied_[open.connector], driver.inventory_.connectors[open.connector],
+                        driver.iova_, may_modeset);
         close(fd);
         return nullptr;
     }
@@ -967,11 +968,6 @@ public:
             refuse_open(fd, EINVAL);
             return false;
         }
-        const auto& c = inventory_.connectors[open.connector];
-        if (!fixture && (!c.enabled || c.width != open.width || c.height != open.height)) {
-            refuse_open(fd, EINVAL);
-            return false;
-        }
         auto* connection = static_cast<Connection*>(malloc(sizeof(Connection)));
         if (!connection) {
             refuse_open(fd, ENOMEM);
@@ -979,15 +975,23 @@ public:
         }
         *connection = {this, fd, open, may_modeset || (accelerated && supervisor)};
         // One worker per admitted output, including competing open attempts
-        // which arrive before the first worker gets scheduled.
+        // which arrive before the first worker gets scheduled. Revalidate the
+        // offered mode and claim the connector under the same queue lock.
+        int refusal = 0;
         {
             QueueLock lock(queue_lock_);
-            if (occupied_[open.connector]) {
-                free(connection);
-                refuse_open(fd, EBUSY);
-                return false;
-            }
-            occupied_[open.connector] = true;
+            const auto& c = inventory_.connectors[open.connector];
+            if (!fixture && (!c.enabled || c.width != open.width || c.height != open.height))
+                refusal = EINVAL;
+            else if (occupied_[open.connector])
+                refusal = EBUSY;
+            else
+                occupied_[open.connector] = true;
+        }
+        if (refusal) {
+            free(connection);
+            refuse_open(fd, refusal);
+            return false;
         }
         pthread_t worker{};
         const int error = pthread_create(&worker, nullptr, session_thread, connection);
@@ -1000,6 +1004,16 @@ public:
         }
         pthread_detach(worker);
         return true;
+    }
+
+    bool send_inventory(int fd) {
+        const auto snapshot = [&] {
+            QueueLock lock(queue_lock_);
+            return inventory_;
+        }();
+        const size_t bytes = sizeof(snapshot.header) +
+            snapshot.header.count * sizeof(tunix_display_connector);
+        return send(fd, &snapshot, bytes, MSG_NOSIGNAL | MSG_DONTWAIT) == ssize_t(bytes);
     }
 
     bool serve(int listener) {
@@ -1052,13 +1066,10 @@ public:
                 ((peer.role == TU_ROLE_INIT && peer.flags == TUNIX_SERVICE_PEER_SUPERVISOR) ||
                  (peer.role == TU_ROLE_TERMINAL && peer.flags == TUNIX_SERVICE_PEER_DELEGATED) ||
                  (peer.role == TU_ROLE_NONE && peer.flags == TUNIX_SERVICE_PEER_DISPLAY)) &&
-                peer.provider == inventory_.header.provider && sockets.reserve(count + 1)) {
-                const size_t bytes = sizeof(inventory_.header) +
-                    inventory_.header.count * sizeof(tunix_display_connector);
-                if (send(fd, &inventory_, bytes, MSG_NOSIGNAL | MSG_DONTWAIT) == ssize_t(bytes)) {
-                    sockets.data[count++] = {fd, POLLIN, 0};
-                    continue;
-                }
+                peer.provider == inventory_.header.provider && sockets.reserve(count + 1) &&
+                send_inventory(fd)) {
+                sockets.data[count++] = {fd, POLLIN, 0};
+                continue;
             }
             close(fd);
         }

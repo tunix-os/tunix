@@ -28,9 +28,10 @@ struct Seat {
     unsigned char *pressed;
     size_t key_count;
     uint32_t keymap_size, modifiers[4];
+    uint32_t pointer_serial;
     unsigned buttons;
     int fd, keymap_fd, x, y;
-    bool active;
+    bool active, pointer_hidden;
 };
 
 static bool focus_matches(struct wl_resource *device, struct wl_resource *surface) {
@@ -74,6 +75,11 @@ static void pointer_focus(struct Seat *seat, struct wl_resource *surface) {
         }
     }
     seat->pointer = surface;
+    seat->pointer_serial = surface ? serial : 0;
+    if (seat->pointer_hidden) {
+        seat->pointer_hidden = false;
+        scene_cursor(seat->scene, seat->x, seat->y, true);
+    }
     if (surface) {
         wl_resource_for_each(device, &seat->pointers)
             if (focus_matches(device, surface))
@@ -196,7 +202,7 @@ static int position(int previous, int32_t delta, unsigned limit) {
 static void motion(struct Seat *seat, const struct tunix_seat_event *event) {
     seat->x = position(seat->x, event->a, seat->scene->output->width);
     seat->y = position(seat->y, event->b, seat->scene->output->height);
-    scene_cursor(seat->scene, seat->x, seat->y, true);
+    scene_cursor(seat->scene, seat->x, seat->y, !seat->pointer_hidden);
     seat_scene_changed(seat);
     if (!seat->pointer)
         return;
@@ -311,12 +317,17 @@ static void remove_device(struct wl_resource *object) {
 static void set_cursor(struct wl_client *client, struct wl_resource *device, uint32_t serial,
                        struct wl_resource *surface, int32_t x, int32_t y) {
     (void)client;
-    (void)device;
-    (void)serial;
-    (void)surface;
     (void)x;
     (void)y;
-    /* The embedded compositor currently supplies a single fallback cursor. */
+    struct Seat *seat = wl_resource_get_user_data(device);
+    if (!seat || !focus_matches(device, seat->pointer) || seat->pointer_serial != serial)
+        return;
+    // A nested compositor can draw its own pointer in its output buffer.
+    // The legacy compositor uses its fallback when asked for a visible image.
+    if (seat->pointer_hidden != (surface == NULL)) {
+        seat->pointer_hidden = surface == NULL;
+        scene_cursor(seat->scene, seat->x, seat->y, !seat->pointer_hidden);
+    }
 }
 
 static const struct wl_pointer_interface pointer_api = {
@@ -336,7 +347,7 @@ static void new_pointer(struct wl_client *client, struct wl_resource *resource, 
     wl_list_insert(&seat->pointers, wl_resource_get_link(device));
     wl_resource_set_implementation(device, &pointer_api, seat->active ? seat : NULL, remove_device);
     if (focus_matches(device, seat->pointer))
-        pointer_enter(seat, device, wl_display_next_serial(seat->scene->display));
+        pointer_enter(seat, device, seat->pointer_serial);
 }
 
 static void new_keyboard(struct wl_client *client, struct wl_resource *resource, uint32_t id) {

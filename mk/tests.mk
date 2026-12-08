@@ -3224,13 +3224,24 @@ test-wayland-login: check-qemu test-display-handoff
 
 .PHONY: test-wlroots
 test-wlroots: check-qemu
-	+$(MAKE) disk disk-uefi root-reset BUILD_DIR="$(BUILD_DIR)/wlroots" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wlroots/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PORTS=wlroots-smoke
+	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk disk-uefi root-reset BUILD_DIR="$(BUILD_DIR)/wlroots" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wlroots/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PORTS=wlroots-smoke
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product wlroots --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wlroots/root.img" --disk "$(BUILD_DIR)/wlroots/images/tunix-uefi.img" --executables "$(BUILD_DIR)/wlroots/userspace" --output "$(BUILD_DIR)/wlroots/results"
 
+.PHONY: test-tvvt-desktop
+test-tvvt-desktop: check-qemu
+	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk-uefi root-reset BUILD_DIR="$(BUILD_DIR)/wlroots" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wlroots/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PORTS=tvvt-desktop-probe
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product tvvt-desktop --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wlroots/root.img" --disk "$(BUILD_DIR)/wlroots/images/tunix-uefi.img" --executables "$(BUILD_DIR)/wlroots/userspace" --output "$(BUILD_DIR)/wlroots/desktop-results"
+
 test-wayland-egl: check-qemu
-	+$(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/wayland-egl" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland-egl/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 MESA_VIRGL=1 WAYLAND_OUTPUT_TEST=2 PORTS="wayland-scene-test wayland-smoke weston-simple-egl"
+	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/wayland-egl" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland-egl/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 MESA_VIRGL=1 WAYLAND_OUTPUT_TEST=2 PORTS="wayland-scene-test wayland-smoke weston-simple-egl glfw-interop"
 	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/wayland-egl/kernel/tunix.elf" --output "$(BUILD_DIR)/wayland-egl/images/wayland-egl.img" --virtio-gpu
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product wayland-wire --wayland-egl --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wayland-egl/root.img" --disk "$(BUILD_DIR)/wayland-egl/images/wayland-egl.img" --executables "$(BUILD_DIR)/wayland-egl/userspace" --output "$(BUILD_DIR)/wayland-egl/output-results"
+
+.PHONY: test-wayland-w8
+test-wayland-w8:
+	+$(MAKE) test-wlroots
+	+$(MAKE) test-wayland-egl
+	+$(MAKE) test-wayland-login
 
 WAYLAND_LATENCY_DIR := $(BUILD_DIR)/wayland-latency
 WAYLAND_LATENCY_TRACE ?= 0

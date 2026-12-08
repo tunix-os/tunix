@@ -21,3 +21,6 @@ wayland-latency: latency.c window.h seat_events.h xdg-shell-client.h xdg-shell-p
 
 wayland-session-test: session.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wall -Wextra -Werror -o $@ $<
+
+glfw-interop: glfw-interop.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(shell $(PKG_CONFIG) --cflags glfw3 glesv2) -o $@ $< $(LDFLAGS) $(shell $(PKG_CONFIG) --libs glfw3 glesv2)

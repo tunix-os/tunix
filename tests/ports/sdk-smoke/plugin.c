@@ -3,6 +3,16 @@
 
 static __thread int counter = 17;
 static int initialized;
+static int* exit_count;
+
+static void count_exit(void) {
+    ++*exit_count;
+}
+
+int plugin_register_exit(int* count) {
+    exit_count = count;
+    return atexit(count_exit);
+}
 
 __attribute__((constructor)) static void initialize(void) {
     initialized = 1;

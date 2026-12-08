@@ -1,0 +1,314 @@
+--- a/src/wl_platform.h
++++ b/src/wl_platform.h
+@@ -476,6 +476,11 @@
+     struct wl_cursor_theme*     cursorTheme;
+     struct wl_cursor_theme*     cursorThemeHiDPI;
+     struct wl_surface*          cursorSurface;
++#ifdef __tunix__
++    struct _GLFWTunixTimer {
++        uint64_t deadline, period;
++    } cursorTimer, keyRepeatTimer;
++#endif
+     int                         cursorTimerfd;
+     uint32_t                    serial;
+     uint32_t                    pointerEnterSerial;
+--- a/src/wl_init.c
++++ b/src/wl_init.c
+@@ -30,12 +30,18 @@
+ 
+ #include <errno.h>
+ #include <limits.h>
++#ifdef __tunix__
++#include "tunix-evdev-codes.h"
++#else
+ #include <linux/input.h>
++#endif
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/mman.h>
++#ifndef __tunix__
+ #include <sys/timerfd.h>
++#endif
+ #include <unistd.h>
+ #include <time.h>
+ #include <assert.h>
+@@ -413,7 +419,9 @@
+         wl_cursor_theme_load(themeName, cursorSize * 2, _glfw.wl.shm);
+ 
+     _glfw.wl.cursorSurface = wl_compositor_create_surface(_glfw.wl.compositor);
++#ifndef __tunix__
+     _glfw.wl.cursorTimerfd = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
++#endif
+     return GLFW_TRUE;
+ }
+ 
+@@ -848,6 +856,7 @@
+ 
+     createKeyTables();
+ 
++#ifndef __tunix__
+     _glfw.wl.keyRepeatTimerfd =
+         timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+     if (_glfw.wl.keyRepeatTimerfd == -1)
+@@ -857,6 +866,7 @@
+                         strerror(errno));
+         return GLFW_FALSE;
+     }
++#endif
+ 
+     _glfw.wl.xkb.context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+     if (!_glfw.wl.xkb.context)
+--- a/src/wl_window.c
++++ b/src/wl_window.c
+@@ -40,9 +40,15 @@
+ #include <string.h>
+ #include <fcntl.h>
+ #include <sys/mman.h>
++#include <poll.h>
++#ifdef __tunix__
++#include <tunix/ipc.h>
++#include <time.h>
++#include "tunix-evdev-codes.h"
++#else
+ #include <sys/timerfd.h>
+-#include <poll.h>
+ #include <linux/input-event-codes.h>
++#endif
+ 
+ #include "wayland-client-protocol.h"
+ #include "xdg-shell-client-protocol.h"
+@@ -63,6 +69,7 @@
+ #define GLFW_PENDING_SCROLL     8
+ #define GLFW_PENDING_DISCRETE   16
+ 
++#ifndef __tunix__
+ static int createTmpfileCloexec(char* tmpname)
+ {
+     int fd;
+@@ -151,6 +158,18 @@
+     return fd;
+ }
+ 
++#else
++static int createAnonymousFile(off_t size)
++{
++    if (size <= 0 || (uintmax_t) size > SIZE_MAX - 4095)
++    {
++        errno = EINVAL;
++        return -1;
++    }
++    return tunix_shm_create(((size_t) size + 4095) & ~(size_t) 4095, O_CLOEXEC);
++}
++#endif
++
+ static struct wl_buffer* createShmBuffer(const GLFWimage* image)
+ {
+     const int stride = image->width * 4;
+@@ -366,7 +385,8 @@
+                               surface,
+                               image->hotspot_x / scale,
+                               image->hotspot_y / scale);
+-        wl_surface_set_buffer_scale(surface, scale);
++        if (wl_surface_get_version(surface) >= WL_SURFACE_SET_BUFFER_SCALE_SINCE_VERSION)
++            wl_surface_set_buffer_scale(surface, scale);
+         wl_surface_attach(surface, buffer, 0, 0);
+         wl_surface_damage(surface, 0, 0, image->width, image->height);
+         wl_surface_commit(surface);
+@@ -1245,6 +1265,65 @@
+     return GLFW_TRUE;
+ }
+ 
++#ifdef __tunix__
++// The display poll also waits for key repeat and animation deadlines.
++static uint64_t monotonicNs(void)
++{
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return now.tv_sec * UINT64_C(1000000000) + now.tv_nsec;
++}
++
++static void setTunixTimer(struct _GLFWTunixTimer* timer, const struct itimerspec* value)
++{
++    uint64_t delay = value->it_value.tv_sec * UINT64_C(1000000000) + value->it_value.tv_nsec;
++    timer->deadline = delay ? monotonicNs() + delay : 0;
++    timer->period = value->it_interval.tv_sec * UINT64_C(1000000000) + value->it_interval.tv_nsec;
++}
++
++static uint64_t takeTunixTimer(struct _GLFWTunixTimer* timer)
++{
++    if (!timer->deadline)
++        return 0;
++    const uint64_t now = monotonicNs();
++    if (timer->deadline > now)
++        return 0;
++    if (!timer->period)
++    {
++        timer->deadline = 0;
++        return 1;
++    }
++
++    const uint64_t count = (now - timer->deadline) / timer->period + 1;
++    timer->deadline += count * timer->period;
++    return count;
++}
++
++static GLFWbool pollTunixWayland(struct pollfd* fds, nfds_t count, double* timeout)
++{
++    uint64_t deadline = _glfw.wl.keyRepeatTimer.deadline;
++    const uint64_t cursor = _glfw.wl.cursorTimer.deadline;
++    if (cursor && (!deadline || cursor < deadline))
++        deadline = cursor;
++    if (!deadline)
++        return _glfwPollPOSIX(fds, count, timeout);
++
++    const uint64_t now = monotonicNs();
++    double delay = deadline > now ? (double) (deadline - now) / 1e9 : 0;
++    if (timeout && *timeout < delay)
++        return _glfwPollPOSIX(fds, count, timeout);
++
++    const GLFWbool ready = _glfwPollPOSIX(fds, count, &delay);
++    if (timeout)
++        *timeout -= (double) (monotonicNs() - now) / 1e9;
++    return ready || delay <= 0;
++}
++
++#define setWaylandTimer(timer, value) setTunixTimer(&_glfw.wl.timer, value)
++#else
++#define setWaylandTimer(timer, value) timerfd_settime(_glfw.wl.timer##fd, 0, value, NULL)
++#endif
++
+ static void setCursorImage(_GLFWwindow* window,
+                            _GLFWcursorWayland* cursorWayland)
+ {
+@@ -1272,7 +1351,7 @@
+ 
+         timer.it_value.tv_sec = image->delay / 1000;
+         timer.it_value.tv_nsec = (image->delay % 1000) * 1000000;
+-        timerfd_settime(_glfw.wl.cursorTimerfd, 0, &timer, NULL);
++        setWaylandTimer(cursorTimer, &timer);
+ 
+         cursorWayland->width = image->width;
+         cursorWayland->height = image->height;
+@@ -1284,7 +1363,8 @@
+                           surface,
+                           cursorWayland->xhot / scale,
+                           cursorWayland->yhot / scale);
+-    wl_surface_set_buffer_scale(surface, scale);
++    if (wl_surface_get_version(surface) >= WL_SURFACE_SET_BUFFER_SCALE_SINCE_VERSION)
++        wl_surface_set_buffer_scale(surface, scale);
+     wl_surface_attach(surface, buffer, 0, 0);
+     wl_surface_damage(surface, 0, 0,
+                       cursorWayland->width, cursorWayland->height);
+@@ -1426,7 +1506,11 @@
+         if (event)
+             timeout = &immediate;
+ 
++#ifdef __tunix__
++        if (!pollTunixWayland(fds, sizeof(fds) / sizeof(fds[0]), timeout))
++#else
+         if (!_glfwPollPOSIX(fds, sizeof(fds) / sizeof(fds[0]), timeout))
++#endif
+         {
+             wl_display_cancel_read(_glfw.wl.display);
+             return;
+@@ -1441,11 +1525,20 @@
+         else
+             wl_display_cancel_read(_glfw.wl.display);
+ 
++#ifdef __tunix__
++        uint64_t keyRepeats = takeTunixTimer(&_glfw.wl.keyRepeatTimer);
++        if (keyRepeats)
++#else
+         if (fds[KEYREPEAT_FD].revents & POLLIN)
++#endif
+         {
+             uint64_t repeats;
+ 
++#ifdef __tunix__
++            repeats = keyRepeats;
++#else
+             if (read(_glfw.wl.keyRepeatTimerfd, &repeats, sizeof(repeats)) == 8)
++#endif
+             {
+                 if (_glfw.wl.keyboardFocus)
+                 {
+@@ -1465,6 +1558,10 @@
+             }
+         }
+ 
++#ifdef __tunix__
++        if (takeTunixTimer(&_glfw.wl.cursorTimer))
++            incrementCursorImage();
++#else
+         if (fds[CURSOR_FD].revents & POLLIN)
+         {
+             uint64_t repeats;
+@@ -1472,6 +1569,9 @@
+             if (read(_glfw.wl.cursorTimerfd, &repeats, sizeof(repeats)) == 8)
+                 incrementCursorImage();
+         }
++#endif
++        if (timeout && *timeout <= 0)
++            return;
+     }
+ }
+ 
+@@ -1944,7 +2044,7 @@
+         return;
+ 
+     struct itimerspec timer = {0};
+-    timerfd_settime(_glfw.wl.keyRepeatTimerfd, 0, &timer, NULL);
++    setWaylandTimer(keyRepeatTimer, &timer);
+ 
+     _glfw.wl.serial = serial;
+     _glfw.wl.keyboardFocus = NULL;
+@@ -1985,12 +2085,12 @@
+ 
+             timer.it_value.tv_sec = _glfw.wl.keyRepeatDelay / 1000;
+             timer.it_value.tv_nsec = (_glfw.wl.keyRepeatDelay % 1000) * 1000000;
+-            timerfd_settime(_glfw.wl.keyRepeatTimerfd, 0, &timer, NULL);
++            setWaylandTimer(keyRepeatTimer, &timer);
+         }
+     }
+     else if (scancode == _glfw.wl.keyRepeatScancode)
+     {
+-        timerfd_settime(_glfw.wl.keyRepeatTimerfd, 0, &timer, NULL);
++        setWaylandTimer(keyRepeatTimer, &timer);
+     }
+ 
+     _glfwInputKey(window, key, scancode, action, _glfw.wl.xkb.modifiers);
+@@ -2461,7 +2561,7 @@
+     if (window == _glfw.wl.keyboardFocus)
+     {
+         struct itimerspec timer = {0};
+-        timerfd_settime(_glfw.wl.keyRepeatTimerfd, 0, &timer, NULL);
++        setWaylandTimer(keyRepeatTimer, &timer);
+ 
+         _glfw.wl.keyboardFocus = NULL;
+     }
+--- a/src/posix_poll.c
++++ b/src/posix_poll.c
+@@ -42,7 +42,7 @@
+         {
+             const uint64_t base = _glfwPlatformGetTimerValue();
+ 
+-#if defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__CYGWIN__)
++#if defined(__tunix__) || defined(__linux__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__CYGWIN__)
+             const time_t seconds = (time_t) *timeout;
+             const long nanoseconds = (long) ((*timeout - seconds) * 1e9);
+             const struct timespec ts = { seconds, nanoseconds };
+--- a/src/posix_module.c
++++ b/src/posix_module.c
+@@ -36,7 +36,11 @@
+ 
+ void* _glfwPlatformLoadModule(const char* path)
+ {
++#ifdef __tunix__
++    return dlopen(path, RTLD_NOW | RTLD_LOCAL);
++#else
+     return dlopen(path, RTLD_LAZY | RTLD_LOCAL);
++#endif
+ }
+ 
+ void _glfwPlatformFreeModule(void* module)

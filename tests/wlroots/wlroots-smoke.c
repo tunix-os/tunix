@@ -17,6 +17,8 @@
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_xdg_shell.h>
 
+#include "nested.h"
+
 static bool red_pixel(struct wlr_buffer *buffer) {
     void *data;
     uint32_t format;
@@ -149,7 +151,9 @@ int main(void) {
     wl_display_destroy(display);
     if (renderer)
         wlr_renderer_destroy(renderer);
-    if (pass)
+    if (pass) {
         puts("wlroots Pixman scene and headless output passed");
+        nested_outputs();
+    }
     return !pass;
 }

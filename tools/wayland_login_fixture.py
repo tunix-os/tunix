@@ -56,10 +56,12 @@ class GraphicalLoginFixture(LoginFixture):
             self.stage += 1
 
         if self.stage == 5 and prompt:
-            command("startwayland -- /bin/sh -c 'echo graphical-user:$USER'; echo wl-exit:$?")
+            command("startwayland -- /bin/sh -c 'echo graphical-user:$USER; echo graphical-lang:$LANG'; echo wl-exit:$?")
         elif self.stage == 6 and prompt:
             if '\ngraphical-user:tester\n' not in observed or '\nwl-exit:0\n' not in observed:
                 raise RuntimeError('user compositor launch failed: ' + observed)
+            if 'graphical-lang:C.UTF-8' not in observed.splitlines():
+                raise RuntimeError('graphical login locale mismatch: ' + observed)
             command('startwayland -- /bin/true >/tmp/background-wl 2>&1 & wait $!; echo bg:$?; cat /tmp/background-wl')
         elif self.stage == 7 and prompt:
             if '\nbg:1\n' not in observed or 'local seat' not in observed:
@@ -107,6 +109,16 @@ class GraphicalLoginFixture(LoginFixture):
         elif self.stage == 16 and prompt:
             if 'wl-exit:0' not in observed.splitlines():
                 raise RuntimeError('graphical logout failed: ' + observed)
+            command('startwayland -- /usr/bin/wayland-scene-test --output 1920x1080 && '
+                    'displayctl set 1280x720 && '
+                    'startwayland -- /usr/bin/wayland-scene-test --output 1280x720 && '
+                    'displayctl set 1920x1080; echo output-status:$?')
+            self.stage = 27
+        elif self.stage == 27 and prompt:
+            required = {'Wayland output TUNIX-1 1920x1080 scale=1 passed',
+                        'Wayland output TUNIX-1 1280x720 scale=1 passed', 'output-status:0'}
+            if not required <= set(observed.splitlines()):
+                raise RuntimeError('native Wayland output mode qualification failed: ' + observed)
             command('startwayland -- /usr/bin/wayland-session-test kill-compositor; echo crash:$?')
             self.stage = 22
         elif self.stage == 22 and prompt:
@@ -139,7 +151,7 @@ class GraphicalLoginFixture(LoginFixture):
             self.done = True
 
     def report(self):
-        return dict(physical_sessions=['tester', 'root'], background_refused=True, detached_refused=True, foreground_revoked=True, vt_switch_pixels=True, text_restored=True, compositor_crash=True, policy_restart=True, suspended_policy_restart=True)
+        return dict(physical_sessions=['tester', 'root'], background_refused=True, detached_refused=True, foreground_revoked=True, vt_switch_pixels=True, text_restored=True, compositor_crash=True, policy_restart=True, suspended_policy_restart=True, output_modes=['1920x1080', '1280x720'])
 
 
 class BootGreeterFixture(GraphicalLoginFixture):

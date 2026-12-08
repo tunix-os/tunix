@@ -798,6 +798,8 @@ static void output_destroyed(struct wl_resource *resource) {
     wl_list_remove(wl_resource_get_link(resource));
 }
 
+static const struct wl_output_interface output_api = {.release = destroy};
+
 static void bind_output(struct wl_client *client, void *opaque, uint32_t version, uint32_t id) {
     struct Scene *scene = opaque;
     struct Output *output = scene->output;
@@ -807,13 +809,17 @@ static void bind_output(struct wl_client *client, void *opaque, uint32_t version
         return;
     }
     wl_list_insert(&scene->outputs, wl_resource_get_link(resource));
-    wl_resource_set_implementation(resource, NULL, NULL, output_destroyed);
+    wl_resource_set_implementation(resource, &output_api, scene, output_destroyed);
     wl_output_send_geometry(resource, 0, 0, 0, 0, WL_OUTPUT_SUBPIXEL_UNKNOWN, "Tunix", "Virtual output",
                             WL_OUTPUT_TRANSFORM_NORMAL);
     wl_output_send_mode(resource, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, output->width,
                         output->height, output->refresh_mhz);
     if (version >= WL_OUTPUT_SCALE_SINCE_VERSION)
         wl_output_send_scale(resource, 1);
+    if (version >= WL_OUTPUT_NAME_SINCE_VERSION)
+        wl_output_send_name(resource, "TUNIX-1");
+    if (version >= WL_OUTPUT_DESCRIPTION_SINCE_VERSION)
+        wl_output_send_description(resource, "Tunix session output");
     if (version >= WL_OUTPUT_DONE_SINCE_VERSION)
         wl_output_send_done(resource);
     struct Surface *surface;
@@ -1201,7 +1207,7 @@ bool scene_start(struct Scene *scene, struct wl_display *display, struct Output 
     if (!scene->repaint || wl_display_init_shm(display) ||
         (output->gpu && !graphics_protocol(display, output->gpu)) ||
         !wl_global_create(display, &wl_compositor_interface, 1, scene, bind_compositor) ||
-        !wl_global_create(display, &wl_output_interface, 2, scene, bind_output) ||
+        !wl_global_create(display, &wl_output_interface, 4, scene, bind_output) ||
         !wl_global_create(display, &xdg_wm_base_interface, 1, scene, bind_wm)) {
         scene_stop(scene);
         return false;

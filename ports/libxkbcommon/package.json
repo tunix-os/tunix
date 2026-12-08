@@ -10,7 +10,7 @@
   "host_tools": ["meson", "ninja", "pkg-config", "python3", "bison", "patch", "install"],
   "build_system": "meson",
   "build_dependencies": ["xkb-data"],
-  "runtime_dependencies": ["xkb-data"],
+  "runtime_dependencies": ["xkb-data", "libx11-data"],
   "configure_args": [
     "--buildtype=release",
     "-Dxkb-config-root=/usr/share/xkeyboard-config-2",

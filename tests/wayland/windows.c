@@ -19,6 +19,8 @@
 #include <wayland-client.h>
 #include <wayland-egl.h>
 #include <xkbcommon/xkbcommon.h>
+#include <xkbcommon/xkbcommon-compose.h>
+#include <xkbcommon/xkbcommon-keysyms.h>
 
 #define CHECK(expression) do { \
     if (!(expression)) { \
@@ -247,8 +249,34 @@ static void reject_oversized_shm(void) {
     wl_display_disconnect(bad.display);
 }
 
+static void check_compose_tables(void) {
+    struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    CHECK(context);
+    const char *locales[] = {"C.UTF-8", "C.utf8", "en_US.UTF-8"};
+    for (size_t i = 0; i < sizeof(locales) / sizeof(locales[0]); ++i) {
+        struct xkb_compose_table *table = xkb_compose_table_new_from_locale(
+            context, locales[i], XKB_COMPOSE_COMPILE_NO_FLAGS);
+        CHECK(table);
+        struct xkb_compose_state *state = xkb_compose_state_new(table, XKB_COMPOSE_STATE_NO_FLAGS);
+        CHECK(state);
+        CHECK(xkb_compose_state_feed(state, XKB_KEY_Multi_key) == XKB_COMPOSE_FEED_ACCEPTED &&
+              xkb_compose_state_get_status(state) == XKB_COMPOSE_COMPOSING &&
+              xkb_compose_state_feed(state, XKB_KEY_apostrophe) == XKB_COMPOSE_FEED_ACCEPTED &&
+              xkb_compose_state_feed(state, XKB_KEY_e) == XKB_COMPOSE_FEED_ACCEPTED &&
+              xkb_compose_state_get_status(state) == XKB_COMPOSE_COMPOSED);
+        char utf8[8];
+        CHECK(xkb_compose_state_get_utf8(state, utf8, sizeof(utf8)) == 2 &&
+              !strcmp(utf8, "\xc3\xa9"));
+        xkb_compose_state_unref(state);
+        xkb_compose_table_unref(table);
+    }
+    xkb_context_unref(context);
+    puts("Wayland XKB Compose tables passed for C.UTF-8 and en_US.UTF-8");
+}
+
 static void run_egl(int crash_ready) {
     if (crash_ready < 0) {
+        check_compose_tables();
         EGLDisplay probe = eglGetPlatformDisplay(EGL_PLATFORM_WAYLAND_KHR, EGL_DEFAULT_DISPLAY, NULL);
         CHECK(probe != EGL_NO_DISPLAY && eglInitialize(probe, NULL, NULL) && eglTerminate(probe));
     }
@@ -321,6 +349,23 @@ static void run_egl(int crash_ready) {
     destroy_window(&window);
     destroy_window(&software);
     upstream_clients();
+    pid_t toolkit = fork();
+    CHECK(toolkit >= 0);
+    if (!toolkit) {
+        if (setenv("LANG", "C.UTF-8", 1))
+            _exit(125);
+        execl("/usr/bin/glfw-interop", "glfw-interop", NULL);
+        _exit(127);
+    }
+    int status;
+    pid_t collected;
+    do {
+        collected = waitpid(toolkit, &status, 0);
+    } while (collected < 0 && errno == EINTR);
+    CHECK(collected == toolkit);
+    if (!WIFEXITED(status) || WEXITSTATUS(status))
+        fprintf(stderr, "GLFW interoperability child wait status %#x\n", status);
+    CHECK(WIFEXITED(status) && !WEXITSTATUS(status));
     puts("Wayland EGL resize, mixed composition, frame callbacks and release passed");
 }
 
@@ -367,7 +412,93 @@ static void run_live_seat(void) {
     printf("Wayland live keyboard, pointer and isolation passed uid=%u\n", (unsigned)getuid());
 }
 
+struct OutputInfo {
+    struct wl_output *output;
+    int width, height, scale;
+    bool named, described, done;
+};
+
+static void output_mode(void *opaque, struct wl_output *output, uint32_t flags,
+                        int32_t width, int32_t height, int32_t refresh) {
+    (void)output;
+    struct OutputInfo *info = opaque;
+    if ((flags & WL_OUTPUT_MODE_CURRENT) && refresh > 0) {
+        info->width = width;
+        info->height = height;
+    }
+}
+
+static void output_scale(void *opaque, struct wl_output *output, int32_t scale) {
+    (void)output;
+    ((struct OutputInfo *)opaque)->scale = scale;
+}
+
+static void output_done(void *opaque, struct wl_output *output) {
+    (void)output;
+    struct OutputInfo *info = opaque;
+    info->done = info->width && info->height && info->scale && info->named && info->described;
+}
+
+static void output_name(void *opaque, struct wl_output *output, const char *name) {
+    (void)output;
+    ((struct OutputInfo *)opaque)->named = !strcmp(name, "TUNIX-1");
+}
+
+static void output_description(void *opaque, struct wl_output *output, const char *description) {
+    (void)output;
+    ((struct OutputInfo *)opaque)->described = *description != 0;
+}
+
+static void output_geometry(void *opaque, struct wl_output *output, int32_t x, int32_t y,
+                            int32_t width, int32_t height, int32_t subpixel,
+                            const char *make, const char *model, int32_t transform) {
+    (void)opaque; (void)output; (void)width; (void)height;
+    (void)subpixel; (void)make; (void)model;
+    CHECK(x == 0 && y == 0 && transform == WL_OUTPUT_TRANSFORM_NORMAL);
+}
+
+static const struct wl_output_listener output_listener = {
+    output_geometry, output_mode, output_done, output_scale, output_name, output_description
+};
+
+static void output_global(void *opaque, struct wl_registry *registry, uint32_t name,
+                          const char *interface, uint32_t version) {
+    struct OutputInfo *info = opaque;
+    if (strcmp(interface, wl_output_interface.name))
+        return;
+    CHECK(version >= 4 && !info->output);
+    info->output = wl_registry_bind(registry, name, &wl_output_interface, 4);
+    CHECK(info->output && !wl_output_add_listener(info->output, &output_listener, info));
+}
+
+static void output_removed(void *opaque, struct wl_registry *registry, uint32_t name) {
+    (void)opaque; (void)registry; (void)name;
+}
+
+static void probe_output(const char *expected) {
+    struct wl_display *display = wl_display_connect(NULL);
+    CHECK(display);
+    struct wl_registry *registry = wl_display_get_registry(display);
+    struct OutputInfo info = {0};
+    const struct wl_registry_listener listener = {output_global, output_removed};
+    CHECK(registry && !wl_registry_add_listener(registry, &listener, &info));
+    CHECK(wl_display_roundtrip(display) >= 0 && info.output &&
+          wl_display_roundtrip(display) >= 0 && info.done && info.scale == 1);
+    char mode[48];
+    snprintf(mode, sizeof(mode), "%dx%d", info.width, info.height);
+    CHECK(!strcmp(expected, mode));
+    wl_output_release(info.output);
+    CHECK(wl_display_roundtrip(display) >= 0);
+    wl_registry_destroy(registry);
+    wl_display_disconnect(display);
+    printf("Wayland output TUNIX-1 %s scale=1 passed\n", mode);
+}
+
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "--output")) {
+        probe_output(argv[2]);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "--egl")) {
         run_egl(-1);
         return 0;

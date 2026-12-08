@@ -113,3 +113,32 @@ while the top row receives PTY echo.
 
 These samples include QEMU capture overhead. Panel latency requires a
 physical measurement.
+
+## Nested desktop development
+
+Build the `tunix-desktop` port and run `startwayland -- /usr/bin/tunix-desktop`
+from a local login. An existing Wayland session can also start `tunix-desktop`
+directly. This profile uses wlroots with a nested Pixman output. The existing
+fullscreen terminal remains the default `startwayland` session while the native
+desktop backend is developed.
+
+| Component | Behavior |
+| --- | --- |
+| Background | The compositor opens a private connection for one `tvvt` client. Its controlling shell opens independent GUI connections through the public session socket. The app ID carries no background authority. |
+| Applications | Ordinary XDG toplevels stack over the terminal. Mapping and clicking a window can focus it. Fullscreen covers the output, with the terminal and panel retained underneath. |
+| Panel | `--panel /path/to/program` launches the session's layer-shell client. Its visible exclusive zone defines the terminal work area. A panel exit restores the area. |
+| Mouse pointer | The dark upstream Vimix cursor set is installed by `vimix-cursors`. `XCURSOR_THEME` and `XCURSOR_SIZE` override the session defaults. wlroots uses each image's hotspot and accepts named shapes and pointer surfaces from the focused client. |
+
+Run `make -j32 test-tvvt-desktop IOMMU_TEST_VENDOR=amd LTO_DEFAULT=1` or use
+`IOMMU_TEST_VENDOR=intel`. The fixture starts a real `tvvt` PTY and launches a
+Wayland client from its shell environment. A private layer-shell panel reserves
+space. Captured parent pixels check the work area, fullscreen transitions, panel
+exit, and the Vimix pointer near its hotspot. The probe also checks focus across
+overlapping windows and the surviving terminal. The public application
+connection cannot bind the panel global.
+[Vimix cursor assets](https://github.com/vinceliuice/Vimix-cursors).
+
+The terminal uses two SHM buffers in the wlroots session because a renderer can
+retain the front until it receives a replacement. Each buffer tracks stale rows
+and its prior cursor, letting the terminal repaint changed cell spans while
+the other buffer is held by the compositor.

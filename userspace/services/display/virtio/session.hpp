@@ -123,7 +123,8 @@ struct SessionFront {
 
 template<class Driver>
 void run_session(Driver& driver, int fd, const tunix_display_open& open, SurfaceArena& arena,
-                 pthread_mutex_t& queue, bool& occupied, uint64_t iova, bool may_modeset) {
+                 pthread_mutex_t& queue, bool& occupied, tunix_display_connector& connector,
+                 uint64_t iova, bool may_modeset) {
     SessionFront fronts[2];
     auto* front = &fronts[0];
     auto* candidate = &fronts[1];
@@ -215,6 +216,10 @@ void run_session(Driver& driver, int fd, const tunix_display_open& open, Surface
                             auto* previous = front;
                             front = candidate;
                             candidate = previous;
+                            // The next text or compositor owner starts with the
+                            // last committed mode, even after this front retires.
+                            connector.width = front->mode.width;
+                            connector.height = front->mode.height;
                             status = 0;
                             lane->~PresentationLane();
                             // The successful full upload is the base image for

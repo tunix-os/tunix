@@ -333,8 +333,10 @@ steady-state frame and input paths.
 
 Use `test-wayland-login` for production compositor and display policy crash
 recovery, including a policy restart with graphics suspended. Run
-`test-wlroots` for the native Pixman/headless port and client SHM fault
-handling. The cross builds need host Meson, Ninja and the Wayland 1.25 scanner
+`test-wlroots` for the native Pixman/headless and nested outputs and client SHM
+fault handling. Run `test-wayland-w8` sequentially with both IOMMU vendors for
+nested resize, GLFW VirGL and keyboard repeat, and physical output metadata.
+The cross builds need host CMake, Meson, Ninja and the Wayland 1.25 scanner
 on PATH.
 
 Run `test-wayland-greeter` for graphical first-boot setup, password verification,
@@ -345,6 +347,10 @@ and its account's login shell on a fresh controlling PTY. Read docs/tvvt.md.
 Keep prelogin rendering in the separate greeter and reuse the userspace VT
 parser. Run test-wayland-greeter under both virtual IOMMU vendors and add
 TVVT_TEST_APPS=1 for the Vim mouse and htop Setup checks.
+
+Use `test-tvvt-desktop` for the separate wlroots nested desktop. It qualifies
+TVVT's two-buffer Wayland path, private terminal and layer-shell bindings,
+stacking focus, fullscreen, the packaged cursor and clean scene retirement.
 
 ## USB input and storage
 

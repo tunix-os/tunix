@@ -1,0 +1,29 @@
+--- a/include/backend/wayland.h
++++ b/include/backend/wayland.h
+@@ -130,6 +130,7 @@
+ 		struct wlr_wl_pointer *pointer;
+ 		struct wl_surface *surface;
+ 		int32_t hotspot_x, hotspot_y;
++		bool visible;
+ 	} cursor;
+ };
+ 
+--- a/backend/wayland/output.c
++++ b/backend/wayland/output.c
+@@ -938,6 +938,7 @@
+ 		wl_surface_commit(surface);
+ 	}
+ 
++	output->cursor.visible = wlr_buffer != NULL;
+ 	update_wl_output_cursor(output);
+ 	wl_display_flush(backend->remote_display);
+ 	return true;
+@@ -1013,7 +1014,7 @@
+ 
+ 		struct wlr_wl_seat *seat = pointer->seat;
+ 		wl_pointer_set_cursor(seat->wl_pointer, output->enter_serial,
+-			output->cursor.surface, output->cursor.hotspot_x,
++			output->cursor.visible ? output->cursor.surface : NULL, output->cursor.hotspot_x,
+ 			output->cursor.hotspot_y);
+ 	}
+ }

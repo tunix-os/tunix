@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "name": "vimix-cursors",
+  "package_version": "0+git9bc292f",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/vinceliuice/Vimix-cursors/tar.gz/9bc292f40904e0a33780eda5c5d92eb9a1154e9c",
+    "sha256": "0320af36ecdbe72a08bfeeb55edb0aa9e852845aabeaf5d8d6a3f64b089ea921"
+  },
+  "build_system": "data",
+  "host_tools": ["cp", "install"],
+  "install_files": [
+    {"source": true, "from": "dist/index.theme", "to": "usr/share/icons/Vimix-cursors/index.theme"},
+    {"source": true, "from": "LICENSE", "to": "usr/share/licenses/vimix-cursors/LICENSE"}
+  ],
+  "install_commands": [
+    ["cp", "-a", "{source}/dist/cursors", "{destdir}/usr/share/icons/Vimix-cursors/"]
+  ]
+}

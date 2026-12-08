@@ -7,6 +7,6 @@
   "build_system": "make",
   "make_args": ["wlroots-smoke"],
   "build_dependencies": ["libwlroots-0.20-dev"],
-  "runtime_dependencies": ["libwlroots-0.20"],
+  "runtime_dependencies": ["libwlroots-0.20", "tunix-compositor"],
   "install_files": [{"from": "wlroots-smoke", "to": "usr/bin/wlroots-smoke", "mode": "755"}]
 }

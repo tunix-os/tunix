@@ -151,7 +151,7 @@ Wayland packages are opt-in.
 | Output | The headless backend owns CPU pixels. The native backend writes to the driver's scoped pixel mapping and submits damage through its shared event lane. Init participates in enrollment and VT restoration. Fenced completion releases pixels for reuse. |
 | Weston evaluation | Weston 14 ran its simple-shm client with the headless Pixman backend on Linux. Its build requires libdrm, libinput and libevdev even in that profile. The Tunix compositor uses native output authorization and accepts the same upstream client's software buffers. |
 
-The compositor advertises `wl_compositor` v1, `wl_output` v2, `wl_shm` v2
+The compositor advertises `wl_compositor` v1, `wl_output` v4, `wl_shm` v2
 and xdg-shell v1. It supports software toplevels and ungrabbed popups. Native
 presentation waits for one fenced submission before reusing the software surface.
 
@@ -351,9 +351,35 @@ fails the access instead of attempting to replace mappings in a SIGBUS handler.
 `make -j32 test-wlroots` boots a disposable image and checks Pixman rendering
 through a wlroots headless output. It checks pixel readback, frame commit,
 and rejection of a real Wayland client buffer whose backing was truncated.
-W8 exercises toolkit and output interoperability.
+For W8 nested-output and toolkit coverage, see [interoperability](#wayland-w8).
 W9 repeats the baseline under CPU, I/O and GPU competition and tests candidate
 scheduler, service and driver changes against the measured slow intervals.
+
+### W8 toolkit and output interoperability {#wayland-w8}
+
+Run `make -j32 test-wayland-w8 IOMMU_TEST_VENDOR=amd LTO_DEFAULT=1` or use
+`IOMMU_TEST_VENDOR=intel`. The target runs the three guests sequentially.
+
+| Fixture | Checks |
+| --- | --- |
+| `test-wlroots` | Two nested Pixman outputs become separate parent windows. One changes size while the other stays visible. Capture checks the changed bounds and the surviving peer. |
+| `test-wayland-egl` | GLFW 3.5.1 opens a GLES 2 window through EGL and resizes it for fullscreen. Host capture checks VirGL pixels. A held key checks press, release, text and repeat. An XKB probe composes `é` using the packaged locale tables. |
+| `test-wayland-login` | The root text VT changes the physical mode, then a fresh graphical session reports the accepted dimensions. The client checks `wl_output` identity, scale, completion and release at 1920×1080 and 1280×720. |
+
+The GLFW port uses eager library loading, native shared-memory buffers, and
+monotonic deadlines in the ordinary Wayland poll loop. It snapshots the
+version-5 keyboard keymap through Tunix's checked copy. The port uses evdev
+numbers for Wayland input events. [Runtime loader retirement](runtime-loader.md#lifetime-and-synchronization)
+keeps Mesa's exit callbacks mapped through GLFW teardown. `libxkbcommon0`
+installs X.Org's Compose tables through `libx11-data`. X.Org maps `C.UTF-8`,
+`C.utf8` and `en_US.UTF-8` to the same UTF-8 Compose table.
+[GLFW](https://github.com/glfw/glfw/releases/tag/3.5.1).
+
+The nested wlroots backend negotiates the parent's compositor version. At
+version 1 it submits full surface-local damage for its unscaled SHM output.
+Version 4 parents still receive buffer damage. The native compositor publishes
+one physical output at scale 1. Multiple physical scanouts, fractional scaling
+and a live physical mode change under an active VirGL lease remain follow-up work.
 
 ### Guest timing on Ryzen 9950X
 

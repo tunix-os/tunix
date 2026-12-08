@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "glfw-interop",
+  "package_version": "1.0",
+  "source": {"kind": "local", "path": "tests/wayland"},
+  "host_tools": ["make", "gcc", "pkg-config"],
+  "build_system": "make",
+  "build_dependencies": ["libglfw3-dev", "mesa-dev"],
+  "runtime_dependencies": ["libglfw3", "libgles2"],
+  "make_args": ["glfw-interop"],
+  "install_files": [
+    {"from": "glfw-interop", "to": "usr/bin/glfw-interop", "mode": "755"}
+  ]
+}

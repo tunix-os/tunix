@@ -139,6 +139,10 @@ selections can be saved and restored. Localeconv uses C conventions and
 strcoll/strxfrm use byte collation. C.UTF-8 changes the wide-character conversion,
 classification and width rules described in [portable libc](libc-portability.md).
 
+Login shells export `LANG=C.UTF-8`. Programs select that locale with
+`setlocale(LC_ALL, "")`. The separate `libx11-data` package provides keyboard
+Compose tables, including `en_US.UTF-8`, for [graphical clients](graphics-render-plan.md#wayland-w8).
+
 `newlocale` and `duplocale` return immutable category combinations. `uselocale`
 selects one for the calling thread. Newly created threads start with the global
 selection. The explicit-locale interfaces for character classification, case

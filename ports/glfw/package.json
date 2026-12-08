@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "name": "glfw",
+  "package_version": "3.5.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/glfw/glfw/tar.gz/refs/tags/3.5.1",
+    "sha256": "5234f4f29473e9a06bc7847d8371858dd135d38466eeeaa652fdc9f8f9ff0c20",
+    "files": [
+      {
+        "url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/include/uapi/linux/input-event-codes.h",
+        "sha256": "f9889a73d7d4f7e303d2d346a3622657169c5e8d7d354cb7a030ff47a7fdfdee",
+        "path": "src/tunix-evdev-codes.h"
+      }
+    ]
+  },
+  "host_tools": ["cmake", "make", "gcc", "pkg-config", "wayland-scanner", "patch", "install"],
+  "build_system": "cmake",
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release", "-DBUILD_SHARED_LIBS=ON", "-DGLFW_BUILD_X11=OFF",
+    "-DGLFW_BUILD_WAYLAND=ON", "-DGLFW_BUILD_EXAMPLES=OFF",
+    "-DGLFW_BUILD_TESTS=OFF", "-DGLFW_BUILD_DOCS=OFF"
+  ],
+  "build_dependencies": ["libwayland-dev", "libxkbcommon-dev", "libm-dev"],
+  "runtime_dependencies": ["libwayland-client0", "libwayland-cursor0", "libwayland-egl1", "libxkbcommon0", "libm", "libegl-mesa0", "libgles2"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/LICENSE.md", "{destdir}/usr/share/licenses/libglfw3/LICENSE.md"]
+  ],
+  "package_name": "libglfw3",
+  "subpackages": {
+    "libglfw3-dev": {
+      "paths": ["usr/include", "usr/lib/libglfw.so", "usr/lib/pkgconfig", "usr/lib/cmake"],
+      "runtime_dependencies": ["libglfw3"]
+    }
+  }
+}

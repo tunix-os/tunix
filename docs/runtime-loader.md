@@ -250,6 +250,11 @@ that module wait for publication. A dependency undergoing another transaction ca
 return a retryable load failure. A finalizer cannot reopen its own retiring module.
 Other unrelated loader operations remain possible during callbacks.
 
+On unload, libc drains plain `atexit` callbacks whose executable addresses belong
+to the retiring image before running its ELF finalizers. Any callbacks added by
+those finalizers are drained before the cohort is unmapped. Ordinary process-exit
+callbacks and C++ DSO destructors retain their existing registration semantics.
+
 Before final `dlclose`, the application must quiesce all calls into the library,
 remove callbacks and stop using its exported code/data/TLS pointers. The loader
 cannot discover arbitrary application pointers or active instruction streams.
