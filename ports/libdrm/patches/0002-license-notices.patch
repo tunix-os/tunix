@@ -1,0 +1,22 @@
+--- /dev/null
++++ b/install-tunix-notices.py
+@@ -0,0 +1,19 @@
++"""Collect notices from the core libdrm sources and exported headers."""
++from pathlib import Path
++import re
++import sys
++
++root = Path(__file__).resolve().parent
++paths = sorted({*root.glob('xf86*.c'), *root.glob('*.h'), *(root / 'include/drm').glob('*.h')})
++notices = {}
++for path in paths:
++    for block in re.findall(r'/\*.*?\*/', path.read_text(errors='replace'), re.DOTALL):
++        if 'Permission is hereby granted' in block:
++            lines = [re.sub(r'^\s*\* ?', '', line).rstrip() for line in block[2:-2].splitlines()]
++            notice = '\n'.join(lines).strip()
++            notices.setdefault(notice, []).append(str(path.relative_to(root)))
++
++target = Path(sys.argv[1])
++target.parent.mkdir(parents=True, exist_ok=True)
++target.write_text('\n\n'.join(', '.join(names) + '\n\n' + notice
++                              for notice, names in notices.items()) + '\n')

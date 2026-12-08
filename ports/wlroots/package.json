@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "name": "wlroots",
+  "package_version": "0.20.2",
+  "source": {
+    "kind": "archive",
+    "url": "https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/0.20.2/wlroots-0.20.2.tar.bz2",
+    "sha256": "20c37b521dc3054b6e9627b79bdd45fc716db9ebc58bdf97e57e84d04b04610f"
+  },
+  "host_tools": ["meson", "ninja", "wayland-scanner", "pkg-config", "patch", "install"],
+  "build_system": "meson",
+  "build_dependencies": ["libwayland-dev", "wayland-protocols", "libdrm-dev", "libpixman-1-dev", "libxkbcommon-dev", "libm-dev"],
+  "runtime_dependencies": ["libwayland-server0", "libwayland-client0", "libdrm2", "libpixman-1-0", "libxkbcommon0", "libm"],
+  "configure_args": ["--buildtype=release", "-Dauto_features=disabled", "-Dexamples=false"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/LICENSE", "{destdir}/usr/share/licenses/libwlroots-0.20/LICENSE"]
+  ],
+  "package_name": "libwlroots-0.20",
+  "subpackages": {
+    "libwlroots-0.20-dev": {
+      "paths": ["usr/include", "usr/lib/pkgconfig/wlroots-0.20.pc"],
+      "runtime_dependencies": ["libwlroots-0.20", "libwayland-dev", "wayland-protocols", "libdrm-dev", "libpixman-1-dev", "libxkbcommon-dev"]
+    }
+  }
+}

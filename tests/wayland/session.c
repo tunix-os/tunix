@@ -5,10 +5,12 @@
 #include <pty.h>
 #include <sys/ioctl.h>
 #include <signal.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <tunix/seat.h>
+#include <tunix/process_info.h>
 #include <unistd.h>
 
 static int refused(void) {
@@ -17,6 +19,36 @@ static int refused(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && (!strcmp(argv[1], "kill-policy") || !strcmp(argv[1], "kill-suspended-policy"))) {
+        const bool suspended = !strcmp(argv[1], "kill-suspended-policy");
+        if (suspended) {
+            puts("fixture: switch to text before policy kill");
+            fflush(stdout);
+            sleep(5);
+        }
+        struct tunix_process_query query = {.version = TU_PROCESS_INFO_VERSION, .bytes = sizeof(query)};
+        while (!tunix_process_query(&query) && query.count) {
+            for (unsigned i = 0; i < query.count; ++i) {
+                const struct tunix_process_info *record = &query.records[i];
+                if (record->ppid == 1 && !strcmp(record->name, "display-srv")) {
+                    puts("fixture: killing active display policy");
+                    fflush(stdout);
+                    if (kill(record->pid, SIGKILL))
+                        return 77;
+                    // Policy retirement should close the compositor's control
+                    // lane, causing it to retire us rather than this child exiting.
+                    for (;;)
+                        poll(NULL, 0, -1);
+                }
+            }
+        }
+        return 77;
+    }
+    if (argc == 2 && !strcmp(argv[1], "kill-compositor")) {
+        puts("fixture: killing active compositor");
+        fflush(stdout);
+        return kill(getppid(), SIGKILL) ? 77 : 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "detached")) {
         int master, slave;
         if (!refused() || openpty(&master, &slave, NULL, NULL, NULL) ||

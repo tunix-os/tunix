@@ -1565,7 +1565,10 @@ public:
     bool recover_primary_display() {
         if (role_ != TU_ROLE_GPU || !count_ || primary_restarted_) return false;
         primary_restarted_ = true; // One supervised recovery; repeated crashes require intervention.
-        return !drivers_[0].start(5000) && !tunix_rebind_display_terminal(drivers_[0].scope());
+        if (drivers_[0].start(5000))
+            return false;
+        scopes_[0] = drivers_[0].scope();
+        return !tunix_rebind_display_terminal(scopes_[0]);
     }
 
 #if TUNIX_GPU_CONSOLE_TEST
@@ -1797,6 +1800,11 @@ extern "C" int main(int argc, char** argv, char**) {
     if (!filesystems_ready)
         print("init: required fstab mounts failed; optional services skipped, using recovery console\n");
     const int gpu_scope = graphics.primary_scope();
+#if TUNIX_ROOT_DISK && TUNIX_WAYLAND_OUTPUT_TEST == 0
+    pid_t display_policy = -1;
+    bool recover_display = false;
+    uint64_t display_retry_at = 0;
+#endif
 #if TUNIX_WAYLAND_OUTPUT_TEST == 1
     qualify_wayland_output(gpu_scope);
 #endif
@@ -1857,9 +1865,11 @@ extern "C" int main(int argc, char** argv, char**) {
         }
     }
 #elif TUNIX_ROOT_DISK && TUNIX_WAYLAND_OUTPUT_TEST == 0
-    if (gpu_scope >= 0 && !access("/usr/bin/startwayland", X_OK) &&
-        tunix_start_display_policy(gpu_scope) < 0)
-        perror("init: start display-srv");
+    if (gpu_scope >= 0 && !access("/usr/bin/startwayland", X_OK)) {
+        display_policy = tunix_start_display_policy(gpu_scope);
+        if (display_policy < 0)
+            perror("init: start display-srv");
+    }
 #endif
 #if TUNIX_USB_RUNTIME_TEST
     check(kill(input_pid, SIGKILL) == 0, "input service retirement");
@@ -2281,6 +2291,12 @@ extern "C" int main(int argc, char** argv, char**) {
         pid_t child;
         while ((child = waitpid(-1, &status, WNOHANG)) > 0) {
             logins.collected(child, status);
+#if TUNIX_ROOT_DISK && TUNIX_WAYLAND_OUTPUT_TEST == 0
+            if (child == display_policy) {
+                display_policy = -1;
+                recover_display = true;
+            }
+#endif
 #if TUNIX_ROOT_DISK
             if (child == daemon_supervisor)
                 print("init: ordinary daemon supervisor exited\n");
@@ -2303,9 +2319,14 @@ extern "C" int main(int argc, char** argv, char**) {
             }
             const bool primary = graphics.primary_exited(child);
             if (graphics.collected(child, status)) {
+#if TUNIX_ROOT_DISK && TUNIX_WAYLAND_OUTPUT_TEST == 0
+                if (primary && display_policy > 0)
+                    kill(display_policy, SIGKILL);
+#endif
                 if (primary && graphics.recover_primary_display())
                     print("init: terminal attached to replacement GPU\n");
-                else print("init: GPU service exited\n");
+                else
+                    print("init: GPU service exited\n");
             }
             if (nics.collected(child, status)) {
                 print("init: NIC service exited; no automatic restart\n");
@@ -2345,6 +2366,32 @@ extern "C" int main(int argc, char** argv, char**) {
             if (button_child < 0)
                 perror("init power-button fork");
         }
+#if TUNIX_ROOT_DISK && TUNIX_WAYLAND_OUTPUT_TEST == 0
+        if (recover_display) {
+            timespec stamp{};
+            if (!clock_gettime(CLOCK_MONOTONIC, &stamp)) {
+                const uint64_t now = uint64_t(stamp.tv_sec) * 1000000000 + stamp.tv_nsec;
+                if (now >= display_retry_at) {
+                    display_retry_at = now + 1000000000;
+                    const int current_scope = graphics.primary_scope();
+                    // The kernel revokes the old output and input at owner exit.
+                    // Wait for driver retirement and terminal repaint before routing keys.
+                    if (current_scope >= 0 &&
+                        (!tunix_rebind_display_terminal(current_scope) || errno == EBUSY) &&
+                        !tunix_seat_control(TU_SEAT_TEXT, 0)) {
+                        recover_display = false;
+                        if (!access("/usr/bin/startwayland", X_OK)) {
+                            display_policy = tunix_start_display_policy(current_scope);
+                            if (display_policy > 0)
+                                print("init: display policy restarted; text VT restored\n");
+                            else
+                                perror("init: restart display-srv");
+                        }
+                    }
+                }
+            }
+        }
+#endif
         logins.tick();
         delay(100000000);
     }

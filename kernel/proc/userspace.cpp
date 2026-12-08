@@ -2646,8 +2646,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         ImageGuard image(caller);
         if (!image)
             return -TU_EAGAIN;
-        if (role == Role::display_policy)
-            ipc::withdraw_stale_scanouts();
+        ipc::withdraw_stale_scanouts();
         return terminal::service::rebind_display(int(scope));
     }
     if (operation == TU_SERVICE_DELEGATE_DISPLAY || operation == TU_SERVICE_SEAT_CONTROL) {

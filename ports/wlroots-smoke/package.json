@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "name": "wlroots-smoke",
+  "package_version": "1",
+  "source": {"kind": "local", "path": "tests/wlroots"},
+  "host_tools": ["make", "pkg-config"],
+  "build_system": "make",
+  "make_args": ["wlroots-smoke"],
+  "build_dependencies": ["libwlroots-0.20-dev"],
+  "runtime_dependencies": ["libwlroots-0.20"],
+  "install_files": [{"from": "wlroots-smoke", "to": "usr/bin/wlroots-smoke", "mode": "755"}]
+}

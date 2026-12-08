@@ -4,7 +4,11 @@ set -eu
 umask 077
 runtime=$(mktemp -d /tmp/wayland-session.XXXXXXXX)
 export XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY=wayland-0
-trap 'rmdir "$runtime" 2>/dev/null || :' EXIT
+cleanup() {
+    rm -f -- "$runtime/wayland-0" "$runtime/wayland-0.lock"
+    rmdir "$runtime" 2>/dev/null || :
+}
+trap cleanup EXIT
 if [ "$#" -eq 0 ]; then
     set -- -- /usr/bin/weston-simple-shm
 fi

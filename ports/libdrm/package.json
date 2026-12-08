@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "libdrm",
+  "package_version": "2.4.134",
+  "source": {
+    "kind": "archive",
+    "url": "https://dri.freedesktop.org/libdrm/libdrm-2.4.134.tar.xz",
+    "sha256": "ac5e74d157830eb8bee44c6a6bf3ad49774ef0dd2a72bdad74a8f20308b52a95"
+  },
+  "host_tools": ["meson", "ninja", "pkg-config", "patch", "python3"],
+  "build_system": "meson",
+  "configure_args": ["--buildtype=release", "-Dauto_features=disabled", "-Dtests=false"],
+  "install_commands": [
+    ["python3", "{source}/install-tunix-notices.py", "{destdir}/usr/share/licenses/libdrm2/COPYING"]
+  ],
+  "package_name": "libdrm2",
+  "subpackages": {
+    "libdrm-dev": {
+      "paths": ["usr/include", "usr/lib/libdrm.so", "usr/lib/pkgconfig/libdrm.pc"],
+      "runtime_dependencies": ["libdrm2"]
+    }
+  }
+}

@@ -96,15 +96,39 @@ class GraphicalLoginFixture(LoginFixture):
         elif self.stage == 16 and prompt:
             if 'wl-exit:0' not in observed.splitlines():
                 raise RuntimeError('graphical logout failed: ' + observed)
+            command('startwayland -- /usr/bin/wayland-session-test kill-compositor; echo crash:$?')
+            self.stage = 22
+        elif self.stage == 22 and prompt:
+            if 'fixture: killing active compositor' not in observed or 'crash:137' not in observed.splitlines():
+                raise RuntimeError('compositor crash recovery failed: ' + observed)
+            self.expect_output(False)
+            command('startwayland -- /usr/bin/wayland-session-test kill-policy; echo policy:$?')
+        elif self.stage == 23 and prompt and 'display policy restarted; text VT restored' in observed:
+            if 'fixture: killing active display policy' not in observed or 'policy:77' in observed.splitlines():
+                raise RuntimeError('policy crash recovery failed: ' + observed)
+            self.expect_output(False)
+            command('startwayland -- /bin/true; echo replacement:$?')
+        elif self.stage == 24 and prompt:
+            if 'replacement:0' not in observed.splitlines():
+                raise RuntimeError('replacement policy did not grant output: ' + observed)
+            command('startwayland -- /usr/bin/wayland-session-test kill-suspended-policy; echo suspended:$?')
+        elif self.stage == 25 and 'fixture: switch to text before policy kill' in observed:
+            self.expect_output(True)
+            self.keyboard.key('ctrl-alt-f12')
+            self.expect_output(False)
+            self.stage += 1
+        elif self.stage == 26 and prompt and 'display policy restarted; text VT restored' in observed:
+            if 'suspended:77' in observed.splitlines():
+                raise RuntimeError('suspended policy release failed: ' + observed)
             self.after = len(text)
             self.keyboard.key('alt-f1')
             self.keyboard.type_text('echo original-user:$USER\n')
-            self.stage += 1
+            self.stage = 17
         elif self.stage == 17 and prompt and '\noriginal-user:tester\n' in observed:
             self.done = True
 
     def report(self):
-        return dict(physical_sessions=['tester', 'root'], background_refused=True, detached_refused=True, foreground_revoked=True, vt_switch_pixels=True, text_restored=True)
+        return dict(physical_sessions=['tester', 'root'], background_refused=True, detached_refused=True, foreground_revoked=True, vt_switch_pixels=True, text_restored=True, compositor_crash=True, policy_restart=True, suspended_policy_restart=True)
 
 
 class BootGreeterFixture(GraphicalLoginFixture):

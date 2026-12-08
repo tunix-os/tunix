@@ -1,0 +1,42 @@
+--- a/protocol/meson.build
++++ b/protocol/meson.build
+@@ -6,14 +6,7 @@
+ wl_protocol_dir = wayland_protos.get_variable('pkgdatadir')
+ wlr_deps += wayland_protos
+ 
+-wayland_scanner_dep = dependency('wayland-scanner',
+-	kwargs: wayland_kwargs,
+-	native: true,
+-)
+-wayland_scanner = find_program(
+-	wayland_scanner_dep.get_variable('wayland_scanner'),
+-	native: true,
+-)
++wayland_scanner = find_program('wayland-scanner', native: true, version: '>=1.24.0')
+ 
+ protocols = {
+ 	# Stable upstream protocols
+--- a/meson.build
++++ b/meson.build
+@@ -121,7 +121,7 @@
+ 	default_options: ['werror=false'],
+ )
+ math = cc.find_library('m')
+-rt = cc.find_library('rt')
++rt = cc.find_library('rt', required: host_machine.system() != 'tunix')
+ 
+ wlr_files = []
+ wlr_deps = [
+@@ -130,8 +130,11 @@
+ 	xkbcommon,
+ 	pixman,
+ 	math,
+-	rt,
+ ]
++
++if rt.found()
++	wlr_deps += rt
++endif
+ 
+ subdir('protocol')
+ subdir('render')

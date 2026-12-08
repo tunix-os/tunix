@@ -320,9 +320,36 @@ from input latency. Guest intervals use the guest monotonic clock throughout.
 Driver reply includes the scoped presentation RPC and fenced output work.
 Physical input-to-light measurement belongs with native display qualification.
 
-W5 implements local graphical login and logout, including the optional boot-VT greeter. W6 qualifies interruption and
-restart at seat transitions. W7 upgrades the XML package to wayland-protocols
-1.50 and ports wlroots 0.20.2. W8 exercises toolkit and output interoperability.
+### Recovery and restart
+
+| Failure | Recovery |
+| --- | --- |
+| Compositor exits or is killed | Display policy retires the seat and waits for terminal-srv to reacquire and repaint before restoring text input. |
+| Display policy dies with visible or suspended graphics | Kernel revocation closes the admitted control lane and invalidates old scanout grants. Init restores text and starts a fresh policy service. The next graphical session obtains fresh authority. |
+| GPU provider exits | Init attempts one supervised provider replacement and updates the scope used for display policy and console recovery. |
+
+The W6 login fixture kills the active compositor and kills display policy
+during visible and suspended graphics. It checks scanout and verifies that a
+new compositor can claim the seat after policy restart.
+
+### wlroots port
+
+W7 packages wayland-protocols 1.50 and wlroots 0.20.2 with the Pixman renderer,
+headless and nested Wayland backends, and shared-memory allocation. The build
+uses Wayland 1.25 and the native build-host scanner. libdrm supplies the format
+and ABI definitions used by wlroots. Tunix scanout and accelerated presentation
+continue through the native compositor and GPU driver. The wlroots build
+leaves DRM, libinput, GBM and the Linux desktop session backend disabled.
+
+Clients can resize or truncate shared memory while a compositor reads it.
+The Tunix wlroots SHM path uses a checked snapshot for CPU access to a client
+buffer. Renderer-owned buffers retain direct access. A fault on client backing
+fails the access instead of attempting to replace mappings in a SIGBUS handler.
+
+`make -j32 test-wlroots` boots a disposable image and checks Pixman rendering
+through a wlroots headless output. It checks pixel readback, frame commit,
+and rejection of a real Wayland client buffer whose backing was truncated.
+W8 exercises toolkit and output interoperability.
 W9 repeats the baseline under CPU, I/O and GPU competition and tests candidate
 scheduler, service and driver changes against the measured slow intervals.
 

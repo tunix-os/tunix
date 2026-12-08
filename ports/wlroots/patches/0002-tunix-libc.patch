@@ -1,0 +1,154 @@
+--- a/render/drm_syncobj.c
++++ b/render/drm_syncobj.c
+@@ -161,7 +161,7 @@
+ bool wlr_drm_syncobj_timeline_check(struct wlr_drm_syncobj_timeline *timeline,
+ 		uint64_t point, uint32_t flags, bool *result) {
+ 	int etime;
+-#if defined(__FreeBSD__)
++#if defined(__FreeBSD__) || defined(__tunix__)
+ 	etime = ETIMEDOUT;
+ #else
+ 	etime = ETIME;
+--- a/types/data_device/wlr_data_offer.c
++++ b/types/data_device/wlr_data_offer.c
+@@ -1,5 +1,5 @@
+ #undef _POSIX_C_SOURCE
+-#define _XOPEN_SOURCE 700 // for ffs()
++#define _XOPEN_SOURCE 700 // for __builtin_ffs()
+ #include <assert.h>
+ #include <stdlib.h>
+ #include <strings.h>
+@@ -51,7 +51,7 @@
+ 	}
+ 
+ 	// Use the first found action, in bit order
+-	return 1 << (ffs(available_actions) - 1);
++	return 1 << (__builtin_ffs(available_actions) - 1);
+ }
+ 
+ void data_offer_update_action(struct wlr_data_offer *offer) {
+--- a/types/wlr_keyboard.c
++++ b/types/wlr_keyboard.c
+@@ -1,5 +1,10 @@
+ #include <assert.h>
++#ifdef __tunix__
++/* Wayland pointer button events use evdev wire codes on all platforms. */
++enum { BTN_LEFT = 0x110, BTN_RIGHT, BTN_MIDDLE };
++#else
+ #include <linux/input-event-codes.h>
++#endif
+ #include <stdlib.h>
+ #include <string.h>
+ #include <sys/mman.h>
+--- a/types/wlr_shm.c
++++ b/types/wlr_shm.c
+@@ -7,6 +7,9 @@
+ #include <stdlib.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
++#ifdef __tunix__
++#include <tunix/checked_copy.h>
++#endif
+ #include <wayland-server-protocol.h>
+ #include <wlr/interfaces/wlr_buffer.h>
+ #include <wlr/render/drm_format_set.h>
+@@ -63,11 +66,17 @@
+ 
+ 	struct wl_listener release;
+ 
++#ifdef __tunix__
++	void *snapshot;
++#else
+ 	struct wlr_shm_sigbus_data sigbus_data;
+-};
+-
++#endif
++};
++
++#ifndef __tunix__
+ // Needs to be a lock-free atomic because it's accessed from a signal handler
+ static struct wlr_shm_sigbus_data *_Atomic sigbus_data = NULL;
++#endif
+ 
+ static const struct wl_buffer_interface wl_buffer_impl;
+ static const struct wl_shm_pool_interface pool_impl;
+@@ -99,7 +108,11 @@
+ }
+ 
+ static struct wlr_shm_mapping *mapping_create(int fd, size_t size) {
++	#ifdef __tunix__
++	void *data = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
++#else
+ 	void *data = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++#endif
+ 	if (data == MAP_FAILED) {
+ 		wlr_log_errno(WLR_DEBUG, "mmap failed");
+ 		return NULL;
+@@ -121,11 +134,13 @@
+ 		return;
+ 	}
+ 
++#ifndef __tunix__
+ 	for (struct wlr_shm_sigbus_data *cur = sigbus_data; cur != NULL; cur = cur->next) {
+ 		if (cur->mapping == mapping) {
+ 			return;
+ 		}
+ 	}
++#endif
+ 
+ 	munmap(mapping->data, mapping->size);
+ 	free(mapping);
+@@ -179,6 +194,44 @@
+ 	return true;
+ }
+ 
++#ifdef __tunix__
++/* A client can shrink its pool at any time. Keep one checked snapshot of
++ * this buffer for the duration of read access. The output allocator is
++ * independent and retains its direct, writable data pointers. */
++static bool buffer_begin_data_ptr_access(struct wlr_buffer *wlr_buffer,
++		uint32_t flags, void **data, uint32_t *format, size_t *stride) {
++	struct wlr_shm_buffer *buffer = wl_container_of(wlr_buffer, buffer, base);
++	if (flags != WLR_BUFFER_DATA_PTR_ACCESS_READ) {
++		return false;
++	}
++
++	size_t bytes = (size_t)buffer->stride * wlr_buffer->height;
++	buffer->snapshot = malloc(bytes);
++	if (buffer->snapshot == NULL) {
++		return false;
++	}
++	if (tunix_copy_checked(buffer->snapshot,
++			(char *)buffer->pool->mapping->data + buffer->offset, bytes)) {
++		free(buffer->snapshot);
++		buffer->snapshot = NULL;
++		if (buffer->resource != NULL) {
++			wl_resource_post_error(buffer->resource, WL_SHM_ERROR_INVALID_FD,
++				"SHM backing became inaccessible");
++		}
++		return false;
++	}
++	*data = buffer->snapshot;
++	*format = buffer->drm_format;
++	*stride = buffer->stride;
++	return true;
++}
++
++static void buffer_end_data_ptr_access(struct wlr_buffer *wlr_buffer) {
++	struct wlr_shm_buffer *buffer = wl_container_of(wlr_buffer, buffer, base);
++	free(buffer->snapshot);
++	buffer->snapshot = NULL;
++}
++#else
+ static void handle_sigbus(int sig, siginfo_t *info, void *context) {
+ 	assert(sigbus_data != NULL);
+ 	struct sigaction prev_action = sigbus_data->prev_action;
+@@ -280,6 +333,8 @@
+ 	mapping_consider_destroy(buffer->sigbus_data.mapping);
+ }
+ 
++#endif
++
+ static const struct wlr_buffer_impl buffer_impl = {
+ 	.destroy = buffer_destroy,
+ 	.get_shm = buffer_get_shm,

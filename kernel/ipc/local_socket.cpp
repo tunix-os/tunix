@@ -6,6 +6,7 @@
 #include <kernel/memory.hpp>
 #include <kernel/tuning.hpp>
 #include <kernel/vfs_mutation.hpp>
+#include <tunix/socket_options.h>
 #include "../proc/user_internal.hpp"
 #include <new>
 
@@ -760,6 +761,7 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
             break;
         case TU_SO_PASSCRED: state = socket.passcred; break;
         case TU_SO_TYPE: state = int(socket.type); break;
+        case TU_SO_ACCEPTCONN: state = socket.accepting; break;
         case TU_SO_ERROR: state = 0; break;
         default: return -TU_ENOPROTOOPT;
         }

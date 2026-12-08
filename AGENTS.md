@@ -331,6 +331,12 @@ Keep the login session as the parent of its compositor. Signed display-srv
 redeems the exact-image invitation and handles transitions outside the
 steady-state frame and input paths.
 
+Use `test-wayland-login` for production compositor and display policy crash
+recovery, including a policy restart with graphics suspended. Run
+`test-wlroots` for the native Pixman/headless port and client SHM fault
+handling. The cross builds need host Meson, Ninja and the Wayland 1.25 scanner
+on PATH.
+
 Run `test-wayland-greeter` for graphical first-boot setup, password verification,
 logout and return to text login. The private dialog belongs to init’s login worker.
 

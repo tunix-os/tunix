@@ -1,5 +1,6 @@
 #pragma once
 #include <tunix.h>
+#include <tunix/socket_options.h>
 #include <sys/uio.h>
 #ifdef __cplusplus
 extern "C" {
@@ -95,6 +96,7 @@ enum {
     SO_SNDBUF = 7,
     SO_RCVBUF = TU_SO_RCVBUF,
     SO_TYPE = TU_SO_TYPE,
+    SO_ACCEPTCONN = TU_SO_ACCEPTCONN,
     SO_ERROR = TU_SO_ERROR,
     SO_PASSCRED = TU_SO_PASSCRED,
     SO_PEERCRED = TU_SO_PEERCRED,

@@ -1,0 +1,75 @@
+--- a/include/drm/drm.h
++++ b/include/drm/drm.h
+@@ -40,6 +40,30 @@
+ #include <linux/types.h>
+ #include <asm/ioctl.h>
+ typedef unsigned int drm_handle_t;
++
++#elif defined(__tunix__)
++
++/* These are DRM wire constants. Tunix does not provide a DRM device. */
++#include <stdint.h>
++#include <stddef.h>
++#include <sys/types.h>
++typedef int8_t __s8;
++typedef uint8_t __u8;
++typedef int16_t __s16;
++typedef uint16_t __u16;
++typedef int32_t __s32;
++typedef uint32_t __u32;
++typedef int64_t __s64;
++typedef uint64_t __u64;
++typedef size_t __kernel_size_t;
++typedef unsigned int drm_handle_t;
++#define _DRM_TUNIX_IOC(dir, type, nr, size) \
++    (((unsigned long)(dir) << 30) | ((unsigned long)(size) << 16) | \
++     ((unsigned long)(type) << 8) | (nr))
++#define _IO(type, nr) _DRM_TUNIX_IOC(0, type, nr, 0)
++#define _IOR(type, nr, arg) _DRM_TUNIX_IOC(2, type, nr, sizeof(arg))
++#define _IOW(type, nr, arg) _DRM_TUNIX_IOC(1, type, nr, sizeof(arg))
++#define _IOWR(type, nr, arg) _DRM_TUNIX_IOC(3, type, nr, sizeof(arg))
+ 
+ #else /* One of the BSDs */
+ 
+--- a/xf86drm.h
++++ b/xf86drm.h
+@@ -55,6 +55,15 @@
+ #define DRM_IOC_WRITE		_IOC_WRITE
+ #define DRM_IOC_READWRITE	_IOC_READ|_IOC_WRITE
+ #define DRM_IOC(dir, group, nr, size) _IOC(dir, group, nr, size)
++
++#elif defined(__tunix__)
++
++#define DRM_IOCTL_NR(n)         ((n) & 0xff)
++#define DRM_IOC_VOID            0u
++#define DRM_IOC_READ            2u
++#define DRM_IOC_WRITE           1u
++#define DRM_IOC_READWRITE       3u
++#define DRM_IOC(dir, group, nr, size) _DRM_TUNIX_IOC(dir, group, nr, size)
+ 
+ #else /* One of the *BSDs */
+ 
+--- a/xf86drm.c
++++ b/xf86drm.c
+@@ -842,6 +842,13 @@
+  */
+ static int drmOpenDevice(dev_t dev, int minor, int type)
+ {
++#ifdef __tunix__
++    (void)dev;
++    (void)minor;
++    (void)type;
++    /* Native display scopes are not DRM character devices. */
++    return -ENODEV;
++#else
+     stat_t          st;
+     const char      *dev_name = drmGetDeviceName(type);
+     char            buf[DRM_NODE_NAME_MAX];
+@@ -943,6 +950,7 @@
+     remove(buf);
+ #endif
+     return -errno;
++#endif
+ }
+ 
+ 

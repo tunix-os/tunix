@@ -1,27 +1,29 @@
 --- a/meson.build
 +++ b/meson.build
-@@ -8,12 +8,9 @@
+@@ -8,15 +8,9 @@
  
  fs = import('fs')
  
 -dep_scanner = dependency('wayland-scanner',
--    version: get_option('tests') ? '>=1.23.0' : '>=1.20.0',
++prog_scanner = find_program('wayland-scanner', native: true,
+     version: get_option('tests') ? '>=1.25.0' : '>=1.22.90',
+-    required: get_option('tests'),
 -    native: true,
 -    fallback: 'wayland'
 -)
--prog_scanner = find_program(dep_scanner.get_variable(pkgconfig: 'wayland_scanner', internal: 'wayland_scanner'))
-+# Protocol generation needs a host executable even in a cross build.
-+prog_scanner = find_program('wayland-scanner', native: true,
-+	version: get_option('tests') ? '>=1.23.0' : '>=1.20.0')
+-if dep_scanner.found()
+-	prog_scanner = find_program(dep_scanner.get_variable(pkgconfig: 'wayland_scanner', internal: 'wayland_scanner'))
+-endif
++    required: get_option('tests'))
  
  stable_protocols = {
- 	'linux-dmabuf': ['v1'],
-@@ -150,7 +147,7 @@
- endforeach
+ 	'linux-dmabuf': {'v1': []},
+@@ -185,7 +179,7 @@
  
  include_dirs = []
--if dep_scanner.version().version_compare('>=1.22.90')
-+if prog_scanner.version().version_compare('>=1.22.90')
+ headers = []
+-if dep_scanner.found()
++if prog_scanner.found()
  	subdir('include/wayland-protocols')
  	include_dirs = ['include']
  endif

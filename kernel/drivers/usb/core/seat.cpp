@@ -232,8 +232,11 @@ long set_idle(user::Process& controller, bool text) {
     if (seat.route != next) {
         if (seat.generation == UINT64_MAX)
             return -TU_EOVERFLOW;
-        seat.controller = controller.incarnation;
-        seat.supervisor = controller.pid;
+        // Init can restore the console after a policy crash without taking
+        // ownership away from the next signed display policy.
+        const bool recovery = text && user::active_service_role(controller) == service_image::Role::init;
+        seat.controller = recovery ? 0 : controller.incarnation;
+        seat.supervisor = recovery ? 0 : controller.pid;
         reset(next);
     }
     return 0;
@@ -341,7 +344,8 @@ void retire(user::Process& process) {
     Guard guard;
     if (!guard.owns)
         return;
-    if (login.channel && (login.consumer == identity || watched_controller == identity))
+    if (login.channel && (login.consumer == identity || watched_controller == identity ||
+                          seat.input == identity))
         retired.channel = detach_login_locked();
     if (seat.controller == process.incarnation || seat.consumer == process.incarnation ||
         seat.input == process.incarnation) {
