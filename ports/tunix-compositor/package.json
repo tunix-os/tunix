@@ -14,7 +14,7 @@
   },
   "host_tools": ["make", "gcc", "wayland-scanner"],
   "build_system": "make",
-  "build_dependencies": ["libwayland-dev", "wayland-protocols", "libpixman-1-dev", "libxkbcommon-dev", "mesa-dev", "libfreetype-dev", "tunix-wayland-protocols"],
+  "build_dependencies": ["libwayland-dev", "wayland-protocols", "libpixman-1-dev", "libxkbcommon-dev", "mesa-dev", "libfreetype-dev", "tunix-wayland-protocols", "tunix-appearance-protocol"],
   "runtime_dependencies": ["libwayland-server0", "libwayland-client0", "libfreetype6", "fonts-firacode", "fonts-unifont", "fonts-noto-color-emoji", "ncurses-base", "libpixman-1-0", "libxkbcommon0", "libegl-mesa0", "libgles2", "coreutils"],
   "install_files": [
     {"from": "tvvt", "to": "usr/bin/tvvt", "mode": "755"},

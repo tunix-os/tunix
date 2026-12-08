@@ -46,6 +46,22 @@ See the [USB guide](usb.md) for the device path.
 
 ## Appearance
 
+Click **Appearance** on Waybar or run `tunix-appearance` from the desktop
+terminal. **Apply** saves the account's preferences and refreshes the current
+desktop. Changing Waybar's stylesheet leaves the bar and task buttons running.
+A font size change resizes the terminal grid and notifies the foreground job
+through its existing PTY. Reducing the scrollback budget evicts the oldest rows.
+
+| Page | Controls |
+| --- | --- |
+| Desktop | Independent Waybar and compositor-drawn frame themes. Midnight, Light and Forest use bundled palettes. Follow Waybar and Follow TVVT use the existing local theme files. |
+| Terminal | Font file and pixel size, foreground and background, bold glyphs, cursor shape and blinking, and the scrollback budget in MiB. Zero disables scrollback. |
+
+Preferences are stored in `$XDG_CONFIG_HOME/tunix-desktop/appearance.conf` or
+`~/.config/tunix-desktop/appearance.conf`. Terminal settings in that file use a
+`terminal.` prefix and override the corresponding keys below. **Restore Defaults**
+loads the shipped controls so you can review them before applying.
+
 Set defaults in `/etc/tvvt.conf`. The authenticated terminal reads
 `~/.config/tvvt/config` afterward. Use one `key=value` assignment per line.
 A line beginning with `#` is a comment.
@@ -57,6 +73,7 @@ A line beginning with `#` is a comment.
 | `pixels` | 13. The default face gives 8×16 cells. |
 | `foreground`, `background` | `#aaaaaa` and `#000000`. |
 | `color0` through `color255` | The xterm palette in ANSI index order. Each override takes `#rrggbb`. |
+| `bold` | `1` enables bold glyphs for SGR 1. ANSI color intensity is retained independently. |
 | `cursor`, `blink` | `underline` and `1`. Other shapes are `block` and `bar`. |
 | `history_bytes` | 8 MiB. History grows with use and evicts the oldest rows at this budget. |
 | `greeter_foreground`, `greeter_background` | `#ffffff` and `#000000`. Only the system file defines these values. |
@@ -154,12 +171,26 @@ seat control, GPU queue ownership or modesetting authority.
 | Compositor exit | Display policy restores the original text VT when the private compositor control channel closes. The panel has its own process and a retry delay. |
 
 Waybar reads `/etc/xdg/waybar/config.jsonc` and `style.css` by default.
-Personal files under `~/.config/waybar` override those defaults. Tunix's
-initial configuration provides a clock and application taskbar. The clock's
-numeric format uses the C locale while GTK and TVVT use the account's UTF-8
-locale. The panel shares the desktop's standard Wayland pointer, keyboard and
-clipboard protocols. This package enables the modules used on Tunix and
-other modules that build without Linux services.
+Personal files under `~/.config/waybar` override those defaults. The Appearance
+presets select only the stylesheet and retain Waybar's module layout and
+configuration. The panel shares the desktop's Wayland pointer, keyboard, and
+clipboard protocols.
+
+| Module | Tunix behavior |
+| --- | --- |
+| `wlr/taskbar` | Activate, minimize, or close application windows. |
+| `cpu` | Interval utilization across logical CPUs, from native per-CPU accounting. |
+| `memory` | Active RAM use. The tooltip includes the file cache and available memory. |
+| `disk` | Root filesystem use via `statvfs`. Set `paths` to monitor additional mounts. |
+| `network` | Address and interface information from the session's network context. Optionally specify an `interface` name. |
+| `user` | The current login name and a tooltip with uptime. |
+| `clock` | Local date and time. Hover for the calendar and scroll to change months. |
+| `custom/appearance` | Open the GTK settings app. |
+
+CPU, memory and network sampling run off the GTK thread. The clock's numeric
+format uses the C locale while GTK and TVVT use the account's UTF-8 locale.
+The appearance protocol sends a reload request to the current compositor.
+Only its private background and panel connections receive update events.
 
 ### Window frame theme
 
@@ -188,7 +219,10 @@ the authority boundary between the panel and ordinary clients.
 
 Use `test-tvvt-native` to exercise native scanout with an authenticated
 foreground login. `TVVT_NATIVE_PANEL=gtk` selects the GTK window and layer-shell
-probe. `TVVT_NATIVE_PANEL=waybar` selects the packaged clock and taskbar.
+probe. `TVVT_NATIVE_PANEL=waybar` selects the packaged applets and Appearance.
+The fixture opens Appearance from Waybar, changes the running panel and frame
+themes, and checks that default terminal colors and the PTY grid update in
+the same shell. It also reads back the saved preferences.
 `TVVT_NATIVE_RENDERER=egl` adds an independent VirGL client and the fullscreen
 transition. Add `TVVT_TEST_APPS=1` to check damage when reusing two buffers
 and to repeat the htop alternate-screen transition. Run AMD and Intel virtual

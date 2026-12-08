@@ -32,7 +32,8 @@ make -j"$(nproc)" demo
 **Demo recreates its 16 GiB ext2 root on every launch**, including when
 `DEMO_ROOT_IMAGE` points to another file. Log in as `root` with an empty
 password at the graphical greeter to open the TVVT desktop with Waybar and
-zsh. Run `shutdown` in the guest for an orderly power-off.
+zsh. Open **Appearance** from Waybar to customize the panel, window frames, and
+terminal. Run `shutdown` in the guest for an orderly power-off.
 
 Use `make -j"$(nproc)" demo DEMO_LOGIN_POLICY=demo` for a text login or
 `DEMO_LOGIN_POLICY=graphical` to try first-administrator setup at the graphical

@@ -32,6 +32,7 @@
     "libjsoncpp-dev",
     "libwayland-dev",
     "wayland-protocols",
+    "tunix-appearance-protocol",
     "libstdc++-15-dev",
     "libm-dev"
   ],

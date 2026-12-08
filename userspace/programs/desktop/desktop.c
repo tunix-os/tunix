@@ -41,12 +41,15 @@
 #include <drm_fourcc.h>
 #include <xkbcommon/xkbcommon.h>
 #include "native.h"
+#include "appearance_config.h"
+#include "tunix-appearance-v1-server.h"
 
 struct Desktop;
 
 struct Child {
     pid_t pid;
     struct wl_client *connection;
+    struct wl_resource *appearance;
     struct wl_listener destroy;
 };
 
@@ -55,6 +58,7 @@ enum Button { MINIMIZE, MAXIMIZE, CLOSE, BUTTON_COUNT };
 struct DecorationTheme {
     int border, title_height;
     float active[4], inactive[4];
+    uint32_t ink;
     enum Button buttons[BUTTON_COUNT];
     char font[PATH_MAX];
 };
@@ -102,6 +106,8 @@ struct Desktop {
     struct wlr_xdg_decoration_manager_v1 *decorations;
     struct wlr_foreign_toplevel_manager_v1 *tasks;
     struct DecorationTheme decor_theme;
+    struct appearance_themes appearance;
+    struct wl_event_source *appearance_reload;
     FT_Library fonts;
     FT_Face title_font;
     struct View *grab;
@@ -642,6 +648,83 @@ static void disconnect_output(struct wl_listener *listener, void *data) {
 
 #include "input.h"
 
+static void send_panel_theme(struct Desktop *desktop) {
+    if (!desktop->panel_child.appearance)
+        return;
+    const enum appearance_theme theme = desktop->appearance.panel;
+    char path[PATH_MAX] = "";
+    if (theme != APPEARANCE_DEFAULT) {
+        snprintf(path, sizeof(path), "/usr/share/tunix-appearance/waybar-%s.css", appearance_theme_id(theme));
+        if (access(path, R_OK))
+            path[0] = 0;
+    }
+    tunix_appearance_v1_send_panel_theme(desktop->panel_child.appearance, path);
+}
+
+static void reload_appearance(void *data) {
+    struct Desktop *desktop = data;
+    desktop->appearance_reload = NULL;
+    const struct appearance_themes previous = desktop->appearance;
+    desktop->appearance = appearance_get_themes();
+    if (desktop->appearance.frame != previous.frame) {
+        load_decoration_theme(desktop);
+        if (!desktop->output)
+            return;
+        struct wlr_scene_node *node;
+        wl_list_for_each(node, &desktop->windows->children, link) {
+            struct View *view = node->data;
+            if (view && view->toplevel->base->initialized) {
+                view->title_width = 0;
+                layout_view(view, true);
+            }
+        }
+    }
+    if (desktop->terminal_child.appearance)
+        tunix_appearance_v1_send_reload_terminal(desktop->terminal_child.appearance);
+    if (desktop->appearance.panel != previous.panel)
+        send_panel_theme(desktop);
+}
+
+static void request_appearance_reload(struct wl_client *client, struct wl_resource *resource) {
+    (void)client;
+    struct Desktop *desktop = wl_resource_get_user_data(resource);
+    if (!desktop->appearance_reload)
+        desktop->appearance_reload = wl_event_loop_add_idle(wl_display_get_event_loop(desktop->display),
+                                                             reload_appearance, desktop);
+}
+
+static void destroy_appearance(struct wl_client *client, struct wl_resource *resource) {
+    (void)client;
+    wl_resource_destroy(resource);
+}
+
+static void release_appearance(struct wl_resource *resource) {
+    struct Desktop *desktop = wl_resource_get_user_data(resource);
+    if (desktop->terminal_child.appearance == resource)
+        desktop->terminal_child.appearance = NULL;
+    if (desktop->panel_child.appearance == resource)
+        desktop->panel_child.appearance = NULL;
+}
+
+static void bind_appearance(struct wl_client *client, void *data, uint32_t version, uint32_t id) {
+    static const struct tunix_appearance_v1_interface interface = {
+        .destroy = destroy_appearance, .reload = request_appearance_reload,
+    };
+    struct Desktop *desktop = data;
+    struct wl_resource *resource = wl_resource_create(client, &tunix_appearance_v1_interface, version, id);
+    if (!resource) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(resource, &interface, desktop, release_appearance);
+    if (client == desktop->terminal_child.connection && !desktop->terminal_child.appearance)
+        desktop->terminal_child.appearance = resource;
+    if (client == desktop->panel_child.connection && !desktop->panel_child.appearance) {
+        desktop->panel_child.appearance = resource;
+        send_panel_theme(desktop);
+    }
+}
+
 static void child_disconnect(struct wl_listener *listener, void *data) {
     (void)data;
     struct Child *child = wl_container_of(listener, child, destroy);
@@ -798,6 +881,7 @@ int main(int argc, char **argv) {
     desktop.layer_shell = wlr_layer_shell_v1_create(desktop.display, 4);
     desktop.decorations = wlr_xdg_decoration_manager_v1_create(desktop.display);
     desktop.tasks = wlr_foreign_toplevel_manager_v1_create(desktop.display);
+    desktop.appearance = appearance_get_themes();
     load_decoration_theme(&desktop);
     layout = wlr_output_layout_create(desktop.display);
     if (!desktop.background || !desktop.windows || !desktop.panels || !desktop.blank ||
@@ -851,6 +935,8 @@ int main(int argc, char **argv) {
     } else if (!(socket = wl_display_add_socket_auto(desktop.display))) {
         goto done;
     }
+    if (!wl_global_create(desktop.display, &tunix_appearance_v1_interface, 1, &desktop, bind_appearance))
+        goto done;
     if (!(interrupt = wl_event_loop_add_signal(loop, SIGINT, stop, desktop.display)) ||
         !(terminate = wl_event_loop_add_signal(loop, SIGTERM, stop, desktop.display)) ||
         !(children = wl_event_loop_add_signal(loop, SIGCHLD, reap, &desktop)) ||
@@ -880,6 +966,8 @@ done:
         wl_event_source_remove(interrupt);
     if (desktop.panel_retry)
         wl_event_source_remove(desktop.panel_retry);
+    if (desktop.appearance_reload)
+        wl_event_source_remove(desktop.appearance_reload);
     wlr_log(WLR_DEBUG, "Desktop disconnecting clients");
     wl_display_destroy_clients(desktop.display);
     wl_display_set_global_filter(desktop.display, NULL, NULL);

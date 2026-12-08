@@ -1,0 +1,212 @@
+diff --git a/include/client.hpp b/include/client.hpp
+index 984e362..4223742 100644
+--- a/include/client.hpp
++++ b/include/client.hpp
+@@ -13,6 +13,9 @@
+ struct zwp_idle_inhibitor_v1;
+ struct zwp_idle_inhibit_manager_v1;
+ struct ext_idle_notifier_v1;
++#ifdef __tunix__
++struct tunix_appearance_v1;
++#endif
+ #ifdef HAVE_BAR_BLUR
+ struct ext_background_effect_manager_v1;
+ #endif
+@@ -69,6 +72,12 @@ class Client {
+   sigc::connection monitor_added_connection_;
+   sigc::connection monitor_removed_connection_;
+   std::list<waybar_output*> pending_outputs_;
++#ifdef __tunix__
++  struct tunix_appearance_v1* appearance_ = nullptr;
++  std::string tunix_style_;
++  bool explicit_style_ = false;
++  void applyTunixStyle(const char* path);
++#endif
+   bool bars_scheduled_ = false;
+ };
+ 
+diff --git a/meson.build b/meson.build
+index 70f3d1f..bc4d5d8 100644
+--- a/meson.build
++++ b/meson.build
+@@ -689,6 +689,15 @@ executable(
+     install: true,
+ )
+ 
++if is_tunix
++    install_data(
++        'resources/tunix/waybar-midnight.css',
++        'resources/tunix/waybar-light.css',
++        'resources/tunix/waybar-forest.css',
++        install_dir: get_option('datadir') / 'tunix-appearance',
++    )
++endif
++
+ resources_dir = is_tunix ? 'resources/tunix' : 'resources'
+ install_data(
+     resources_dir / 'config.jsonc',
+diff --git a/protocol/meson.build b/protocol/meson.build
+index 152fb77..11ba7c4 100644
+--- a/protocol/meson.build
++++ b/protocol/meson.build
+@@ -44,6 +44,12 @@ if wayland_protos.version().version_compare('>=1.41')
+     ]
+ endif
+ 
++if is_tunix
++    client_protocols += [
++        [wayland_client.get_variable(pkgconfig: 'pcfiledir'), '../../share/tunix-wayland/tunix-appearance-v1.xml'],
++    ]
++endif
++
+ client_protos_src = []
+ client_protos_headers = []
+ 
+diff --git a/resources/tunix/waybar-forest.css b/resources/tunix/waybar-forest.css
+new file mode 100644
+index 0000000..43259cf
+--- /dev/null
++++ b/resources/tunix/waybar-forest.css
+@@ -0,0 +1,6 @@
++@import url("/etc/xdg/waybar/style.css");
++
++window#waybar { background-color: #182f28; color: #e8fff0; }
++#taskbar button { color: #e8fff0; }
++#taskbar button.minimized { color: #a6c5b6; }
++#taskbar button.active, #custom-appearance { background-color: #265442; }
+diff --git a/resources/tunix/waybar-light.css b/resources/tunix/waybar-light.css
+new file mode 100644
+index 0000000..a91f1b8
+--- /dev/null
++++ b/resources/tunix/waybar-light.css
+@@ -0,0 +1,6 @@
++@import url("/etc/xdg/waybar/style.css");
++
++window#waybar { background-color: #e4ebf5; color: #202c3a; }
++#taskbar button { color: #202c3a; }
++#taskbar button.minimized { color: #566675; }
++#taskbar button.active, #custom-appearance { background-color: #c1d6f0; }
+diff --git a/resources/tunix/waybar-midnight.css b/resources/tunix/waybar-midnight.css
+new file mode 100644
+index 0000000..6a9251b
+--- /dev/null
++++ b/resources/tunix/waybar-midnight.css
+@@ -0,0 +1,6 @@
++@import url("/etc/xdg/waybar/style.css");
++
++window#waybar { background-color: #242037; color: #eee8fa; }
++#taskbar button { color: #eee8fa; }
++#taskbar button.minimized { color: #bdb1d4; }
++#taskbar button.active, #custom-appearance { background-color: #42365e; }
+diff --git a/src/client.cpp b/src/client.cpp
+index a090f06..e09aea2 100644
+--- a/src/client.cpp
++++ b/src/client.cpp
+@@ -9,6 +9,9 @@
+ 
+ #include "gtkmm/icontheme.h"
+ #include "ext-idle-notify-v1-client-protocol.h"
++#ifdef __tunix__
++#include "tunix-appearance-v1-client-protocol.h"
++#endif
+ #include "idle-inhibit-unstable-v1-client-protocol.h"
+ #include "util/clara.hpp"
+ #include "util/format.hpp"
+@@ -26,6 +29,20 @@ void waybar::Client::handleGlobal(void* data, struct wl_registry* registry, uint
+                                   const char* interface, uint32_t version) {
+   auto* client = static_cast<Client*>(data);
+ 
++#ifdef __tunix__
++  if (strcmp(interface, tunix_appearance_v1_interface.name) == 0 && !client->appearance_) {
++    static const struct tunix_appearance_v1_listener listener = {
++        .reload_terminal = [](void*, struct tunix_appearance_v1*) {},
++        .panel_theme = [](void* context, struct tunix_appearance_v1*, const char* path) {
++          static_cast<Client*>(context)->applyTunixStyle(path);
++        },
++    };
++    client->appearance_ = static_cast<struct tunix_appearance_v1*>(
++        wl_registry_bind(registry, name, &tunix_appearance_v1_interface, 1));
++    if (client->appearance_)
++      tunix_appearance_v1_add_listener(client->appearance_, &listener, client);
++  }
++#endif
+   if (strcmp(interface, zxdg_output_manager_v1_interface.name) == 0 &&
+       version >= ZXDG_OUTPUT_V1_NAME_SINCE_VERSION) {
+     if (client->xdg_output_manager != nullptr) {
+@@ -256,21 +273,18 @@ auto waybar::Client::setupCss(const std::string& css_file) -> void {
+     throw std::runtime_error("No default screen");
+   }
+ 
+-  if (css_provider_) {
+-    Gtk::StyleContext::remove_provider_for_screen(screen, css_provider_);
+-    css_provider_.reset();
+-  }
+-
+-  css_provider_ = Gtk::CssProvider::create();
++  // Keep the previous provider if reading the replacement fails.
++  auto provider = Gtk::CssProvider::create();
+   auto [modified_css, was_transformed] = transform_8bit_to_hex(css_file);
+   if (was_transformed) {
+-    css_provider_->load_from_data(modified_css);
+-  } else {
+-    if (!css_provider_->load_from_path(css_file)) {
+-      css_provider_.reset();
+-      throw std::runtime_error("Can't open style file");
+-    }
++    provider->load_from_data(modified_css);
++  } else if (!provider->load_from_path(css_file)) {
++    throw std::runtime_error("Can't open style file");
+   }
++
++  if (css_provider_)
++    Gtk::StyleContext::remove_provider_for_screen(screen, css_provider_);
++  css_provider_ = std::move(provider);
+   Gtk::StyleContext::add_provider_for_screen(screen, css_provider_,
+                                              GTK_STYLE_PROVIDER_PRIORITY_USER);
+ #ifdef HAVE_BAR_BLUR
+@@ -281,6 +295,21 @@ auto waybar::Client::setupCss(const std::string& css_file) -> void {
+ #endif
+ }
+ 
++#ifdef __tunix__
++void waybar::Client::applyTunixStyle(const char* path) {
++  if (explicit_style_ || tunix_style_ == path)
++    return;
++  try {
++    const auto css = getStyle(path);
++    setupCss(css);
++    m_cssFile = css;
++    tunix_style_ = path;
++  } catch (const std::exception& e) {
++    spdlog::warn("Could not apply Tunix appearance: {}", e.what());
++  }
++}
++#endif
++
+ void waybar::Client::bindInterfaces() {
+   registry = wl_display_get_registry(wl_display);
+   static const struct wl_registry_listener registry_listener = {
+@@ -384,6 +413,10 @@ int waybar::Client::main(int argc, char* argv[]) {
+       spdlog::warn("Failed to connect to the desktop portal, light/dark theme detection disabled");
+     }
+   }
++#ifdef __tunix__
++  tunix_style_.clear();
++  explicit_style_ = !style_opt.empty();
++#endif
+   m_cssFile = getStyle(style_opt);
+   setupCss(m_cssFile);
+   m_cssReloadHelper = std::make_unique<CssReloadHelper>(m_cssFile, [&](const std::string& css_file) { setupCss(css_file); });
+@@ -412,6 +445,12 @@ int waybar::Client::main(int argc, char* argv[]) {
+   gtk_app->run();
+   m_cssReloadHelper.reset();  // stop watching css file
+   bars.clear();
++#ifdef __tunix__
++  if (appearance_) {
++    tunix_appearance_v1_destroy(appearance_);
++    appearance_ = nullptr;
++  }
++#endif
+   return 0;
+ }
+ 

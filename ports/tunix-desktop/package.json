@@ -4,11 +4,14 @@
   "package_version": "0.1",
   "source": {
     "kind": "local", "path": "userspace/programs/desktop",
-    "files": [{"repo_path": "userspace/programs/compositor/graphics_session.h", "path": "graphics_session.h"}]
+    "files": [
+      {"repo_path": "userspace/programs/compositor/graphics_session.h", "path": "graphics_session.h"},
+      {"repo_path": "userspace/programs/compositor/appearance_config.h", "path": "appearance_config.h"}
+    ]
   },
   "host_tools": ["make", "pkg-config", "wayland-scanner"],
   "build_system": "make",
-  "build_dependencies": ["libwlroots-0.20-dev", "libfreetype-dev", "mesa-dev", "tunix-wayland-protocols"],
+  "build_dependencies": ["libwlroots-0.20-dev", "libfreetype-dev", "mesa-dev", "tunix-wayland-protocols", "tunix-appearance-protocol"],
   "runtime_dependencies": ["libwlroots-0.20", "libfreetype6", "libegl-mesa0", "libgles2", "tunix-compositor", "vimix-cursors"],
   "install_files": [{"from": "tunix-desktop", "to": "usr/bin/tunix-desktop", "mode": "755"}]
 }

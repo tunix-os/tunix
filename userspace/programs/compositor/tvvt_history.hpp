@@ -25,6 +25,12 @@ public:
             evict();
     }
 
+    void limit(size_t bytes) {
+        budget = bytes;
+        while (used > budget)
+            evict();
+    }
+
     void push(const Cell* cells, unsigned cols, bool wrapped) {
         const size_t bytes = sizeof(Row) + size_t(cols) * sizeof(*cells);
         if (bytes > budget)

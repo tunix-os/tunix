@@ -1,0 +1,305 @@
+diff --git a/include/modules/tunix_monitor.hpp b/include/modules/tunix_monitor.hpp
+new file mode 100644
+index 0000000..3f16f52
+--- /dev/null
++++ b/include/modules/tunix_monitor.hpp
+@@ -0,0 +1,201 @@
++#include "ALabel.hpp"
++#include "util/sleeper_thread.hpp"
++
++#include <arpa/inet.h>
++#include <tunix/network_management.h>
++#include <tunix/process_info.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <cstring>
++#include <mutex>
++#include <optional>
++#include <vector>
++
++namespace waybar::modules {
++
++class TunixMonitor : public ALabel {
++ public:
++  TunixMonitor(const std::string& id, const Json::Value& config, const std::string& name);
++  ~TunixMonitor() override;
++  void update() override;
++
++ private:
++  struct Reading {
++    std::string label;
++    std::string detail;
++  };
++
++  Reading cpu();
++  Reading memory();
++  Reading network() const;
++
++  const std::string name_;
++  const std::string interface_;
++  std::vector<tunix_cpu_sample> before_, current_;
++  std::mutex lock_;
++  Reading reading_;
++  util::SleeperThread worker_;
++};
++
++inline TunixMonitor::TunixMonitor(const std::string& id, const Json::Value& config,
++                                  const std::string& name)
++    : ALabel(config, name, id, "{value}", name == "cpu" ? 2 : 5),
++      name_(name),
++      interface_(config.get("interface", "").asString()),
++      reading_{"—", "Waiting for the first sample"} {
++  worker_ = [this] {
++    Reading next = name_ == "cpu" ? cpu() : name_ == "memory" ? memory() : network();
++    {
++      std::lock_guard guard(lock_);
++      reading_ = std::move(next);
++    }
++    dp.emit();
++    worker_.sleep_for(interval_.count() > 0 ? interval_ : std::chrono::seconds(1));
++  };
++}
++
++inline TunixMonitor::~TunixMonitor() {
++  worker_.stop();
++  worker_.join();
++}
++
++inline void TunixMonitor::update() {
++  Reading reading;
++  {
++    std::lock_guard guard(lock_);
++    reading = reading_;
++  }
++  try {
++    updateLabelAndTooltip(resolveFormat(format_), "{detail}",
++                          fmt::arg("value", Glib::Markup::escape_text(reading.label).raw()),
++                          fmt::arg("detail", Glib::Markup::escape_text(reading.detail).raw()));
++  } catch (const fmt::format_error&) {
++    setLabelMarkup(Glib::Markup::escape_text(reading.label));
++  }
++  ALabel::update();
++}
++
++inline TunixMonitor::Reading TunixMonitor::cpu() {
++  tunix_system_info_v4 query{};
++  query.version = 4;
++  query.bytes = sizeof(query);
++  // Grow on discovery. An incomplete sample never changes the previous totals.
++  for (;;) {
++    query.capacity = current_.size();
++    query.rows = reinterpret_cast<uintptr_t>(current_.data());
++    if (tunix_system_query_v4(&query))
++      return {"CPU —", "CPU counters unavailable"};
++    if (query.online_cpus <= current_.size())
++      break;
++    current_.resize(query.online_cpus);
++  }
++
++  long double busy = 0, idle = 0;
++  for (size_t i = 0; i < query.count && i < before_.size(); ++i) {
++    const auto& previous = before_[i];
++    const auto& current = current_[i];
++    if (!(previous.info.valid & current.info.valid & TU_CPU_MODES_VALID) ||
++        previous.info.cpu != current.info.cpu)
++      continue;
++    const auto& a = previous.times;
++    const auto& b = current.times;
++    if (b.user_ns < a.user_ns || b.kernel_ns < a.kernel_ns ||
++        b.irq_ns < a.irq_ns || b.idle_ns < a.idle_ns)
++      continue;
++    busy += static_cast<long double>(b.user_ns - a.user_ns) + (b.kernel_ns - a.kernel_ns) +
++            (b.irq_ns - a.irq_ns);
++    idle += b.idle_ns - a.idle_ns;
++  }
++  before_.swap(current_);
++  before_.resize(query.count);
++  if (busy + idle == 0)
++    return {"CPU —", fmt::format("{} logical CPUs; waiting for an interval", query.online_cpus)};
++  const auto used = static_cast<unsigned>(100 * busy / (busy + idle) + 0.5L);
++  return {fmt::format("CPU {}%", used),
++          fmt::format("{}% busy across {} logical CPUs", used, query.online_cpus)};
++}
++
++inline TunixMonitor::Reading TunixMonitor::memory() {
++  tunix_system_info_v4 query{};
++  query.version = 4;
++  query.bytes = sizeof(query);
++  if (tunix_system_query_v4(&query) || !query.managed_pages)
++    return {"RAM —", "Memory counters unavailable"};
++  const auto free = std::min(query.free_pages + query.cached_pages, query.managed_pages);
++  const auto cached = std::min(query.file_cache_pages, query.managed_pages - free);
++  const auto used = query.managed_pages - free - cached;
++  const auto gib = [&query](uint64_t pages) { return double(pages) * query.page_bytes / (1ull << 30); };
++  return {fmt::format("RAM {:.0f}%", 100.0 * used / query.managed_pages),
++          fmt::format("{:.2f} GiB active of {:.2f} GiB\n{:.2f} GiB file cache, {:.2f} GiB available",
++                      gib(used), gib(query.managed_pages), gib(cached), gib(query.available_pages))};
++}
++
++inline TunixMonitor::Reading TunixMonitor::network() const {
++  const int fd = tunix_network_management_open(TUNIX_NET_INSPECT);
++  if (fd < 0)
++    return {"Net —", "Network service unavailable"};
++  struct Handle {
++    int fd;
++    ~Handle() { close(fd); }
++  } handle{fd};
++
++  tunix_net_message query{};
++  query.version = TUNIX_NET_VERSION;
++  query.size = sizeof(query);
++  query.operation = TU_NET_SNAPSHOT;
++  std::optional<tunix_net_record> link;
++  std::vector<tunix_net_record> addresses;
++  do {
++    if (tunix_network_management(fd, &query))
++      return {"Net —", "Network inventory unavailable"};
++    for (unsigned i = 0; i < query.count && i < std::size(query.records); ++i) {
++      const auto& record = query.records[i];
++      if (record.kind == TU_NET_LINK && !(record.flags & TUNIX_NET_LOOPBACK) &&
++          std::memchr(record.name, 0, sizeof(record.name)) &&
++          (interface_.empty() || interface_ == record.name)) {
++        if (!link || (!(link->flags & TUNIX_NET_UP) && (record.flags & TUNIX_NET_UP)))
++          link = record;
++      } else if (record.kind == TU_NET_ADDRESS) {
++        addresses.push_back(record);
++      }
++    }
++  } while (query.cursor);
++
++  if (!link)
++    return {"Net —", "No network interface"};
++  if (!(link->flags & TUNIX_NET_UP))
++    return {"Net off", fmt::format("{} is administratively down", link->name)};
++  const auto address = std::find_if(addresses.begin(), addresses.end(), [&](const auto& row) {
++    return row.interface_id == link->interface_id && row.attachment == link->attachment;
++  });
++  if (address != addresses.end()) {
++    const auto ip = address->address;
++    return {fmt::format("{}.{}.{}.{}", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255),
++            fmt::format("{} · IPv4 /{} · MTU {}", link->name, address->prefix, link->mtu)};
++  }
++
++  tunix_net_message ipv6{};
++  ipv6.version = TUNIX_NET_VERSION;
++  ipv6.size = sizeof(ipv6);
++  ipv6.operation = TU_NET_IPV6;
++  ipv6.ipv6.interface_id = link->interface_id;
++  ipv6.ipv6.attachment = link->attachment;
++  do {
++    if (tunix_network_management(fd, &ipv6))
++      break;
++    for (unsigned i = 0; i < ipv6.ipv6.count && i < std::size(ipv6.ipv6.records); ++i) {
++      const auto& row = ipv6.ipv6.records[i];
++      // State 2 is preferred. A link-local address does not indicate connectivity.
++      if (row.kind == TU_NET_ADDRESS && (row.flags & 255) == 2 &&
++          !(row.address[0] == 0xfe && (row.address[1] & 0xc0) == 0x80)) {
++        char text[INET6_ADDRSTRLEN];
++        if (inet_ntop(AF_INET6, row.address, text, sizeof(text)))
++          return {"IPv6", fmt::format("{} · {}/{} · MTU {}", link->name, text, row.prefix, link->mtu)};
++      }
++    }
++  } while (ipv6.cursor);
++  return {"Net up", fmt::format("{} is enabled; no IPv4 or preferred non-local IPv6 address", link->name)};
++}
++
++}  // namespace waybar::modules
+diff --git a/resources/tunix/config.jsonc b/resources/tunix/config.jsonc
+index 5e07d86..3216ce9 100644
+--- a/resources/tunix/config.jsonc
++++ b/resources/tunix/config.jsonc
+@@ -3,12 +3,28 @@
+     "position": "top",
+     "height": 32,
+     "exclusive": true,
+-    "modules-left": ["wlr/taskbar"],
+-    "modules-right": ["clock"],
++    "modules-left": ["custom/appearance", "wlr/taskbar"],
++    "modules-right": ["cpu", "memory", "disk", "network", "user", "clock"],
++    "custom/appearance": {
++        "format": "Appearance",
++        "tooltip": false,
++        "on-click": "/usr/bin/tunix-appearance"
++    },
+     "wlr/taskbar": {
+         "format": "{title}",
+         "on-click": "minimize-raise",
+         "on-click-middle": "close"
+     },
+-    "clock": { "format": "{:%Y-%m-%d  %H:%M}", "locale": "C" }
++    "cpu": { "interval": 2 },
++    "memory": { "interval": 5 },
++    "disk": { "paths": ["/"], "format": "Disk {percentage_used}%", "interval": 30 },
++    "network": { "interval": 5 },
++    "user": { "format": "{user}" },
++    "clock": {
++        "format": "{:%Y-%m-%d  %H:%M}",
++        "locale": "C",
++        "tooltip-format": "<tt>{calendar}</tt>",
++        "calendar": { "mode": "month" },
++        "actions": { "on-scroll-up": "shift_up", "on-scroll-down": "shift_down" }
++    }
+ }
+diff --git a/resources/tunix/style.css b/resources/tunix/style.css
+index f0f2a71..446542b 100644
+--- a/resources/tunix/style.css
++++ b/resources/tunix/style.css
+@@ -23,6 +23,13 @@ window#waybar {
+     color: #9daab8;
+ }
+ 
+-#clock {
+-    margin: 0 12px;
++#cpu, #memory, #disk, #network, #user, #clock {
++    margin: 0 8px;
++}
++
++#custom-appearance {
++    margin: 4px 8px;
++    padding: 0 8px;
++    border-radius: 4px;
++    background-color: #314762;
+ }
+diff --git a/src/factory.cpp b/src/factory.cpp
+index e54f24e..8d4f0ec 100644
+--- a/src/factory.cpp
++++ b/src/factory.cpp
+@@ -133,6 +133,9 @@
+ #ifndef __tunix__
+ #include "modules/cffi.hpp"
+ #endif
++#ifdef __tunix__
++#include "modules/tunix_monitor.hpp"
++#endif
+ #include "modules/custom.hpp"
+ #include "modules/custom_graph.hpp"
+ #include "modules/image.hpp"
+@@ -310,6 +313,11 @@ waybar::AModule* waybar::Factory::makeModule(const std::string& name,
+     if (ref == "idle_inhibitor") {
+       return new waybar::modules::IdleInhibitor(id, bar_, config_[name]);
+     }
++#ifdef __tunix__
++    if (ref == "cpu" || ref == "memory" || ref == "network") {
++      return new waybar::modules::TunixMonitor(id, config_[name], ref);
++    }
++#endif
+ #if defined(HAVE_MEMORY_LINUX) || defined(HAVE_MEMORY_BSD)
+     if (ref == "memory") {
+       return new waybar::modules::Memory(id, config_[name]);
+diff --git a/src/modules/user.cpp b/src/modules/user.cpp
+index 04f05fc..5a0e895 100644
+--- a/src/modules/user.cpp
++++ b/src/modules/user.cpp
+@@ -60,6 +60,11 @@ long User::uptime_as_seconds() {
+   }
+ #endif
+ 
++#ifdef __tunix__
++  struct timespec now;
++  if (clock_gettime(CLOCK_MONOTONIC, &now) == 0) uptime = now.tv_sec;
++#endif
++
+ #if HAVE_CPU_BSD
+   struct timespec s_info;
+   int flags = 0;

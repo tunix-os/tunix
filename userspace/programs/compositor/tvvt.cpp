@@ -18,6 +18,7 @@
 #include "shared/services/terminal/cursor.hpp"
 
 #include "xdg-shell-client.h"
+#include "tunix-appearance-v1-client.h"
 #include "tvvt_compose.hpp"
 #include "tvvt_config.h"
 #include "tvvt_font.hpp"
@@ -40,6 +41,7 @@ public:
     wl_shm* shm{};
     wl_surface* surface{};
     xdg_wm_base* shell{};
+    tunix_appearance_v1* appearance{};
     wl_seat* seat{};
     wl_keyboard* keyboard{};
     wl_pointer* pointer{};
@@ -104,6 +106,8 @@ public:
             xkb_state_unref(keys);
         if (context)
             xkb_context_unref(context);
+        if (appearance)
+            tunix_appearance_v1_destroy(appearance);
         if (display)
             wl_display_disconnect(display);
     }
@@ -113,7 +117,8 @@ public:
     bool buffers_busy() const {
         return frames[recent].busy && (!desktop_background || frames[recent ^ 1].busy);
     }
-    bool desktop_background{};
+    bool desktop_background{}, reload_pending{};
+    void reload_appearance();
     bool start_shell();
     bool resize();
     bool render(uint64_t now);
@@ -325,6 +330,13 @@ const wl_seat_listener seat_events{
     [](void*, wl_seat*, const char*) {},
 };
 
+const tunix_appearance_v1_listener appearance_events{
+    [](void* data, tunix_appearance_v1*) {
+        static_cast<Terminal*>(data)->reload_pending = true;
+    },
+    [](void*, tunix_appearance_v1*, const char*) {},
+};
+
 const wl_registry_listener registry_events{
     [](void* data, wl_registry* registry, uint32_t id, const char* name, uint32_t version) {
         auto& terminal = *static_cast<Terminal*>(data);
@@ -334,7 +346,12 @@ const wl_registry_listener registry_events{
             terminal.shm = static_cast<wl_shm*>(wl_registry_bind(registry, id, &wl_shm_interface, 1));
         else if (!strcmp(name, xdg_wm_base_interface.name))
             terminal.shell = static_cast<xdg_wm_base*>(wl_registry_bind(registry, id, &xdg_wm_base_interface, 1));
-        else if (!strcmp(name, wl_seat_interface.name) && version >= 5) {
+        else if (terminal.desktop_background && !strcmp(name, tunix_appearance_v1_interface.name)) {
+            terminal.appearance = static_cast<tunix_appearance_v1*>(
+                wl_registry_bind(registry, id, &tunix_appearance_v1_interface, 1));
+            if (terminal.appearance)
+                tunix_appearance_v1_add_listener(terminal.appearance, &appearance_events, data);
+        } else if (!strcmp(name, wl_seat_interface.name) && version >= 5) {
             terminal.seat = static_cast<wl_seat*>(wl_registry_bind(registry, id, &wl_seat_interface, 5));
             wl_seat_add_listener(terminal.seat, &seat_events, data);
         }
@@ -540,14 +557,7 @@ void Terminal::scroll_history(int rows) {
 }
 
 bool Terminal::start_window() {
-    tvvt_defaults(&config);
-    tvvt_read(&config, "/etc/tvvt.conf", true);
-    if (const char* home = getenv("HOME")) {
-        char path[PATH_MAX];
-        const int bytes = snprintf(path, sizeof(path), "%s/.config/tvvt/config", home);
-        if (bytes >= 0 && size_t(bytes) < sizeof(path))
-            tvvt_read(&config, path, false);
-    }
+    tvvt_load(&config);
     if (!font.open(config.font, config.fallback, config.emoji, config.pixels) &&
         !font.open(TerminalFont::primary, TerminalFont::fallback, config.emoji, 13)) {
         errno = EINVAL;
@@ -642,6 +652,15 @@ bool Terminal::resize() {
         free(dirty);
         return false;
     }
+    const winsize size{static_cast<unsigned short>(rows), static_cast<unsigned short>(cols),
+                       static_cast<unsigned short>(next_width), static_cast<unsigned short>(next_height)};
+    if (master >= 0 && ioctl(master, TIOCSWINSZ, &size)) {
+        for (auto& frame : prepared)
+            frame.discard();
+        free(grid);
+        free(dirty);
+        return false;
+    }
     for (unsigned i = 0; i < count; ++i) {
         frames[i].discard();
         frames[i] = prepared[i];
@@ -665,9 +684,49 @@ bool Terminal::resize() {
     mouse_y = mouse_y < rows ? mouse_y : rows - 1;
     full_damage = true;
     old_cursor = UINT_MAX;
-    winsize size{static_cast<unsigned short>(rows), static_cast<unsigned short>(cols),
-                 static_cast<unsigned short>(width), static_cast<unsigned short>(height)};
-    return master < 0 || !ioctl(master, TIOCSWINSZ, &size);
+    return true;
+}
+
+void Terminal::reload_appearance() {
+    reload_pending = false;
+    tvvt_config next{};
+    tvvt_load(&next);
+
+    const bool font_changed = config.pixels != next.pixels || strcmp(config.font, next.font) ||
+                              strcmp(config.fallback, next.fallback) || strcmp(config.emoji, next.emoji);
+    if (!font_changed && !memcmp(config.colors, next.colors, sizeof(next.colors)) &&
+        config.cursor == next.cursor && config.blink == next.blink &&
+        config.bold == next.bold && config.history_bytes == next.history_bytes)
+        return;
+    if (font_changed) {
+        TerminalFont candidate;
+        if (!candidate.open(next.font, next.fallback, next.emoji, next.pixels)) {
+            fputs("tvvt: could not load the selected font\n", stderr);
+            return;
+        }
+        const auto previous = config;
+        config = next;
+        font.swap(candidate);
+        if (!resize()) {
+            font.swap(candidate);
+            config = previous;
+            perror("tvvt: could not resize for new font");
+            return;
+        }
+    }
+    if (screen.cursor_shape == screen.default_cursor_shape)
+        screen.cursor_shape = next.cursor;
+    if (screen.cursor_blink == screen.default_cursor_blink)
+        screen.cursor_blink = next.blink;
+    screen.default_cursor_shape = next.cursor;
+    screen.default_cursor_blink = next.blink;
+    if (history.used > next.history_bytes) {
+        selection_start = selection_end = UINT_MAX;
+        selecting = false;
+    }
+    history.limit(next.history_bytes);
+    config = next;
+    full_damage = true;
 }
 
 bool Terminal::start_shell() {
@@ -707,6 +766,8 @@ bool Terminal::start_shell() {
 bool Terminal::render(uint64_t now) {
     if (buffers_busy())
         return true;
+    if (reload_pending)
+        reload_appearance();
     if ((width != next_width || height != next_height) && !resize())
         return false;
     unsigned active_cursor = blink.position(screen, now);
@@ -839,7 +900,8 @@ bool Terminal::render(uint64_t now) {
             const auto flags = Screen::character(cell) & Screen::presentation_mask;
             const auto presentation = flags == Screen::emoji_presentation ? TerminalFont::Presentation::emoji :
                 flags == Screen::text_presentation ? TerminalFont::Presentation::text : TerminalFont::Presentation::automatic;
-            if (!font.paint(scalar, dst, width, columns, fg, bg, presentation))
+            const bool bold = config.bold && (Screen::character(cell) & Screen::bold_glyph);
+            if (!font.paint(scalar, dst, width, columns, fg, bg, presentation, bold))
                 font.paint('?', dst, width, columns, fg, bg);
         }
         if (cursor >= first && cursor - first < screen.width &&
@@ -852,8 +914,14 @@ bool Terminal::render(uint64_t now) {
                     dst[y * width + x] = 0xffffff;
         }
     }
-    if (repaint)
+    if (repaint) {
+        for (unsigned y = 0; y < height; ++y) {
+            const unsigned start = y < screen.height * font.height ? screen.width * font.width : 0;
+            for (unsigned x = start; x < width; ++x)
+                frame.pixels[size_t(y) * width + x] = config.colors[0];
+        }
         wl_surface_damage(surface, 0, 0, width, height);
+    }
     full_damage = frame.fresh = false;
     old_cursor = frame.cursor = cursor;
     old_shape = frame.shape = shape;

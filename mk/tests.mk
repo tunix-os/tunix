@@ -3243,7 +3243,7 @@ test-tvvt-native: check-qemu
 	  BUILD_DIR="$(TVVT_NATIVE_DIR)" ROOT_IMAGE="$(abspath $(TVVT_NATIVE_DIR)/root.img)" \
 	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=firstboot ROOT_BOOT_TEST=1 \
 	  BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 MESA_VIRGL=$(if $(filter egl,$(TVVT_NATIVE_RENDERER)),1,0) \
-	  PORTS="tvvt-desktop-probe $(if $(filter 1,$(TVVT_TEST_APPS)),htop) $(if $(filter egl,$(TVVT_NATIVE_RENDERER)),glfw-interop) $(if $(filter gtk,$(TVVT_NATIVE_PANEL)),tvvt-gtk-probe) $(if $(filter waybar,$(TVVT_NATIVE_PANEL)),waybar) $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),wayland-scene-test)"
+	  PORTS="tvvt-desktop-probe $(if $(filter 1,$(TVVT_TEST_APPS)),htop) $(if $(filter egl,$(TVVT_NATIVE_RENDERER)),glfw-interop) $(if $(filter gtk,$(TVVT_NATIVE_PANEL)),tvvt-gtk-probe) $(if $(filter waybar,$(TVVT_NATIVE_PANEL)),waybar tunix-appearance) $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),wayland-scene-test)"
 	$(PYTHON) tools/make_uefi.py --kernel "$(TVVT_NATIVE_DIR)/kernel/tunix.elf" \
 	  --output "$(TVVT_NATIVE_DIR)/images/tvvt-native.img" --virtio-gpu
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture \

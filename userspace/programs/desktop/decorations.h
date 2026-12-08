@@ -38,6 +38,13 @@ static int button_left(const struct DecorationTheme *theme, int width, int index
     return width - theme->border - (BUTTON_COUNT - index) * theme->title_height;
 }
 
+static uint32_t title_ink(uint32_t rgb, uint32_t alpha) {
+    const uint32_t red = ((rgb >> 16) * alpha + 127) / 255;
+    const uint32_t green = (((rgb >> 8) & 255) * alpha + 127) / 255;
+    const uint32_t blue = ((rgb & 255) * alpha + 127) / 255;
+    return alpha << 24 | red << 16 | green << 8 | blue;
+}
+
 static void paint_title(struct View *view, int width, int height) {
     int output_width, output_height;
     wlr_output_effective_resolution(view->desktop->output, &output_width, &output_height);
@@ -92,7 +99,7 @@ static void paint_title(struct View *view, int width, int height) {
                     const int px = pen + glyph->bitmap_left + (int)x;
                     if (px >= start && px < end && px < text_end) {
                         const uint32_t gray = glyph->bitmap.buffer[y * glyph->bitmap.pitch + x];
-                        image->pixels[(size_t)py * span + (px - start)] = gray * 0x01010101u;
+                        image->pixels[(size_t)py * span + (px - start)] = title_ink(theme->ink, gray);
                     }
                 }
             }
@@ -108,7 +115,7 @@ static void paint_title(struct View *view, int width, int height) {
                     theme->buttons[i] == MAXIMIZE ? (abs(x) == 4 || abs(y) == 4) : y == 3;
                 const int px = center + x, py = height / 2 + y;
                 if (ink && px >= start && px < end && py >= 0 && py < height)
-                    image->pixels[(size_t)py * span + (px - start)] = 0xffeeeeee;
+                    image->pixels[(size_t)py * span + (px - start)] = 0xff000000 | theme->ink;
             }
     }
 
@@ -239,7 +246,7 @@ static void load_decoration_theme(struct Desktop *desktop) {
     desktop->decor_theme = (struct DecorationTheme){
         .border = 3, .title_height = 26,
         .active = {0.19f, 0.28f, 0.38f, 1}, .inactive = {0.12f, 0.15f, 0.19f, 1},
-        .buttons = {MINIMIZE, MAXIMIZE, CLOSE},
+        .ink = 0xffffff, .buttons = {MINIMIZE, MAXIMIZE, CLOSE},
         .font = "/usr/share/fonts/truetype/firacode/FiraCode-Regular.ttf",
     };
     read_decoration_theme(&desktop->decor_theme, "/etc/tunix-desktop.conf");
@@ -250,7 +257,26 @@ static void load_decoration_theme(struct Desktop *desktop) {
         if (length >= 0 && (size_t)length < sizeof(path))
             read_decoration_theme(&desktop->decor_theme, path);
     }
-    if (!FT_Init_FreeType(&desktop->fonts) && !FT_New_Face(desktop->fonts, desktop->decor_theme.font,
-                                                          0, &desktop->title_font))
+    static const struct { uint32_t active, inactive, ink; } presets[] = {
+        [APPEARANCE_MIDNIGHT] = {0x373063, 0x292740, 0xf5edff},
+        [APPEARANCE_LIGHT] = {0xdce9fb, 0xe8edf4, 0x202c3a},
+        [APPEARANCE_FOREST] = {0x215a46, 0x263e35, 0xe8fff0},
+    };
+    const enum appearance_theme preset = desktop->appearance.frame;
+    if (preset != APPEARANCE_DEFAULT) {
+        desktop->decor_theme.ink = presets[preset].ink;
+        for (unsigned channel = 0; channel < 3; ++channel) {
+            const unsigned shift = (2 - channel) * 8;
+            desktop->decor_theme.active[channel] = ((presets[preset].active >> shift) & 255) / 255.f;
+            desktop->decor_theme.inactive[channel] = ((presets[preset].inactive >> shift) & 255) / 255.f;
+        }
+    }
+    if (desktop->title_font) {
+        FT_Done_Face(desktop->title_font);
+        desktop->title_font = NULL;
+    }
+    if (!desktop->fonts && FT_Init_FreeType(&desktop->fonts))
+        return;
+    if (!FT_New_Face(desktop->fonts, desktop->decor_theme.font, 0, &desktop->title_font))
         FT_Set_Pixel_Sizes(desktop->title_font, 0, desktop->decor_theme.title_height * 2 / 3);
 }

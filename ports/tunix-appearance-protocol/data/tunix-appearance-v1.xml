@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="tunix_appearance_v1">
+  <interface name="tunix_appearance_v1" version="1">
+    <description summary="reload the local desktop appearance file">
+      The compositor reloads its account's appearance configuration.
+      The request carries no paths or capability grants. Only the desktop's
+      private background terminal connection receives reload_terminal events.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <request name="reload"/>
+    <event name="reload_terminal"/>
+    <event name="panel_theme">
+      <description summary="selected panel style">
+        Only the private session panel receives this event. An empty path
+        selects Waybar's ordinary style-file lookup.
+      </description>
+      <arg name="path" type="string"/>
+    </event>
+  </interface>
+</protocol>

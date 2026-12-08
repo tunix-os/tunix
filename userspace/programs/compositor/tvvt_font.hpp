@@ -2,6 +2,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 #include <ft2build.h>
 #include FT_CACHE_H
 #include FT_GLYPH_H
@@ -30,12 +32,34 @@ class TerminalFont {
     FTC_Manager manager_{};
     FTC_ImageCache images_{};
     FTC_CMapCache maps_{};
-    const char* paths_[2]{};
+    char* paths_[2]{};
+    char* emoji_{};
     FTC_ScalerRec emoji_scale_{};
     unsigned size_{};
 
     static FT_Error face(FTC_FaceID id, FT_Library library, FT_Pointer, FT_Face* out) {
         return FT_New_Face(library, static_cast<const char*>(id), 0, out);
+    }
+
+    void reset() {
+        if (manager_)
+            FTC_Manager_Done(manager_);
+        if (library_)
+            FT_Done_FreeType(library_);
+        manager_ = nullptr;
+        library_ = nullptr;
+        emoji_scale_ = {};
+        free(paths_[0]);
+        free(paths_[1]);
+        free(emoji_);
+        paths_[0] = paths_[1] = emoji_ = nullptr;
+    }
+
+    template<typename T>
+    static void exchange(T& a, T& b) {
+        auto old = a;
+        a = b;
+        b = old;
     }
 
 public:
@@ -44,29 +68,39 @@ public:
     enum class Presentation { automatic, text, emoji };
     unsigned width{}, height{}, ascent{};
 
-    ~TerminalFont() {
-        if (manager_)
-            FTC_Manager_Done(manager_);
-        if (library_)
-            FT_Done_FreeType(library_);
+    TerminalFont() = default;
+    TerminalFont(const TerminalFont&) = delete;
+    TerminalFont& operator=(const TerminalFont&) = delete;
+    ~TerminalFont() { reset(); }
+
+    void swap(TerminalFont& other) {
+        exchange(library_, other.library_);
+        exchange(manager_, other.manager_);
+        exchange(images_, other.images_);
+        exchange(maps_, other.maps_);
+        exchange(paths_[0], other.paths_[0]);
+        exchange(paths_[1], other.paths_[1]);
+        exchange(emoji_, other.emoji_);
+        exchange(emoji_scale_, other.emoji_scale_);
+        exchange(size_, other.size_);
+        exchange(width, other.width);
+        exchange(height, other.height);
+        exchange(ascent, other.ascent);
     }
 
     bool open(const char* primary_path, const char* fallback_path, const char* emoji_path, unsigned size) {
-        if (manager_)
-            FTC_Manager_Done(manager_);
-        if (library_)
-            FT_Done_FreeType(library_);
-        manager_ = nullptr;
-        library_ = nullptr;
-        emoji_scale_ = {};
-        paths_[0] = primary_path;
-        paths_[1] = fallback_path;
+        reset();
+        paths_[0] = strdup(primary_path);
+        paths_[1] = strdup(fallback_path);
+        emoji_ = strdup(emoji_path);
+        if (!paths_[0] || !paths_[1] || !emoji_)
+            return false;
         size_ = size;
         if (FT_Init_FreeType(&library_) ||
             FTC_Manager_New(library_, 0, 0, 2 * 1024 * 1024, face, nullptr, &manager_) ||
             FTC_ImageCache_New(manager_, &images_) || FTC_CMapCache_New(manager_, &maps_))
             return false;
-        FTC_ScalerRec scale{const_cast<char*>(primary_path), 0, size, 1, 0, 0};
+        FTC_ScalerRec scale{paths_[0], 0, size, 1, 0, 0};
         FT_Size strike;
         if (FTC_Manager_LookupSize(manager_, &scale, &strike))
             return false;
@@ -74,7 +108,7 @@ public:
         width = (metrics.max_advance + 32) >> 6;
         ascent = (metrics.ascender + 63) >> 6;
         height = ascent + ((-metrics.descender + 63) >> 6);
-        const auto emoji_id = const_cast<char*>(emoji_path);
+        const auto emoji_id = emoji_;
         FT_Face emoji_face;
         if (*emoji_path && !FTC_Manager_LookupFace(manager_, emoji_id, &emoji_face) &&
             FT_HAS_COLOR(emoji_face) && emoji_face->num_fixed_sizes > 0) {
@@ -95,7 +129,7 @@ public:
     }
 
     bool paint(uint32_t scalar, uint32_t* cell, unsigned pitch, unsigned columns,
-               uint32_t fg, uint32_t bg, Presentation presentation = Presentation::automatic) const {
+               uint32_t fg, uint32_t bg, Presentation presentation = Presentation::automatic, bool bold = false) const {
         if (scalar == ' ')
             return true;
         if (emoji_scale_.face_id &&
@@ -126,15 +160,18 @@ public:
                     continue;
                 const auto* source = bitmap.buffer + ptrdiff_t(y) * bitmap.pitch;
                 auto* dst = cell + size_t(row) * pitch;
-                for (unsigned x = 0; x < bitmap.width; ++x) {
+                unsigned previous = 0;
+                // Widen a bold mask by one pixel within its existing cell.
+                // Keeping the cached mask immutable avoids storing a second strike.
+                for (unsigned x = 0; x < bitmap.width + unsigned(bold); ++x) {
                     const int column = left + int(x);
-                    if (column < 0 || column >= span)
-                        continue;
-                    const unsigned alpha = bitmap.pixel_mode == FT_PIXEL_MODE_MONO ?
+                    const unsigned alpha = x == bitmap.width ? 0 : bitmap.pixel_mode == FT_PIXEL_MODE_MONO ?
                         ((source[x / 8] >> (7 - x % 8)) & 1) * 255 :
                         bitmap.pixel_mode == FT_PIXEL_MODE_GRAY ? source[x] : 0;
-                    if (alpha)
-                        dst[column] = blend(fg, bg, alpha);
+                    const unsigned ink = bold && previous > alpha ? previous : alpha;
+                    previous = alpha;
+                    if (ink && column >= 0 && column < span)
+                        dst[column] = blend(fg, bg, ink);
                 }
             }
             FTC_Node_Unref(node, manager_);

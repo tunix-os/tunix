@@ -27,6 +27,7 @@ struct ScreenCells {
     static constexpr uint32_t emoji_presentation = 0x800000, text_presentation = 0x200000;
     static constexpr uint32_t presentation_mask = emoji_presentation | text_presentation;
     static constexpr uint32_t continuation = 0x110000;
+    static constexpr uint32_t bold_glyph = 0x1000000; // Graphical decoration; outside the scalar.
     static constexpr Cell make_cell(uint32_t character, uint64_t attribute) {
         if constexpr (graphical)
             return {character, uint32_t(attribute & color_mask), uint32_t(attribute >> ColorBits)};
@@ -512,6 +513,10 @@ struct ScreenCells {
         const unsigned at = row * width + column;
         if (wide_cells && (continued(at + 1) || (scalar != continuation && continued(at))))
             clear(at, at + 1);
+        if constexpr (graphical) {
+            if (bold)
+                scalar |= bold_glyph;
+        }
         cells[at] = make_cell(scalar, cell_attribute());
         dirty[row] = true;
         wrap = column == width - 1;
@@ -534,7 +539,7 @@ struct ScreenCells {
                             (scalar == 0xfe0f ? emoji_presentation : text_presentation);
                 }
                 if (combined) {
-                    cells[at] = make_cell(combined | (character(cell) & soft_wrap), colors(cell));
+                    cells[at] = make_cell(combined | (character(cell) & (soft_wrap | bold_glyph)), colors(cell));
                     dirty[row] = true;
                 }
             }

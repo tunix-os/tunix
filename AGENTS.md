@@ -356,7 +356,8 @@ stacking focus, fullscreen, the packaged cursor and clean scene retirement.
 Run `test-tvvt-native TVVT_NATIVE_PANEL=waybar` with native Pixman and
 `TVVT_NATIVE_RENDERER=egl` under both virtual IOMMUs. It checks taskbar actions,
 panel restart, VT transitions and compositor death at the physical guest seat.
-Use `TVVT_NATIVE_PANEL=gtk` for GTK window and layer-shell coverage.
+The Waybar profile also exercises Appearance's live panel theme, window frames
+and terminal PTY size. Use `TVVT_NATIVE_PANEL=gtk` for the GTK layer-shell probe.
 
 ## USB input and storage
 

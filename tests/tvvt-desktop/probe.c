@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -717,6 +718,13 @@ static int run_fixture(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--terminal-size")) {
+        struct winsize size;
+        CHECK(!ioctl(STDIN_FILENO, TIOCGWINSZ, &size));
+        printf("%u %u\n", size.ws_row, size.ws_col);
+        return 0;
+    }
+
     if (argc == 2 && !strcmp(argv[1], "--native-window")) {
         struct Probe window = {0};
         open_window(&window, true, "fixture.second", "Tunix native window");

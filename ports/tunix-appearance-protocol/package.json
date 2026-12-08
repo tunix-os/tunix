@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "tunix-appearance-protocol",
+  "package_version": "1",
+  "source": {"kind": "local", "path": "ports/tunix-appearance-protocol/data"},
+  "build_system": "data",
+  "install_files": [
+    {"source": true, "from": "tunix-appearance-v1.xml", "to": "usr/share/tunix-wayland/tunix-appearance-v1.xml", "mode": "644"}
+  ]
+}

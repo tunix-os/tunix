@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "name": "tunix-appearance",
+  "package_version": "0.1",
+  "source": {
+    "kind": "local",
+    "path": "userspace/programs/appearance",
+    "files": [
+      {"repo_path": "userspace/programs/compositor/appearance_config.h", "path": "appearance_config.h"},
+      {"repo_path": "userspace/programs/compositor/tvvt_config.h", "path": "tvvt_config.h"}
+    ]
+  },
+  "host_tools": ["make", "pkg-config", "wayland-scanner"],
+  "build_system": "make",
+  "build_dependencies": ["libgtk-3-dev", "libwayland-dev", "libfreetype-dev", "tunix-appearance-protocol"],
+  "runtime_dependencies": ["tunix-desktop", "libgtk-3-0t64", "libglib2.0-0t64", "libwayland-client0", "libfreetype6"],
+  "install_files": [
+    {"from": "tunix-appearance", "to": "usr/bin/tunix-appearance", "mode": "755"},
+    {"source": true, "from": "tunix-appearance.desktop", "to": "usr/share/applications/tunix-appearance.desktop", "mode": "644"}
+  ]
+}

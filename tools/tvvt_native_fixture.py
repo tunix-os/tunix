@@ -23,6 +23,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.capture_path = serial.with_suffix('.desktop-failed.ppm')
         self.latency = {}
         self.idle_presents = None
+        self.appearance = False
 
     def frame(self):
         if self.renderer == 'egl':
@@ -106,17 +107,68 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             self.htop_cycles += 1
             self.keyboard.key('ret')
 
+    def move_to(self, x, y):
+        width, height, _ = self.frame()
+        def move(dx, dy):
+            events = [{'type': 'rel', 'data': {'axis': axis, 'value': value}}
+                      for axis, value in (('x', dx), ('y', dy)) if value]
+            qmp_commands(self.qmp, [('input-send-event', {'events': events})])
+            time.sleep(.025)
+
+        # Relative USB reports saturate at 127 pixels per axis.
+        for _ in range((max(width, height) + 126) // 127):
+            move(-127, -127)
+        while x or y:
+            dx, dy = min(x, 127), min(y, 127)
+            move(dx, dy)
+            x, y = x - dx, y - dy
+
+    def check_appearance(self):
+        background = (241, 244, 248)
+        midnight = (36, 32, 55)
+        default = self.panels['waybar'][1]
+        # The htop fixture leaves cells with explicit RGB backgrounds. Clear
+        # those cells to check the newly selected default background.
+        self.keyboard.type_text(
+            'appearance_shell=alive; /usr/bin/tvvt-desktop-probe --terminal-size > ~/.appearance-before; '
+            "mkdir -p ~/.config/tvvt; printf 'background=#3e204c\\nforeground=#e0e1ff\\n' > ~/.config/tvvt/config; "
+            "printf '\\033[0m\\033[2J\\033[H'\n")
+        before = self.serial.read_bytes().count(b'Desktop panel launched pid=')
+        self.move_to(51, 16)
+        self.button('left')
+        self.expect(background, timeout=15)
+        self.keyboard.key('alt-w')
+        self.keyboard.key('down')
+        self.keyboard.key('alt-a')
+        self.expect(midnight, panel=True)
+        self.keyboard.key('alt-w')
+        self.keyboard.key('up')
+        self.keyboard.key('alt-d')
+        self.keyboard.key('down')
+        self.keyboard.key('down')
+        self.keyboard.key('ctrl-pgdn')
+        self.keyboard.key('alt-s')
+        self.keyboard.key('ctrl-a')
+        self.keyboard.type_text('16')
+        self.keyboard.key('alt-b')
+        self.keyboard.key('alt-r')
+        self.keyboard.key('ctrl-a')
+        self.keyboard.type_text('2')
+        self.keyboard.key('alt-a')
+        self.expect(default, panel=True)
+        self.keyboard.key('ctrl-w')
+        self.expect(background, visible=False)
+        self.expect((62, 32, 76))
+        self.expect((224, 225, 255), minimum=24)
+        if self.serial.read_bytes().count(b'Desktop panel launched pid=') != before:
+            raise RuntimeError('Waybar restarted during an appearance change')
+        self.keyboard.type_text(
+            'echo "$appearance_shell" > ~/.appearance-shell; /usr/bin/tvvt-desktop-probe --terminal-size > ~/.appearance-after\n')
+        self.appearance = True
+
     def check_waybar(self, window):
-        # Move to the first task button near the upper-left origin. The USB
-        # relative device accepts signed eight-bit displacement per report.
-        for _ in range(17):
-            qmp_commands(self.qmp, [('input-send-event', {'events': [
-                {'type': 'rel', 'data': {'axis': axis, 'value': -127}} for axis in ('x', 'y')]})])
-            time.sleep(.015)
-        qmp_commands(self.qmp, [('input-send-event', {'events': [
-            {'type': 'rel', 'data': {'axis': 'x', 'value': 48}},
-            {'type': 'rel', 'data': {'axis': 'y', 'value': 16}}]})])
-        time.sleep(.04)
+        # The taskbar follows the Appearance launcher.
+        self.move_to(152, 16)
         for label, visible in (('minimize', False), ('activate', True)):
             start = time.monotonic()
             self.button('left')
@@ -176,8 +228,12 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             if self.apps:
                 self.check_terminal_damage()
                 self.check_htop()
+            if self.panel == 'waybar':
+                self.check_appearance()
             self.keyboard.type_text('/usr/bin/tvvt-desktop-probe --native-window &\n')
             self.expect(window)
+            if self.appearance:
+                self.expect((220, 233, 251), minimum=1800)
             self.keyboard.key('ctrl-alt-f12')
             self.expect(window, visible=False)
             self.keyboard.key('ctrl-alt-f12')
@@ -220,9 +276,22 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             self.after = len(text)
             gpu = ' --gpu' if self.renderer == 'egl' else ''
             self.keyboard.type_text(
+                ('cat ~/.config/tunix-desktop/appearance.conf; '
+                 'echo appearance-shell:$(cat ~/.appearance-shell); '
+                 'echo appearance-grid:$(cat ~/.appearance-before):$(cat ~/.appearance-after); '
+                 if self.appearance else '') +
                 f'TUNIX_DESKTOP_DEBUG=1 startwayland --desktop{gpu}; echo desktop-exit:$?\n')
             self.stage += 1
         elif self.stage == 8 and 'Tunix native desktop ready' in observed:
+            if self.appearance:
+                grid = re.search(r'^appearance-grid:(\d+ \d+):(\d+ \d+)$', observed, re.MULTILINE)
+                for value in ('waybar=default', 'decorations=light', 'terminal.pixels=16', 'terminal.bold=0',
+                              'terminal.history_bytes=2097152', 'terminal.background=#3e204c',
+                              'terminal.foreground=#e0e1ff', 'appearance-shell:alive'):
+                    if value not in observed.splitlines():
+                        raise RuntimeError(f'Appearance did not save {value}: {observed}')
+                if not grid or grid[1] == grid[2]:
+                    raise RuntimeError(f'TVVT did not resize its running PTY: {observed}')
             pid = re.findall(r'Desktop compositor launched pid=(\d+)', observed)[-1]
             time.sleep(.35)
             self.keyboard.type_text('kill -KILL ' + pid + '\n')
@@ -253,4 +322,5 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                     native_scanout=True, vt_roundtrip=True, text_restored=True,
                     accelerated_client=self.renderer == 'egl', panel=self.panel,
                     taskbar_observed_ms=self.latency, idle_presents_per_second=self.idle_presents,
-                    htop_alt_screen_cycles=self.htop_cycles, compositor_crash_recovered=True)
+                    htop_alt_screen_cycles=self.htop_cycles, compositor_crash_recovered=True,
+                    appearance_live_panel=self.appearance)
