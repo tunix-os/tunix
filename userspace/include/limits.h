@@ -9,6 +9,7 @@
 #define NGROUPS_MAX TU_NGROUPS_MAX
 #define _POSIX_ARG_MAX 4096
 #define _POSIX_OPEN_MAX 20
+#define HOST_NAME_MAX 64
 #define CHAR_BIT __CHAR_BIT__
 #define SCHAR_MAX __SCHAR_MAX__
 #define SCHAR_MIN (-SCHAR_MAX - 1)

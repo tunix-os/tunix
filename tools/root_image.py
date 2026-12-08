@@ -18,6 +18,7 @@ import recovery_manifest
 
 FIRST = 2048 * 512
 MIB = 1024 * 1024
+LOGIN_POLICIES = ('firstboot', 'autologin', 'demo', 'graphical', 'demo-graphical')
 
 
 def regular(path):
@@ -40,7 +41,7 @@ def debugfs_path(value):
 
 def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated", packages=None, login="firstboot", package_seed=None, *, root_uuid):
     """Populate a fresh OS tree from the shared recovery inventory."""
-    if login not in ("firstboot", "autologin", "demo", "graphical"):
+    if login not in LOGIN_POLICIES:
         raise ValueError("unsupported root login policy")
     if network not in ("isolated", "user", "user-dhcp"):
         raise ValueError("unsupported root network profile")
@@ -179,8 +180,9 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     # Public libxcrypt yescrypt test vector for the empty password. Use the
     # normal authentication path and keep service accounts locked.
     demo_root_hash = '$y$j75$.......$/FQush7wojITE6a6KwAF4pUyKZAyYRCYJdWcgqjTeS7'
+    demo_account = login in ('demo', 'demo-graphical')
     (tree / 'etc/shadow').write_text(''.join(
-        f'{name}:{demo_root_hash if login == "demo" and name == "root" else "!"}:::::::\n'
+        f'{name}:{demo_root_hash if demo_account and name == "root" else "!"}:::::::\n'
         for name, *_ in accounts))
     (tree / 'etc/shadow').chmod(0o600)
     for name in ('passwd', 'group'):
@@ -190,7 +192,9 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     if login in ('firstboot', 'graphical'):
         (tree / 'etc/tunix-users/firstboot').write_text('tunix first-boot setup v1\n')
         (tree / 'etc/tunix-users/firstboot').chmod(0o600)
-    (tree / 'etc/login.conf').write_text('mode=' + ('login' if login == 'demo' else login) + '\n')
+    # Image policy selects accounts separately from init's console mode.
+    mode = {'demo': 'login', 'demo-graphical': 'graphical'}.get(login, login)
+    (tree / 'etc/login.conf').write_text(f'mode={mode}\n')
     (tree / 'etc/login.conf').chmod(0o644)
     (tree / 'etc/skel').mkdir(mode=0o755, exist_ok=True)
     if assembly is not None:
@@ -336,8 +340,14 @@ def verify_contents(volume, tree, required=()):
         path = '/' + str(expected.relative_to(tree)) if expected != tree else '/'
         info = command('debugfs', '-R', f'stat {debugfs_path(path)}', str(volume)).stdout
         if expected.is_symlink():
-            target = os.readlink(expected)
-            okay = b'Type: symlink' in info and ('"' + target + '"').encode() in info
+            target = os.fsencode(os.readlink(expected))
+            okay = b'Type: symlink' in info
+            if okay and b'\nFast link dest: ' in info:
+                okay = info.endswith(b'\nFast link dest: "' + target + b'"\n')
+            elif okay:
+                # Slow ext2 symlinks store the target in ordinary blocks.
+                okay = command('debugfs', '-R', f'cat {debugfs_path(path)}',
+                               str(volume)).stdout == target
         elif expected.is_dir():
             okay = b'Type: directory' in info
         else:
@@ -450,7 +460,7 @@ def main():
     parser.add_argument('--include-bash', action='store_true')
     parser.add_argument('--size-mb', type=int, help='explicit volume size; otherwise fit the staged tree')
     parser.add_argument('--network', choices=('isolated', 'user', 'user-dhcp'), default='isolated')
-    parser.add_argument('--login', choices=('firstboot', 'autologin', 'demo', 'graphical'), default='firstboot')
+    parser.add_argument('--login', choices=LOGIN_POLICIES, default='firstboot')
     parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')
     parser.add_argument('--package-seed', type=Path, help='export registration data for a matching root')
     parser.add_argument('--system-packages', type=Path, help='export native tools, drivers and metapackage archives')

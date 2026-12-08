@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "name": "pangomm-1.4",
+  "package_version": "2.46.4",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.gnome.org/sources/pangomm/2.46/pangomm-2.46.4.tar.xz",
+    "sha256": "b92016661526424de4b9377f1512f59781f41fb16c9c0267d6133ba1cd68db22"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install",
+    "perl",
+    "m4"
+  ],
+  "build_system": "meson",
+  "cxx": true,
+  "build_dependencies": [
+    "libpango1.0-dev",
+    "libglibmm-2.4-dev",
+    "libglib2.0-dev",
+    "libcairomm-1.0-dev",
+    "libsigc++-2.0-dev",
+    "libstdc++-15-dev",
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libpango-1.0-0",
+    "libglibmm-2.4-1t64",
+    "libcairomm-1.0-1v5",
+    "libsigc++-2.0-0v5",
+    "libstdc++6",
+    "libm"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libpangomm-1.4-1v5/COPYING"
+    ]
+  ],
+  "package_name": "libpangomm-1.4-1v5",
+  "subpackages": {
+    "libpangomm-1.4-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/lib/pangomm-1.4",
+        "usr/lib/libpangomm-1.4.so"
+      ],
+      "runtime_dependencies": [
+        "libpangomm-1.4-1v5"
+      ]
+    }
+  }
+}

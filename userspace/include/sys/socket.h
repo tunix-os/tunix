@@ -90,6 +90,7 @@ enum {
     SOCK_CLOEXEC = TU_O_CLOEXEC,
     SOL_SOCKET = TU_SOL_SOCKET,
     SO_REUSEADDR = 2,
+    SO_BROADCAST = 6,
     SO_KEEPALIVE = 9,
     SO_RCVTIMEO = 20,
     SO_SNDTIMEO = 21,
@@ -104,6 +105,9 @@ enum {
     SHUT_WR = 1,
     SHUT_RDWR = 2
 };
+
+/* Request the current kernel listen-backlog limit. */
+#define SOMAXCONN __INT_MAX__
 
 /* Upstream network libraries use preprocessor feature checks for families.
  * Keep these macros aligned with the native ABI values above. */

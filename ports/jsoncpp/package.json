@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "name": "jsoncpp",
+  "package_version": "1.9.6",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/open-source-parsers/jsoncpp/tar.gz/refs/tags/1.9.6",
+    "sha256": "f93b6dd7ce796b13d02c108bc9f79812245a82e577581c4c9aabe57075c90ea2"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install"
+  ],
+  "build_system": "meson",
+  "cxx": true,
+  "build_dependencies": [
+    "libstdc++-15-dev",
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libstdc++6",
+    "libm"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Ddefault_library=shared",
+    "-Dtests=false"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE",
+      "{destdir}/usr/share/licenses/libjsoncpp26/LICENSE"
+    ]
+  ],
+  "package_name": "libjsoncpp26",
+  "subpackages": {
+    "libjsoncpp-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/lib/libjsoncpp.so"
+      ],
+      "runtime_dependencies": [
+        "libjsoncpp26"
+      ]
+    }
+  }
+}

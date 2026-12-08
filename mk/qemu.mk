@@ -70,6 +70,7 @@ endif
 
 QEMU_GPU ?= $(if $(and $(filter demo,$(MAKECMDGOALS)),$(filter-out none,$(QEMU_IOMMU_PROFILE))),1,0)
 QEMU_VIRGL ?= 0
+MESA_VIRGL ?= $(QEMU_VIRGL)
 QEMU_GPU_MODEL := $(if $(filter 1,$(QEMU_VIRGL)),virtio-vga-gl,virtio-vga)
 ifeq ($(QEMU_VIRGL),1)
 QEMU_GPU_DISPLAY ?= gtk,zoom-to-fit=off,gl=on
@@ -199,7 +200,7 @@ test-keyboard-uefi: check-qemu disk-uefi
 # User-facing production example. Rebuild its root from current recovery contents
 # on every launch; ordinary root-image/run still preserve their existing disk.
 DEMO_BUILD_DIR ?= $(BUILD_DIR)/demo
-DEMO_LOGIN_POLICY ?= demo
+DEMO_LOGIN_POLICY ?= demo-graphical
 DEMO_DHCP ?= 1
 # Provision the guest daemon independently of host forwarding.
 DEMO_SSH ?= 1
@@ -216,7 +217,7 @@ DEMO_BUILD_OPTIONS = LTO_DEFAULT=1 ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0
 demo:
 	$(MAKE) run-uefi BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)" \
 	  PORTS="$(PORTS)" TPKG_LOCK="$(TPKG_LOCK)" GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" \
-	  QEMU_GPU="$(QEMU_GPU)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" \
+	  QEMU_GPU="$(QEMU_GPU)" QEMU_VIRGL="$(QEMU_VIRGL)" MESA_VIRGL="$(MESA_VIRGL)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" \
 	  QEMU_SSH_PORT="$(if $(filter 1,$(DEMO_SSH)),$(DEMO_SSH_PORT))" ROOT_DEMO_SSH="$(DEMO_SSH)" \
 	  ROOT_IMAGE_ACTION=reset ROOT_LOGIN_POLICY="$(DEMO_LOGIN_POLICY)" $(DEMO_BUILD_OPTIONS)
 

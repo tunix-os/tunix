@@ -1,0 +1,54 @@
+{
+  "version": 1,
+  "name": "at-spi2-core",
+  "package_version": "2.58.3",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.gnome.org/sources/at-spi2-core/2.58/at-spi2-core-2.58.3.tar.xz",
+    "sha256": "b0fabea6c9742eda8c9c675f9b8c1d1babba1da82da03ea1103710233717c1b0"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install"
+  ],
+  "build_system": "meson",
+  "build_dependencies": [
+    "libglib2.0-dev",
+    "libintl-dev"
+  ],
+  "runtime_dependencies": [
+    "libglib2.0-0t64",
+    "libintl8"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Datk_only=true",
+    "-Ddocs=false",
+    "-Dx11=disabled"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libatk1.0-0t64/COPYING"
+    ]
+  ],
+  "package_name": "libatk1.0-0t64",
+  "subpackages": {
+    "libatk1.0-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/lib/libatk-1.0.so"
+      ],
+      "runtime_dependencies": [
+        "libatk1.0-0t64"
+      ]
+    }
+  }
+}

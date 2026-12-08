@@ -207,16 +207,18 @@ and client-defined cursor images remain future work.
 
 | Action | Result |
 | --- | --- |
-| `startwayland` | Opens a private Wayland display and starts the fullscreen `tvvt` terminal. |
+| `startwayland` | Opens the wlroots desktop with TVVT and Waybar when the desktop packages are installed. |
+| `startwayland --terminal-only` | Starts the standalone fullscreen TVVT terminal. |
 | `startwayland -- program args...` | Starts the named client after the first compositor frame. The client inherits the login environment, private runtime directory and display name. Session exit returns its status to the shell. |
 | `startwayland --gpu -- program` | Selects accelerated composition on a VirGL-capable GPU. |
 | Ctrl+Alt+F12 | Switches between graphics and the retained text console. Switching back requires the original login to hold the foreground VT. |
 | Ctrl+Alt+Backspace | Ends the visible graphical session and returns to text. Exiting the session client also returns to text. |
 
-For a fresh image, `make -j32 demo DEMO_LOGIN_POLICY=graphical` starts the boot
-VT at a graphical prompt and provisions the first administrator there. On an
-existing installation set `mode=graphical` in the root-owned `/etc/login.conf`.
-Other VTs continue to offer text login. The regular demo keeps its text prompt.
+Plain `make demo` starts the boot VT at the graphical prompt and opens the
+TVVT desktop after authenticating the demo account. Set
+`DEMO_LOGIN_POLICY=graphical` for first-administrator setup or
+`DEMO_LOGIN_POLICY=demo` for a text prompt. On an installed system, set
+`mode=graphical` in root-owned `/etc/login.conf`. Other VTs offer text login.
 
 | Graphical login phase | Owner and lifetime |
 | --- | --- |

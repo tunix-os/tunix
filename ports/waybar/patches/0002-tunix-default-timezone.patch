@@ -1,0 +1,14 @@
+--- a/src/modules/clock.cpp
++++ b/src/modules/clock.cpp
+@@ -583,6 +583,11 @@
+ 
+ auto waybar::modules::Clock::local_zone() -> const time_zone* {
+   const char* tz_name = getenv("TZ");
++#ifdef __tunix__
++  // Tunix exports a POSIX zero-offset zone when no named zone is configured.
++  if (tz_name && std::string_view(tz_name) == "UTC0")
++    tz_name = "UTC";
++#endif
+   if (tz_name) {
+     try {
+       return locate_zone(tz_name);

@@ -19,7 +19,8 @@ On Debian or Ubuntu, install the host build and image tools:
 ```sh
 sudo apt install build-essential libssl-dev binutils openssl grub-common grub-pc-bin \
   grub-efi-amd64-bin ovmf dosfstools mtools e2fsprogs python3 python3-venv \
-  curl xz-utils zstd lzip texinfo ninja-build pkg-config libglib2.0-dev libpixman-1-dev libgtk-3-dev
+  curl xz-utils zstd lzip texinfo ninja-build pkg-config libglib2.0-dev libpixman-1-dev \
+  libgtk-3-dev gettext gperf sassc
 git submodule update --init -- busybox qemu
 make qemu-build
 make check-tools
@@ -29,12 +30,13 @@ make -j"$(nproc)" demo
 ```
 
 **Demo recreates its 16 GiB ext2 root on every launch**, including when
-`DEMO_ROOT_IMAGE` points to another file. The UEFI guest opens a graphical
-console. Log in as `root` with an empty password to start zsh. Use `shutdown`
-in the guest to flush the filesystem and power off.
+`DEMO_ROOT_IMAGE` points to another file. Log in as `root` with an empty
+password at the graphical greeter to open the TVVT desktop with Waybar and
+zsh. Run `shutdown` in the guest for an orderly power-off.
 
-Run `make -j"$(nproc)" demo DEMO_LOGIN_POLICY=graphical` to boot to the
-fullscreen graphical login. See the [Tunix Virtual VT guide](docs/tvvt.md).
+Use `make -j"$(nproc)" demo DEMO_LOGIN_POLICY=demo` for a text login or
+`DEMO_LOGIN_POLICY=graphical` to try first-administrator setup at the graphical
+greeter. See the [Tunix Virtual VT guide](docs/tvvt.md).
 
 - **Display.** The VM prefers 1920×1080. Use `displayctl list` to inspect modes
   and `displayctl set 1280x720` as root to resize the console and GTK window.

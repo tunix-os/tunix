@@ -25,6 +25,10 @@ Plugins must not bundle an independent libc runtime.
 | `RTLD_LOCAL` | Default visibility. The object does not gain global visibility from this flag. |
 | `RTLD_GLOBAL` | Publish the object and its declared dependency closure. |
 | `dlopen(NULL, RTLD_NOW)` | Return a handle for the main/global scope. |
+
+Startup DSOs can declare `DF_1_NODELETE` because the startup closure stays
+mapped until process exit. The runtime loader refuses an object that requests
+permanent retention with that flag.
 | `dlsym(RTLD_DEFAULT, name)` | Search the global scope in load order, even when registry slots have been reused. |
 | `dlsym(handle, name)` for an ordinary object | Search the object first, then its declared dependencies breadth-first. |
 

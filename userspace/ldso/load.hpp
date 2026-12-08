@@ -23,7 +23,7 @@ namespace tunix::loader {
  */
 template <class Open>
 bool load_with_source(const char* name, Object& output, size_t& extent, const char*& error,
-                      Open open_source, bool explicit_path = false) {
+                      Open open_source, bool explicit_path = false, LoadPhase phase = LoadPhase::runtime) {
     error = nullptr;
     const auto length = strlen(name);
     const bool absolute = explicit_path && name[0] == '/';
@@ -129,7 +129,7 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
     munmap(const_cast<uint8_t*>(file), bytes);
     staged.file = MAP_FAILED;
     VERIFY(!mprotect(headers, staged.header_bytes, PROT_READ), "header protection");
-    if (!inspect(object, extent, error))
+    if (!inspect(object, extent, error, phase))
         return false;
     output = object;
     staged.committed = true;
@@ -137,7 +137,7 @@ bool load_with_source(const char* name, Object& output, size_t& extent, const ch
 }
 
 inline bool load(const char* name, Object& output, size_t& extent, const char*& error,
-                 bool explicit_path = false) {
+                 bool explicit_path = false, LoadPhase phase = LoadPhase::runtime) {
     return load_with_source(name, output, extent, error, [](const char* path) {
 #ifdef TUNIX_LDSO_TEST
         constexpr unsigned image_flag = 0;
@@ -146,7 +146,7 @@ inline bool load(const char* name, Object& output, size_t& extent, const char*& 
         constexpr unsigned image_flag = O_TUNIX_IMAGE_SOURCE;
 #endif
         return open(path, O_RDONLY | O_CLOEXEC | image_flag);
-    }, explicit_path);
+    }, explicit_path, phase);
 }
 
 #undef VERIFY

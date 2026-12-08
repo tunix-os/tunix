@@ -1,0 +1,12 @@
+--- a/include/json/config.h
++++ b/include/json/config.h
+@@ -61,6 +61,9 @@
+ extern JSON_API int msvc_pre1900_c99_snprintf(char* outBuf, size_t size,
+                                               const char* format, ...);
+ #define jsoncpp_snprintf msvc_pre1900_c99_snprintf
++#elif defined(__tunix__)
++#include <stdio.h>
++#define jsoncpp_snprintf ::snprintf
+ #else
+ #define jsoncpp_snprintf std::snprintf
+ #endif

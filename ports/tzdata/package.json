@@ -8,7 +8,7 @@
     "sha256": "01b4a91cec5167ed48c11e8ab78f2048cead78ce94b0cafcad0ae8c5a3044d3d"
   },
   "build_system": "data",
-  "host_tools": ["zic"],
+  "host_tools": ["zic", "awk", "sh"],
   "install_files": [
     {"source": true, "from": "version", "to": "usr/share/zoneinfo/version"},
     {"source": true, "from": "zone.tab", "to": "usr/share/zoneinfo/zone.tab"},
@@ -21,6 +21,12 @@
     ["zic", "-b", "slim", "-d", "{destdir}/usr/share/zoneinfo",
      "{source}/africa", "{source}/antarctica", "{source}/asia", "{source}/australasia",
      "{source}/europe", "{source}/northamerica", "{source}/southamerica", "{source}/etcetera",
-     "{source}/backward"]
+     "{source}/factory", "{source}/backward"],
+    ["sh", "-ec",
+     "source=$1; zi=$2; shift 2; awk -v DATAFORM=main -f \"$source/ziguard.awk\" \"$@\" > main.zi; read -r version < \"$source/version\"; LC_ALL=C awk -v dataform=main -v version=\"$version\" -f \"$source/zishrink.awk\" main.zi > \"$zi\"",
+     "build-tzdata-zi", "{source}", "{destdir}/usr/share/zoneinfo/tzdata.zi",
+     "{source}/africa", "{source}/antarctica", "{source}/asia", "{source}/australasia",
+     "{source}/europe", "{source}/northamerica", "{source}/southamerica", "{source}/etcetera",
+     "{source}/factory", "{source}/backward"]
   ]
 }

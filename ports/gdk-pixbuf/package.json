@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "name": "gdk-pixbuf",
+  "package_version": "2.44.5",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.gnome.org/sources/gdk-pixbuf/2.44/gdk-pixbuf-2.44.5.tar.xz",
+    "sha256": "69b93e09139b80c0ee661503d60deb5a5874a31772b5184b9cd5462a4100ab68"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install",
+    "python3",
+    "glib-mkenums",
+    "glib-compile-resources"
+  ],
+  "build_system": "meson",
+  "build_dependencies": [
+    "libglib2.0-dev",
+    "libpng-dev",
+    "libm-dev",
+    "libintl-dev"
+  ],
+  "runtime_dependencies": [
+    "libglib2.0-0t64",
+    "libpng16-16t64",
+    "libm",
+    "libintl8"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Dpng=enabled",
+    "-Dbuiltin_loaders=png",
+    "-Dgio_sniffing=false",
+    "-Dman=false",
+    "-Dtests=false",
+    "-Dinstalled_tests=false"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libgdk-pixbuf-2.0-0/COPYING"
+    ]
+  ],
+  "package_name": "libgdk-pixbuf-2.0-0",
+  "subpackages": {
+    "libgdk-pixbuf-2.0-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/lib/libgdk_pixbuf-2.0.so"
+      ],
+      "runtime_dependencies": [
+        "libgdk-pixbuf-2.0-0"
+      ]
+    }
+  }
+}

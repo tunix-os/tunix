@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "name": "gtkmm3",
+  "package_version": "3.24.10",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.gnome.org/sources/gtkmm/3.24/gtkmm-3.24.10.tar.xz",
+    "sha256": "7ab7e2266808716e26c39924ace1fb46da86c17ef39d989624c42314b32b5a76"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install",
+    "perl",
+    "m4"
+  ],
+  "build_system": "meson",
+  "cxx": true,
+  "build_dependencies": [
+    "libgtk-3-dev",
+    "libpangomm-1.4-dev",
+    "libatkmm-1.6-dev",
+    "libglibmm-2.4-dev",
+    "libglib2.0-dev",
+    "libsigc++-2.0-dev",
+    "libcairomm-1.0-dev",
+    "libgdk-pixbuf-2.0-dev",
+    "libstdc++-15-dev",
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libgtk-3-0t64",
+    "libpangomm-1.4-1v5",
+    "libatkmm-1.6-1v5",
+    "libglibmm-2.4-1t64",
+    "libsigc++-2.0-0v5",
+    "libcairomm-1.0-1v5",
+    "libgdk-pixbuf-2.0-0",
+    "libstdc++6",
+    "libm"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Dbuild-demos=false",
+    "-Dbuild-tests=false",
+    "-Dbuild-x11-api=false"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libgtkmm-3.0-1t64/COPYING"
+    ]
+  ],
+  "package_name": "libgtkmm-3.0-1t64",
+  "subpackages": {
+    "libgtkmm-3.0-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/lib/gtkmm-3.0",
+        "usr/lib/gdkmm-3.0",
+        "usr/lib/libgtkmm-3.0.so",
+        "usr/lib/libgdkmm-3.0.so"
+      ],
+      "runtime_dependencies": [
+        "libgtkmm-3.0-1t64"
+      ]
+    }
+  }
+}

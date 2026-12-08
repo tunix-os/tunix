@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "name": "libepoxy",
+  "package_version": "1.5.10",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/anholt/libepoxy/tar.gz/refs/tags/1.5.10",
+    "sha256": "a7ced37f4102b745ac86d6a70a9da399cc139ff168ba6b8002b4d8d43c900c15"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install",
+    "python3"
+  ],
+  "build_system": "meson",
+  "build_dependencies": [
+    "mesa-dev"
+  ],
+  "runtime_dependencies": [
+    "libegl-mesa0",
+    "libgles2"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Degl=yes",
+    "-Dglx=no",
+    "-Dx11=false",
+    "-Dtests=false"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libepoxy0/COPYING"
+    ]
+  ],
+  "package_name": "libepoxy0",
+  "subpackages": {
+    "libepoxy-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/lib/libepoxy.so"
+      ],
+      "runtime_dependencies": [
+        "libepoxy0"
+      ]
+    }
+  }
+}

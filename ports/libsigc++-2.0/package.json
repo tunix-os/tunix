@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "name": "libsigc++-2.0",
+  "package_version": "2.12.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.gnome.org/sources/libsigc++/2.12/libsigc++-2.12.1.tar.xz",
+    "sha256": "a9dbee323351d109b7aee074a9cb89ca3e7bcf8ad8edef1851f4cf359bd50843"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install"
+  ],
+  "build_system": "meson",
+  "cxx": true,
+  "build_dependencies": [
+    "libstdc++-15-dev",
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libstdc++6",
+    "libm"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Dbuild-tests=false",
+    "-Dbuild-examples=false"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libsigc++-2.0-0v5/COPYING"
+    ]
+  ],
+  "package_name": "libsigc++-2.0-0v5",
+  "subpackages": {
+    "libsigc++-2.0-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/lib/sigc++-2.0/include",
+        "usr/lib/libsigc-2.0.so"
+      ],
+      "runtime_dependencies": [
+        "libsigc++-2.0-0v5"
+      ]
+    }
+  }
+}

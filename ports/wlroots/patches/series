@@ -2,3 +2,4 @@
 0002-tunix-libc.patch
 0003-negotiate-parent-damage.patch
 0004-nested-cursor-visibility.patch
+0005-share-readonly-keymap.patch

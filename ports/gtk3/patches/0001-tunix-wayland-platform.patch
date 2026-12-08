@@ -1,0 +1,46 @@
+--- a/gdk/wayland/gdkdisplay-wayland.c
++++ b/gdk/wayland/gdkdisplay-wayland.c
+@@ -28,7 +28,9 @@
+ #endif
+ 
+ #include <sys/mman.h>
++#ifdef __linux__
+ #include <sys/syscall.h>
++#endif
+ 
+ #include <glib.h>
+ #include "gdkwayland.h"
+--- a/gdk/wayland/gdkdevice-wayland.c
++++ b/gdk/wayland/gdkdevice-wayland.c
+@@ -45,6 +45,15 @@
+ #include <dev/evdev/input.h>
+ #elif defined(HAVE_LINUX_INPUT_H)
+ #include <linux/input.h>
++#elif defined(__tunix__)
++/* Wayland input messages carry Linux input event number assignments. */
++#define BTN_LEFT    0x110
++#define BTN_RIGHT   0x111
++#define BTN_MIDDLE  0x112
++#define BTN_FORWARD 0x115
++#define BTN_BACK    0x116
++#define BTN_STYLUS  0x14b
++#define BTN_STYLUS2 0x14c
+ #endif
+ 
+ #define BUTTON_BASE (BTN_LEFT - 1) /* Used to translate to 1-indexed buttons */
+--- a/meson.build
++++ b/meson.build
+@@ -341,7 +341,12 @@
+ common_ldflags = []
+ 
+ if os_unix and not os_darwin
+-  foreach ldflag: [ '-Wl,-Bsymbolic', '-Wl,-z,relro', '-Wl,-z,now', ]
++  linker_candidates = ['-Wl,-z,relro', '-Wl,-z,now']
++  # The Tunix ELF loader does not implement DT_SYMBOLIC search rules.
++  if host_machine.system() != 'tunix'
++    linker_candidates += '-Wl,-Bsymbolic'
++  endif
++  foreach ldflag: linker_candidates
+     if cc.links('int main () { return 0; }', name: ldflag, args: ldflag)
+       common_ldflags += [ ldflag ]
+     endif

@@ -185,7 +185,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
     elif native_product == 'wlroots':
         commands = [('wlroots-smoke', 'wlroots nested outputs and independent resize passed')]
     elif native_product == 'tvvt-desktop':
-        commands = [('test-tvvt-desktop', 'TVVT nested terminal, panel geometry, application focus and fullscreen passed')]
+        commands = [('test-tvvt-desktop', 'TVVT nested terminal, decorations, panel taskbar and fullscreen passed')]
     elif native_product == 'driver-sdk':
         commands = [('native-build', 'Native driver SDK qualification passed')]
     elif native_product:
@@ -406,7 +406,7 @@ def readback(qmp, qtest, device_id='storage'):
 
 
 def run(args):
-    if args.wayland_latency:
+    if args.wayland_latency or args.tvvt_native_latency:
         from wayland_latency import renderer_helpers
         args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
     clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa',
@@ -507,19 +507,19 @@ def run(args):
                    '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
-        if args.wayland_output or args.wayland_seat or args.wayland_login:
+        if args.wayland_output or args.wayland_seat or (args.wayland_login and args.tvvt_native != 'egl'):
             resolution = 'xres=1920,yres=1080' if args.wayland_login else 'xres=1280,yres=800'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', 'virtio-vga,bus=gpurp,iommu_platform=on,' + resolution]
-        if args.wayland_seat or args.wayland_greeter:
+        if args.wayland_seat or args.wayland_greeter or args.tvvt_native:
             command += ['-device', 'pcie-root-port,id=usbrp,bus=pcie.0,addr=6,chassis=6',
                         '-device', 'qemu-xhci,id=usb,bus=usbrp,addr=0,msi=on,msix=off',
                         '-device', 'usb-mouse,bus=usb.0,port=1']
-        if args.mesa_virgl or args.wayland_egl or args.wayland_latency:
+        if args.mesa_virgl or args.wayland_egl or args.wayland_latency or args.tvvt_native == 'egl':
             command[command.index('-display') + 1] = 'egl-headless'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', 'virtio-vga-gl,bus=gpurp,iommu_platform=on,xres=1920,yres=1080',
-                        *([] if args.wayland_latency else [
+                        *([] if args.wayland_latency or args.tvvt_native_latency else [
                             '-trace', 'enable=virtio_gpu_cmd_ctx_submit',
                             '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_2d',
                             '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_3d',
@@ -575,7 +575,8 @@ def run(args):
             if guest:
                 pass_fds = (guest.fileno(),)
                 command[command.index('-netdev') + 1] = f'socket,id=httpwire,fd={guest.fileno()}'
-            if args.wayland_latency:
+            measure_wayland = args.wayland_latency or args.tvvt_native_latency
+            if measure_wayland:
                 # Disable host Mesa's threaded GL paths equally in both guests.
                 # Radeon worker LLC chasing can otherwise override test affinity.
                 command = ['env', 'GALLIUM_THREAD=0', 'mesa_glthread=false', *command]
@@ -588,19 +589,19 @@ def run(args):
                 gpu_port = (2,) if args.mesa_virgl or args.wayland_output or args.wayland_egl or args.wayland_seat or args.wayland_login or args.wayland_latency else ()
                 nic_port = (3,) if args.nic else ()
                 storage_ports = (5, 6) if args.multi_controller else (5,)
-                usb_port = (6,) if args.wayland_seat or args.wayland_greeter else ()
+                usb_port = (6,) if args.wayland_seat or args.wayland_greeter or args.tvvt_native else ()
                 evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied',
                                                        ports=gpu_port + nic_port + storage_ports + usb_port)
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
                 affinity = None
                 if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                         args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
-                        args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.app_bench or args.wayland_latency):
+                        args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.app_bench or measure_wayland):
                     from qemu_affinity import Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins
                     pins, helpers = args.vcpu_pins, args.helper_cpus
                     validate_pins(pins, helpers, host_topology())
                     monitor = Qmp(qmp, process)
-                    affinity = pin_vcpus(monitor, process, pins, helpers, place_render_helpers=args.wayland_latency)
+                    affinity = pin_vcpus(monitor, process, pins, helpers, place_render_helpers=measure_wayland)
                     pin_helpers(process, affinity)
                     monitor.close()
                 qmp_commands(qmp, [('cont', {})])
@@ -614,7 +615,16 @@ def run(args):
                 from login_fixture import LoginFixture
                 if args.wayland_login:
                     from wayland_login_fixture import GraphicalLoginFixture, BootGreeterFixture
-                    if args.wayland_greeter:
+                    if args.tvvt_native:
+                        from tvvt_native_fixture import NativeDesktopFixture
+                        measure = None
+                        if args.tvvt_native_latency:
+                            from wayland_latency import measure_tunix
+                            def measure(x, y):
+                                measure_tunix(args, process, affinity, work, qmp, qtest, x=x, y=y)
+                        login = NativeDesktopFixture(qmp, serial, args.uefi, work, args.tvvt_native,
+                                                     args.tvvt_native_panel, measure, apps=args.tvvt_apps)
+                    elif args.wayland_greeter:
                         login = BootGreeterFixture(qmp, serial, args.uefi, apps=args.tvvt_apps)
                     else:
                         login = GraphicalLoginFixture(qmp, serial, args.uefi)
@@ -1278,6 +1288,9 @@ if __name__ == '__main__':
     parser.add_argument('--wayland-greeter', action='store_true')
     parser.add_argument('--tvvt-apps', action='store_true')
     parser.add_argument('--wayland-login', action='store_true')
+    parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
+    parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar'), default='none')
+    parser.add_argument('--tvvt-native-latency', action='store_true')
     parser.add_argument('--root-count', type=int, default=1)
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
     parser.add_argument('--shell', action='store_true')
@@ -1378,6 +1391,8 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.tvvt_native_latency and args.tvvt_native != 'egl':
+        parser.error('the native TVVT latency fixture requires --tvvt-native egl')
     if args.multi_controller and (args.profile not in ("normal", "io-error") or args.transport != "ahci" or args.one_disk):
         parser.error("two-controller coverage requires the two-disk AHCI normal or io-error fixture")
     if args.app_bench and not (args.profile == 'root' and args.shell and args.root_source):

@@ -1,0 +1,102 @@
+--- a/gio/meson.build
++++ b/gio/meson.build
+@@ -18,7 +18,7 @@
+ 
+ gnetworking_h_nameser_compat_include = ''
+ 
+-if host_system not in ['windows', 'android']
++if host_system not in ['windows', 'android', 'tunix']
+   # Don't check for C_IN on Android since it does not define it in public
+   # headers, we define it ourselves wherever necessary
+   if not cc.compiles('''#include <sys/types.h>
+@@ -40,6 +40,7 @@
+ network_libs = [ ]
+ network_args = [ ]
+ if host_system != 'windows'
++  if host_system != 'tunix'
+   # res_query()
+   res_query_test = '''#include <resolv.h>
+                       int main (int argc, char ** argv) {
+@@ -62,6 +63,8 @@
+     else
+       error('Could not find res_query()')
+     endif
++  endif
++
+   endif
+ 
+   # socket()
+--- a/gio/gnetworking.h.in
++++ b/gio/gnetworking.h.in
+@@ -40,14 +40,18 @@
+ #include <netdb.h>
+ #include <netinet/in.h>
+ #include <netinet/tcp.h>
++#ifndef __tunix__
+ #include <resolv.h>
++#endif
+ #include <sys/socket.h>
+ #include <sys/un.h>
+ #include <net/if.h>
+ 
+ #include <arpa/inet.h>
++#ifndef __tunix__
+ #include <arpa/nameser.h>
+ @NAMESER_COMPAT_INCLUDE@
++#endif
+ 
+ #ifndef __GI_SCANNER__
+ 
+--- a/gio/gthreadedresolver.c
++++ b/gio/gthreadedresolver.c
+@@ -698,7 +698,7 @@
+ }
+ 
+ 
+-#if defined(G_OS_UNIX)
++#if defined(G_OS_UNIX) && !defined(__tunix__)
+ 
+ #if defined __BIONIC__ && !defined BIND_4_COMPAT
+ /* Copy from bionic/libc/private/arpa_nameser_compat.h
+@@ -1391,6 +1391,13 @@
+                    GCancellable         *cancellable,
+                    GError              **error)
+ {
++#if defined(__tunix__)
++  /* Host and address lookups still use the Tunix libc resolver.
++   * This release has no API for the resource record types GIO requests. */
++  g_set_error_literal (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                       "DNS resource record queries are unavailable");
++  return NULL;
++#else
+   GList *records;
+ 
+ #if defined(G_OS_UNIX)
+@@ -1480,6 +1487,7 @@
+ #endif
+ 
+   return g_steal_pointer (&records);
++#endif /* !__tunix__ */
+ }
+ 
+ static GList *
+--- a/fuzzing/meson.build
++++ b/fuzzing/meson.build
+@@ -35,7 +35,6 @@
+   'fuzz_network_address_parse',
+   'fuzz_network_address_parse_uri',
+   'fuzz_paths',
+-  'fuzz_resolver',
+   'fuzz_special_dirs',
+   'fuzz_string',
+   'fuzz_uri_escape',
+@@ -48,6 +47,9 @@
+   'fuzz_variant_binary_byteswap',
+   'fuzz_variant_text',
+ ]
++if host_system != 'tunix'
++  fuzz_targets += ['fuzz_resolver']
++endif
+ 
+ deps = [libgmodule_dep, libgio_dep, libglib_dep, libgobject_dep]
+ 

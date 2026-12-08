@@ -15,6 +15,7 @@
   "install_commands": [
     ["install", "-Dm644", "{output}/meson/protocol/wlr-layer-shell-unstable-v1-protocol.h", "{destdir}/usr/include/wlroots-0.20/wlr-layer-shell-unstable-v1-protocol.h"],
     ["install", "-Dm644", "{source}/protocol/wlr-layer-shell-unstable-v1.xml", "{destdir}/usr/share/wlroots-0.20/wlr-layer-shell-unstable-v1.xml"],
+    ["install", "-Dm644", "{source}/protocol/wlr-foreign-toplevel-management-unstable-v1.xml", "{destdir}/usr/share/wlroots-0.20/wlr-foreign-toplevel-management-unstable-v1.xml"],
     ["install", "-Dm644", "{source}/LICENSE", "{destdir}/usr/share/licenses/libwlroots-0.20/LICENSE"]
   ],
   "package_name": "libwlroots-0.20",

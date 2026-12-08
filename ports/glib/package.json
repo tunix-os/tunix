@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "name": "glib",
+  "package_version": "2.86.4",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.gnome.org/sources/glib/2.86/glib-2.86.4.tar.xz",
+    "sha256": "d4e2b5d791d5015ffd8c6971ad8e975a0a55c1a14926cdb25cf843ff00682260"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install",
+    "python3"
+  ],
+  "build_system": "meson",
+  "build_dependencies": [
+    "libpcre2-dev",
+    "libiconv-dev",
+    "libintl-dev",
+    "libffi-dev",
+    "zlib1g-dev",
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libpcre2-8-0",
+    "libiconv2",
+    "libintl8",
+    "libffi8",
+    "zlib1g",
+    "libm"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Dtests=false",
+    "-Dbsymbolic_functions=false",
+    "-Dlibmount=disabled",
+    "-Dxattr=false",
+    "-Dman-pages=disabled"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libglib2.0-0t64/COPYING"
+    ]
+  ],
+  "package_name": "libglib2.0-0t64",
+  "subpackages": {
+    "libglib2.0-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/glib-2.0/include",
+        "usr/lib/pkgconfig",
+        "usr/lib/libglib-2.0.so",
+        "usr/lib/libgio-2.0.so",
+        "usr/lib/libgirepository-2.0.so",
+        "usr/lib/libgobject-2.0.so",
+        "usr/lib/libgmodule-2.0.so",
+        "usr/lib/libgthread-2.0.so"
+      ],
+      "runtime_dependencies": [
+        "libglib2.0-0t64"
+      ]
+    }
+  }
+}

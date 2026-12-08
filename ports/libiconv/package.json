@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "name": "libiconv",
+  "package_version": "1.18",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/pub/gnu/libiconv/libiconv-1.18.tar.gz",
+    "sha256": "3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "install"
+  ],
+  "build_system": "configure",
+  "configure_args": [
+    "--disable-nls",
+    "--disable-rpath",
+    "--enable-shared",
+    "--disable-static"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libiconv2/COPYING"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING.LIB",
+      "{destdir}/usr/share/licenses/libiconv2/COPYING.LIB"
+    ]
+  ],
+  "package_name": "libiconv2",
+  "subpackages": {
+    "libiconv-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/libiconv.so",
+        "usr/lib/libcharset.so"
+      ],
+      "runtime_dependencies": [
+        "libiconv2"
+      ]
+    }
+  }
+}

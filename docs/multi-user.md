@@ -102,7 +102,7 @@ listing and exact retirement by identity.
 | Boot image or policy | Console behavior |
 | --- | --- |
 | Fresh normal image | Root and service accounts start locked. The first console provisions a named member of `admin` with a private group, home and password. |
-| Fresh `make demo` image | `ROOT_LOGIN_POLICY=demo` uses normal authenticated login. Enter `root` and press Enter at the password prompt. |
+| Fresh `make demo` image | Log in as `root` with an empty password at the graphical greeter to open the TVVT desktop. `DEMO_LOGIN_POLICY=demo` uses the text greeter with the same account. |
 | Existing accounts | Normal image creation preserves the disk. Missing login policy selects authenticated login. A partial account database fails validation. |
 | Legacy disk missing all three account files | Perform the one-time migration with explicit root-console autologin. |
 | Embedded recovery | Provides physical maintenance access. |

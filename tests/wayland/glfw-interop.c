@@ -51,7 +51,8 @@ static void present(struct GLFWwindow *window, int width, int height, float r, f
     require(glGetError() == GL_NO_ERROR, "GLES clear and swap");
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    const bool managed_window = argc == 2 && !strcmp(argv[1], "--desktop");
     glfwSetErrorCallback(report_error);
     glfwInitHint(GLFW_PLATFORM, GLFW_PLATFORM_WAYLAND);
     require(glfwInit() && glfwGetPlatform() == GLFW_PLATFORM_WAYLAND, "native Wayland platform");
@@ -78,7 +79,8 @@ int main(void) {
     require(renderer && strstr(renderer, "virgl"), "VirGL renderer");
     glfwSwapInterval(1);
     glfwGetFramebufferSize(window, &width, &height);
-    require(width == 128 && height == 96, "initial framebuffer geometry");
+    require(managed_window ? width > 0 && height > 0 : width == 128 && height == 96,
+            "initial framebuffer geometry");
     present(window, width, height, 0, 0, 1);
 
     glfwSetFramebufferSizeCallback(window, framebuffer);

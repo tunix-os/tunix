@@ -178,7 +178,10 @@ inline bool range(const Object& object, uintptr_t address, size_t bytes, unsigne
         }                                                                                          \
     } while (0)
 
-inline bool inspect(Object& output, size_t& extent, const char*& error) {
+enum class LoadPhase { startup, runtime };
+
+inline bool inspect(Object& output, size_t& extent, const char*& error,
+                    LoadPhase phase = LoadPhase::runtime) {
     Object object = output;
     size_t tls_bytes = extent;
     error = nullptr;
@@ -254,9 +257,13 @@ inline bool inspect(Object& output, size_t& extent, const char*& error) {
         case 30:
             VERIFY(!(d.value & ~uint64_t(8 | 16)), "unsupported dynamic flags");
             break;
-        case 0x6ffffffb: // DT_FLAGS_1: NOW and PIE only; no implicit NODELETE policy.
-            VERIFY(!(d.value & ~uint64_t(1 | 0x08000000)), "unsupported loader flags");
+        case 0x6ffffffb: { // DT_FLAGS_1: NOW, PIE and startup NODELETE.
+            // Startup objects already remain mapped until exit. Runtime
+            // inspection still rejects a permanent module-retention request.
+            const uint64_t allowed = 1 | 0x08000000 | (phase == LoadPhase::startup ? 8 : 0);
+            VERIFY(!(d.value & ~allowed), "unsupported loader flags");
             break;
+        }
         case 15: // RPATH/RUNPATH and symbolic binding are outside the fixed /lib policy.
         case 16:
         case 29:

@@ -1,0 +1,70 @@
+{
+  "version": 1,
+  "name": "pango",
+  "package_version": "1.57.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.gnome.org/sources/pango/1.57/pango-1.57.0.tar.xz",
+    "sha256": "890640c841dae77d3ae3d8fe8953784b930fa241b17423e6120c7bfdf8b891e7"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install"
+  ],
+  "build_system": "meson",
+  "cxx": true,
+  "build_dependencies": [
+    "libfribidi-dev",
+    "libharfbuzz-dev",
+    "libglib2.0-dev",
+    "libfontconfig-dev",
+    "libfreetype-dev",
+    "libcairo2-dev",
+    "libm-dev",
+    "libstdc++-15-dev"
+  ],
+  "runtime_dependencies": [
+    "libfribidi0",
+    "libharfbuzz0b",
+    "libglib2.0-0t64",
+    "libfontconfig1",
+    "libfreetype6",
+    "libcairo2",
+    "libm"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Dfontconfig=enabled",
+    "-Dfreetype=enabled",
+    "-Dcairo=enabled",
+    "-Dbuild-testsuite=false",
+    "-Dbuild-examples=false"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libpango-1.0-0/COPYING"
+    ]
+  ],
+  "package_name": "libpango-1.0-0",
+  "subpackages": {
+    "libpango1.0-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/lib/libpango-1.0.so",
+        "usr/lib/libpangocairo-1.0.so",
+        "usr/lib/libpangoft2-1.0.so"
+      ],
+      "runtime_dependencies": [
+        "libpango-1.0-0"
+      ]
+    }
+  }
+}

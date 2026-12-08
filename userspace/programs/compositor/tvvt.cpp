@@ -769,34 +769,49 @@ bool Terminal::render(uint64_t now) {
                    (selected_first != selected_last && lead <= selected_last &&
                     index + unsigned(wide) >= selected_first);
         };
-        unsigned begin = 0, end = screen.width;
-        if (!repaint) {
-            const bool cursor_changed = cursor != frame.cursor || shape != frame.shape;
+        struct Span { unsigned begin, end; };
+        const auto changes_from = [&](const Frame& reference) {
+            const bool cursor_changed = cursor != reference.cursor || shape != reference.shape;
+            const auto* cells = reference.displayed + size_t(row) * screen.width;
             const auto changed_cell = [&](unsigned col) {
                 const unsigned index = row * screen.width + col;
-                return displayed[index] != cell_at(col) ||
-                       (cursor_changed && (index == cursor || index == frame.cursor));
+                return cells[col] != cell_at(col) ||
+                       (cursor_changed && (index == cursor || index == reference.cursor));
             };
-            while (begin < end && !changed_cell(begin))
-                ++begin;
-            while (end > begin && !changed_cell(end - 1))
-                --end;
-            if (begin == end) {
-                screen.dirty[row] = false;
-                continue;
-            }
+            Span span{0, screen.width};
+            while (span.begin < span.end && !changed_cell(span.begin))
+                ++span.begin;
+            while (span.end > span.begin && !changed_cell(span.end - 1))
+                --span.end;
+            if (span.begin == span.end)
+                return span;
             // A continuation shares the pixel span of the preceding glyph.
             const auto pair_crosses = [&](unsigned column) {
                 return column && column < screen.width &&
                     (Screen::scalar(cell_at(column)) == Screen::continuation ||
-                     Screen::scalar(displayed[row * screen.width + column]) ==
-                         Screen::continuation);
+                     Screen::scalar(cells[column]) == Screen::continuation);
             };
-            if (pair_crosses(begin))
-                --begin;
-            if (pair_crosses(end))
-                ++end;
+            if (pair_crosses(span.begin))
+                --span.begin;
+            if (pair_crosses(span.end))
+                ++span.end;
+            return span;
+        };
+        const auto [begin, end] = repaint ? Span{0, screen.width} : changes_from(frame);
+        if (!repaint && screen.dirty[row]) {
+            // A recycled buffer can already contain the new pixels while the
+            // compositor still shows something else. Damage is relative to
+            // the last committed surface, independently of buffer repair.
+            const auto damage = slot == recent ? Span{begin, end} : changes_from(frames[recent]);
+            if (damage.begin != damage.end) {
+                wl_surface_damage(surface, damage.begin * font.width, row * font.height,
+                                  (damage.end - damage.begin) * font.width, font.height);
+                changed = true;
+            }
         }
+        screen.dirty[row] = false;
+        if (begin == end)
+            continue;
         auto* row_pixels = frame.pixels + size_t(row) * font.height * width;
         const unsigned first = row * screen.width;
         for (unsigned col = begin; col < end; ++col) {
@@ -836,11 +851,6 @@ bool Terminal::render(uint64_t now) {
                 for (unsigned x = 0; x < span; ++x)
                     dst[y * width + x] = 0xffffff;
         }
-        if (!repaint)
-            wl_surface_damage(surface, begin * font.width, row * font.height,
-                              (end - begin) * font.width, font.height);
-        screen.dirty[row] = false;
-        changed = true;
     }
     if (repaint)
         wl_surface_damage(surface, 0, 0, width, height);

@@ -11,7 +11,7 @@ and CPU topology on other hosts.
 ```sh
 make -j32             # Kernel and bundled userspace prerequisites
 make test             # Host policy, parser and lifetime checks
-make demo             # Fresh ext2 root, console login and zsh
+make demo             # Fresh ext2 root, graphical login and TVVT desktop
 make docs             # HTML guides plus API/source reference
 ```
 

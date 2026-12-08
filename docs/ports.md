@@ -221,9 +221,12 @@ has a `root` payload and `manifest.json` recording resolved source provenance,
 build key, recipe, host tools, file hashes, modes, symlinks and hard links.
 
 The [tpkg artifact cache](tpkg.md) keeps verified binary packages across build
-directories. Staging prefers compatible artifacts. Source builds and port tests
-use exact build keys. Each port snapshots the base SDK and its dependency closure
-into a private sysroot view so later packages cannot contaminate an earlier build.
+directories. Compatible staging uses the shared cache selection so workspaces
+agree on the byte hashes that identify downstream dependencies. A workspace
+reuses its local copy when it already holds the selected artifact. Source builds
+and port tests use exact build keys. Each port snapshots the base SDK and its
+dependency closure into a private sysroot view so later packages cannot
+contaminate an earlier build.
 SDK publication and port snapshots synchronize through an SDK lock; builds in
 one workspace serialize through its workflow lock. Upstream Make compilation
 uses the inherited jobserver without Tunix's command-line variable overrides.
@@ -305,6 +308,12 @@ and `weston-simple-shm` opt-in packages provide a runnable software window
 example. `libxkbcommon0` and `xkb-data` supply seat mapping. `weston-simple-egl`
 adds an accelerated example for the native Mesa Wayland platform.
 See the [Wayland implementation and commands](graphics-render-plan.md#wayland-software-window-implementation).
+
+The `waybar` package brings in GTK 3, gtkmm, and gtk-layer-shell. A fresh source
+build also needs host `gperf`, `sassc`, `msgfmt`, `glib-compile-resources`,
+`glib-mkenums`, and `glib-genmarshal` on PATH. Tunix packages reuse the usual
+binary cache. The GTK port enables Wayland and built-in input modules.
+See [TVVT](tvvt.md#wlroots-desktop) for the panel and its configuration.
 
 The libffi port supports native foreign calls. Allocating an executable
 closure trampoline returns `ENOTSUP` until the port has a Tunix W^X allocator.

@@ -86,7 +86,7 @@ extern "C" long sysconf(int name) {
     case _SC_PAGESIZE:
         return 4096;
     case _SC_HOST_NAME_MAX:
-        return 64;
+        return HOST_NAME_MAX;
     case _SC_ASYNCHRONOUS_IO:
         return 200809L;
     case _SC_PRIORITY_SCHEDULING:

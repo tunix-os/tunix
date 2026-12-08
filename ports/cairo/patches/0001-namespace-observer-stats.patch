@@ -1,0 +1,49 @@
+--- a/src/cairo-surface-observer-private.h
++++ b/src/cairo-surface-observer-private.h
+@@ -45,7 +45,7 @@
+ #include "cairo-surface-backend-private.h"
+ #include "cairo-time-private.h"
+ 
+-struct stat {
++struct observer_stat {
+     double min, max, sum, sum_sq;
+     unsigned count;
+ };
+@@ -57,7 +57,7 @@
+ #define NUM_FILL_RULE (CAIRO_FILL_RULE_EVEN_ODD+1)
+ 
+ struct extents {
+-    struct stat area;
++    struct observer_stat area;
+     unsigned int bounded, unbounded;
+ };
+ 
+@@ -152,7 +152,7 @@
+ 	unsigned int antialias[NUM_ANTIALIAS];
+ 	struct pattern source;
+ 	struct path path;
+-	struct stat line_width;
++	struct observer_stat line_width;
+ 	struct clip clip;
+ 	unsigned int noop;
+ 
+--- a/src/cairo-surface-observer.c
++++ b/src/cairo-surface-observer.c
+@@ -76,7 +76,7 @@
+ 
+ /* observation/stats */
+ 
+-static void init_stats (struct stat *s)
++static void init_stats (struct observer_stat *s)
+ {
+     s->min = HUGE_VAL;
+     s->max = -HUGE_VAL;
+@@ -279,7 +279,7 @@
+ }
+ 
+ static void
+-stats_add (struct stat *s, double v)
++stats_add (struct observer_stat *s, double v)
+ {
+     if (v < s->min)
+ 	s->min = v;

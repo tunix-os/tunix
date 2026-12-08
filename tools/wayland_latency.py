@@ -103,7 +103,7 @@ def observe(sock, x, y, samples, seed, output, before_tail=None, after_warmup=No
         print(json.dumps(dict(sequence=sequence, rfb_ns=elapsed)), file=output, flush=True)
 
 
-def measure_tunix(args, process, affinity, work, qmp, qtest):
+def measure_tunix(args, process, affinity, work, qmp, qtest, *, x=16, y=16):
     from qemu_affinity import pin_helpers, verify_affinity
     def placed():
         affinity["renderer_warmup_moves"] = pin_helpers(process, affinity)
@@ -121,7 +121,7 @@ def measure_tunix(args, process, affinity, work, qmp, qtest):
         connection.settimeout(5)
         connection.connect(str(work / 'graphics.sock'))
         with (args.output / 'latency.jsonl').open('w') as samples:
-            observe(connection, 16, 16, 1000, 1, samples,
+            observe(connection, x, y, 1000, 1, samples,
                     mark_tail if args.wayland_latency_trace else None, placed)
     if args.wayland_latency_trace:
         trace = interactive.snapshot(qmp, qtest, kernel, args.build_cpus)

@@ -41,6 +41,7 @@ struct sockaddr_in6 {
 #define INADDR_BROADCAST ((in_addr_t)0xffffffffU)
 #define INADDR_NONE INADDR_BROADCAST
 #define INADDR_LOOPBACK ((in_addr_t)0x7f000001U)
+#define IN_MULTICAST(a) ((((in_addr_t)(a)) & 0xf0000000U) == 0xe0000000U)
 #define IN6ADDR_ANY_INIT                                                                           \
     {                                                                                              \
         {{0}}                                                                                      \
@@ -54,9 +55,29 @@ struct sockaddr_in6 {
 #define IPPROTO_TCP 6
 #define IPPROTO_UDP 17
 #define IPPROTO_IPV6 41
+/* Conventional option numbers. A transport may reject individual options
+ * with ENOPROTOOPT when it has no implementation for them. */
+#define IP_TTL 2
+#define IP_MULTICAST_TTL 33
+#define IP_MULTICAST_LOOP 34
+#define IP_ADD_MEMBERSHIP 35
+#define IP_DROP_MEMBERSHIP 36
+#define IPV6_UNICAST_HOPS 16
+#define IPV6_MULTICAST_HOPS 18
+#define IPV6_MULTICAST_LOOP 19
+#define IPV6_JOIN_GROUP 20
+#define IPV6_LEAVE_GROUP 21
 #define IPV6_V6ONLY 26
 #define IPPROTO_ICMPV6 58
 #define IPPROTO_RAW 255
+
+struct ip_mreq {
+    struct in_addr imr_multiaddr, imr_interface;
+};
+struct ipv6_mreq {
+    struct in6_addr ipv6mr_multiaddr;
+    unsigned ipv6mr_interface;
+};
 #ifdef __cplusplus
 extern "C" {
 #endif

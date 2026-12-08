@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "name": "gettext",
+  "package_version": "0.26",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/gettext/gettext-0.26.tar.xz",
+    "sha256": "d1fb86e260cfe7da6031f94d2e44c0da55903dbae0a2fa0fae78c91ae1b56f00"
+  },
+  "host_tools": [
+    "make",
+    "patch",
+    "install"
+  ],
+  "build_system": "configure",
+  "build_dependencies": [
+    "libiconv-dev"
+  ],
+  "runtime_dependencies": [
+    "libiconv2"
+  ],
+  "configure_args": [
+    "--with-included-gettext",
+    "--enable-shared",
+    "--disable-static",
+    "--disable-java",
+    "--disable-csharp",
+    "--disable-rpath"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libintl8/COPYING"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/gettext-runtime/intl/COPYING.LIB",
+      "{destdir}/usr/share/licenses/libintl8/gettext-runtime-intl-COPYING.LIB"
+    ]
+  ],
+  "package_name": "libintl8",
+  "subpackages": {
+    "libintl-dev": {
+      "paths": [
+        "usr/include/libintl.h",
+        "usr/lib/libintl.so"
+      ],
+      "runtime_dependencies": [
+        "libintl8"
+      ]
+    }
+  },
+  "make_args": [
+    "-C",
+    "gettext-runtime/intl"
+  ],
+  "install_args": [
+    "-C",
+    "gettext-runtime/intl"
+  ]
+}

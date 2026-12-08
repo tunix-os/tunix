@@ -1,0 +1,256 @@
+// Compositor-owned chrome. The buffer is immutable after scene publication.
+struct TitleImage {
+    struct wlr_buffer base;
+    uint32_t pixels[];
+};
+
+static void title_destroy(struct wlr_buffer *buffer) {
+    struct TitleImage *image = wl_container_of(buffer, image, base);
+    wlr_buffer_finish(buffer);
+    free(image);
+}
+
+static bool title_pixels(struct wlr_buffer *buffer, uint32_t flags, void **data,
+                         uint32_t *format, size_t *stride) {
+    if (flags & WLR_BUFFER_DATA_PTR_ACCESS_WRITE)
+        return false;
+    struct TitleImage *image = wl_container_of(buffer, image, base);
+    *data = image->pixels;
+    *format = DRM_FORMAT_ARGB8888;
+    *stride = (size_t)buffer->width * sizeof(uint32_t);
+    return true;
+}
+
+static void title_unlock(struct wlr_buffer *buffer) {
+    (void)buffer;
+}
+
+static const struct wlr_buffer_impl title_impl = {
+    .destroy = title_destroy, .begin_data_ptr_access = title_pixels, .end_data_ptr_access = title_unlock,
+};
+
+static bool framed(const struct View *view) {
+    return view->decoration && view->desktop->full != view && !view->background &&
+        view->decoration->current.mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+}
+
+static int button_left(const struct DecorationTheme *theme, int width, int index) {
+    return width - theme->border - (BUTTON_COUNT - index) * theme->title_height;
+}
+
+static void paint_title(struct View *view, int width, int height) {
+    int output_width, output_height;
+    wlr_output_effective_resolution(view->desktop->output, &output_width, &output_height);
+    int start = 0, end = width;
+    // A client can declare geometry wider than the output. Render at most
+    // the visible title strip in that case, regardless of the client size.
+    if (width > output_width) {
+        const int64_t first = -(int64_t)view->box.x;
+        const int64_t last = first + output_width;
+        start = first <= 0 ? 0 : first < width ? first : width;
+        end = last <= 0 ? 0 : last < width ? last : width;
+    }
+    const int span = end - start;
+    if (view->title_width == width && view->title_start == start && view->title_span == span)
+        return;
+    if (span < 1) {
+        wlr_scene_buffer_set_buffer(view->title_image, NULL);
+        view->title_width = 0;
+        return;
+    }
+    struct TitleImage *image = calloc(1, sizeof(*image) + (size_t)span * height * sizeof(uint32_t));
+    if (!image)
+        return;
+    const struct DecorationTheme *theme = &view->desktop->decor_theme;
+    const int text_end = button_left(theme, width, 0) - 5;
+    FT_Face face = view->desktop->title_font;
+    const char *text = view->toplevel->title;
+    if (face && text) {
+        const int baseline = (height - (face->size->metrics.height >> 6)) / 2 +
+                             (face->size->metrics.ascender >> 6);
+        int pen = theme->border + 7;
+        mbstate_t state = {0};
+        while (*text && pen < text_end) {
+            wchar_t code;
+            size_t length = mbrtowc(&code, text, MB_CUR_MAX, &state);
+            if (length == (size_t)-1 || length == (size_t)-2) {
+                state = (mbstate_t){0};
+                code = '?';
+                length = 1;
+            }
+            text += length;
+            if (FT_Load_Char(face, code, FT_LOAD_RENDER))
+                continue;
+            FT_GlyphSlot glyph = face->glyph;
+            if (glyph->bitmap.pixel_mode != FT_PIXEL_MODE_GRAY || glyph->bitmap.pitch < 0)
+                continue;
+            for (unsigned y = 0; y < glyph->bitmap.rows; ++y) {
+                const int py = baseline - glyph->bitmap_top + (int)y;
+                if (py < 0 || py >= height)
+                    continue;
+                for (unsigned x = 0; x < glyph->bitmap.width; ++x) {
+                    const int px = pen + glyph->bitmap_left + (int)x;
+                    if (px >= start && px < end && px < text_end) {
+                        const uint32_t gray = glyph->bitmap.buffer[y * glyph->bitmap.pitch + x];
+                        image->pixels[(size_t)py * span + (px - start)] = gray * 0x01010101u;
+                    }
+                }
+            }
+            pen += glyph->advance.x >> 6;
+        }
+    }
+
+    for (int i = 0; i < BUTTON_COUNT; ++i) {
+        const int center = button_left(theme, width, i) + height / 2;
+        for (int y = -4; y <= 4; ++y)
+            for (int x = -4; x <= 4; ++x) {
+                const bool ink = theme->buttons[i] == CLOSE ? (x == y || x == -y) :
+                    theme->buttons[i] == MAXIMIZE ? (abs(x) == 4 || abs(y) == 4) : y == 3;
+                const int px = center + x, py = height / 2 + y;
+                if (ink && px >= start && px < end && py >= 0 && py < height)
+                    image->pixels[(size_t)py * span + (px - start)] = 0xffeeeeee;
+            }
+    }
+
+    wlr_buffer_init(&image->base, &title_impl, span, height);
+    wlr_scene_node_set_position(&view->title_image->node, start, theme->border);
+    wlr_scene_buffer_set_buffer(view->title_image, &image->base);
+    wlr_buffer_drop(&image->base);
+    view->title_width = width;
+    view->title_start = start;
+    view->title_span = span;
+}
+
+static void paint_frame(struct View *view) {
+    if (!framed(view)) {
+        if (view->chrome)
+            wlr_scene_node_set_enabled(&view->chrome->node, false);
+        return;
+    }
+
+    const struct DecorationTheme *theme = &view->desktop->decor_theme;
+    if (!view->chrome) {
+        view->chrome = wlr_scene_tree_create(view->tree);
+        if (!view->chrome)
+            return;
+        view->back = wlr_scene_rect_create(view->chrome, 1, 1, theme->inactive);
+        view->title_image = wlr_scene_buffer_create(view->chrome, NULL);
+        if (!view->back || !view->title_image) {
+            wlr_scene_node_destroy(&view->chrome->node);
+            view->chrome = NULL;
+            return;
+        }
+        wlr_scene_node_lower_to_bottom(&view->chrome->node);
+    }
+
+    const struct wlr_box geometry = view->toplevel->base->geometry;
+    const int width = geometry.width > 0 && geometry.width < INT_MAX - 2 * theme->border ?
+                      geometry.width + 2 * theme->border : view->box.width;
+    const int height = geometry.height > 0 && geometry.height < INT_MAX - 2 * theme->border - theme->title_height ?
+                       geometry.height + 2 * theme->border + theme->title_height : view->box.height;
+    wlr_scene_rect_set_size(view->back, width, height);
+    wlr_scene_rect_set_color(view->back, view->desktop->focus == view ? theme->active : theme->inactive);
+    paint_title(view, width, theme->title_height);
+    wlr_scene_node_set_enabled(&view->chrome->node, true);
+}
+
+static void select_decoration(struct View *view) {
+    const bool client = view->background ||
+        view->decoration->requested_mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
+    wlr_xdg_toplevel_decoration_v1_set_mode(view->decoration, client ?
+        WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE : WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+}
+
+static void decoration_mode(struct wl_listener *listener, void *data) {
+    (void)data;
+    struct View *view = wl_container_of(listener, view, decoration_mode);
+    if (view->toplevel->base->initialized) {
+        select_decoration(view);
+        if (!view->background)
+            layout_view(view, true);
+    }
+}
+
+static void decoration_destroy(struct wl_listener *listener, void *data) {
+    (void)data;
+    struct View *view = wl_container_of(listener, view, decoration_destroy);
+    wl_list_remove(&view->decoration_mode.link);
+    wl_list_remove(&view->decoration_destroy.link);
+    view->decoration = NULL;
+    if (!view->background)
+        layout_view(view, false);
+}
+
+static void new_decoration(struct wl_listener *listener, void *data) {
+    (void)listener;
+    struct wlr_xdg_toplevel_decoration_v1 *decoration = data;
+    struct wlr_scene_tree *content = decoration->toplevel->base->data;
+    if (!content)
+        return;
+    struct View *view = content->node.data;
+    view->decoration = decoration;
+    subscribe(&decoration->events.request_mode, &view->decoration_mode, decoration_mode);
+    subscribe(&decoration->events.destroy, &view->decoration_destroy, decoration_destroy);
+    if (view->toplevel->base->initialized) {
+        select_decoration(view);
+        if (!view->background)
+            layout_view(view, true);
+    }
+}
+
+static void read_decoration_theme(struct DecorationTheme *theme, const char *path) {
+    FILE *file = fopen(path, "r");
+    if (!file)
+        return;
+    char *line = NULL;
+    size_t capacity = 0;
+    while (getline(&line, &capacity, file) >= 0) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *value = strchr(line, '=');
+        if (!value)
+            continue;
+        *value++ = 0;
+        char *end;
+        long number = strtol(value, &end, 10);
+        if (!strcmp(line, "border") && !*end && number >= 1 && number <= 16)
+            theme->border = number;
+        else if (!strcmp(line, "title_height") && !*end && number >= 16 && number <= 96)
+            theme->title_height = number;
+        else if (!strcmp(line, "font") && *value == '/' && strlen(value) < sizeof(theme->font))
+            strcpy(theme->font, value);
+        else if (!strcmp(line, "buttons") && strlen(value) == BUTTON_COUNT &&
+                 strchr(value, '-') && strchr(value, '+') && strchr(value, 'x')) {
+            for (int i = 0; i < BUTTON_COUNT; ++i)
+                theme->buttons[i] = value[i] == '-' ? MINIMIZE : value[i] == '+' ? MAXIMIZE : CLOSE;
+        } else if (value[0] == '#' && strlen(value) == 7) {
+            float *color = !strcmp(line, "active") ? theme->active :
+                           !strcmp(line, "inactive") ? theme->inactive : NULL;
+            unsigned long rgb = strtoul(value + 1, &end, 16);
+            if (color && !*end && rgb <= 0xffffff)
+                for (int i = 0; i < 3; ++i)
+                    color[i] = ((rgb >> (16 - 8 * i)) & 255) / 255.f;
+        }
+    }
+    free(line);
+    fclose(file);
+}
+
+static void load_decoration_theme(struct Desktop *desktop) {
+    desktop->decor_theme = (struct DecorationTheme){
+        .border = 3, .title_height = 26,
+        .active = {0.19f, 0.28f, 0.38f, 1}, .inactive = {0.12f, 0.15f, 0.19f, 1},
+        .buttons = {MINIMIZE, MAXIMIZE, CLOSE},
+        .font = "/usr/share/fonts/truetype/firacode/FiraCode-Regular.ttf",
+    };
+    read_decoration_theme(&desktop->decor_theme, "/etc/tunix-desktop.conf");
+    const char *home = getenv("HOME");
+    char path[PATH_MAX];
+    if (home) {
+        const int length = snprintf(path, sizeof(path), "%s/.config/tunix-desktop/theme", home);
+        if (length >= 0 && (size_t)length < sizeof(path))
+            read_decoration_theme(&desktop->decor_theme, path);
+    }
+    if (!FT_Init_FreeType(&desktop->fonts) && !FT_New_Face(desktop->fonts, desktop->decor_theme.font,
+                                                          0, &desktop->title_font))
+        FT_Set_Pixel_Sizes(desktop->title_font, 0, desktop->decor_theme.title_height * 2 / 3);
+}

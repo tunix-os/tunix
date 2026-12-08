@@ -6,6 +6,11 @@ struct timeval {
     suseconds_t tv_usec;
 };
 
+/** Compare normalized timevals with a relational or equality operator. */
+#define timercmp(a, b, op) \
+    (((a)->tv_sec == (b)->tv_sec) ? ((a)->tv_usec op (b)->tv_usec) : \
+                                  ((a)->tv_sec op (b)->tv_sec))
+
 #define ITIMER_REAL 0
 #define ITIMER_VIRTUAL 1
 #define ITIMER_PROF 2

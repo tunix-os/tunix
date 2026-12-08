@@ -576,6 +576,7 @@ class Ports:
         package = self.build / 'packages' / name
         if self.cache:
             artifact = self.cache.publish(manifest, stage / 'root', bool(manifest['target']))
+            atomic_json(stage / 'artifact.json', dict(sha256=artifact, manifest=tpkg.key(manifest)))
             print('Published tpkg: ' + str(self.cache.blob(artifact)))
         atomic_json(stage / 'manifest.json', manifest)
         if package.exists():
@@ -594,6 +595,7 @@ class Ports:
             stage.mkdir()
             restored = tpkg.unpack(archive, stage, matches, inventory)
             atomic_json(stage / 'manifest.json', restored)
+            atomic_json(stage / 'artifact.json', dict(sha256=checksum, manifest=tpkg.key(restored)))
             if package.exists():
                 package.rename(Path(temp) / 'previous')
             stage.rename(package)
@@ -772,30 +774,45 @@ class Ports:
                                              or (candidate.get('static_runtime') == sdk['static_runtime']
                                                  and candidate['selection_key'] == static_key)))))
 
+        previous = None
         if not rebuild and record.exists():
-            previous = json.loads(record.read_text())
-            if (previous.get('format') == 'tpkg' and matches(previous)
-                    and previous['files'] == inventory(package / 'root')):
-                if self.cache and not self.cache.lookup('build', previous['build_key']):
-                    self.cache.publish(previous, package / 'root', bool(sdk['target']))
-                reason = 'exact build' if previous['build_key'] == key else 'compatible binary'
-                print(f'Port unchanged: {name} ({reason})')
-                return
-        search = [('build', key)]
-        if compatible:
-            search.extend([('selection', selection_key), ('selection', static_key)])
+            candidate = json.loads(record.read_text())
+            if (candidate.get('format') == 'tpkg' and matches(candidate)
+                    and candidate['files'] == inventory(package / 'root')):
+                previous = candidate
         if not rebuild and self.cache:
+            # Use the same shared dependency payloads across staging workspaces.
+            # A different compatible local build can invalidate every dependent
+            # cache key even when its package version and ABI match.
+            search = [('selection', selection_key), ('selection', static_key)] if compatible else []
+            if previous is None:
+                search.append(('build', key))
+            receipt = None
+            if previous is not None and search:
+                try:
+                    receipt = json.loads((package / 'artifact.json').read_bytes())
+                except (OSError, ValueError):
+                    pass
             for group, reference in search:
                 try:
                     cached = self.cache.lookup(group, reference)
                     if not cached:
                         continue
+                    if previous is not None and receipt == dict(sha256=cached[0], manifest=tpkg.key(previous)):
+                        break  # This workspace already holds the selected artifact.
                     archive = self.restore_package(name, cached, matches)
                     reason = 'exact build' if group == 'build' else 'compatible binary'
                     print(f'Reused tpkg: {name} ({reason}) {archive}')
                     return
                 except (OSError, tarfile.TarError, ValueError, KeyError, TypeError) as error:
                     print(f'Ignoring unusable tpkg cache entry for {name}: {error}', file=sys.stderr)
+        if previous is not None:
+            if self.cache and not self.cache.lookup('build', previous['build_key']):
+                artifact = self.cache.publish(previous, package / 'root', bool(sdk['target']))
+                atomic_json(package / 'artifact.json', dict(sha256=artifact, manifest=tpkg.key(previous)))
+            reason = 'exact build' if previous['build_key'] == key else 'compatible binary'
+            print(f'Port unchanged: {name} ({reason})')
+            return
         if binary_only:
             raise ValueError('no compatible binary package for ' + name)
         provenance = None
@@ -865,6 +882,13 @@ class Ports:
                  '-DCMAKE_INSTALL_PREFIX=/usr', '-DCMAKE_INSTALL_LIBDIR=lib',
                  *recipe.get('configure_args', [])])
         elif system == 'meson':
+            # Meson's wrap resolver may create subprojects/.wraplock even
+            # when fallback downloads are disabled. Keep prepared sources
+            # immutable for verified rebuilds and lock replay.
+            meson_source = source
+            if (source / 'subprojects').is_dir():
+                meson_source = output / 'source'
+                shutil.copytree(source, meson_source, symlinks=True)
             target = sdk['profile']['target']
             compilers = {}
             languages = [('CROSS_CC', 'c')]
@@ -874,9 +898,49 @@ class Ports:
                 compiler = tool_inputs[role]['path']
                 if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != target:
                     raise ValueError('a Tunix-targeting compiler is required; set TUNIX_' + role)
-                compilers[language] = compiler
+                # Meson's POSIX threads dependency adds -pthread. Existing
+                # Tunix GCC builds have pthread in libc and lack that driver
+                # option. Preserve the preprocessor convention at the SDK
+                # boundary so already packaged compilers remain usable.
+                frontend = output / ('cc-' + language)
+                frontend.write_text(
+                    f'#!{sys.executable}\n'
+                    f'compiler = {compiler!r}\n'
+                    '''import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+from contextlib import ExitStack
+from tempfile import NamedTemporaryFile
+
+def translate(arg):
+    return "-D_REENTRANT" if arg == "-pthread" else arg
+
+args = []
+rewrote = False
+with ExitStack() as files:
+    for arg in sys.argv[1:]:
+        if arg.startswith("@") and Path(arg[1:]).is_file():
+            original = shlex.split(Path(arg[1:]).read_text())
+            if "-pthread" in original:
+                response = files.enter_context(NamedTemporaryFile(mode="w"))
+                response.write(shlex.join(map(translate, original)))
+                response.flush()
+                arg = "@" + response.name
+                rewrote = True
+        args.append(translate(arg))
+    if not rewrote:
+        os.execv(compiler, [compiler, *args])
+    sys.exit(subprocess.call([compiler, *args]))
+''')
+                frontend.chmod(0o755)
+                compilers[language] = str(frontend)
             flags = [f"--sysroot={view / 'sysroot'}", *shlex.split(environment['CFLAGS'])]
             ldflags = [flags[0], *shlex.split(environment['LDFLAGS'])]
+            # The Tunix G++ driver can otherwise choose hidden static libgcc
+            # helpers already imported by libstdc++.so during Meson link probes.
+            cpp_ldflags = [*ldflags, '-shared-libgcc'] if recipe.get('cxx') else ldflags
             binaries = dict(compilers, ar=str(view / 'bin' / environment['AR']),
                             strip=str(view / 'bin' / environment['STRIP']))
             binaries['pkg-config'] = str(view / 'bin' / environment['PKG_CONFIG'])
@@ -885,7 +949,7 @@ class Ports:
                 'host_machine': dict(system='tunix', cpu_family='x86_64', cpu='x86_64', endian='little'),
                 'properties': dict(needs_exe_wrapper=True, sys_root=str(view / 'sysroot'),
                                    pkg_config_libdir=[str(view / 'sysroot/usr/lib/pkgconfig')]),
-                'built-in options': dict(c_args=flags, cpp_args=flags, c_link_args=ldflags, cpp_link_args=ldflags),
+                'built-in options': dict(c_args=flags, cpp_args=flags, c_link_args=ldflags, cpp_link_args=cpp_ldflags),
             }
             cross = output / 'tunix.ini'
             cross.write_text('\n'.join(f'[{name}]\n' + '\n'.join(
@@ -899,7 +963,7 @@ class Ports:
             if 'jobserver-auth=fifo:' not in environment['MAKEFLAGS']:
                 explicit = re.search(r'(?:^| )-j([0-9]+)', environment['MAKEFLAGS'])
                 ninja_jobs = ['-j', explicit[1] if explicit else '1']
-            run(['meson', 'setup', 'meson', str(source), '--cross-file', str(cross),
+            run(['meson', 'setup', 'meson', str(meson_source), '--cross-file', str(cross),
                  '--prefix=/usr', '--libdir=lib', '--wrap-mode=nofallback',
                  *recipe.get('configure_args', [])])
             run(['ninja', '-C', 'meson', *ninja_jobs, *recipe.get('make_args', [])])

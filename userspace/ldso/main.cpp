@@ -120,7 +120,7 @@ const char* string(const Object& object, size_t offset) {
 
 void inspect(Object& object) {
     const char* error = nullptr;
-    const bool okay = tunix::loader::inspect(object, tls_bytes, error);
+    const bool okay = tunix::loader::inspect(object, tls_bytes, error, tunix::loader::LoadPhase::startup);
     require(okay, error);
 }
 
@@ -133,7 +133,8 @@ void needed(const char* name) {
             "dependency storage");
     const char* error = nullptr;
     Object object;
-    const bool okay = tunix::loader::load(name, object, tls_bytes, error);
+    const bool okay = tunix::loader::load(name, object, tls_bytes, error, false,
+                                         tunix::loader::LoadPhase::startup);
     require(okay, error);
     objects[object_count++] = object;
 }

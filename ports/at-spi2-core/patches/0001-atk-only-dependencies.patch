@@ -1,0 +1,13 @@
+--- a/meson.build
++++ b/meson.build
+@@ -147,7 +147,9 @@
+   endif
+ endif
+ gmodule_dep = dependency('gmodule-2.0', version: gmodule_req_version)
+-libxml_dep = dependency('libxml-2.0', version: libxml_req_version)
++if not get_option('atk_only')
++  libxml_dep = dependency('libxml-2.0', version: libxml_req_version)
++endif
+ 
+ x11_deps = []
+ x11_dep = dependency('x11', required: get_option('x11'))

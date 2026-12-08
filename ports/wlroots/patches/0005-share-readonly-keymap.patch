@@ -1,0 +1,83 @@
+--- a/types/wlr_keyboard.c
++++ b/types/wlr_keyboard.c
+@@ -9,6 +9,11 @@
+ #include <string.h>
+ #include <sys/mman.h>
+ #include <unistd.h>
++#ifdef __tunix__
++#include <fcntl.h>
++#include <stdio.h>
++#include <tunix/capability.h>
++#endif
+ #include <wayland-server-core.h>
+ #include <wlr/interfaces/wlr_keyboard.h>
+ #include <wlr/util/log.h>
+@@ -202,6 +207,42 @@
+ 	}
+ }
+ 
++static int store_keymap(const char *keymap, size_t size) {
++#ifdef __tunix__
++	// wl_keyboard v7 and later require MAP_PRIVATE. An unlinked
++	// file supports that mapping and avoids publishing a pathname.
++	FILE *file = tmpfile();
++	if (!file) {
++		return -1;
++	}
++	int fd = -1;
++	if (fwrite(keymap, 1, size, file) == size && fflush(file) == 0) {
++		fd = fcntl(fileno(file), F_DUPFD_CLOEXEC, 0);
++	}
++	fclose(file);
++	if (fd >= 0 && tunix_fd_rights_limit(fd, TU_RIGHT_READ | TU_RIGHT_SEEK |
++			TU_RIGHT_STAT | TU_RIGHT_MAP_READ | TU_RIGHT_TRANSFER) != 0) {
++		close(fd);
++		return -1;
++	}
++	return fd;
++#else
++	int rw_fd = -1, ro_fd = -1;
++	if (!allocate_shm_file_pair(size, &rw_fd, &ro_fd)) {
++		return -1;
++	}
++	void *dst = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, rw_fd, 0);
++	close(rw_fd);
++	if (dst == MAP_FAILED) {
++		close(ro_fd);
++		return -1;
++	}
++	memcpy(dst, keymap, size);
++	munmap(dst, size);
++	return ro_fd;
++#endif
++}
++
+ bool wlr_keyboard_set_keymap(struct wlr_keyboard *kb, struct xkb_keymap *keymap) {
+ 	if (keymap == NULL) {
+ 		keyboard_unset_keymap(kb);
+@@ -222,22 +263,11 @@
+ 	}
+ 	size_t keymap_size = strlen(keymap_str) + 1;
+ 
+-	int rw_fd = -1, ro_fd = -1;
+-	if (!allocate_shm_file_pair(keymap_size, &rw_fd, &ro_fd)) {
+-		wlr_log(WLR_ERROR, "Failed to allocate shm file for keymap");
++	int ro_fd = store_keymap(keymap_str, keymap_size);
++	if (ro_fd < 0) {
++		wlr_log(WLR_ERROR, "Failed to share keymap");
+ 		goto error_keymap_str;
+ 	}
+-
+-	void *dst = mmap(NULL, keymap_size, PROT_READ | PROT_WRITE, MAP_SHARED, rw_fd, 0);
+-	close(rw_fd);
+-	if (dst == MAP_FAILED) {
+-		wlr_log_errno(WLR_ERROR, "mmap failed");
+-		close(ro_fd);
+-		goto error_keymap_str;
+-	}
+-
+-	memcpy(dst, keymap_str, keymap_size);
+-	munmap(dst, keymap_size);
+ 
+ 	keyboard_unset_keymap(kb);
+ 	kb->keymap = xkb_keymap_ref(keymap);

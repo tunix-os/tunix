@@ -1,0 +1,22 @@
+--- a/src/dispatch_common.c
++++ b/src/dispatch_common.c
+@@ -305,9 +305,19 @@
+ #else
+     pthread_mutex_lock(&api.mutex);
+     if (!*handle) {
++#ifdef __tunix__
++        /* Tunix supports eager binding. Conservative probes may use an
++         * existing epoxy handle, but must not load a new provider. */
++        if (!load) {
++            pthread_mutex_unlock(&api.mutex);
++            return false;
++        }
++        const int flags = RTLD_NOW | RTLD_LOCAL;
++#else
+         int flags = RTLD_LAZY | RTLD_LOCAL;
+         if (!load)
+             flags |= RTLD_NOLOAD;
++#endif
+ 
+         *handle = dlopen(lib_name, flags);
+         if (!*handle) {

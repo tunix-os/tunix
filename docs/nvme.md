@@ -3,7 +3,8 @@
 The NVMe backend implements the common [block API](storage.md); partitions,
 cache, FAT32/ext2 and executable loading use the same interfaces as AHCI.
 `NVME_BOOT=1` enables enrollment through a reviewed platform provider.
-`make demo ROOT_TRANSPORT=nvme` builds a fresh ext2 root and opens the console login for zsh.
+`make demo ROOT_TRANSPORT=nvme` builds a fresh ext2 root and opens the graphical
+login for the TVVT desktop.
 AHCI remains the default transport. No raw userspace disk nodes or hardware
 queue mappings are exposed.
 

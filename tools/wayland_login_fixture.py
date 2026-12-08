@@ -160,7 +160,7 @@ class BootGreeterFixture(GraphicalLoginFixture):
         super().__init__(qmp, serial, uefi)
         self.apps = apps
 
-    def label(self):
+    def label(self, frame=None):
         import re
         if not hasattr(self, 'glyphs'):
             font = Path(__file__).resolve().parents[1] / 'include/tunix/font8x8.h'
@@ -170,11 +170,14 @@ class BootGreeterFixture(GraphicalLoginFixture):
                 glyph = re.findall(r'0x([0-9A-Fa-f]{2})', line.split('//')[0])
                 if scalar and len(glyph) == 8 and 32 <= int(scalar[1], 16) < 127:
                     self.glyphs[bytes(int(v, 16) for v in glyph)] = chr(int(scalar[1], 16))
-        with tempfile.TemporaryDirectory() as directory:
-            capture = Path(directory) / 'output.ppm'
-            qmp_commands(self.qmp, [('screendump', {'filename': str(capture)})])
-            _, size, _, pixels = capture.read_bytes().split(b'\n', 3)
-        width, height = map(int, size.split())
+        if frame is None:
+            with tempfile.TemporaryDirectory() as directory:
+                capture = Path(directory) / 'output.ppm'
+                qmp_commands(self.qmp, [('screendump', {'filename': str(capture)})])
+                _, size, _, pixels = capture.read_bytes().split(b'\n', 3)
+            width, _ = map(int, size.split())
+        else:
+            width, _, pixels = frame
         if pixels[-3:] != bytes(3):
             return ''
         label = ''

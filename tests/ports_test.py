@@ -524,4 +524,17 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     _, locked = tpkg_workflow.read_lock(split_lock)
     assert locked['split']['manifest'] == tpkg.key(manifest)
 
+    # Staging adopts the shared compatible payload even when an older local
+    # archive has the same build inputs. Later runs retain the verified copy.
+    shared = dict(manifest, files=inventory(variant))
+    checksum = split_build.cache.publish(shared, variant, compatible=True)
+    split_build.execute('stage', ['split'], binary_only=True)
+    assert (split_build.build / 'ports-root/usr/bin/split-data').read_text() == (
+        'different archive with the same build inputs\n')
+    assert json.loads((package / 'artifact.json').read_bytes()) == {
+        'sha256': checksum, 'manifest': tpkg.key(shared)}
+    inode = (package / 'manifest.json').stat().st_ino
+    split_build.execute('stage', ['split'], binary_only=True)
+    assert (package / 'manifest.json').stat().st_ino == inode
+
 print('PASS: pinned archives, ordered patches, source preservation, dependency caches, manifests and staging exclusion')

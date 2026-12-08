@@ -1,0 +1,312 @@
+--- a/meson.build
++++ b/meson.build
+@@ -101,7 +101,10 @@
+ libudev = dependency('libudev', required: get_option('libudev'))
+ libevdev = dependency('libevdev', required: get_option('libevdev'))
+ libmpdclient = dependency('libmpdclient', required: get_option('mpd'))
+-xkbregistry = dependency('xkbregistry')
++# The Tunix desktop uses the wlroots taskbar. Foreign compositor
++# modules are where Waybar consumes the XKB registry.
++is_tunix = host_machine.system() == 'tunix'
++xkbregistry = dependency('xkbregistry', required: not is_tunix)
+ libjack = dependency('jack', required: get_option('jack'))
+ libwireplumber = dependency('wireplumber-0.5', required: get_option('wireplumber'))
+ libgps = dependency('libgps', required: get_option('gps'))
+@@ -185,7 +188,6 @@
+     'src/modules/disk.cpp',
+     'src/modules/idle_inhibitor.cpp',
+     'src/modules/image.cpp',
+-    'src/modules/load.cpp',
+     'src/modules/temperature.cpp',
+     'src/modules/user.cpp',
+     'src/ASlider.cpp',
+@@ -222,6 +224,10 @@
+ 
+ inc_dirs = ['include']
+ 
++if not is_tunix
++    src_files += files('src/modules/load.cpp')
++endif
++
+ if is_linux
+     add_project_arguments('-DHAVE_CPU_LINUX', language: 'cpp')
+     add_project_arguments('-DHAVE_MEMORY_LINUX', language: 'cpp')
+@@ -275,7 +281,7 @@
+     endif
+ endif
+ 
+-if true
++if not is_tunix
+     add_project_arguments('-DHAVE_SWAY', language: 'cpp')
+     src_files += files(
+         'src/modules/sway/ipc/client.cpp',
+@@ -312,7 +318,7 @@
+     )
+ endif
+ 
+-if true
++if not is_tunix
+     add_project_arguments('-DHAVE_RIVER', language: 'cpp')
+     src_files += files(
+         'src/modules/river/layout.cpp',
+@@ -328,7 +334,7 @@
+     )
+ endif
+ 
+-if true
++if not is_tunix
+     add_project_arguments('-DHAVE_DWL', language: 'cpp')
+     src_files += files('src/modules/dwl/tags.cpp')
+     src_files += files('src/modules/dwl/window.cpp')
+@@ -336,7 +342,7 @@
+     man_files += files('man/waybar-dwl-window.5.scd')
+ endif
+ 
+-if true
++if not is_tunix
+     add_project_arguments('-DHAVE_HYPRLAND', language: 'cpp')
+     src_files += files(
+         'src/modules/hyprland/backend.cpp',
+@@ -412,7 +418,7 @@
+     # Bar-level blur-behind support (ext-background-effect-v1)
+     add_project_arguments('-DHAVE_BAR_BLUR', language: 'cpp')
+ endif
+-if true
++if not is_tunix
+     add_project_arguments('-DHAVE_WAYFIRE', language: 'cpp')
+     src_files += files(
+         'src/modules/wayfire/backend.cpp',
+@@ -683,9 +689,10 @@
+     install: true,
+ )
+ 
++resources_dir = is_tunix ? 'resources/tunix' : 'resources'
+ install_data(
+-    'resources/config.jsonc',
+-    'resources/style.css',
++    resources_dir / 'config.jsonc',
++    resources_dir / 'style.css',
+     install_dir: sysconfdir / 'xdg/waybar'
+ )
+ 
+--- a/src/util/css_reload_helper.cpp
++++ b/src/util/css_reload_helper.cpp
+@@ -1,14 +1,6 @@
+ #include "util/css_reload_helper.hpp"
+ 
+-#include <poll.h>
+ #include <spdlog/spdlog.h>
+-#ifndef __OpenBSD__
+-#include <sys/inotify.h>
+-#else
+-#include <sys/event.h>
+-#include <sys/time.h>
+-#include <sys/types.h>
+-#endif
+ 
+ #include <filesystem>
+ #include <fstream>
+--- /dev/null
++++ b/resources/tunix/config.jsonc
+@@ -0,0 +1,14 @@
++{
++    "layer": "top",
++    "position": "top",
++    "height": 32,
++    "exclusive": true,
++    "modules-left": ["wlr/taskbar"],
++    "modules-right": ["clock"],
++    "wlr/taskbar": {
++        "format": "{title}",
++        "on-click": "minimize-raise",
++        "on-click-middle": "close"
++    },
++    "clock": { "format": "{:%Y-%m-%d  %H:%M}", "locale": "C" }
++}
+--- /dev/null
++++ b/resources/tunix/style.css
+@@ -0,0 +1,28 @@
++* {
++    font-family: "Fira Code", monospace;
++    font-size: 13px;
++}
++
++window#waybar {
++    background-color: #1f2630;
++    color: #f4f5f6;
++}
++
++#taskbar button {
++    margin: 3px;
++    padding: 0 8px;
++    color: #f4f5f6;
++    border-radius: 3px;
++}
++
++#taskbar button.active {
++    background-color: #314762;
++}
++
++#taskbar button.minimized {
++    color: #9daab8;
++}
++
++#clock {
++    margin: 0 12px;
++}
+--- a/src/ALabel.cpp
++++ b/src/ALabel.cpp
+@@ -99,7 +99,7 @@
+     label_.setFitHeight(config_["fit-height"].asBool());
+   }
+ 
+-  uint rotate = 0;
++  unsigned int rotate = 0;
+ 
+   if (config_["rotate"].isUInt()) {
+     rotate = config["rotate"].asUInt();
+--- a/src/AModule.cpp
++++ b/src/AModule.cpp
+@@ -209,7 +209,7 @@
+ bool AModule::handleUserEvent(GdkEventButton* const& e) {
+   bool handled = false;
+   std::string format{};
+-  const std::map<std::pair<uint, GdkEventType>, std::string>::const_iterator& rec{
++  const std::map<std::pair<unsigned int, GdkEventType>, std::string>::const_iterator& rec{
+       eventMap_.find(std::pair(e->button, e->type))};
+ 
+   if (rec != eventMap_.cend()) {
+--- a/include/AModule.hpp
++++ b/include/AModule.hpp
+@@ -114,7 +114,7 @@
+   gdouble distance_scrolled_y_;
+   gdouble distance_scrolled_x_;
+   sigc::connection cursor_timeout_conn_;
+-  static const inline std::map<std::pair<uint, GdkEventType>, std::string> eventMap_{
++  static const inline std::map<std::pair<unsigned int, GdkEventType>, std::string> eventMap_{
+       {std::make_pair(1, GdkEventType::GDK_BUTTON_PRESS), "on-click"},
+       {std::make_pair(1, GdkEventType::GDK_BUTTON_RELEASE), "on-click-release"},
+       {std::make_pair(1, GdkEventType::GDK_2BUTTON_PRESS), "on-double-click"},
+--- a/src/modules/clock.cpp
++++ b/src/modules/clock.cpp
+@@ -450,7 +450,7 @@
+ 
+   if (cldMode_ == CldMode::YEAR) {
+     if (y / month{1} / 1 == cldYearShift_)
+-      if (d == cldBaseDay_ || (uint)cldBaseDay_ == 0u)
++      if (d == cldBaseDay_ || (unsigned int)cldBaseDay_ == 0u)
+         return cldYearCached_;
+       else
+         cldBaseDay_ = d;
+@@ -459,7 +459,7 @@
+   }
+   if (cldMode_ == CldMode::MONTH) {
+     if (ym == cldMonShift_)
+-      if (d == cldBaseDay_ || (uint)cldBaseDay_ == 0u)
++      if (d == cldBaseDay_ || (unsigned int)cldBaseDay_ == 0u)
+         return cldMonCached_;
+       else
+         cldBaseDay_ = d;
+--- a/include/modules/clock.hpp
++++ b/include/modules/clock.hpp
+@@ -39,7 +39,7 @@
+     5 - tooltip-format
+    */
+   std::map<int, std::string const> fmtMap_;
+-  uint cldMonCols_{3};                 // calendar count month columns
++  unsigned int cldMonCols_{3};                 // calendar count month columns
+   int cldWnLen_{3};                    // calendar week number length
+   const int cldMonColLen_{20};         // calendar month column length
+   WS cldWPos_{WS::HIDDEN};             // calendar week side to print
+--- a/src/config.cpp
++++ b/src/config.cpp
+@@ -2,7 +2,7 @@
+ 
+ #include <spdlog/spdlog.h>
+ #include <unistd.h>
+-#ifndef __OpenBSD__
++#if !defined(__OpenBSD__) && !defined(__tunix__)
+ #include <wordexp.h>
+ #else
+ #include <glob.h>
+@@ -38,7 +38,7 @@
+   spdlog::debug("Try expanding: {}", path.string());
+ 
+   std::vector<std::string> results;
+-#ifndef __OpenBSD__
++#if !defined(__OpenBSD__) && !defined(__tunix__)
+   wordexp_t p;
+   if (wordexp(path.c_str(), &p, 0) == 0) {
+     for (size_t i = 0; i < p.we_wordc; i++) {
+@@ -50,6 +50,23 @@
+     wordfree(&p);
+   }
+ #else
++#ifdef __tunix__
++  // Expand a leading home or environment root before globbing the suffix.
++  // Configuration discovery does not need shell command substitution.
++  auto expanded = path.string();
++  const auto slash = expanded.find('/');
++  const auto prefix = expanded.substr(0, slash);
++  const char* root = nullptr;
++  if (prefix == "~")
++    root = std::getenv("HOME");
++  else if (prefix.starts_with("$"))
++    root = std::getenv(prefix.c_str() + 1);
++  if (prefix == "~" || prefix.starts_with("$")) {
++    if (!root || !*root)
++      return results;
++    path = root + (slash == std::string::npos ? std::string() : expanded.substr(slash));
++  }
++#endif
+   glob_t p;
+   if (glob(path.c_str(), 0, NULL, &p) == 0) {
+     for (size_t i = 0; i < p.gl_pathc; i++) {
+--- a/include/modules/ext/workspace_manager.hpp
++++ b/include/modules/ext/workspace_manager.hpp
+@@ -68,7 +68,7 @@
+   WorkspaceGroup(WorkspaceManager& manager, ext_workspace_group_handle_v1* handle, uint32_t id);
+   ~WorkspaceGroup();
+ 
+-  u_int32_t id() const { return id_; }
++  uint32_t id() const { return id_; }
+   bool has_output(const wl_output* output);
+   bool has_workspace(const ext_workspace_handle_v1* workspace);
+ 
+@@ -95,10 +95,10 @@
+   ~Workspace();
+ 
+   ext_workspace_handle_v1* handle() const { return ext_handle_; }
+-  u_int32_t id() const { return id_; }
++  uint32_t id() const { return id_; }
+   std::string& workspace_id() { return workspace_id_; }
+   std::string& name() { return name_; }
+-  std::vector<u_int32_t>& coordinates() { return coordinates_; }
++  std::vector<uint32_t>& coordinates() { return coordinates_; }
+   Gtk::Button& button() { return button_; }
+   void update();
+   bool is_active() const { return has_state(EXT_WORKSPACE_HANDLE_V1_STATE_ACTIVE); }
+--- a/src/factory.cpp
++++ b/src/factory.cpp
+@@ -130,7 +130,9 @@
+ #ifdef HAVE_LIBMM_GLIB
+ #include "modules/wwan.hpp"
+ #endif
++#ifndef __tunix__
+ #include "modules/cffi.hpp"
++#endif
+ #include "modules/custom.hpp"
+ #include "modules/custom_graph.hpp"
+ #include "modules/image.hpp"
+@@ -437,9 +439,11 @@
+     if (ref.compare(0, 13, "custom-graph/") == 0 && ref.size() > 13) {
+       return new waybar::modules::CustomGraph(ref.substr(13), id, config_[name], bar_.output->name);
+     }
++#ifndef __tunix__
+     if (ref.compare(0, 5, "cffi/") == 0 && ref.size() > 5) {
+       return new waybar::modules::CFFI(ref.substr(5), id, config_[name]);
+     }
++#endif
+   } catch (const std::exception& e) {
+     auto err = fmt::format("Disabling module \"{}\", {}", name, e.what());
+     throw std::runtime_error(err);

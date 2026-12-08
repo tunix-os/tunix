@@ -9,6 +9,7 @@ import time
 from terminal_fixture import Keyboard, has_shell_prompt
 from iommu_test import qmp_commands
 from virtio_gpu_guest import qualify
+from wayland_login_fixture import BootGreeterFixture
 
 
 class ConsoleKeyboard(Keyboard):
@@ -24,6 +25,7 @@ def check_console(serial, control, trace, work, checkpoint, dump, strike, args):
     apps, production = bool(args.root), args.production
     deadline = time.monotonic() + 60
     keyboard = ConsoleKeyboard(control)
+    greeter = BootGreeterFixture(control, serial, True) if apps else None
     cw, ch = strike[:2]
 
     def capture():
@@ -54,6 +56,7 @@ def check_console(serial, control, trace, work, checkpoint, dump, strike, args):
 
     verified_restart = False
     login_sent = False
+    greeter_dismissed = False
     while True:
         text = re.sub(r'\x1b\[[0-9;]*m', '', serial.read_text(errors='replace'))
         if not production and not verified_restart and 'replacement GPU repainted terminal' in text:
@@ -65,6 +68,12 @@ def check_console(serial, control, trace, work, checkpoint, dump, strike, args):
         if apps and not login_sent and ' login: ' in text:
             keyboard.type_text('root\n')
             login_sent = True
+        elif greeter and not greeter_dismissed and not login_sent and 'authenticated login' in text:
+            # These checks exercise terminal-srv's physical VT. Use the
+            # greeter's one-login text fallback on a default demo image.
+            if greeter.label(capture()) == 'login:':
+                keyboard.key('ctrl-alt-f12')
+                greeter_dismissed = True
         if login_sent and text.rstrip().endswith('Password:'):
             keyboard.key('ret')
             time.sleep(.1)

@@ -261,8 +261,9 @@ backward and forward steps affect armed realtime sleeps and futex waits.
 ## Power control
 
 Read docs/power.md before extending reboot/shutdown or writable-mount retirement.
-Root-only commands use FADT reset and uACPI S5; preparation may return errors,
-but failures after filesystem clean-state commit must retain frozen backing and stop.
+Root-only commands submit an orderly transition to PID 1. Keep daemon stop,
+user TERM/KILL, service and driver retirement, and final storage/ACPI phases in
+that order. Failures after filesystem clean-state commit must retain frozen backing.
 Run test-power, test-power-uefi, test-power-unsupported and test-power-root[-uefi]
 sequentially. Existing ext2 roots can use the commands under /recovery/bin.
 Native N100 FADT reset and S5 power-off passed via the USB shell; see
@@ -342,8 +343,9 @@ on PATH.
 Run `test-wayland-greeter` for graphical first-boot setup, password verification,
 logout and return to text login. The private dialog belongs to init’s login worker.
 
-For a graphical login, `startwayland` launches the fullscreen `tvvt` client
-and its account's login shell on a fresh controlling PTY. Read docs/tvvt.md.
+For a graphical login, `startwayland` launches the wlroots desktop with
+`tvvt` as the background and Waybar on top when the packages are installed.
+`startwayland --terminal-only` keeps the standalone terminal. Read docs/tvvt.md.
 Keep prelogin rendering in the separate greeter and reuse the userspace VT
 parser. Run test-wayland-greeter under both virtual IOMMU vendors and add
 TVVT_TEST_APPS=1 for the Vim mouse and htop Setup checks.
@@ -351,6 +353,10 @@ TVVT_TEST_APPS=1 for the Vim mouse and htop Setup checks.
 Use `test-tvvt-desktop` for the separate wlroots nested desktop. It qualifies
 TVVT's two-buffer Wayland path, private terminal and layer-shell bindings,
 stacking focus, fullscreen, the packaged cursor and clean scene retirement.
+Run `test-tvvt-native TVVT_NATIVE_PANEL=waybar` with native Pixman and
+`TVVT_NATIVE_RENDERER=egl` under both virtual IOMMUs. It checks taskbar actions,
+panel restart, VT transitions and compositor death at the physical guest seat.
+Use `TVVT_NATIVE_PANEL=gtk` for GTK window and layer-shell coverage.
 
 ## USB input and storage
 
@@ -3233,7 +3239,8 @@ Keep UID rate windows tied to the stamped
 invoker and expire them independently of conversation lifetime. The roster is
 indexed by exact login incarnation.
 Fresh normal images provision a regular admin and locked direct root login;
-demo prompts for login with a blank root password. Preserve existing images/accounts. Logout retires
+demo opens the TVVT desktop after graphical login with a blank root password.
+`DEMO_LOGIN_POLICY=demo` selects text login. Preserve existing images/accounts. Logout retires
 ordinary physical descriptions/direct mappings before the next login. Four VTs
 share one terminal/input pair, with trusted Alt-F1..F4 and scheduler-managed
 workers. Keep login identity distinct from POSIX SID and effective UID. Run host

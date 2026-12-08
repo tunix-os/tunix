@@ -1,0 +1,512 @@
+#include "native.h"
+#include "accel.h"
+#include "graphics_session.h"
+
+#include <drm_fourcc.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <tunix/display_inventory.h>
+#include <wayland-server-core.h>
+#include <wlr/backend/interface.h>
+#include <wlr/interfaces/wlr_buffer.h>
+#include <wlr/interfaces/wlr_keyboard.h>
+#include <wlr/interfaces/wlr_output.h>
+#include <wlr/interfaces/wlr_pointer.h>
+#include <wlr/render/allocator.h>
+#include <wlr/render/drm_format_set.h>
+#include <wlr/render/swapchain.h>
+#include <wlr/render/pixman.h>
+#include <wlr/types/wlr_damage_ring.h>
+#include <wlr/util/log.h>
+
+struct NativeDesktop {
+    struct wlr_backend backend;
+    struct wlr_output output;
+    struct wlr_allocator allocator;
+    struct wlr_keyboard keyboard;
+    struct wlr_pointer pointer;
+    struct wlr_drm_format_set formats;
+    struct wl_display *display;
+    struct wl_event_source *control_source, *input_source, *frame_timer;
+    struct tunix_pixel_output lease;
+    struct tunix_gpu_output gpu;
+    struct Accel *accel;
+    uint64_t provider;
+    struct tunix_display_damage *rectangles;
+    size_t rectangle_capacity;
+    struct wlr_buffer *buffer;
+    int control, input;
+    uint32_t presented;
+    struct timespec presented_at;
+    unsigned width, height;
+    bool failed, ready, enabled, accelerated;
+};
+
+static void fail(struct NativeDesktop *native) {
+    native->failed = true;
+    wl_display_terminate(native->display);
+}
+
+struct NativeBuffer {
+    struct wlr_buffer buffer;
+    struct NativeDesktop *owner;
+    uint32_t *pixels;
+    uint32_t stride;
+};
+
+static void scanout_buffer_destroy(struct wlr_buffer *buffer) {
+    struct NativeBuffer *storage = wl_container_of(buffer, storage, buffer);
+    wlr_buffer_finish(buffer);
+    storage->owner->buffer = NULL;
+    free(storage);
+}
+
+static bool scanout_pixels(struct wlr_buffer *buffer, uint32_t flags, void **data,
+                           uint32_t *format, size_t *stride) {
+    (void)flags;
+    struct NativeBuffer *storage = wl_container_of(buffer, storage, buffer);
+    if (!storage->pixels)
+        return false;
+    *data = storage->pixels;
+    *stride = storage->stride;
+    *format = DRM_FORMAT_XRGB8888;
+    return true;
+}
+
+static void scanout_done(struct wlr_buffer *buffer) {
+    (void)buffer;
+}
+
+static const struct wlr_buffer_impl scanout_buffer = {
+    .destroy = scanout_buffer_destroy,
+    .begin_data_ptr_access = scanout_pixels,
+    .end_data_ptr_access = scanout_done,
+};
+
+static struct wlr_buffer *scanout_allocate(struct wlr_allocator *allocator, int width, int height,
+                                         const struct wlr_drm_format *format) {
+    struct NativeDesktop *native = wl_container_of(allocator, native, allocator);
+    if ((!native->lease.lease && native->gpu.fd < 0) || native->buffer ||
+        (unsigned)width != native->width || (unsigned)height != native->height ||
+        format->format != DRM_FORMAT_XRGB8888)
+        return NULL;
+
+    // A successful present releases the source synchronously. The scene's
+    // single render buffer directly aliases that source for its entire lease.
+    struct NativeBuffer *storage = calloc(1, sizeof(*storage));
+    if (!storage)
+        return NULL;
+    storage->pixels = native->lease.pixels;
+    storage->stride = native->lease.stride;
+    storage->owner = native;
+    wlr_buffer_init(&storage->buffer, &scanout_buffer, width, height);
+    return native->buffer = &storage->buffer;
+}
+
+static void allocator_destroy(struct wlr_allocator *allocator) {
+    (void)allocator; // The backend owns the allocator and output together.
+}
+
+static const struct wlr_allocator_interface allocator_impl = {
+    .create_buffer = scanout_allocate, .destroy = allocator_destroy,
+};
+
+static bool output_test(struct wlr_output *output, const struct wlr_output_state *state) {
+    struct NativeDesktop *native = wl_container_of(output, native, output);
+    const uint32_t allowed = WLR_OUTPUT_STATE_BACKEND_OPTIONAL | WLR_OUTPUT_STATE_BUFFER |
+                             WLR_OUTPUT_STATE_ENABLED | WLR_OUTPUT_STATE_MODE;
+    if (state->committed & ~allowed)
+        return false;
+    if ((state->committed & WLR_OUTPUT_STATE_MODE) &&
+        (state->mode_type != WLR_OUTPUT_STATE_MODE_CUSTOM ||
+         (unsigned)state->custom_mode.width != native->width ||
+         (unsigned)state->custom_mode.height != native->height))
+        return false;
+    return !(state->committed & WLR_OUTPUT_STATE_BUFFER) ||
+           ((native->lease.lease || native->gpu.fd >= 0) && state->buffer == native->buffer);
+}
+
+static const struct wlr_drm_format_set *output_formats(struct wlr_output *output, uint32_t caps) {
+    struct NativeDesktop *native = wl_container_of(output, native, output);
+    return (caps & WLR_BUFFER_CAP_DATA_PTR) ? &native->formats : NULL;
+}
+
+static int frame_ready(void *opaque) {
+    struct NativeDesktop *native = opaque;
+    if (!native->enabled)
+        return 0;
+    if (native->presented) {
+        struct wlr_output_event_present event = {.commit_seq = native->presented,
+            .when = native->presented_at, .presented = true};
+        // The driver reports retirement, without a hardware vblank timestamp.
+        wlr_output_send_present(&native->output, &event);
+        native->presented = 0;
+    }
+    wlr_output_send_frame(&native->output);
+    return 0;
+}
+
+static bool present_pixels(struct NativeDesktop *native, const struct wlr_output_state *state) {
+    int count = 0;
+    const pixman_box32_t *boxes = NULL;
+    if (state->committed & WLR_OUTPUT_STATE_DAMAGE)
+        boxes = pixman_region32_rectangles(&state->damage, &count);
+    wlr_log(WLR_DEBUG, "Native output present (%d damage boxes)", count);
+    if ((size_t)count > native->rectangle_capacity) {
+        void *next = realloc(native->rectangles, (size_t)count * sizeof(*native->rectangles));
+        if (next) {
+            native->rectangles = next;
+            native->rectangle_capacity = count;
+        } else {
+            count = 0; // Full present if the damage list cannot be staged.
+        }
+    }
+    for (int i = 0; i < count; ++i)
+        native->rectangles[i] = (struct tunix_display_damage){boxes[i].x1, boxes[i].y1,
+            boxes[i].x2 - boxes[i].x1, boxes[i].y2 - boxes[i].y1};
+    return tunix_display_present(&native->lease, native->rectangles, count) == 0;
+}
+
+static bool output_commit(struct wlr_output *output, const struct wlr_output_state *state) {
+    struct NativeDesktop *native = wl_container_of(output, native, output);
+    if (!output_test(output, state))
+        return false;
+    if (state->committed & WLR_OUTPUT_STATE_ENABLED)
+        native->enabled = state->enabled;
+    if (!native->enabled)
+        return wl_event_source_timer_update(native->frame_timer, 0) == 0;
+
+    if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
+        if (native->accelerated)
+            wlr_log(WLR_DEBUG, "Native output present (GPU)");
+        const bool presented = native->accelerated
+            ? accel_present(native->accel, &native->gpu) : present_pixels(native, state);
+        if (!presented) {
+            fail(native);
+            return false;
+        }
+        native->presented = output->commit_seq + 1;
+        clock_gettime(CLOCK_MONOTONIC, &native->presented_at);
+    }
+
+    // Target a 60 Hz client callback cadence while work is pending. With no
+    // fresh scene damage or frame callback the one-shot timer stays disarmed.
+    return wl_event_source_timer_update(native->frame_timer, 16) == 0;
+}
+
+static void output_destroy(struct wlr_output *output) {
+    wlr_output_finish(output);
+}
+
+static const struct wlr_output_impl output_impl = {
+    .test = output_test, .commit = output_commit,
+    .get_primary_formats = output_formats, .destroy = output_destroy,
+};
+
+static void input_reset(struct NativeDesktop *native, uint32_t time) {
+    struct wlr_keyboard *keyboard = &native->keyboard;
+    while (keyboard->num_keycodes) {
+        struct wlr_keyboard_key_event event = {
+            .time_msec = time, .keycode = keyboard->keycodes[keyboard->num_keycodes - 1],
+            .state = WL_KEYBOARD_KEY_STATE_RELEASED, .update_state = true,
+        };
+        wlr_keyboard_notify_key(keyboard, &event);
+    }
+    // Input reports can restart after a VT switch or queue discontinuity.
+    // Release the buttons this seat actually reported.
+    while (native->pointer.button_count) {
+        const uint32_t code = native->pointer.buttons[native->pointer.button_count - 1];
+        struct wlr_pointer_button_event event = {&native->pointer, time, code, WL_POINTER_BUTTON_STATE_RELEASED};
+        wlr_pointer_notify_button(&native->pointer, &event);
+    }
+}
+
+static void scroll_axis(struct NativeDesktop *native, uint32_t time, enum wl_pointer_axis axis, int steps) {
+    if (!steps)
+        return;
+    // Preserve sign and units without letting malformed coordinates overflow
+    // the Wayland fixed-point delta or v120 event.
+    if (steps < INT32_MIN / 3840 || steps > INT32_MAX / 3840)
+        return;
+    struct wlr_pointer_axis_event event = {
+        .pointer = &native->pointer, .time_msec = time, .orientation = axis,
+        .source = WL_POINTER_AXIS_SOURCE_WHEEL,
+        .relative_direction = WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL,
+        .delta = 15.0 * steps, .delta_discrete = WLR_POINTER_AXIS_DISCRETE_STEP * steps,
+    };
+    wl_signal_emit_mutable(&native->pointer.events.axis, &event);
+}
+
+static void consume_input(struct NativeDesktop *native, const struct tunix_seat_event *event) {
+    struct wlr_pointer *pointer = &native->pointer;
+    switch (event->kind) {
+    case TU_SEAT_RESET:
+        input_reset(native, event->time);
+        break;
+    case TU_SEAT_KEY: {
+        struct wlr_keyboard_key_event key = {.time_msec = event->time, .keycode = event->a,
+            .state = event->b ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED,
+            .update_state = true};
+        if (event->a >= 0 && (event->b == 0 || event->b == 1))
+            wlr_keyboard_notify_key(&native->keyboard, &key);
+        break;
+    }
+    case TU_SEAT_MOTION: {
+        struct wlr_pointer_motion_event motion = {pointer, event->time, event->a, event->b, event->a, event->b};
+        wl_signal_emit_mutable(&pointer->events.motion, &motion);
+        break;
+    }
+    case TU_SEAT_BUTTON: {
+        struct wlr_pointer_button_event button = {pointer, event->time, event->a,
+            event->b ? WL_POINTER_BUTTON_STATE_PRESSED : WL_POINTER_BUTTON_STATE_RELEASED};
+        if (event->a >= 0 && (event->b == 0 || event->b == 1))
+            wlr_pointer_notify_button(pointer, &button);
+        break;
+    }
+    case TU_SEAT_SCROLL:
+        scroll_axis(native, event->time, WL_POINTER_AXIS_HORIZONTAL_SCROLL, event->a);
+        scroll_axis(native, event->time, WL_POINTER_AXIS_VERTICAL_SCROLL, event->b);
+        break;
+    default:
+        return;
+    }
+    wl_signal_emit_mutable(&pointer->events.frame, pointer);
+}
+
+static void detach_input(struct NativeDesktop *native) {
+    if (native->input_source) {
+        wl_event_source_remove(native->input_source);
+        native->input_source = NULL;
+    }
+    if (native->input >= 0) {
+        close(native->input);
+        native->input = -1;
+        input_reset(native, 0);
+    }
+}
+
+static int input_event(int fd, uint32_t mask, void *opaque) {
+    struct NativeDesktop *native = opaque;
+    // Share the event loop with client commits even during continuous input.
+    for (unsigned i = 0; i < 64; ++i) {
+        struct tunix_seat_event packet[TU_SEAT_PACKET_EVENTS];
+        const ssize_t bytes = recv(fd, packet, sizeof(packet), MSG_TRUNC | MSG_DONTWAIT);
+        if (bytes < 0 && errno == EINTR)
+            continue;
+        if (bytes < 0 && errno == EAGAIN && !(mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)))
+            return 0;
+        if (!bytes || (bytes < 0 && (mask & WL_EVENT_HANGUP))) {
+            // display-srv can withdraw input before the park command arrives.
+            detach_input(native);
+            return 0;
+        }
+        if (bytes < 0 || (size_t)bytes > sizeof(packet) || (size_t)bytes % sizeof(packet[0])) {
+            fail(native);
+            return 0;
+        }
+        for (size_t n = 0; n < (size_t)bytes / sizeof(packet[0]); ++n)
+            consume_input(native, &packet[n]);
+    }
+    return 0;
+}
+
+static bool open_lease(struct NativeDesktop *native, int scope) {
+    const int error = native->accelerated ? tunix_display_begin_gpu(scope, 0, &native->gpu) :
+        tunix_display_begin(scope, 0, &native->lease);
+    close(scope);
+    if (error)
+        return false;
+    native->width = native->accelerated ? native->gpu.width : native->lease.width;
+    native->height = native->accelerated ? native->gpu.height : native->lease.height;
+    if (native->accelerated && native->accel && native->provider != native->gpu.provider) {
+        errno = ESTALE;
+        return false;
+    }
+    native->provider = native->gpu.provider;
+    if (!native->width || !native->height || native->width > INT_MAX / 4 ||
+        native->height > INT_MAX || native->lease.stride > INT_MAX) {
+        errno = EOVERFLOW;
+        return false;
+    }
+    return true;
+}
+
+static bool attach_input(struct NativeDesktop *native, int input) {
+    native->input = input;
+    native->input_source = wl_event_loop_add_fd(wl_display_get_event_loop(native->display), input,
+                                                WL_EVENT_READABLE, input_event, native);
+    return native->input_source != NULL;
+}
+
+static bool park(struct NativeDesktop *native) {
+    detach_input(native);
+    if (native->output.enabled) {
+        struct wlr_output_state state;
+        wlr_output_state_init(&state);
+        wlr_output_state_set_enabled(&state, false);
+        const bool disabled = wlr_output_commit_state(&native->output, &state);
+        wlr_output_state_finish(&state);
+        if (!disabled)
+            return false;
+    }
+
+    // Destroy every reference to leased pixels before the lease can unmap.
+    wlr_swapchain_destroy(native->output.swapchain);
+    native->output.swapchain = NULL;
+    if (native->buffer)
+        return false;
+    native->presented = 0;
+    if (native->gpu.fd >= 0)
+        return tunix_display_end_gpu(&native->gpu) == 0;
+    return !native->lease.lease || tunix_display_end(&native->lease) == 0;
+}
+
+bool native_enable(struct NativeDesktop *native) {
+    struct wlr_output_state state;
+    wlr_output_state_init(&state);
+    wlr_output_state_set_enabled(&state, true);
+    wlr_output_state_set_custom_mode(&state, native->width, native->height, 60000);
+    const bool enabled = wlr_output_commit_state(&native->output, &state);
+    wlr_output_state_finish(&state);
+    return enabled;
+}
+
+static int control_event(int fd, uint32_t mask, void *opaque) {
+    struct NativeDesktop *native = opaque;
+    struct tunix_seat_transition change;
+    const ssize_t count = recv(fd, &change, sizeof(change), MSG_TRUNC | MSG_DONTWAIT);
+    if (count < 0 && (errno == EINTR || (errno == EAGAIN && !(mask & WL_EVENT_HANGUP))))
+        return 0;
+    if (count == 0 || (count == sizeof(change) && !change.reserved && change.operation == TU_SEAT_END_SESSION)) {
+        wl_display_terminate(native->display);
+        return 0;
+    }
+    if (count == sizeof(change) && !change.reserved) {
+        if (change.operation == TU_SEAT_SUSPEND_OUTPUT && native->enabled) {
+            if (park(native) && send(fd, "p", 1, MSG_NOSIGNAL) == 1)
+                return 0;
+        } else if (change.operation == TU_SEAT_RESUME_OUTPUT && !native->enabled &&
+                   change.display_fd >= 0 && change.seat_fd >= 0) {
+            native->ready = false;
+            if (open_lease(native, change.display_fd) && attach_input(native, change.seat_fd) &&
+                native_enable(native))
+                return 0; // Acknowledge when the first new frame has retired.
+            if (native->input < 0)
+                close(change.seat_fd);
+        }
+    }
+    fail(native);
+    return 0;
+}
+
+static bool backend_start(struct wlr_backend *base) {
+    struct NativeDesktop *native = wl_container_of(base, native, backend);
+    wl_signal_emit_mutable(&base->events.new_output, &native->output);
+    wl_signal_emit_mutable(&base->events.new_input, &native->keyboard.base);
+    wl_signal_emit_mutable(&base->events.new_input, &native->pointer.base);
+    return true;
+}
+
+static void backend_destroy(struct wlr_backend *base) {
+    struct NativeDesktop *native = wl_container_of(base, native, backend);
+    native_stop(native);
+}
+
+static const struct wlr_backend_impl backend_impl = {.start = backend_start, .destroy = backend_destroy};
+static const struct wlr_pointer_impl pointer_impl = {.name = "Tunix seat"};
+
+struct NativeDesktop *native_create(struct wl_display *display, bool accelerated) {
+    struct NativeDesktop *native = calloc(1, sizeof(*native));
+    if (!native)
+        return NULL;
+    native->display = display;
+    native->control = native->input = native->gpu.fd = -1;
+    native->accelerated = accelerated;
+    struct wl_event_loop *loop = wl_display_get_event_loop(display);
+    wlr_backend_init(&native->backend, &backend_impl);
+    native->backend.buffer_caps = WLR_BUFFER_CAP_DATA_PTR;
+    wlr_allocator_init(&native->allocator, &allocator_impl, WLR_BUFFER_CAP_DATA_PTR);
+    wlr_pointer_init(&native->pointer, &pointer_impl, "Tunix pointer");
+    wlr_keyboard_init(&native->keyboard, NULL, "Tunix keyboard");
+    struct wlr_output_state initial;
+    wlr_output_state_init(&initial);
+    wlr_output_init(&native->output, &native->backend, &output_impl, loop, &initial);
+    wlr_output_state_finish(&initial);
+    wlr_output_set_name(&native->output, "TUNIX-1");
+    wlr_output_set_description(&native->output, "Tunix foreground display");
+    native->frame_timer = wl_event_loop_add_timer(loop, frame_ready, native);
+
+    native->control = request_session();
+    if (native->control >= 0 && native->frame_timer &&
+        wlr_drm_format_set_add(&native->formats, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR) &&
+        wlr_drm_format_set_add(&native->formats, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_INVALID)) {
+        int input = -1;
+        int scope = negotiate(native->control, &input, false);
+        if (scope >= 0 && input >= 0 && open_lease(native, scope) && attach_input(native, input)) {
+            native->control_source = wl_event_loop_add_fd(loop, native->control, WL_EVENT_READABLE,
+                                                          control_event, native);
+            if (native->control_source)
+                return native;
+        }
+        if (input >= 0 && native->input < 0)
+            close(input);
+        if (scope >= 0 && input < 0)
+            close(scope);
+    }
+    native_stop(native);
+    return NULL;
+}
+
+struct wlr_allocator *native_allocator(struct NativeDesktop *native) {
+    return &native->allocator;
+}
+
+struct wlr_backend *native_backend(struct NativeDesktop *native) {
+    return &native->backend;
+}
+
+struct wlr_output *native_output(struct NativeDesktop *native) {
+    return &native->output;
+}
+
+struct wlr_renderer *native_renderer(struct NativeDesktop *native) {
+    if (!native->accelerated)
+        return wlr_pixman_renderer_create();
+    native->accel = accel_create(native->display, native->gpu.provider);
+    return native->accel ? accel_renderer(native->accel) : NULL;
+}
+
+bool native_publish(struct NativeDesktop *native) {
+    if (!native->ready && native->presented) {
+        if (send(native->control, "r", 1, MSG_NOSIGNAL) != 1) {
+            fail(native);
+            return false;
+        }
+        native->ready = true;
+    }
+    return true;
+}
+
+bool native_failed(const struct NativeDesktop *native) {
+    return native->failed;
+}
+
+void native_stop(struct NativeDesktop *native) {
+    park(native);
+    if (native->control_source)
+        wl_event_source_remove(native->control_source);
+    if (native->frame_timer)
+        wl_event_source_remove(native->frame_timer);
+    if (native->control >= 0)
+        close(native->control);
+    wlr_keyboard_finish(&native->keyboard);
+    wlr_pointer_finish(&native->pointer);
+    wlr_output_destroy(&native->output);
+    wlr_allocator_destroy(&native->allocator);
+    wlr_drm_format_set_finish(&native->formats);
+    wlr_backend_finish(&native->backend);
+    free(native->rectangles);
+    free(native);
+}

@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "name": "harfbuzz",
+  "package_version": "12.3.2",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/harfbuzz/harfbuzz/releases/download/12.3.2/harfbuzz-12.3.2.tar.xz",
+    "sha256": "6f6db164359a2da5a84ef826615b448b33e6306067ad829d85d5b0bf936f1bb8"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install"
+  ],
+  "build_system": "meson",
+  "cxx": true,
+  "build_dependencies": [
+    "libglib2.0-dev",
+    "libfreetype-dev",
+    "libm-dev",
+    "libstdc++-15-dev"
+  ],
+  "runtime_dependencies": [
+    "libglib2.0-0t64",
+    "libfreetype6",
+    "libm",
+    "libstdc++6"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Dfreetype=enabled",
+    "-Dglib=enabled",
+    "-Dwith_libstdcxx=true",
+    "-Dtests=disabled",
+    "-Dutilities=disabled"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libharfbuzz0b/COPYING"
+    ]
+  ],
+  "package_name": "libharfbuzz0b",
+  "subpackages": {
+    "libharfbuzz-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/lib/libharfbuzz.so",
+        "usr/lib/libharfbuzz-subset.so"
+      ],
+      "runtime_dependencies": [
+        "libharfbuzz0b"
+      ]
+    }
+  }
+}

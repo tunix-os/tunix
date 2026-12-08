@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "name": "spdlog",
+  "package_version": "1.17.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/gabime/spdlog/tar.gz/refs/tags/v1.17.0",
+    "sha256": "d8862955c6d74e5846b3f580b1605d2428b11d97a410d86e2fb13e857cd3a744"
+  },
+  "host_tools": [
+    "cmake",
+    "make",
+    "pkg-config",
+    "patch",
+    "install"
+  ],
+  "build_system": "cmake",
+  "cxx": true,
+  "build_dependencies": [
+    "libfmt-dev",
+    "libstdc++-15-dev",
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libfmt12",
+    "libstdc++6",
+    "libm"
+  ],
+  "configure_args": [
+    "-DSPDLOG_BUILD_SHARED=ON",
+    "-DSPDLOG_BUILD_EXAMPLE=OFF",
+    "-DSPDLOG_FMT_EXTERNAL=ON"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE",
+      "{destdir}/usr/share/licenses/libspdlog1.17/LICENSE"
+    ]
+  ],
+  "package_name": "libspdlog1.17",
+  "subpackages": {
+    "libspdlog-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/cmake",
+        "usr/lib/pkgconfig",
+        "usr/lib/libspdlog.so"
+      ],
+      "runtime_dependencies": [
+        "libspdlog1.17"
+      ]
+    }
+  }
+}

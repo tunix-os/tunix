@@ -1,0 +1,22 @@
+--- a/gmodule/gmodule-dl.c
++++ b/gmodule/gmodule-dl.c
+@@ -135,6 +135,10 @@
+   gpointer handle;
+   
+   lock_dlerror ();
++#ifdef __tunix__
++  /* The Tunix loader performs eager binding for every module. */
++  bind_lazy = FALSE;
++#endif
+   handle = dlopen (file_name,
+                    (bind_local ? RTLD_LOCAL : RTLD_GLOBAL) | (bind_lazy ? RTLD_LAZY : RTLD_NOW));
+   if (!handle)
+@@ -169,6 +173,8 @@
+   lock_dlerror ();
+ #if defined(__ANDROID__) || defined(__NetBSD__)
+   handle = RTLD_DEFAULT;
++#elif defined(__tunix__)
++  handle = dlopen (NULL, RTLD_GLOBAL | RTLD_NOW);
+ #else
+   handle = dlopen (NULL, RTLD_GLOBAL | RTLD_LAZY);
+ #endif

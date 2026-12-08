@@ -9,7 +9,22 @@ cleanup() {
     rmdir "$runtime" 2>/dev/null || :
 }
 trap cleanup EXIT
-if [ "$#" -eq 0 ]; then
-    set -- --terminal -- /usr/bin/tvvt
+if [ "${1-}" = "--desktop" ]; then
+    shift
+    /usr/bin/tunix-desktop --local-session --socket "$WAYLAND_DISPLAY" "$@"
+    exit
+fi
+if [ "${1-}" = "--terminal-only" ]; then
+    shift
+    set -- "$@" --terminal -- /usr/bin/tvvt
+elif [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = "--gpu" ]; }; then
+    if [ -x /usr/bin/tunix-desktop ]; then
+        if [ -x /usr/bin/waybar ]; then
+            set -- "$@" --panel /usr/bin/waybar
+        fi
+        /usr/bin/tunix-desktop --local-session --socket "$WAYLAND_DISPLAY" "$@"
+        exit
+    fi
+    set -- "$@" --terminal -- /usr/bin/tvvt
 fi
 /usr/bin/tunix-compositor --local-session --socket "$WAYLAND_DISPLAY" "$@"

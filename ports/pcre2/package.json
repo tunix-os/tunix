@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "name": "pcre2",
+  "package_version": "10.47",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.47/pcre2-10.47.tar.bz2",
+    "sha256": "47fe8c99461250d42f89e6e8fdaeba9da057855d06eb7fc08d9ca03fd08d7bc7"
+  },
+  "host_tools": [
+    "cmake",
+    "make",
+    "pkg-config",
+    "patch",
+    "install"
+  ],
+  "build_system": "cmake",
+  "configure_args": [
+    "-DBUILD_SHARED_LIBS=ON",
+    "-DBUILD_STATIC_LIBS=OFF",
+    "-DPCRE2_BUILD_PCRE2GREP=OFF",
+    "-DPCRE2_BUILD_TESTS=OFF",
+    "-DPCRE2_BUILD_PCRE2_16=ON",
+    "-DPCRE2_BUILD_PCRE2_32=ON",
+    "-DPCRE2_SYMVERS=OFF"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENCE.md",
+      "{destdir}/usr/share/licenses/libpcre2-8-0/LICENCE.md"
+    ]
+  ],
+  "package_name": "libpcre2-8-0",
+  "subpackages": {
+    "libpcre2-16-0": {
+      "globs": [
+        "usr/lib/libpcre2-16.so.0*"
+      ]
+    },
+    "libpcre2-32-0": {
+      "globs": [
+        "usr/lib/libpcre2-32.so.0*"
+      ]
+    },
+    "libpcre2-posix3": {
+      "globs": [
+        "usr/lib/libpcre2-posix.so.3*"
+      ]
+    },
+    "libpcre2-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/lib/cmake",
+        "usr/bin/pcre2-config",
+        "usr/share/man"
+      ],
+      "globs": [
+        "usr/lib/libpcre2-*.so"
+      ],
+      "runtime_dependencies": [
+        "libpcre2-8-0",
+        "libpcre2-16-0",
+        "libpcre2-32-0",
+        "libpcre2-posix3"
+      ]
+    }
+  }
+}

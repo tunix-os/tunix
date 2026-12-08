@@ -1,0 +1,62 @@
+{
+  "version": 1,
+  "name": "cairomm-1.0",
+  "package_version": "1.14.5",
+  "source": {
+    "kind": "archive",
+    "url": "https://cairographics.org/releases/cairomm-1.14.5.tar.xz",
+    "sha256": "70136203540c884e89ce1c9edfb6369b9953937f6cd596d97c78c9758a5d48db"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install"
+  ],
+  "build_system": "meson",
+  "cxx": true,
+  "build_dependencies": [
+    "libcairo2-dev",
+    "libsigc++-2.0-dev",
+    "libstdc++-15-dev",
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libcairo2",
+    "libsigc++-2.0-0v5",
+    "libstdc++6",
+    "libm"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Dbuild-examples=false",
+    "-Dbuild-tests=false"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libcairomm-1.0-1v5/COPYING"
+    ]
+  ],
+  "package_name": "libcairomm-1.0-1v5",
+  "subpackages": {
+    "libcairomm-1.0-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/lib/cairomm-1.0/include",
+        "usr/lib/libcairomm-1.0.so"
+      ],
+      "runtime_dependencies": [
+        "libcairomm-1.0-1v5"
+      ]
+    }
+  },
+  "cflags": [
+    "-D_GNU_SOURCE"
+  ]
+}

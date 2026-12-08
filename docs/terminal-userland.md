@@ -6,7 +6,7 @@ licenses and manuals accompany the installed files. Libraries and shell modules
 use `/usr/lib`, headers `/usr/include`, and functions/data `/usr/share`.
 They share Tunix's libc, CET, compiler ISA baseline and optional GCC LTO.
 
-`make demo` includes these packages and starts `/usr/bin/zsh` after login. `/bin/sh` remains
+`make demo` includes these packages and starts `/usr/bin/zsh` in TVVT after login. `/bin/sh` remains
 BusyBox for scripts; the embedded boot/recovery image remains independent of
 ports. Missing zsh falls back to BusyBox, including `/recovery/bin/sh` when the
 disk root lacks a bootstrap shell. Explicit Bash builds retain their selection.

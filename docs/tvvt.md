@@ -1,17 +1,22 @@
 # Tunix Virtual VT {#tvvt_terminal}
 
-`tvvt` opens the account's login shell in a single fullscreen graphical
-terminal. From a local foreground login, run `startwayland`. To start at the
-graphical greeter, boot with `make -j32 demo DEMO_LOGIN_POLICY=graphical`. The
-greeter presents a white `login: ` prompt on black and hides password input.
-First-account setup and rejected-login feedback use the same screen.
+`make demo` opens the graphical greeter. Log in as `root` with an empty
+password to start the desktop with Waybar and a TVVT terminal running zsh.
+The greeter presents a white `login: ` prompt on black and hides password
+input. Use `DEMO_LOGIN_POLICY=graphical` to try first-administrator setup or
+`DEMO_LOGIN_POLICY=demo` for a text login.
+
+From a local foreground text login, `startwayland` opens the same desktop and
+`startwayland --terminal-only` opens the standalone fullscreen terminal.
+Use `shutdown` or `reboot` from TVVT to start the normal init-managed power
+sequence. See [shutdown and reboot](power.md).
 
 | Input | Action |
 | --- | --- |
 | Ctrl+Alt+F12 | Switch between the graphical session and its physical text VT. At the greeter, dismiss it for one text login. |
 | Ctrl+Alt+Backspace | End the graphical session. |
 | Wheel | Move by rows through scrollback when applications leave mouse tracking disabled. |
-| Pointer | The up-left arrow (U+2196) points at the click location. |
+| Pointer | The desktop uses the Vimix cursor theme. The standalone terminal uses the up-left arrow (U+2196). |
 | Ctrl+Shift+Page Up / Page Down | Move one viewport through the primary screen’s scrollback. Plain Page Up and Page Down go to the foreground application. |
 | Left drag | Select text to copy into the session-local selection. |
 | Shift + left drag | Select text while an application has enabled mouse tracking. |
@@ -106,7 +111,6 @@ while the top row receives PTY echo.
 
 | Virtual IOMMU | Prompt repaint, idle median | Prompt repaint, loaded median | Regular refresh timer, idle median |
 | --- | ---: | ---: | ---: |
-
 | AMD-Vi | 9.0 ms | 14.1 ms | 24.1 ms |
 | VT-d | 9.5 ms | 14.4 ms | 24.2 ms |
 | AMD-Vi, full LTO | 9.0 ms | 17.4 ms | 24.5 ms |
@@ -114,31 +118,119 @@ while the top row receives PTY echo.
 These samples include QEMU capture overhead. Panel latency requires a
 physical measurement.
 
-## Nested desktop development
+## wlroots desktop
 
-Build the `tunix-desktop` port and run `startwayland -- /usr/bin/tunix-desktop`
-from a local login. An existing Wayland session can also start `tunix-desktop`
-directly. This profile uses wlroots with a nested Pixman output. The existing
-fullscreen terminal remains the default `startwayland` session while the native
-desktop backend is developed.
+Demo images include `tunix-desktop` and `waybar`. The default session uses
+native Pixman with Waybar. To try native EGL, boot with
+`make -j32 demo QEMU_VIRGL=1 DEMO_LOGIN_POLICY=demo` and run
+`startwayland --gpu` from the text login shell. Use `startwayland --desktop`
+for a desktop without the panel or add `--panel /path/to/program` to choose a
+different panel. Within an existing Wayland session, run `tunix-desktop` to
+use the nested Pixman backend.
 
 | Component | Behavior |
 | --- | --- |
 | Background | The compositor opens a private connection for one `tvvt` client. Its controlling shell opens independent GUI connections through the public session socket. The app ID carries no background authority. |
-| Applications | Ordinary XDG toplevels stack over the terminal. Mapping and clicking a window can focus it. Fullscreen covers the output, with the terminal and panel retained underneath. |
-| Panel | `--panel /path/to/program` launches the session's layer-shell client. Its visible exclusive zone defines the terminal work area. A panel exit restores the area. |
+| Applications | Ordinary XDG toplevels stack over the terminal. The compositor and client negotiate frames through `xdg-decoration`. Clients can draw their own decorations. |
+| Window controls | Drag the title bar to move a framed window or drag an edge to resize it. The buttons minimize, toggle maximize, and request close. Maximizing uses the panel-adjusted work area. Fullscreen covers the entire output. |
+| Panel | `--panel /path/to/program` launches the session's panel over a private connection. Waybar discovers the monitor through `xdg-output`. The visible layer-shell exclusive zone defines the work area. The compositor restores the area when the panel exits and then retries the panel. |
+| Taskbar | The panel connection also receives `wlr-foreign-toplevel-management` for Waybar's `wlr/taskbar` module. It can list and control mapped application windows, including minimized ones. The background terminal is excluded. Ordinary connections receive neither panel global. |
 | Mouse pointer | The dark upstream Vimix cursor set is installed by `vimix-cursors`. `XCURSOR_THEME` and `XCURSOR_SIZE` override the session defaults. wlroots uses each image's hotspot and accepts named shapes and pointer surfaces from the focused client. |
+| Desktop shortcuts | Super+Escape raises or lowers the terminal. Ctrl+Alt+F12 switches between the desktop and its text console. Ctrl+Alt+Backspace exits a native graphical session. |
+
+### Native rendering and recovery
+
+The compositor redeems the same scoped foreground-login handoff as the
+terminal-only session. The seat and scanout descriptors go directly to the
+compositor. Applications and the panel receive ordinary Wayland connections.
+The bar can manage application windows within that session. It receives no
+seat control, GPU queue ownership or modesetting authority.
+
+| Path | Ownership and data movement |
+| --- | --- |
+| Pixman | The render target aliases the leased pixel buffer. Commit submits the damage rectangles and waits for the driver's retirement acknowledgement before writing the target again. |
+| EGL | The native renderer imports fenced, immutable Mesa allocation leaves from the same GPU provider. Its own texture pin allows a redraw after releasing the client's Wayland buffer. Checked SHM clients upload changed rectangles. The compositor renders damaged regions to a persistent GPU target and presents through the existing GPU lease. The provider may blit the complete target for scanout. |
+| VT switch | The compositor releases the previous buffer and lease before acknowledging suspension. It retains the scene, reacquires the display and input descriptors on resume, and repaints before acknowledging readiness. |
+| Compositor exit | Display policy restores the original text VT when the private compositor control channel closes. The panel has its own process and a retry delay. |
+
+Waybar reads `/etc/xdg/waybar/config.jsonc` and `style.css` by default.
+Personal files under `~/.config/waybar` override those defaults. Tunix's
+initial configuration provides a clock and application taskbar. The clock's
+numeric format uses the C locale while GTK and TVVT use the account's UTF-8
+locale. The panel shares the desktop's standard Wayland pointer, keyboard and
+clipboard protocols. This package enables the modules used on Tunix and
+other modules that build without Linux services.
+
+### Window frame theme
+
+The compositor reads `/etc/tunix-desktop.conf` and then
+`$HOME/.config/tunix-desktop/theme` at session startup. Set one value per line
+with no spaces around `=`. A user's theme overrides individual system defaults.
+
+| Key | Value | Example |
+| --- | --- | --- |
+| `active`, `inactive` | Focused and unfocused frame colors in `#RRGGBB` | `active=#314762` |
+| `border` | Border width in pixels, from 1 to 16 | `border=3` |
+| `title_height` | Title-bar height in pixels, from 16 to 96 | `title_height=26` |
+| `buttons` | Left-to-right permutation of `-` for minimize, `+` for maximize/restore, and `x` for close | `buttons=-+x` |
+| `font` | Absolute path to a FreeType-readable title font | `font=/usr/share/fonts/truetype/firacode/FiraCode-Regular.ttf` |
+
+### Validation
 
 Run `make -j32 test-tvvt-desktop IOMMU_TEST_VENDOR=amd LTO_DEFAULT=1` or use
 `IOMMU_TEST_VENDOR=intel`. The fixture starts a real `tvvt` PTY and launches a
-Wayland client from its shell environment. A private layer-shell panel reserves
-space. Captured parent pixels check the work area, fullscreen transitions, panel
-exit, and the Vimix pointer near its hotspot. The probe also checks focus across
-overlapping windows and the surviving terminal. The public application
-connection cannot bind the panel global.
+Wayland client from its shell environment. It checks both decoration modes,
+configured frame colors and button order, mouse move and resize, taskbar
+publication and control, and the Vimix pointer near its hotspot. It also checks
+focus, fullscreen, a private keymap mapping and live keystroke, panel exit, and
+the authority boundary between the panel and ordinary clients.
 [Vimix cursor assets](https://github.com/vinceliuice/Vimix-cursors).
+
+Use `test-tvvt-native` to exercise native scanout with an authenticated
+foreground login. `TVVT_NATIVE_PANEL=gtk` selects the GTK window and layer-shell
+probe. `TVVT_NATIVE_PANEL=waybar` selects the packaged clock and taskbar.
+`TVVT_NATIVE_RENDERER=egl` adds an independent VirGL client and the fullscreen
+transition. Add `TVVT_TEST_APPS=1` to check damage when reusing two buffers
+and to repeat the htop alternate-screen transition. Run AMD and Intel virtual
+IOMMUs sequentially. The fixture stores
+display-path, idle-presentation and host-observed taskbar timings in the
+per-run login report under `build/tvvt-native`. Host observations include
+QEMU input and screen capture overhead.
+Add `TVVT_NATIVE_LATENCY=1 TVVT_NATIVE_RENDERER=egl` on the Ryzen reference
+host to record 1,000 key-to-pixel samples through the existing W4 observer.
+The reference run used AMD-Vi at 1920×1080, with two guest vCPUs pinned to
+one host LLC and QEMU helpers on the other. It used the native VirGL
+compositor in a separate session without the panel or debug tracing.
+
+| RFB-observed key-to-pixel samples | p50 | p95 | p99 |
+| ---: | ---: | ---: | ---: |
+| 1,000 | 17.73 ms | 31.08 ms | 34.47 ms |
+
+The samples include host input and capture overhead. Use the same placement
+and observer to compare future compositor and scheduler changes in W9.
+
+| 1920×1080 native demo session | AMD virtual IOMMU | Intel virtual IOMMU |
+| --- | --- | --- |
+| Pixman with Waybar | Passed | Passed |
+| VirGL with Waybar and a fullscreen GLFW/EGL client | Passed | Passed |
+| Pixman presents in a one-second idle sample | 1 | 1 |
+| VirGL presents in a one-second idle sample | 2 | 2 |
+
+The native checks covered clock text, task minimization, restoration and close,
+VT switching with a live window, and recovery after killing the panel and
+compositor. The nested desktop, graphical greeter and seat regression suites also
+passed with both virtual IOMMUs. A full-size demo built from cached packages
+passed graphical login, automatic desktop startup, logout and relogin, and
+clean ACPI shutdown from the text VT.
 
 The terminal uses two SHM buffers in the wlroots session because a renderer can
 retain the front until it receives a replacement. Each buffer tracks stale rows
-and its prior cursor, letting the terminal repaint changed cell spans while
-the other buffer is held by the compositor.
+and its prior cursor. TVVT repairs the selected buffer against its own contents
+and reports Wayland damage against the last committed frame. The compositor can
+then update pixels that changed on screen even if the recycled buffer already
+contains their new values.
+
+The original compositor missed a color change in the two-buffer regression.
+The updated native path passed with both virtual IOMMUs. A separate demo run
+alternated htop and Vim eight times, selecting and clearing shell text between
+applications and checking that each exit restored the same pixels.

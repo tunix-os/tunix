@@ -111,6 +111,16 @@ int main() {
     auto object = fresh();
     inspect(object);
     assert(object.symbol_count == 2 && object.tls_offset == 4);
+    // Startup mappings already live until exit, unlike runtime modules.
+    dynamic[4] = {0x6ffffffb, 8}; // DT_FLAGS_1, DF_1_NODELETE
+    auto startup = fresh();
+    inspect(startup);
+    auto runtime = fresh();
+    size_t runtime_tls = 0;
+    const char* reason = nullptr;
+    assert(!tunix::loader::inspect(runtime, runtime_tls, reason));
+    assert(reason && !strcmp(reason, "unsupported loader flags"));
+    dynamic[4] = {};
     // Compiler drivers export enough names to exceed the old one-MiB
     // .dynstr cap. Admission follows the containing readable segment.
     {

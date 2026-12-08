@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "name": "waybar",
+  "package_version": "0.16.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/Alexays/Waybar/tar.gz/refs/tags/0.16.0",
+    "sha256": "ce74962053002c35e80f569298baebd6887088c80454d0ce9a2c9ca5e21e97c7"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install",
+    "wayland-scanner",
+    "glib-compile-resources",
+    "python3"
+  ],
+  "build_system": "meson",
+  "config_files": ["etc/xdg/waybar/config.jsonc", "etc/xdg/waybar/style.css"],
+  "cxx": true,
+  "build_dependencies": [
+    "libgtkmm-3.0-dev",
+    "libgtk-layer-shell-dev",
+    "libglibmm-2.4-dev",
+    "libsigc++-2.0-dev",
+    "libglib2.0-dev",
+    "libgtk-3-dev",
+    "libfmt-dev",
+    "libspdlog-dev",
+    "libjsoncpp-dev",
+    "libwayland-dev",
+    "wayland-protocols",
+    "libstdc++-15-dev",
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libgtkmm-3.0-1t64",
+    "libgtk-layer-shell0",
+    "libglibmm-2.4-1t64",
+    "libsigc++-2.0-0v5",
+    "libglib2.0-0t64",
+    "libgtk-3-0t64",
+    "libfmt12",
+    "libspdlog1.17",
+    "libjsoncpp26",
+    "libwayland-client0",
+    "libwayland-cursor0",
+    "libstdc++6",
+    "tzdata",
+    "libm"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Dsysconfdir=/etc",
+    "-Ddefault_library=shared",
+    "-Dmango=false",
+    "-Dniri=false"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE",
+      "{destdir}/usr/share/licenses/waybar/LICENSE"
+    ]
+  ],
+  "cflags": [
+    "-D_GNU_SOURCE"
+  ]
+}

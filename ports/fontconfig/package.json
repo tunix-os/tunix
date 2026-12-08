@@ -1,0 +1,64 @@
+{
+  "version": 1,
+  "name": "fontconfig",
+  "package_version": "2.17.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://deb.debian.org/debian/pool/main/f/fontconfig/fontconfig_2.17.1.orig.tar.gz",
+    "sha256": "f07504cef87f171ee1748352e2df9b9f125352f620fa0d03a9284306ea2c40a4"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install",
+    "gperf",
+    "python3"
+  ],
+  "build_system": "meson",
+  "build_dependencies": [
+    "libfreetype-dev",
+    "libexpat1-dev",
+    "uuid-dev",
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libfreetype6",
+    "libexpat1",
+    "libm",
+    "fonts-firacode"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Dcache-build=disabled",
+    "-Dxml-backend=expat",
+    "-Ddefault-fonts-dirs=/usr/share/fonts",
+    "-Dadditional-fonts-dirs=",
+    "-Dsysconfdir=/etc",
+    "-Dlocalstatedir=/var",
+    "-Dtools=enabled"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libfontconfig1/COPYING"
+    ]
+  ],
+  "package_name": "libfontconfig1",
+  "subpackages": {
+    "libfontconfig-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/lib/libfontconfig.so"
+      ],
+      "runtime_dependencies": [
+        "libfontconfig1"
+      ]
+    }
+  }
+}

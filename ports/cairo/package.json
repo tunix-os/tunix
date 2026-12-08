@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "name": "cairo",
+  "package_version": "1.18.4",
+  "source": {
+    "kind": "archive",
+    "url": "https://cairographics.org/releases/cairo-1.18.4.tar.xz",
+    "sha256": "445ed8208a6e4823de1226a74ca319d3600e83f6369f99b14265006599c32ccb"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install"
+  ],
+  "build_system": "meson",
+  "build_dependencies": [
+    "libfontconfig-dev",
+    "libfreetype-dev",
+    "libglib2.0-dev",
+    "libpixman-1-dev",
+    "libpng-dev",
+    "libm-dev",
+    "zlib1g-dev"
+  ],
+  "runtime_dependencies": [
+    "libfontconfig1",
+    "libfreetype6",
+    "libglib2.0-0t64",
+    "libpixman-1-0",
+    "libpng16-16t64",
+    "libm",
+    "zlib1g"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "-Dauto_features=disabled",
+    "-Dfontconfig=enabled",
+    "-Dfreetype=enabled",
+    "-Dglib=enabled",
+    "-Dpng=enabled",
+    "-Dzlib=enabled"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libcairo2/COPYING"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING-LGPL-2.1",
+      "{destdir}/usr/share/licenses/libcairo2/COPYING-LGPL-2.1"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING-MPL-1.1",
+      "{destdir}/usr/share/licenses/libcairo2/COPYING-MPL-1.1"
+    ]
+  ],
+  "package_name": "libcairo2",
+  "subpackages": {
+    "libcairo2-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/pkgconfig",
+        "usr/lib/libcairo.so",
+        "usr/lib/libcairo-gobject.so",
+        "usr/lib/libcairo-script-interpreter.so"
+      ],
+      "runtime_dependencies": [
+        "libcairo2"
+      ]
+    }
+  }
+}

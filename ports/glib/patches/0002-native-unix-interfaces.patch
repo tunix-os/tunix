@@ -1,0 +1,197 @@
+--- a/gio/gnetworking.c
++++ b/gio/gnetworking.c
+@@ -56,6 +56,22 @@
+ gboolean
+ g_getservbyname_ntohs (const char *name, const char *proto, guint16 *out_port)
+ {
++#ifdef __tunix__
++  struct addrinfo hints = {0}, *result;
++  hints.ai_family = AF_INET;
++  hints.ai_flags = AI_NUMERICHOST;
++  if (g_strcmp0 (proto, "tcp") == 0)
++    hints.ai_protocol = IPPROTO_TCP;
++  else if (g_strcmp0 (proto, "udp") == 0)
++    hints.ai_protocol = IPPROTO_UDP;
++  else if (proto != NULL)
++    return FALSE;
++  if (getaddrinfo ("127.0.0.1", name, &hints, &result) != 0)
++    return FALSE;
++  *out_port = g_ntohs (((struct sockaddr_in *) result->ai_addr)->sin_port);
++  freeaddrinfo (result);
++  return TRUE;
++#else
+   struct servent *result;
+ 
+ #ifdef HAVE_GETSERVBYNAME_R
+@@ -74,4 +90,5 @@
+     return FALSE;
+   *out_port = g_ntohs (result->s_port);
+   return TRUE;
++#endif
+ }
+--- a/gio/gsocket.c
++++ b/gio/gsocket.c
+@@ -3297,7 +3297,13 @@
+ #ifdef G_OS_WIN32
+       if (ioctlsocket (socket->priv->fd, FIONREAD, &avail) < 0)
+ #else
++#ifdef __tunix__
++      /* Tunix can peek at datagrams, but does not expose stream FIONREAD. */
++      errno = ENOTSUP;
++      if (TRUE)
++#else
+       if (ioctl (socket->priv->fd, FIONREAD, &avail) < 0)
++#endif
+ #endif
+         avail = -1;
+     }
+--- a/gio/gunixmounts.c
++++ b/gio/gunixmounts.c
+@@ -25,6 +25,9 @@
+ /* Prologue {{{1 */
+ 
+ #include "config.h"
++#ifdef __tunix__
++#include <tunix/mount.h>
++#endif
+ 
+ #include <sys/types.h>
+ #include <sys/stat.h>
+@@ -548,8 +551,62 @@
+   return mount_point;
+ }
+ 
++/* Native mount snapshots are scoped to the caller's namespace. */
++#if defined (__tunix__)
++static const char *
++get_mtab_monitor_file (void)
++{
++  return NULL; /* Use the existing snapshot-change poller. */
++}
++
++static GList *
++_g_get_unix_mounts (void)
++{
++  const struct tunix_mount_request request = {
++    .version = TU_MOUNT_VERSION, .bytes = sizeof (request),
++    .operation = TU_MOUNT_SNAPSHOT, .handle = -1,
++  };
++  int fd = tunix_mount_control (&request);
++  if (fd < 0)
++    return NULL;
++  FILE *snapshot = fdopen (fd, "r");
++  if (snapshot == NULL)
++    {
++      close (fd);
++      return NULL;
++    }
++
++  GList *mounts = NULL;
++  struct tunix_mount_record row;
++  while (fread (&row, sizeof (row), 1, snapshot) == 1)
++    {
++      gboolean readonly = (row.options & TU_MOUNT_RO) != 0;
++      g_autofree char *options = g_strconcat (readonly ? "ro" : "rw",
++        row.options & TU_MOUNT_NOSUID ? ",nosuid" : "",
++        row.options & TU_MOUNT_NOEXEC ? ",noexec" : "",
++        row.options & TU_MOUNT_NODEV ? ",nodev" : "", NULL);
++      mounts = g_list_prepend (mounts, create_unix_mount_entry (
++        row.source, row.target, "/", row.type, options, readonly));
++    }
++  fclose (snapshot);
++  return g_list_reverse (mounts);
++}
++
++static GUnixMountEntry **
++_g_unix_mounts_get_from_file (const char *table_path,
++                             uint64_t   *time_read_out,
++                             size_t     *n_entries_out)
++{
++  /* The live mount table is a native snapshot, not a procfs file. */
++  if (time_read_out)
++    *time_read_out = 0;
++  if (n_entries_out)
++    *n_entries_out = 0;
++  return NULL;
++}
++
+ /* mntent.h (Linux, GNU, NSS) {{{2 */
+-#ifdef HAVE_MNTENT_H
++#elif defined (HAVE_MNTENT_H)
+ 
+ #ifdef HAVE_LIBMOUNT
+ 
+@@ -1175,8 +1232,61 @@
+ #endif
+ }
+ 
++#if defined (__tunix__)
++static GUnixMountPoint **
++_g_unix_mount_points_get_from_file (const char *table_path,
++                                   uint64_t   *time_read_out,
++                                   size_t     *n_points_out)
++{
++  GPtrArray *points = g_ptr_array_new ();
++  struct stat info;
++  if (time_read_out)
++    *time_read_out = stat (table_path, &info) == 0 ? info.st_mtime : 0;
++  g_autofree char *contents = NULL;
++  if (g_file_get_contents (table_path, &contents, NULL, NULL))
++    {
++      g_auto (GStrv) lines = g_strsplit (contents, "\n", -1);
++      for (char **line = lines; *line; ++line)
++        {
++          g_auto (GStrv) fields = g_strsplit_set (*line, " \t", -1);
++          const char *column[4];
++          unsigned count = 0;
++          for (char **field = fields; *field && count < G_N_ELEMENTS (column); ++field)
++            {
++              if (**field == '#')
++                break;
++              if (**field)
++                column[count++] = *field;
++            }
++          if (count != G_N_ELEMENTS (column) || g_str_equal (column[2], "swap") ||
++              g_str_equal (column[2], "ignore"))
++            continue;
++
++          g_autofree char *source = g_strcompress (column[0]);
++          g_autofree char *target = g_strcompress (column[1]);
++          g_auto (GStrv) options = g_strsplit (column[3], ",", -1);
++          gboolean readonly = g_strv_contains ((const char * const *) options, "ro");
++          gboolean user = g_strv_contains ((const char * const *) options, "user") ||
++                          g_strv_contains ((const char * const *) options, "users");
++          g_ptr_array_add (points, create_unix_mount_point (
++            source, target, column[2], column[3], readonly, user, FALSE));
++        }
++    }
++  if (n_points_out)
++    *n_points_out = points->len;
++  return (GUnixMountPoint **) g_ptr_array_free (points, FALSE);
++}
++
++static GList *
++_g_get_unix_mount_points (void)
++{
++  size_t count = 0;
++  GUnixMountPoint **points = _g_unix_mount_points_get_from_file (get_fstab_file (), NULL, &count);
++  return unix_mount_point_array_free_to_list (points, count);
++}
++
+ /* mntent.h (Linux, GNU, NSS) {{{2 */
+-#ifdef HAVE_MNTENT_H
++#elif defined (HAVE_MNTENT_H)
+ 
+ #ifdef HAVE_LIBMOUNT
+ 
+--- a/glib/gtestutils.c
++++ b/glib/gtestutils.c
+@@ -1164,7 +1164,7 @@
+ void
+ g_test_disable_crash_reporting (void)
+ {
+-#ifdef HAVE_SYS_RESOURCE_H
++#if defined(HAVE_SYS_RESOURCE_H) && defined(RLIMIT_CORE)
+   struct rlimit limit = { 0, 0 };
+ 
+   (void) setrlimit (RLIMIT_CORE, &limit);

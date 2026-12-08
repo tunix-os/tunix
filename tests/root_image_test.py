@@ -115,6 +115,19 @@ with tempfile.TemporaryDirectory() as name:
     assert (autologin / 'bin/bash').readlink() == Path('../usr/bin/bash')
     assert not (autologin / 'etc/tunix-users/firstboot').exists()
     assert (autologin / 'etc/shadow').stat().st_mode & 0o777 == 0o600
+    account_profiles = {}
+    for policy, mode, firstboot in (('demo', 'login', False),
+                                    ('demo-graphical', 'graphical', False),
+                                    ('graphical', 'graphical', True)):
+        staged = directory / policy
+        module.stage_tree(programs, staged, shell='busybox', login=policy, root_uuid=uuid.uuid4())
+        assert (staged / 'etc/login.conf').read_text() == f'mode={mode}\n'
+        assert (staged / 'etc/tunix-users/firstboot').exists() == firstboot
+        account_profiles[policy] = (staged / 'etc/shadow').read_text().splitlines()
+    assert account_profiles['demo-graphical'] == account_profiles['demo']
+    assert account_profiles['demo'][0].startswith('root:$y$')
+    assert account_profiles['graphical'][0].startswith('root:!:')
+    assert account_profiles['demo'][1:] == account_profiles['graphical'][1:]
     image = directory / 'root.img'
     image.write_bytes(b'old demo data')
     packages = directory / 'packages'
@@ -123,6 +136,7 @@ with tempfile.TemporaryDirectory() as name:
     notice.write_text('installed package data\n')
     for item in packages.rglob('*'):
         item.chmod(0o755 if item.is_dir() else 0o644)
+    (notice.parent / 'long-link').symlink_to('../' + 'directory/' * 8 + 'notice.txt')
     # Failed preparation never removes the old disk.
     try:
         module.create(image, directory / 'absent', 'busybox', replace=True)
