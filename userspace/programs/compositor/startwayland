@@ -10,6 +10,6 @@ cleanup() {
 }
 trap cleanup EXIT
 if [ "$#" -eq 0 ]; then
-    set -- -- /usr/bin/weston-simple-shm
+    set -- --terminal -- /usr/bin/tvvt
 fi
 /usr/bin/tunix-compositor --local-session --socket "$WAYLAND_DISPLAY" "$@"

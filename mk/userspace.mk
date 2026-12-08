@@ -152,7 +152,7 @@ BOOT_CHECKERS_DIR := $(BUILD_DIR)/boot-checkers
 boot-checkers root-programs: $(BOOT_CHECKERS)
 $(BOOT_CHECKERS) &: sdk ports/e2fsprogs/package.json ports/dosfstools/package.json
 ifeq ($(strip $(BOOT_CHECKERS_LOCK)),)
-	+$(PYTHON) tools/tpkg.py lock create --build-dir "$(BUILD_DIR)/boot-checkers" --sdk "$(abspath $(BUILD_DIR)/sdk)" \
+	+$(PYTHON) tools/tpkg.py lock create $(if $(filter 1,$(TPKG_BINARY_ONLY)),--binary-only) --build-dir "$(BOOT_CHECKERS_DIR)" --sdk "$(abspath $(BUILD_DIR)/sdk)" \
 	  --feature e2fsprogs.recovery=on --feature dosfstools.recovery=on "$(BOOT_CHECKERS_DIR)/boot-checkers.lock" e2fsprogs dosfstools
 else
 	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(BOOT_CHECKERS_DIR)" --sdk "$(abspath $(BUILD_DIR)/sdk)" "$(BOOT_CHECKERS_LOCK)"

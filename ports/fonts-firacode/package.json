@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "fonts-firacode",
+  "package_version": "6.2",
+  "source": {"kind": "local", "path": "third_party/fira-code"},
+  "build_system": "data",
+  "install_files": [
+    {"source": true, "from": "FiraCode-Regular.ttf", "to": "usr/share/fonts/truetype/firacode/FiraCode-Regular.ttf"},
+    {"source": true, "from": "LICENSE", "to": "usr/share/licenses/fonts-firacode/LICENSE"}
+  ]
+}

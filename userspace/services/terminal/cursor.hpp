@@ -17,7 +17,7 @@ public:
     uint64_t next_phase = UINT64_MAX; ///< Deadline corresponding to the last drawn phase.
 
     /// Return the current cell, or the cell count when hidden; never mutate canonical text.
-    unsigned position(const Screen& screen, uint64_t now) {
+    unsigned position(const auto& screen, uint64_t now) {
         const auto position = screen.row * screen.width + screen.column;
         if (activity_ != screen.activity || position_ != position ||
             shape_ != screen.cursor_shape || visible_ != screen.visible ||

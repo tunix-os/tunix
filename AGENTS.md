@@ -340,6 +340,12 @@ on PATH.
 Run `test-wayland-greeter` for graphical first-boot setup, password verification,
 logout and return to text login. The private dialog belongs to init’s login worker.
 
+For a graphical login, `startwayland` launches the fullscreen `tvvt` client
+and its account's login shell on a fresh controlling PTY. Read docs/tvvt.md.
+Keep prelogin rendering in the separate greeter and reuse the userspace VT
+parser. Run test-wayland-greeter under both virtual IOMMU vendors and add
+TVVT_TEST_APPS=1 for the Vim mouse and htop Setup checks.
+
 ## USB input and storage
 
 Read docs/usb.md for the BOT contract. Storage uses the kernel block ledger,
@@ -352,9 +358,9 @@ input stays live. Physical xHCI enrollment still follows the reviewed platform
 handoff policy.
 
 Read docs/usb.md before extending USB transport, HID interpretation or input
-service authority. USB_BOOT=1 is opt-in; virtual fixtures exclude concurrent
-managed NIC grants. The explicit N100 network profile supports its reviewed
-Realtek NIC alongside kernel USB/NVMe owners. Kernel xHCI workers retain DMA/IRQ ownership; hard IRQ only acknowledges
+service authority. The demo enables USB_BOOT and attaches an emulated relative
+HID mouse. Q35 and the reviewed N100 network profile support independently
+admitted NIC and USB domains. Kernel xHCI workers retain DMA/IRQ ownership; hard IRQ only acknowledges
 and wakes. Unknown completion or uncertain retirement retains controller backing.
 The signed input role (ID 5) receives copied reports and bounded Output requests,
 with no MMIO/DMA grants. It implements HID decoding, US layout, repeat and USB LEDs.

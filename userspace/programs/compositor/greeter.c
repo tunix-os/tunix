@@ -12,34 +12,41 @@
 #include <tunix/user_service.h>
 #include <unistd.h>
 #include <xkbcommon/xkbcommon.h>
+#include "tvvt_config.h"
+
+static struct tvvt_config config;
 
 static void text(struct tunix_pixel_output *out, unsigned x, unsigned y, const char *s) {
-    for (; *s && x + 16 <= out->width; ++s, x += 16) {
+    for (; *s && x + 8 <= out->width; ++s, x += 8) {
         unsigned code = (unsigned char)*s;
         const uint8_t *glyph = font8x8_basic[code < 128 ? code : '?'];
         for (unsigned row = 0; row < 16 && y + row < out->height; ++row) {
             uint32_t *pixels = out->pixels + (y + row) * (out->stride / 4) + x;
-            for (unsigned col = 0; col < 16; ++col)
-                if (glyph[row / 2] & (1u << (col / 2)))
-                    pixels[col] = 0xe3f1ff;
+            for (unsigned col = 0; col < 8; ++col)
+                if (glyph[row / 2] & (1u << col))
+                    pixels[col] = config.greeter_fg;
         }
     }
 }
 
 static bool draw(struct tunix_pixel_output *out, const char *label, const char *value,
-                 bool initial) {
-    unsigned top = out->height / 3, left = out->width / 5;
-    unsigned bottom = top + 92 < out->height ? top + 92 : out->height;
-    struct tunix_display_damage area = {0, initial ? 0 : top, out->width,
-                                         initial ? out->height : bottom - top};
-    for (unsigned y = area.y; y < area.y + area.height; ++y) {
+                 const char *notice, bool initial) {
+    struct tunix_display_damage area = {0, 0, out->width,
+                                        initial || out->height < 32 ? out->height : 32};
+    for (unsigned y = 0; y < area.height; ++y) {
         uint32_t *row = out->pixels + y * (out->stride / 4);
         for (unsigned x = 0; x < out->width; ++x)
-            row[x] = 0x17354a;
+            row[x] = config.greeter_bg;
     }
-    text(out, left, top, "Tunix   |   Sign in");
-    text(out, left, top + 36, label);
-    text(out, left, top + 68, value);
+    text(out, 0, 16, notice);
+    text(out, 0, 0, label);
+    const size_t offset = strlen(label) * 8;
+    if (offset < out->width)
+        text(out, offset, 0, value);
+    const size_t cursor = offset + strlen(value) * 8;
+    if (*label && cursor + 8 <= out->width && out->height >= 16)
+        for (unsigned col = 0; col < 8; ++col)
+            out->pixels[15 * (out->stride / 4) + cursor + col] = config.greeter_fg;
     return !tunix_display_present(out, &area, 1);
 }
 
@@ -47,6 +54,7 @@ static int conversation(struct tunix_pixel_output *out, int seat, struct xkb_key
     struct xkb_state *keys = xkb_state_new(map);
     struct tunix_greeter_prompt prompt = {0};
     char value[TUNIX_USER_PASSWORD] = {0};
+    char notice[sizeof(prompt.label)] = {0};
     size_t used = 0;
     int result = 1;
     while (keys) {
@@ -62,10 +70,16 @@ static int conversation(struct tunix_pixel_output *out, int seat, struct xkb_key
                 result = 0;
                 break;
             }
+            if (n == sizeof(prompt) && prompt.operation == TU_GREETER_NOTICE &&
+                memchr(prompt.label, 0, sizeof(prompt.label))) {
+                memcpy(notice, prompt.label, sizeof(notice));
+                prompt.capacity = 0;
+                continue;
+            }
             if (n != sizeof(prompt) || (prompt.operation != TU_GREETER_PROMPT &&
                 prompt.operation != TU_GREETER_SECRET) || !prompt.capacity ||
                 prompt.capacity > sizeof(value) || !memchr(prompt.label, 0, sizeof(prompt.label)) ||
-                !draw(out, prompt.label, "", false))
+                !draw(out, prompt.label, "", notice, false))
                 break;
         }
         if (!fds[2].revents) continue;
@@ -106,7 +120,7 @@ static int conversation(struct tunix_pixel_output *out, int seat, struct xkb_key
                 }
                 explicit_bzero(bytes, sizeof(bytes));
             }
-            if (prompt.operation != TU_GREETER_SECRET && !draw(out, prompt.label, value, false))
+            if (prompt.operation != TU_GREETER_SECRET && !draw(out, prompt.label, value, notice, false))
                 goto done;
         }
     }
@@ -117,6 +131,8 @@ done:
 }
 
 int main(void) {
+    tvvt_defaults(&config);
+    tvvt_read(&config, "/etc/tvvt.conf", true);
     struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_ENVIRONMENT_NAMES);
     if (!context) return 1;
     struct xkb_keymap *map = xkb_keymap_new_from_names(context, NULL, XKB_KEYMAP_COMPILE_NO_FLAGS);
@@ -129,7 +145,7 @@ int main(void) {
         return 1;
     close(grants[0]);
     int status = 1;
-    if (draw(&out, "", "", true) && send(3, "r", 1, MSG_NOSIGNAL) == 1)
+    if (draw(&out, "", "", "", true) && send(3, "r", 1, MSG_NOSIGNAL) == 1)
         status = conversation(&out, grants[1], map);
     xkb_keymap_unref(map);
     close(grants[1]);

@@ -1,4 +1,6 @@
 #include "../userspace/services/terminal/cursor.hpp"
+#include "../userspace/programs/compositor/tvvt_compose.hpp"
+#include "../userspace/programs/compositor/tvvt_history.hpp"
 #include <cassert>
 #include <cstring>
 struct Screen : terminal_service::Screen {
@@ -125,6 +127,81 @@ int main() {
         assert(tunix_terminal_cell_scalar(utf8.cells[i]) == 0xfffd);
     feed(utf8, "\xc3\r\nX");
     assert(utf8.row == 3 && utf8.column == 1 && tunix_terminal_cell_scalar(utf8.cells[240]) == 'X');
+    Screen graphical;
+    graphical.wide_cells = true;
+    graphical.compose = compose_latin;
+    feed(graphical, "\033ce\xcc\x81界x");
+    assert(graphical.column == 4 && Screen::scalar(graphical.cells[0]) == 0xe9 &&
+           graphical.continued(2) && Screen::scalar(graphical.cells[3]) == 'x');
+    feed(graphical, "\033[3G\033[X");
+    assert(Screen::scalar(graphical.cells[1]) == ' ' && Screen::scalar(graphical.cells[2]) == ' ');
+    feed(graphical, "\033[80G界");
+    assert(graphical.row == 1 && graphical.continued(81));
+    assert(graphical.cells[79] & Screen::soft_wrap);
+    feed(graphical, "\033[?1006;1002h\033[?2004h");
+    assert(graphical.mouse_mode == 1002 && graphical.sgr_mouse && graphical.bracketed_paste);
+    feed(graphical, "\033[?1006;1002l");
+    assert(!graphical.mouse_mode && !graphical.sgr_mouse);
+    using TrueColorScreen = terminal_service::GraphicalScreen;
+    TrueColorScreen indexed;
+    terminal_service::GraphicalCell indexed_grid[32]{};
+    bool indexed_damage[2]{};
+    indexed.wide_cells = true;
+    indexed.initialize(8, 2, indexed_grid, indexed_damage);
+    const auto feed_graphical = [&](const char* text) {
+        indexed.feed(reinterpret_cast<const uint8_t*>(text), strlen(text));
+    };
+    const char* indexed_escapes = "\033[38;5;208;48;5;17mX\033[7mY\033[0m\033(B\033[>4;2m\033]2;title\007Z";
+    feed_graphical(indexed_escapes);
+    const auto& a = indexed.cells[0];
+    const auto& b = indexed.cells[1];
+    assert(a.foreground == 208 && a.background == 17);
+    assert(b.foreground == 17 && b.background == 208);
+    assert(indexed.scalar(indexed.cells[2]) == 'Z' && indexed.colors(indexed.cells[2]) == 7);
+    constexpr unsigned rgb = TrueColorScreen::direct_color;
+    feed_graphical("\033[38;2;1;2");
+    feed_graphical(";3;48:2::4:5:6mA\033[1;7mB\033[39;49;27;22mC");
+    assert(indexed.cells[3].foreground == (rgb | 0x010203) &&
+           indexed.cells[3].background == (rgb | 0x040506));
+    assert(indexed.cells[4].foreground == (rgb | 0x040506) &&
+           indexed.cells[4].background == (rgb | 0x010203));
+    assert(indexed.cells[5].foreground == 7 && indexed.cells[5].background == 0);
+    feed_graphical("\033[48:2:3:4:5:6;38;2;256;0;0mD\033[48;2;12;34;56mE\033[38:2:1:2:3mF");
+    assert(indexed.cells[6].foreground == 7 && indexed.cells[6].background == 0);
+    assert(indexed.cells[7].background == (rgb | 0x0c2238) && indexed.wrapped(indexed.cells[7]));
+    assert(indexed.cells[8].foreground == (rgb | 0x010203));
+    feed_graphical("\033[?1049h\033[0m\033[?1049l😁❤\xef\xb8");
+    feed_graphical("\x8f");
+    assert(indexed.scalar(indexed.cells[9]) == 0x1f601 && indexed.continued(10));
+    assert(indexed.cells[9].background == (rgb | 0x0c2238));
+    assert(indexed.character(indexed.cells[11]) == (0x2764 | TrueColorScreen::emoji_presentation));
+    feed_graphical("❤\xef\xb8\x8e");
+    assert(indexed.character(indexed.cells[12]) == (0x2764 | TrueColorScreen::text_presentation));
+    TerminalHistory<terminal_service::GraphicalCell> color_history;
+    indexed.history_context = &color_history;
+    indexed.save_history = [](void* context, const terminal_service::GraphicalCell* cells,
+                              unsigned cols, bool wrapped) {
+        static_cast<decltype(color_history)*>(context)->push(cells, cols, wrapped);
+    };
+    feed_graphical("\r\n");
+    assert(color_history.last->cells[4].background == (rgb | 0x010203) && color_history.last->wrapped);
+
+    TerminalHistory<tunix_terminal_cell> history;
+    const tunix_terminal_cell line[]{
+        tunix_make_terminal_cell('A', 7), tunix_make_terminal_cell('B', 7),
+    };
+    const size_t row_bytes = sizeof(decltype(history)::Row) + sizeof(line);
+    history.budget = row_bytes * 2;
+    history.push(line, 2, true);
+    history.move(1);
+    const auto* anchor = history.view;
+    history.push(line, 2, false);
+    assert(history.view == anchor && history.view->wrapped);
+    history.push(line, 2, false);
+    assert(history.used == history.budget && history.view == history.first &&
+           history.first->newer == history.last && !history.view->wrapped);
+    history.move(-2);
+    assert(!history.view);
     uint32_t random = 7;
     for (unsigned i = 0; i < 100000; ++i) {
         random = random * 1664525 + 1013904223;

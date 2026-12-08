@@ -1,13 +1,17 @@
 " Use upstream editing/filetype defaults, with the actual terminal capabilities.
 runtime defaults.vim
-set mouse=
+if $TERM_PROGRAM ==# 'tvvt'
+  set ttymouse=sgr mouse=a
+else
+  set mouse=
+endif
 set notermguicolors
 set backspace=indent,eol,start
 " Per-user ~/.vimrc loads afterward; swap, backups and undo retain Vim semantics.
 
 " Native cursor protocol: normal is a steady block; insertion/replacement use
 " a blinking underscore. The outer shell regains its default cursor on exit.
-if &term ==# 'tunix'
+if &term ==# 'tunix' || $TERM_PROGRAM ==# 'tvvt'
   let &t_SI = "\e[3 q"
   let &t_SR = "\e[3 q"
   let &t_EI = "\e[2 q"

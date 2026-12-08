@@ -24,5 +24,5 @@ void graphics_free_texture(unsigned *);
 void graphics_begin(const pixman_box32_t *);
 void graphics_draw(struct Graphics *, const struct GraphicsBuffer *, unsigned texture,
                    bool opaque, int x, int y, int width, int height);
-void graphics_cursor(const pixman_box32_t *damage, int x, int y);
+void graphics_cursor(struct Graphics *, const pixman_box32_t *damage, int x, int y);
 int graphics_present(struct Output *, const pixman_region32_t *);

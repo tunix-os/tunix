@@ -13,9 +13,10 @@ python3 tools/tpkg.py inspect /path/to/package.tpkg
 
 Use the same SDK profile to populate and consume the cache. Demo uses the
 production LTO profile. Set `LTO_DEFAULT=1` when building artifacts for demo
-from a development workspace. `make demo TPKG_BINARY_ONLY=1` refuses a cache
-miss in the selected ports closure. Base system and SDK builds still run as
-needed. `TPKG_EXACT=1` selects exact SDK/toolchain builds for image staging.
+from a development workspace. Plain `make demo` tries cached packages before
+building from source. `make demo TPKG_BINARY_ONLY=1` refuses a cache miss in
+either the selected userland closure or the static boot-checker closure.
+Base system and SDK builds still run as needed. `TPKG_EXACT=1` selects exact SDK/toolchain builds for image staging.
 Explicit `port-build` and `port-test` already use exact builds.
 
 The default host cache is `$XDG_CACHE_HOME/tunix/tpkg`, or
@@ -61,8 +62,11 @@ the selected path as an exact build or a compatible binary.
 Compatible binary selection requires matching source, recipe, dependency
 payloads, target contract and SDK compiler/ISA/LTO profile. It can reuse a
 dynamic port across compatible SDK implementation changes. Static executables
-also match the SDK's libc archive and CRT bytes. A changed dependency payload
-remains a conservative invalidation even when its SONAME stays the same.
+also match the SDK's libc archive and CRT bytes. Local ports can list shared
+repository files in `source.files` using `repo_path` and a path within the
+prepared source tree. The build records their content hashes. This lets a port
+consume private implementation files independently of the exported SDK.
+A changed dependency payload triggers revalidation even when its SONAME stays the same.
 
 ## Maintaining the target contract
 
@@ -372,6 +376,8 @@ development outputs below.
 | Source port | Command or data | Shared runtime | Development |
 | --- | --- | --- | --- |
 | zlib | | `zlib1g` | `zlib1g-dev` |
+| libpng | | `libpng16-16t64` | `libpng-dev` |
+| FreeType | | `libfreetype6` | `libfreetype-dev` |
 | bzip2 | `bzip2` | `libbz2-1.0` | `libbz2-dev` |
 | xz | `xz-utils` | `liblzma5` | `liblzma-dev` |
 | openssl | `openssl` | `libssl3t64`, `openssl-provider-legacy` | `libssl-dev` |

@@ -1,6 +1,7 @@
 #include "latency_trace.h"
 #include "scene.h"
 #include "gpu.h"
+#include "pointer.h"
 #include "seat.h"
 #include <stdio.h>
 #include "xdg-shell-server.h"
@@ -8,6 +9,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <wayland-server.h>
 #include <wayland-server-tunix.h>
@@ -64,8 +66,18 @@ struct Positioner {
 static void schedule(struct Scene *scene) {
     if (scene->suspended || scene->repaint_pending)
         return;
-    /* Align the software repaint interval to the advertised output refresh. */
-    unsigned delay = (1000000u + scene->output->refresh_mhz - 1) / scene->output->refresh_mhz;
+    const uint64_t interval = UINT64_C(1000000000000) / scene->output->refresh_mhz;
+    unsigned delay = (interval + 999999) / 1000000;
+    if (scene->interactive) {
+        struct timespec time;
+        if (!clock_gettime(CLOCK_MONOTONIC, &time)) {
+            const uint64_t now = (uint64_t)time.tv_sec * 1000000000 + time.tv_nsec;
+            const uint64_t elapsed = now - scene->last_present_ns;
+            // Wayland's timer uses zero to disarm. Wake on its next tick if
+            // the output has already been idle for a refresh interval.
+            delay = elapsed >= interval ? 1 : (interval - elapsed + 999999) / 1000000;
+        }
+    }
     scene->repaint_pending = true;
     if (wl_event_source_timer_update(scene->repaint, delay) < 0) {
         scene->failed = true;
@@ -109,7 +121,7 @@ static void draw_gpu(struct Scene *scene) {
                           surface->x, surface->y, surface->width, surface->height);
         }
         if (scene->cursor_visible)
-            graphics_cursor(&box, scene->cursor_x, scene->cursor_y);
+            graphics_cursor(gpu, &box, scene->cursor_x, scene->cursor_y);
     }
 }
 
@@ -129,17 +141,9 @@ static bool draw_software(struct Scene *scene) {
         pixman_image_composite32(op, item->image, NULL, output->pixels, 0, 0, 0, 0,
                                  item->x, item->y, item->width, item->height);
     }
-    if (scene->cursor_visible) {
-        const int x = scene->cursor_x, y = scene->cursor_y;
-        const pixman_color_t edge = {0, 0, 0, 0xffff};
-        const pixman_color_t light = {0xf2f2, 0xf2f2, 0xf2f2, 0xffff};
-        const pixman_box32_t outline[] = {{x, y, x + 3, y + 14}, {x, y + 4, x + 10, y + 7}};
-        const pixman_box32_t middle[] = {{x + 1, y + 1, x + 2, y + 13},
-                                       {x + 1, y + 5, x + 9, y + 6}};
-        if (!pixman_image_fill_boxes(PIXMAN_OP_SRC, output->pixels, &edge, 2, outline) ||
-            !pixman_image_fill_boxes(PIXMAN_OP_SRC, output->pixels, &light, 2, middle))
-            return false;
-    }
+    if (scene->cursor_visible)
+        pixman_image_composite32(PIXMAN_OP_OVER, scene->cursor_image, NULL, output->pixels,
+                                 0, 0, 0, 0, scene->cursor_x, scene->cursor_y, POINTER_SIZE, POINTER_SIZE);
     pixman_image_set_clip_region32(output->pixels, NULL);
     return true;
 }
@@ -177,7 +181,8 @@ static int paint(void *opaque) {
 
     struct timespec time;
     clock_gettime(CLOCK_MONOTONIC, &time);
-    uint32_t ms = (uint64_t)time.tv_sec * 1000 + time.tv_nsec / 1000000;
+    scene->last_present_ns = (uint64_t)time.tv_sec * 1000000000 + time.tv_nsec;
+    uint32_t ms = scene->last_present_ns / 1000000;
     wl_list_for_each(item, &scene->surfaces, link) {
         if (!mapped(item))
             continue;
@@ -602,12 +607,12 @@ bool scene_raise(struct wl_resource *resource) {
 
 void scene_cursor(struct Scene *scene, int x, int y, bool visible) {
     if (scene->cursor_visible)
-        damage(scene, scene->cursor_x, scene->cursor_y, 10, 14);
-    scene->cursor_x = x;
-    scene->cursor_y = y;
+        damage(scene, scene->cursor_x, scene->cursor_y, POINTER_SIZE, POINTER_SIZE);
+    scene->cursor_x = x - POINTER_HOTSPOT;
+    scene->cursor_y = y - POINTER_HOTSPOT;
     scene->cursor_visible = visible;
     if (visible)
-        damage(scene, x, y, 10, 14);
+        damage(scene, scene->cursor_x, scene->cursor_y, POINTER_SIZE, POINTER_SIZE);
 }
 
 static void commit(struct wl_client *client, struct wl_resource *resource) {
@@ -1184,6 +1189,13 @@ bool scene_start(struct Scene *scene, struct wl_display *display, struct Output 
     wl_list_init(&scene->surfaces);
     wl_list_init(&scene->outputs);
     pixman_region32_init(&scene->damage);
+    scene->cursor_image = pixman_image_create_bits(PIXMAN_a8r8g8b8, POINTER_SIZE, POINTER_SIZE,
+                                                   NULL, POINTER_SIZE * sizeof(uint32_t));
+    if (!scene->cursor_image) {
+        scene_stop(scene);
+        return false;
+    }
+    memcpy(pixman_image_get_data(scene->cursor_image), pointer_pixels, sizeof(pointer_pixels));
     struct wl_event_loop *loop = wl_display_get_event_loop(display);
     scene->repaint = wl_event_loop_add_timer(loop, paint, scene);
     if (!scene->repaint || wl_display_init_shm(display) ||
@@ -1201,6 +1213,8 @@ bool scene_start(struct Scene *scene, struct wl_display *display, struct Output 
 void scene_stop(struct Scene *scene) {
     if (scene->repaint)
         wl_event_source_remove(scene->repaint);
+    if (scene->cursor_image)
+        pixman_image_unref(scene->cursor_image);
     pixman_region32_fini(&scene->damage);
 }
 
@@ -1214,6 +1228,22 @@ bool scene_present_initial(struct Scene *scene) {
         return false;
     paint(scene);
     return !scene->failed;
+}
+
+void scene_output_changed(struct Scene *scene) {
+    const struct Output *output = scene->output;
+    struct wl_resource *resource;
+    wl_resource_for_each(resource, &scene->outputs) {
+        wl_output_send_mode(resource, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED,
+                            output->width, output->height, output->refresh_mhz);
+        if (wl_resource_get_version(resource) >= WL_OUTPUT_DONE_SINCE_VERSION)
+            wl_output_send_done(resource);
+    }
+    struct Surface *surface;
+    wl_list_for_each(surface, &scene->surfaces, link)
+        if (surface->role && surface->assigned == ROLE_TOPLEVEL && surface->initial_configure &&
+            surface->requested != WINDOW_NORMAL)
+            update_mode(surface);
 }
 
 void scene_suspend(struct Scene *scene) {

@@ -1,5 +1,6 @@
 #include "latency_trace.h"
 #include "gpu.h"
+#include "pointer.h"
 #include "scene.h"
 #include "tunix-buffer-v1-server.h"
 
@@ -25,7 +26,7 @@ struct Graphics {
     EGLDisplay display;
     EGLContext context;
     EGLImage frame;
-    GLuint target, framebuffer, program, geometry;
+    GLuint target, framebuffer, program, geometry, cursor;
     GLint origin, size, swizzle, solid, texture_limit;
     PFNGLEGLIMAGETARGETTEXTURE2DOESPROC import_image;
 };
@@ -112,6 +113,12 @@ static bool create_scene(struct Graphics *gpu) {
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     glDisable(GL_DITHER);
 
+    glGenTextures(1, &gpu->cursor);
+    glBindTexture(GL_TEXTURE_2D, gpu->cursor);
+    texture_parameters();
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, POINTER_SIZE, POINTER_SIZE,
+                 0, GL_RGBA, GL_UNSIGNED_BYTE, pointer_pixels);
+
     glGenTextures(1, &gpu->target);
     glBindTexture(GL_TEXTURE_2D, gpu->target);
     texture_parameters();
@@ -183,6 +190,7 @@ int graphics_stop(struct Output *output) {
     if (gpu->context) {
         glDeleteFramebuffers(1, &gpu->framebuffer);
         glDeleteTextures(1, &gpu->target);
+        glDeleteTextures(1, &gpu->cursor);
         glDeleteBuffers(1, &gpu->geometry);
         glDeleteProgram(gpu->program);
         eglMakeCurrent(gpu->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -369,22 +377,9 @@ void graphics_draw(struct Graphics *gpu, const struct GraphicsBuffer *buffer, un
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 }
 
-void graphics_cursor(const pixman_box32_t *damage, int x, int y) {
-    const pixman_box32_t shapes[] = {{x, y, x + 3, y + 14}, {x, y + 4, x + 10, y + 7},
-                                   {x + 1, y + 1, x + 2, y + 13}, {x + 1, y + 5, x + 9, y + 6}};
-    for (unsigned i = 0; i < sizeof(shapes) / sizeof(shapes[0]); ++i) {
-        pixman_box32_t box = shapes[i];
-        if (box.x1 < damage->x1) box.x1 = damage->x1;
-        if (box.y1 < damage->y1) box.y1 = damage->y1;
-        if (box.x2 > damage->x2) box.x2 = damage->x2;
-        if (box.y2 > damage->y2) box.y2 = damage->y2;
-        if (box.x2 <= box.x1 || box.y2 <= box.y1)
-            continue;
-        scissor(&box);
-        const float level = i < 2 ? 0 : 0.95f;
-        glClearColor(level, level, level, 1);
-        glClear(GL_COLOR_BUFFER_BIT);
-    }
+void graphics_cursor(struct Graphics *gpu, const pixman_box32_t *box, int x, int y) {
+    if (x < box->x2 && y < box->y2 && x + POINTER_SIZE > box->x1 && y + POINTER_SIZE > box->y1)
+        graphics_draw(gpu, NULL, gpu->cursor, false, x, y, POINTER_SIZE, POINTER_SIZE);
 }
 
 int graphics_present(struct Output *output, const pixman_region32_t *damage) {

@@ -506,9 +506,10 @@ def run(args):
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
         if args.wayland_output or args.wayland_seat or args.wayland_login:
+            resolution = 'xres=1920,yres=1080' if args.wayland_greeter else 'xres=1280,yres=800'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
-                        '-device', 'virtio-vga,bus=gpurp,iommu_platform=on,xres=1280,yres=800']
-        if args.wayland_seat:
+                        '-device', 'virtio-vga,bus=gpurp,iommu_platform=on,' + resolution]
+        if args.wayland_seat or args.wayland_greeter:
             command += ['-device', 'pcie-root-port,id=usbrp,bus=pcie.0,addr=6,chassis=6',
                         '-device', 'qemu-xhci,id=usb,bus=usbrp,addr=0,msi=on,msix=off',
                         '-device', 'usb-mouse,bus=usb.0,port=1']
@@ -585,7 +586,7 @@ def run(args):
                 gpu_port = (2,) if args.mesa_virgl or args.wayland_output or args.wayland_egl or args.wayland_seat or args.wayland_login or args.wayland_latency else ()
                 nic_port = (3,) if args.nic else ()
                 storage_ports = (5, 6) if args.multi_controller else (5,)
-                usb_port = (6,) if args.wayland_seat else ()
+                usb_port = (6,) if args.wayland_seat or args.wayland_greeter else ()
                 evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied',
                                                        ports=gpu_port + nic_port + storage_ports + usb_port)
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
@@ -610,7 +611,10 @@ def run(args):
                 from login_fixture import LoginFixture
                 if args.wayland_login:
                     from wayland_login_fixture import GraphicalLoginFixture, BootGreeterFixture
-                    login = (BootGreeterFixture if args.wayland_greeter else GraphicalLoginFixture)(qmp, serial, args.uefi)
+                    if args.wayland_greeter:
+                        login = BootGreeterFixture(qmp, serial, args.uefi, apps=args.tvvt_apps)
+                    else:
+                        login = GraphicalLoginFixture(qmp, serial, args.uefi)
                 else:
                     login = LoginFixture(qmp, serial, args.uefi) if args.login_fixture else None
                 exercised_busybox = False
@@ -1243,6 +1247,7 @@ if __name__ == '__main__':
     parser.add_argument('--user-service', action='store_true')
     parser.add_argument('--login-fixture', action='store_true')
     parser.add_argument('--wayland-greeter', action='store_true')
+    parser.add_argument('--tvvt-apps', action='store_true')
     parser.add_argument('--wayland-login', action='store_true')
     parser.add_argument('--root-count', type=int, default=1)
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')

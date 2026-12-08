@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <tunix/seat.h>
 #include <tunix/process_info.h>
 #include <unistd.h>
@@ -18,7 +19,68 @@ static int refused(void) {
     return tunix_offer_seat(&offer) < 0 && errno == EPERM;
 }
 
+/* Keep updating the rest of the screen while its first row receives actual
+ * PTY line-discipline echo. Save/restore and each batch use one write. */
+static int echo_load(void) {
+    static const char header[] = "\033[?25l\033[H\033[2J\303\251 e\314\201 \347\225\214";
+    if (write(1, header, sizeof(header) - 1) != sizeof(header) - 1)
+        return 1;
+    pid_t worker = fork();
+    if (worker < 0)
+        return 1;
+    if (!worker) {
+        unsigned frame = 0;
+        for (;;) {
+            char batch[160];
+            // Keep each update within one PTY transfer so kernel-generated
+            // echo can arrive between updates without splitting a cursor save.
+            size_t used = snprintf(batch, sizeof(batch), "\0337\033[%uH", 5 + frame % 16);
+            memset(batch + used, (frame / 16) % 26 + 'A', 120);
+            used += 120;
+            batch[used++] = '\033';
+            batch[used++] = '8';
+            if (write(1, batch, used) != (ssize_t)used)
+                _exit(1);
+            ++frame;
+            struct timespec interval = {.tv_nsec = 2000000};
+            nanosleep(&interval, NULL);
+        }
+    }
+    char line[64];
+    const ssize_t read_count = read(0, line, sizeof(line));
+    kill(worker, SIGTERM);
+    waitpid(worker, NULL, 0);
+    return read_count > 0 ? 0 : 1;
+}
+
+/* Give every history row a distinct indexed background. One-screen offsets
+ * can then be checked on the real scanout without parsing terminal text. */
+static int scrollback(void) {
+    struct winsize size;
+    if (ioctl(0, TIOCGWINSZ, &size) || !size.ws_row || size.ws_row > 107)
+        return 1;
+    fputs("\033[?25l\033[H\033[2J", stdout);
+    for (unsigned row = 0; row < 2u * size.ws_row; ++row)
+        printf("\033[48;5;%um \033[0m\n", row + 16);
+    if (fflush(stdout))
+        return 1;
+    char line[16];
+    return read(0, line, sizeof(line)) > 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "scrollback"))
+        return scrollback();
+    if (argc == 2 && !strcmp(argv[1], "echo-load"))
+        return echo_load();
+    if (argc == 2 && !strcmp(argv[1], "tty-size")) {
+        struct winsize size;
+        if (ioctl(0, TIOCGWINSZ, &size) || tcgetsid(0) != getsid(0) ||
+            tcgetpgrp(0) != getpgrp())
+            return 1;
+        printf("%u %u\n", size.ws_row, size.ws_col);
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "kill-policy") || !strcmp(argv[1], "kill-suspended-policy"))) {
         const bool suspended = !strcmp(argv[1], "kill-suspended-policy");
         if (suspended) {

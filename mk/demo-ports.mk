@@ -3,7 +3,7 @@ DEMO_PORTS := coreutils zlib1g-dev bzip2 libbz2-dev xz-utils liblzma-dev gzip ta
 	openssl libssl-dev openssl-provider-legacy ca-certificates curl libcurl4-openssl-dev wget \
 	less ed util-linux libblkid-dev libfdisk-dev libsmartcols-dev uuid-dev \
 	tpkg gcc make htop cmake dosfstools e2fsprogs grub runit cronie
-DEMO_PORTS += tzdata openssh tunix-compositor
+DEMO_PORTS += tzdata openssh tunix-compositor libpng-dev libfreetype-dev
 DEMO_PORTS += autoconf automake bison libbison-dev flex libfl-dev libtool libltdl-dev m4 patch perl pkgconf texinfo
 DEMO_PORTS += libgmp-dev libarchive-dev libsolv-dev libmpc-dev libmpfr-dev sqlite3 libsqlite3-dev zstd libcrypt-dev
 # Repackage saved guest-built tools when the demo uses a different LTO profile.

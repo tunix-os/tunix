@@ -13,11 +13,18 @@ handoffs identify controllers by PCI class and revalidate their resource paths. 
 provider masks and disables MSI-X when present. The driver uses one MSI vector
 after verifying that the competing interrupt mode is disabled.
 
-Virtual USB fixtures exclude concurrent managed NIC grants. The explicit N100
-network profile supports its reviewed Realtek NIC alongside kernel USB/NVMe
-owners under the retained board handoff; see [native NIC support](rtl8169.md).
-It does not bypass device-group ownership or assign the physical xHCI controller
-to userspace. See [hardware delegation](hardware-delegation.md).
+Ordinary Q35 launches can use a delegated NIC alongside the kernel-owned
+xHCI controller. The demo enables xHCI and attaches a relative USB HID mouse
+through QEMU. Set `USB_BOOT=0` to omit USB from an AHCI or NVMe demo, or
+`QEMU_USB_MOUSE=0` to keep the controller without the emulated mouse.
+The N100's reviewed Realtek NIC also runs alongside kernel-owned USB and NVMe.
+See [native NIC support](rtl8169.md) and [hardware delegation](hardware-delegation.md).
+
+The input service decodes standard HID relative motion, buttons and vertical
+wheel reports in Mouse application collections. It merges button state across
+devices and sends events to the active graphical seat. The compositor
+forwards them to the focused application, where [tvvt](tvvt.md) implements
+selection, scrollback and terminal mouse reporting.
 
 The separate [hardware observation inventory](hardware-observation.md) copies device
 metadata for `lsusb`, including hubs and devices without supported class drivers.
@@ -70,11 +77,10 @@ and 256 for control requests. Disconnect lets the service collect the outcome
 even after it has discarded its keyboard state.
 [Linux HID definitions](https://github.com/torvalds/linux/blob/v6.12/include/linux/hid.h).
 
-The input service allocates state for each attached interface. The keyboard
-parser follows Linux's 16 KiB report-size bound and uses full-width field
-offsets. It allocates keyboard fields on demand and treats non-keyboard data as
-opaque. Raw input events keep small payloads inline and allocate larger reports
-at their exact size.
+The input service allocates keyboard and relative-mouse fields as it discovers
+them on each interface. The parser follows Linux's 16 KiB report-size bound
+and uses full-width field offsets. Raw input events keep small payloads inline
+and allocate larger reports at their exact size.
 
 The signed service retries a short buffer with the
 required size before the kernel advances the queue. Allocation pressure emits

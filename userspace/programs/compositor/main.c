@@ -135,10 +135,12 @@ static bool resume(struct Control *control, int scope, int seat_fd) {
     const bool opened = output->gpu ? graphics_resume(output, scope, control->connector)
                                     : output_start(output, control->backend, scope, control->connector);
     close(scope);
-    if (!opened || output->width != width || output->height != height || !seat_resume(scene->seat, seat_fd)) {
+    if (!opened || !seat_resume(scene->seat, seat_fd)) {
         close(seat_fd);
         return false;
     }
+    if (output->width != width || output->height != height)
+        scene_output_changed(scene);
     return scene_present_initial(scene);
 }
 
@@ -181,7 +183,7 @@ int main(int argc, char **argv) {
     struct Output output = {.width = 1024, .height = 768, .refresh_mhz = 60000};
     const char *socket = NULL;
     struct OutputBackend backend = {0};
-    bool accelerated = false;
+    bool accelerated = false, terminal = false;
     bool managed_seat = false, local_session = false;
     char **client_argv = NULL;
     int bootstrap = -1, scope = -1, seat_fd = -1, connector = 0;
@@ -199,6 +201,8 @@ int main(int argc, char **argv) {
                 return 2;
         } else if (!strcmp(argv[i], "--capture") && i + 1 < argc) {
             backend.capture = argv[++i];
+        } else if (!strcmp(argv[i], "--terminal")) {
+            terminal = true;
         } else if (!strcmp(argv[i], "--gpu")) {
             accelerated = true;
         } else if (!strcmp(argv[i], "--local-session")) {
@@ -220,7 +224,7 @@ int main(int argc, char **argv) {
         } else {
             fprintf(stderr, "usage: tunix-compositor [--socket NAME] [--size WIDTHxHEIGHT] "
                     "[--display-fd FD | --supervisor-fd FD] [--seat-fd FD | --managed-seat | --local-session] "
-                    "[--connector N] [--gpu | --capture PATH]\n");
+                    "[--connector N] [--terminal] [--gpu | --capture PATH]\n");
             return 2;
         }
     }
@@ -263,7 +267,7 @@ int main(int argc, char **argv) {
     struct wl_display *display = wl_display_create();
     if (!display)
         return 1;
-    struct Scene scene = {0};
+    struct Scene scene = {.interactive = terminal};
     const bool opened = accelerated ? graphics_start(&output, scope, connector)
                                     : output_start(&output, &backend, scope, connector);
     if (!opened || !scene_start(&scene, display, &output)) {

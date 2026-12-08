@@ -33,6 +33,9 @@ make -j"$(nproc)" demo
 console. Log in as `root` with an empty password to start zsh. Use `shutdown`
 in the guest to flush the filesystem and power off.
 
+Run `make -j"$(nproc)" demo DEMO_LOGIN_POLICY=graphical` to boot to the
+fullscreen graphical login. See the [Tunix Virtual VT guide](docs/tvvt.md).
+
 - **Display.** The VM prefers 1920×1080. Use `displayctl list` to inspect modes
   and `displayctl set 1280x720` as root to resize the console and GTK window.
 - **Network.** Demo uses QEMU NAT and DHCP. After creating a regular account

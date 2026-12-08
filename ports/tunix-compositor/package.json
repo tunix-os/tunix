@@ -2,12 +2,22 @@
   "version": 1,
   "name": "tunix-compositor",
   "package_version": "0.1",
-  "source": {"kind": "local", "path": "userspace/programs/compositor"},
+  "source": {
+    "kind": "local",
+    "path": "userspace/programs/compositor",
+    "files": [
+      {"repo_path": "userspace/services/terminal/screen.hpp", "path": "shared/services/terminal/screen.hpp"},
+      {"repo_path": "userspace/services/terminal/cursor.hpp", "path": "shared/services/terminal/cursor.hpp"},
+      {"repo_path": "userspace/libc/unicode_properties.hpp", "path": "shared/libc/unicode_properties.hpp"},
+      {"repo_path": "userspace/libc/unicode_ctype_data.inc", "path": "shared/libc/unicode_ctype_data.inc"}
+    ]
+  },
   "host_tools": ["make", "gcc", "wayland-scanner"],
   "build_system": "make",
-  "build_dependencies": ["libwayland-dev", "wayland-protocols", "libpixman-1-dev", "libxkbcommon-dev", "mesa-dev", "tunix-wayland-protocols"],
-  "runtime_dependencies": ["libwayland-server0", "libpixman-1-0", "libxkbcommon0", "libegl-mesa0", "libgles2", "weston-simple-shm", "coreutils"],
+  "build_dependencies": ["libwayland-dev", "wayland-protocols", "libpixman-1-dev", "libxkbcommon-dev", "mesa-dev", "libfreetype-dev", "tunix-wayland-protocols"],
+  "runtime_dependencies": ["libwayland-server0", "libwayland-client0", "libfreetype6", "fonts-firacode", "fonts-unifont", "fonts-noto-color-emoji", "ncurses-base", "libpixman-1-0", "libxkbcommon0", "libegl-mesa0", "libgles2", "coreutils"],
   "install_files": [
+    {"from": "tvvt", "to": "usr/bin/tvvt", "mode": "755"},
     {"from": "tunix-greeter", "to": "usr/libexec/tunix-greeter", "mode": "755"},
     {"from": "startwayland", "source": true, "to": "usr/bin/startwayland", "mode": "755"},
     {"from": "tunix-compositor", "to": "usr/bin/tunix-compositor", "mode": "755"}

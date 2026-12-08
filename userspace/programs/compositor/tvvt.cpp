@@ -1,0 +1,901 @@
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
+#include <pty.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include <wayland-client.h>
+#include <xkbcommon/xkbcommon.h>
+
+#include <tunix/ipc.h>
+#include <tunix/font8x8.h>
+#include "shared/services/terminal/cursor.hpp"
+
+#include "xdg-shell-client.h"
+#include "tvvt_compose.hpp"
+#include "tvvt_config.h"
+#include "tvvt_font.hpp"
+#include "tvvt_history.hpp"
+
+namespace {
+using Screen = terminal_service::GraphicalScreen;
+using Cell = terminal_service::GraphicalCell;
+
+uint64_t monotonic() {
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return uint64_t(now.tv_sec) * 1000000000 + now.tv_nsec;
+}
+
+class Terminal {
+public:
+    wl_display* display{};
+    wl_compositor* compositor{};
+    wl_shm* shm{};
+    wl_surface* surface{};
+    xdg_wm_base* shell{};
+    wl_seat* seat{};
+    wl_keyboard* keyboard{};
+    wl_pointer* pointer{};
+    unsigned mouse_x{}, mouse_y{}, buttons{};
+    bool selecting{}, shift{}, alt{}, ctrl{};
+    unsigned selection_start = UINT_MAX, selection_end = UINT_MAX;
+    char* selection{};
+    size_t selection_size{};
+    TerminalHistory<Cell> history;
+    uint32_t repeating{};
+    int repeat_rate{}, repeat_delay{};
+    uint64_t repeat_at = UINT64_MAX;
+    wl_buffer* buffer{};
+    xkb_context* context{};
+    xkb_state* keys{};
+
+    tvvt_config config;
+    TerminalFont font;
+    Screen screen{};
+    terminal_service::CursorBlink blink;
+    uint32_t* pixels{};
+    Cell* displayed{};
+    unsigned width{}, height{}, next_width{}, next_height{};
+    unsigned old_cursor = UINT_MAX, old_shape = TU_CURSOR_NONE;
+    bool configured{}, busy{}, full_damage{}, closed{}, ended{}, failed{};
+    int master = -1;
+    pid_t child = -1;
+
+    // Backpressure on the master is independent of display buffer release.
+    char* input{};
+    size_t input_size{}, input_capacity{};
+
+    ~Terminal() {
+        if (master >= 0)
+            close(master);
+        if (child > 0)
+            waitpid(child, nullptr, WNOHANG);
+        if (buffer)
+            wl_buffer_destroy(buffer);
+        if (pixels)
+            munmap(pixels, size_t(width) * height * sizeof(*pixels));
+        free(input);
+        free(selection);
+        free(displayed);
+        free(screen.cells);
+        free(screen.dirty);
+        if (keys)
+            xkb_state_unref(keys);
+        if (context)
+            xkb_context_unref(context);
+        if (display)
+            wl_display_disconnect(display);
+    }
+
+    bool start_window();
+    bool start_shell();
+    bool resize();
+    bool render(uint64_t now);
+    int run();
+
+    void queue(const char* bytes, size_t count) {
+        if (!count)
+            return;
+        if (count > SIZE_MAX - input_size) {
+            failed = closed = true;
+            return;
+        }
+        const size_t needed = input_size + count;
+        if (needed > input_capacity) {
+            const size_t grown = input_capacity <= SIZE_MAX / 2 ? input_capacity * 2 : SIZE_MAX;
+            const size_t capacity = grown > needed ? grown : needed;
+            auto* storage = static_cast<char*>(realloc(input, capacity));
+            if (!storage) {
+                failed = closed = true;
+                return;
+            }
+            input = storage;
+            input_capacity = capacity;
+        }
+        memcpy(input + input_size, bytes, count);
+        input_size = needed;
+    }
+
+    Cell visible_cell(unsigned row, unsigned col) const;
+    void select();
+    void paste();
+    void mouse_report(unsigned button, bool release);
+    void motion(int x, int y);
+    void button(unsigned button, bool down);
+    void wheel(int steps);
+    void scroll_history(int rows);
+
+};
+
+void keymap(void* data, wl_keyboard*, uint32_t format, int fd, uint32_t bytes) {
+    auto& terminal = *static_cast<Terminal*>(data);
+    if (format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || !bytes) {
+        close(fd);
+        return;
+    }
+    void* mapping = mmap(nullptr, bytes, PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    if (mapping == MAP_FAILED)
+        return;
+    const auto* text = static_cast<const char*>(mapping);
+    auto* map = !text[bytes - 1] ? xkb_keymap_new_from_string(terminal.context, text,
+                      XKB_KEYMAP_FORMAT_TEXT_V1, XKB_KEYMAP_COMPILE_NO_FLAGS) : nullptr;
+    munmap(mapping, bytes);
+    if (!map)
+        return;
+    auto* state = xkb_state_new(map);
+    xkb_keymap_unref(map);
+    if (terminal.keys)
+        xkb_state_unref(terminal.keys);
+    terminal.keys = state;
+}
+
+void send_key(Terminal& terminal, uint32_t code) {
+    if (!terminal.keys)
+        return;
+    code += 8; // Wayland reports evdev codes, XKB starts eight positions later.
+    const auto symbol = xkb_state_key_get_one_sym(terminal.keys, code);
+    if (terminal.ctrl && terminal.shift && !terminal.alt &&
+        (symbol == XKB_KEY_Page_Up || symbol == XKB_KEY_Page_Down)) {
+        const int page = terminal.screen.height;
+        terminal.scroll_history(symbol == XKB_KEY_Page_Up ? page : -page);
+        return;
+    }
+    const char* sequence = nullptr;
+    switch (symbol) {
+    case XKB_KEY_Left: sequence = terminal.screen.application_cursor ? "\033OD" : "\033[D"; break;
+    case XKB_KEY_Right: sequence = terminal.screen.application_cursor ? "\033OC" : "\033[C"; break;
+    case XKB_KEY_Up: sequence = terminal.screen.application_cursor ? "\033OA" : "\033[A"; break;
+    case XKB_KEY_Down: sequence = terminal.screen.application_cursor ? "\033OB" : "\033[B"; break;
+    case XKB_KEY_Home: sequence = terminal.screen.application_cursor ? "\033OH" : "\033[H"; break;
+    case XKB_KEY_End: sequence = terminal.screen.application_cursor ? "\033OF" : "\033[F"; break;
+    case XKB_KEY_Insert: sequence = "\033[2~"; break;
+    case XKB_KEY_Delete: sequence = "\033[3~"; break;
+    case XKB_KEY_Page_Up: sequence = "\033[5~"; break;
+    case XKB_KEY_Page_Down: sequence = "\033[6~"; break;
+    case XKB_KEY_F1: sequence = "\033OP"; break;
+    case XKB_KEY_F2: sequence = "\033OQ"; break;
+    case XKB_KEY_F3: sequence = "\033OR"; break;
+    case XKB_KEY_F4: sequence = "\033OS"; break;
+    case XKB_KEY_F5: sequence = "\033[15~"; break;
+    case XKB_KEY_F6: sequence = "\033[17~"; break;
+    case XKB_KEY_F7: sequence = "\033[18~"; break;
+    case XKB_KEY_F8: sequence = "\033[19~"; break;
+    case XKB_KEY_F9: sequence = "\033[20~"; break;
+    case XKB_KEY_F10: sequence = "\033[21~"; break;
+    case XKB_KEY_F11: sequence = "\033[23~"; break;
+    case XKB_KEY_F12: sequence = "\033[24~"; break;
+    case XKB_KEY_BackSpace: sequence = "\177"; break;
+    default: break;
+    }
+    if (terminal.ctrl && terminal.shift && symbol == XKB_KEY_V) {
+        terminal.paste();
+        return;
+    }
+    if (terminal.history.view) {
+        terminal.history.view = nullptr;
+        terminal.full_damage = true;
+    }
+    if (terminal.alt)
+        terminal.queue("\033", 1);
+    if (sequence) {
+        terminal.queue(sequence, strlen(sequence));
+        return;
+    }
+    char bytes[8];
+    const int count = xkb_state_key_get_utf8(terminal.keys, code, bytes, sizeof(bytes));
+    if (count > 0 && size_t(count) < sizeof(bytes))
+        terminal.queue(bytes, count);
+}
+
+void key(void* data, wl_keyboard*, uint32_t, uint32_t, uint32_t code, uint32_t state) {
+    auto& terminal = *static_cast<Terminal*>(data);
+    if (state != WL_KEYBOARD_KEY_STATE_PRESSED) {
+        if (terminal.repeating == code)
+            terminal.repeat_at = UINT64_MAX;
+        return;
+    }
+    send_key(terminal, code);
+    if (terminal.keys && terminal.repeat_rate > 0 && terminal.repeat_delay >= 0 &&
+        xkb_keymap_key_repeats(xkb_state_get_keymap(terminal.keys), code + 8)) {
+        terminal.repeating = code;
+        terminal.repeat_at = monotonic() + uint64_t(terminal.repeat_delay) * 1000000;
+    }
+}
+
+const wl_keyboard_listener keyboard_events{
+    keymap,
+    [](void*, wl_keyboard*, uint32_t, wl_surface*, wl_array*) {},
+    [](void* data, wl_keyboard*, uint32_t, wl_surface*) {
+        static_cast<Terminal*>(data)->repeat_at = UINT64_MAX;
+    },
+    key,
+    [](void* data, wl_keyboard*, uint32_t, uint32_t depressed, uint32_t latched,
+       uint32_t locked, uint32_t group) {
+        auto& terminal = *static_cast<Terminal*>(data);
+        auto* state = terminal.keys;
+        if (!state)
+            return;
+        xkb_state_update_mask(state, depressed, latched, locked, 0, 0, group);
+        terminal.shift = xkb_state_mod_name_is_active(state, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0;
+        terminal.alt = xkb_state_mod_name_is_active(state, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0;
+        terminal.ctrl = xkb_state_mod_name_is_active(state, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0;
+    },
+    [](void* data, wl_keyboard*, int32_t rate, int32_t delay) {
+        auto& terminal = *static_cast<Terminal*>(data);
+        terminal.repeat_rate = rate;
+        terminal.repeat_delay = delay;
+        terminal.repeat_at = UINT64_MAX;
+    },
+};
+
+const wl_pointer_listener pointer_events{
+    [](void* data, wl_pointer*, uint32_t, wl_surface*, wl_fixed_t x, wl_fixed_t y) {
+        static_cast<Terminal*>(data)->motion(wl_fixed_to_int(x), wl_fixed_to_int(y));
+    },
+    [](void* data, wl_pointer*, uint32_t, wl_surface*) {
+        auto& terminal = *static_cast<Terminal*>(data);
+        terminal.buttons = 0;
+        terminal.selecting = false;
+    },
+    [](void* data, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y) {
+        static_cast<Terminal*>(data)->motion(wl_fixed_to_int(x), wl_fixed_to_int(y));
+    },
+    [](void* data, wl_pointer*, uint32_t, uint32_t, uint32_t code, uint32_t state) {
+        if (code >= 272 && code <= 274)
+            static_cast<Terminal*>(data)->button(code == 273 ? 2 : code == 274 ? 1 : 0,
+                                                 state == WL_POINTER_BUTTON_STATE_PRESSED);
+    },
+    [](void*, wl_pointer*, uint32_t, uint32_t, wl_fixed_t) {},
+    [](void*, wl_pointer*) {},
+    [](void*, wl_pointer*, uint32_t) {},
+    [](void*, wl_pointer*, uint32_t, uint32_t) {},
+    [](void* data, wl_pointer*, uint32_t axis, int32_t steps) {
+        if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
+            static_cast<Terminal*>(data)->wheel(-steps);
+    },
+    nullptr, nullptr,
+};
+
+const wl_seat_listener seat_events{
+    [](void* data, wl_seat* seat, uint32_t capabilities) {
+        auto& terminal = *static_cast<Terminal*>(data);
+        if ((capabilities & WL_SEAT_CAPABILITY_KEYBOARD) && !terminal.keyboard) {
+            terminal.keyboard = wl_seat_get_keyboard(seat);
+            wl_keyboard_add_listener(terminal.keyboard, &keyboard_events, data);
+        } else if (!(capabilities & WL_SEAT_CAPABILITY_KEYBOARD) && terminal.keyboard) {
+            wl_keyboard_release(terminal.keyboard);
+            terminal.keyboard = nullptr;
+            terminal.repeat_at = UINT64_MAX;
+        }
+        if ((capabilities & WL_SEAT_CAPABILITY_POINTER) && !terminal.pointer) {
+            terminal.pointer = wl_seat_get_pointer(seat);
+            wl_pointer_add_listener(terminal.pointer, &pointer_events, data);
+        } else if (!(capabilities & WL_SEAT_CAPABILITY_POINTER) && terminal.pointer) {
+            wl_pointer_release(terminal.pointer);
+            terminal.pointer = nullptr;
+        }
+    },
+    [](void*, wl_seat*, const char*) {},
+};
+
+const wl_registry_listener registry_events{
+    [](void* data, wl_registry* registry, uint32_t id, const char* name, uint32_t version) {
+        auto& terminal = *static_cast<Terminal*>(data);
+        if (!strcmp(name, wl_compositor_interface.name))
+            terminal.compositor = static_cast<wl_compositor*>(wl_registry_bind(registry, id, &wl_compositor_interface, 1));
+        else if (!strcmp(name, wl_shm_interface.name))
+            terminal.shm = static_cast<wl_shm*>(wl_registry_bind(registry, id, &wl_shm_interface, 1));
+        else if (!strcmp(name, xdg_wm_base_interface.name))
+            terminal.shell = static_cast<xdg_wm_base*>(wl_registry_bind(registry, id, &xdg_wm_base_interface, 1));
+        else if (!strcmp(name, wl_seat_interface.name) && version >= 5) {
+            terminal.seat = static_cast<wl_seat*>(wl_registry_bind(registry, id, &wl_seat_interface, 5));
+            wl_seat_add_listener(terminal.seat, &seat_events, data);
+        }
+    },
+    [](void*, wl_registry*, uint32_t) {},
+};
+
+const xdg_wm_base_listener shell_events{
+    [](void*, xdg_wm_base* shell, uint32_t serial) { xdg_wm_base_pong(shell, serial); },
+};
+const xdg_surface_listener surface_events{
+    [](void* data, xdg_surface* surface, uint32_t serial) {
+        xdg_surface_ack_configure(surface, serial);
+        static_cast<Terminal*>(data)->configured = true;
+    },
+};
+const xdg_toplevel_listener toplevel_events{
+    [](void* data, xdg_toplevel*, int32_t width, int32_t height, wl_array*) {
+        auto& terminal = *static_cast<Terminal*>(data);
+        if (width > 0 && height > 0) {
+            terminal.next_width = width;
+            terminal.next_height = height;
+        }
+    },
+    [](void* data, xdg_toplevel*) { static_cast<Terminal*>(data)->closed = true; },
+    nullptr, nullptr,
+};
+const wl_buffer_listener buffer_events{
+    [](void* data, wl_buffer*) { static_cast<Terminal*>(data)->busy = false; },
+};
+
+Cell Terminal::visible_cell(unsigned row, unsigned col) const {
+    auto* history_row = screen.alternate ? nullptr : history.view;
+    while (history_row && row) {
+        history_row = history_row->newer;
+        --row;
+    }
+    if (!history_row)
+        return screen.cells[row * screen.width + col];
+    if (col < history_row->columns)
+        return history_row->cells[col];
+    return Screen::make_cell(' ', 7);
+}
+
+unsigned utf8(char* bytes, uint32_t scalar) {
+    if (scalar < 0x80) {
+        bytes[0] = scalar;
+        return 1;
+    }
+    const unsigned count = scalar < 0x800 ? 2 : scalar < 0x10000 ? 3 : 4;
+    for (unsigned i = count - 1; i; --i) {
+        bytes[i] = 0x80 | (scalar & 63);
+        scalar >>= 6;
+    }
+    bytes[0] = (0xf00 >> count) | scalar;
+    return count;
+}
+
+void Terminal::select() {
+    unsigned first = selection_start < selection_end ? selection_start : selection_end;
+    unsigned last = selection_start < selection_end ? selection_end : selection_start;
+    if (first == last)
+        return;
+    const unsigned cols = screen.width;
+    if (Screen::scalar(visible_cell(first / cols, first % cols)) ==
+        Screen::continuation && first % cols)
+        --first;
+    // Allow four UTF-8 bytes, a three-byte variation selector and a row delimiter.
+    const size_t capacity = size_t(last - first + 1) * 8;
+    auto* copy = static_cast<char*>(malloc(capacity));
+    if (!copy)
+        return;
+    size_t used = 0;
+    for (unsigned row = first / cols; row <= last / cols; ++row) {
+        const unsigned begin = row == first / cols ? first % cols : 0;
+        unsigned end = row == last / cols ? last % cols + 1 : cols;
+        auto* saved = screen.alternate ? nullptr : history.view;
+        for (unsigned i = 0; saved && i < row; ++i)
+            saved = saved->newer;
+        const bool wrapped = saved ? saved->wrapped : Screen::wrapped(visible_cell(row, cols - 1));
+        if (!(wrapped && end == cols))
+            while (end > begin && Screen::scalar(visible_cell(row, end - 1)) == ' ')
+                --end;
+        for (unsigned col = begin; col < end; ++col) {
+            const auto cell = visible_cell(row, col);
+            const auto scalar = Screen::scalar(cell);
+            if (scalar == Screen::continuation)
+                continue;
+            used += utf8(copy + used, scalar);
+            const auto presentation = Screen::character(cell) & Screen::presentation_mask;
+            if (presentation)
+                used += utf8(copy + used, presentation == Screen::emoji_presentation ? 0xfe0f : 0xfe0e);
+        }
+        if (row != last / cols && !wrapped)
+            copy[used++] = '\n';
+    }
+    free(selection);
+    selection = copy;
+    selection_size = used;
+}
+
+void Terminal::paste() {
+    if (!selection_size)
+        return;
+    if (history.view) {
+        history.view = nullptr;
+        full_damage = true;
+    }
+    if (screen.bracketed_paste)
+        queue("\033[200~", 6);
+    // Text copied from terminal cells cannot contain an embedded CSI delimiter.
+    queue(selection, selection_size);
+    if (screen.bracketed_paste)
+        queue("\033[201~", 6);
+}
+
+void Terminal::mouse_report(unsigned button, bool release) {
+    unsigned flags = (shift ? 4 : 0) | (alt ? 8 : 0) | (ctrl ? 16 : 0);
+    if (screen.sgr_mouse) {
+        char message[64];
+        const int count = snprintf(message, sizeof(message), "\033[<%u;%u;%u%c", flags | button,
+                                   mouse_x + 1, mouse_y + 1, release ? 'm' : 'M');
+        if (count > 0 && size_t(count) < sizeof(message))
+            queue(message, count);
+    } else if (mouse_x < 223 && mouse_y < 223) {
+        const char message[]{27, '[', 'M', char(32 + (flags | (release ? 3u : button))),
+                             char(mouse_x + 33), char(mouse_y + 33)};
+        queue(message, sizeof(message));
+    }
+}
+
+void Terminal::motion(int x, int y) {
+    if (!screen.width || !screen.height)
+        return;
+    const unsigned col = x < 0 ? 0 : unsigned(x) / font.width;
+    const unsigned row = y < 0 ? 0 : unsigned(y) / font.height;
+    const unsigned next_x = col < screen.width ? col : screen.width - 1;
+    const unsigned next_y = row < screen.height ? row : screen.height - 1;
+    if (next_x == mouse_x && next_y == mouse_y)
+        return;
+    mouse_x = next_x;
+    mouse_y = next_y;
+    if (selecting) {
+        selection_end = mouse_y * screen.width + mouse_x;
+        full_damage = true;
+    } else if (!shift && !history.view && (screen.mouse_mode == 1003 ||
+               (screen.mouse_mode == 1002 && buttons))) {
+        const unsigned pressed = buttons ? unsigned(__builtin_ctz(buttons)) : 3;
+        mouse_report(32 + pressed, false);
+    }
+}
+
+void Terminal::button(unsigned button, bool down) {
+    if (!screen.width || !screen.height)
+        return;
+    const unsigned bit = 1u << button;
+    if (!down && (buttons & bit)) {
+        buttons &= ~bit;
+        if (screen.mouse_mode)
+            mouse_report(button, true);
+        return;
+    }
+    if (down && screen.mouse_mode && !shift && !history.view) {
+        buttons |= bit;
+        mouse_report(button, false);
+        return;
+    }
+    if (button == 1 && down)
+        paste();
+    if (button == 0) {
+        if (down) {
+            selection_start = selection_end = mouse_y * screen.width + mouse_x;
+            selecting = true;
+        } else if (selecting) {
+            select();
+            selecting = false;
+        }
+        full_damage = true;
+    }
+}
+
+void Terminal::wheel(int steps) {
+    if (screen.mouse_mode && !shift && !history.view) {
+        const unsigned code = steps > 0 ? 64 : 65;
+        while (steps) {
+            mouse_report(code, false);
+            steps += steps > 0 ? -1 : 1;
+        }
+    } else
+        scroll_history(steps);
+}
+
+void Terminal::scroll_history(int rows) {
+    if (screen.alternate)
+        return;
+    auto* previous = history.view;
+    history.move(rows);
+    if (history.view == previous)
+        return;
+    selection_start = selection_end = UINT_MAX;
+    selecting = false;
+    full_damage = true;
+}
+
+bool Terminal::start_window() {
+    tvvt_defaults(&config);
+    tvvt_read(&config, "/etc/tvvt.conf", true);
+    if (const char* home = getenv("HOME")) {
+        char path[PATH_MAX];
+        const int bytes = snprintf(path, sizeof(path), "%s/.config/tvvt/config", home);
+        if (bytes >= 0 && size_t(bytes) < sizeof(path))
+            tvvt_read(&config, path, false);
+    }
+    if (!font.open(config.font, config.fallback, config.emoji, config.pixels) &&
+        !font.open(TerminalFont::primary, TerminalFont::fallback, config.emoji, 13)) {
+        errno = EINVAL;
+        return false;
+    }
+    history.budget = config.history_bytes;
+    screen.default_cursor_shape = config.cursor;
+    screen.default_cursor_blink = config.blink;
+    screen.wide_cells = true;
+    screen.compose = compose_latin;
+    screen.history_context = &history;
+    screen.save_history = [](void* context, const Cell* row, unsigned cols, bool wrapped) {
+        static_cast<TerminalHistory<Cell>*>(context)->push(row, cols, wrapped);
+    };
+    context = xkb_context_new(XKB_CONTEXT_NO_ENVIRONMENT_NAMES);
+    display = wl_display_connect(nullptr);
+    if (!context || !display)
+        return false;
+    auto* registry = wl_display_get_registry(display);
+    if (!registry)
+        return false;
+    wl_registry_add_listener(registry, &registry_events, this);
+    if (wl_display_roundtrip(display) < 0 || !compositor || !shm || !shell || !seat)
+        return false;
+    xdg_wm_base_add_listener(shell, &shell_events, this);
+    surface = wl_compositor_create_surface(compositor);
+    if (!surface)
+        return false;
+    auto* role = xdg_wm_base_get_xdg_surface(shell, surface);
+    if (!role)
+        return false;
+    xdg_surface_add_listener(role, &surface_events, this);
+    auto* toplevel = xdg_surface_get_toplevel(role);
+    if (!toplevel)
+        return false;
+    xdg_toplevel_add_listener(toplevel, &toplevel_events, this);
+    xdg_toplevel_set_title(toplevel, "Tunix Virtual VT");
+    xdg_toplevel_set_app_id(toplevel, "tvvt");
+    xdg_toplevel_set_fullscreen(toplevel, nullptr);
+    wl_surface_commit(surface);
+    while (!configured && !closed)
+        if (wl_display_dispatch(display) < 0)
+            return false;
+    return !closed && resize();
+}
+
+bool Terminal::resize() {
+    const unsigned cols = next_width / font.width, rows = next_height / font.height;
+    const uint64_t bytes = uint64_t(next_width) * next_height * 4;
+    if (!cols || !rows || next_width > USHRT_MAX || next_height > USHRT_MAX || bytes > INT_MAX) {
+        errno = EOVERFLOW;
+        return false;
+    }
+    auto* grid = static_cast<Cell*>(calloc(size_t(cols) * rows * 2, sizeof(Cell)));
+    auto* dirty = static_cast<bool*>(calloc(rows, sizeof(bool)));
+    auto* snapshot = static_cast<Cell*>(malloc(size_t(cols) * rows * sizeof(Cell)));
+    const int fd = tunix_shm_create((bytes + 4095) & ~uint64_t(4095), O_CLOEXEC);
+    void* mapping = fd < 0 ? MAP_FAILED : mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (!grid || !dirty || !snapshot || mapping == MAP_FAILED) {
+        if (mapping != MAP_FAILED)
+            munmap(mapping, bytes);
+        if (fd >= 0)
+            close(fd);
+        free(grid);
+        free(dirty);
+        free(snapshot);
+        return false;
+    }
+    auto* pool = wl_shm_create_pool(shm, fd, bytes);
+    auto* replacement = pool ? wl_shm_pool_create_buffer(pool, 0, next_width, next_height,
+                                                           next_width * 4, WL_SHM_FORMAT_XRGB8888) : nullptr;
+    if (pool)
+        wl_shm_pool_destroy(pool);
+    close(fd);
+    if (!replacement) {
+        munmap(mapping, bytes);
+        free(snapshot);
+        free(grid);
+        free(dirty);
+        return false;
+    }
+    wl_buffer_add_listener(replacement, &buffer_events, this);
+
+    auto* old_grid = screen.cells;
+    auto* old_dirty = screen.dirty;
+    if (old_grid)
+        screen.resize(cols, rows, grid, dirty);
+    else
+        screen.initialize(cols, rows, grid, dirty);
+    free(old_grid);
+    free(old_dirty);
+    if (buffer)
+        wl_buffer_destroy(buffer);
+    if (pixels)
+        munmap(pixels, size_t(width) * height * 4);
+    width = next_width;
+    height = next_height;
+    buffer = replacement;
+    free(displayed);
+    displayed = snapshot;
+    pixels = static_cast<uint32_t*>(mapping);
+    selection_start = selection_end = UINT_MAX;
+    selecting = false;
+    mouse_x = mouse_x < cols ? mouse_x : cols - 1;
+    mouse_y = mouse_y < rows ? mouse_y : rows - 1;
+    for (size_t i = 0; i < size_t(width) * height; ++i)
+        pixels[i] = config.colors[0];
+    full_damage = true;
+    old_cursor = UINT_MAX;
+    winsize size{static_cast<unsigned short>(rows), static_cast<unsigned short>(cols),
+                 static_cast<unsigned short>(width), static_cast<unsigned short>(height)};
+    return master < 0 || !ioctl(master, TIOCSWINSZ, &size);
+}
+
+bool Terminal::start_shell() {
+    const char* program = getenv("SHELL");
+    if (!program || program[0] != '/')
+        program = "/bin/sh";
+    const char* name = strrchr(program, '/') + 1;
+    const size_t length = strlen(name);
+    auto* login = static_cast<char*>(malloc(length + 2));
+    if (!login)
+        return false;
+    login[0] = '-';
+    memcpy(login + 1, name, length + 1);
+    const winsize size{static_cast<unsigned short>(screen.height), static_cast<unsigned short>(screen.width),
+                       static_cast<unsigned short>(width), static_cast<unsigned short>(height)};
+    child = forkpty(&master, nullptr, nullptr, &size);
+    if (!child) {
+        // The shell inherits account descriptors, but never the display socket.
+        close(wl_display_get_fd(display));
+        unsetenv("WAYLAND_DISPLAY");
+        unsetenv("XDG_RUNTIME_DIR");
+        if (!setenv("TERM", "xterm-256color", 1) && !setenv("COLORTERM", "truecolor", 1) &&
+            !setenv("TERM_PROGRAM", "tvvt", 1)) {
+            char* argv[]{login, nullptr};
+            execv(program, argv);
+        }
+        perror("tvvt: login shell");
+        _exit(127);
+    }
+    free(login);
+    return child > 0 && !fcntl(master, F_SETFL, O_NONBLOCK);
+}
+
+bool Terminal::render(uint64_t now) {
+    if (busy)
+        return true;
+    if ((width != next_width || height != next_height) && !resize())
+        return false;
+    unsigned active_cursor = blink.position(screen, now);
+    if (screen.continued(active_cursor))
+        --active_cursor;
+    const unsigned cursor = history.view && !screen.alternate ? UINT_MAX : active_cursor;
+    const unsigned shape = screen.cursor_shape;
+    if (cursor != old_cursor || shape != old_shape) {
+        if (old_cursor < screen.width * screen.height)
+            screen.dirty[old_cursor / screen.width] = true;
+        if (cursor < screen.width * screen.height)
+            screen.dirty[cursor / screen.width] = true;
+    }
+    bool changed = full_damage;
+    const unsigned selected_first = selection_start < selection_end ? selection_start : selection_end;
+    const unsigned selected_last = selection_start < selection_end ? selection_end : selection_start;
+    const auto rgb = [&](uint32_t color) {
+        return color & Screen::direct_color ? color & 0xffffff : config.colors[color];
+    };
+    auto* saved = screen.alternate ? nullptr : history.view;
+    unsigned live_row = 0;
+    for (unsigned row = 0; row < screen.height; ++row) {
+        const auto* history_row = saved;
+        const unsigned source_row = live_row;
+        if (saved)
+            saved = saved->newer;
+        else
+            ++live_row;
+        if (!full_damage && !screen.dirty[row])
+            continue;
+        auto cell_at = [&](unsigned col) {
+            if (!history_row)
+                return screen.cells[source_row * screen.width + col];
+            if (col < history_row->columns)
+                return history_row->cells[col];
+            return Screen::make_cell(' ', 7);
+        };
+        auto inverted = [&](unsigned index, unsigned col) {
+            const bool continuation = col &&
+                Screen::scalar(cell_at(col)) == Screen::continuation;
+            const unsigned lead = continuation ? index - 1 : index;
+            const bool wide = col + 1 < screen.width &&
+                Screen::scalar(cell_at(col + 1)) == Screen::continuation;
+            return (lead == cursor && shape == TU_CURSOR_BLOCK) ||
+                   (selected_first != selected_last && lead <= selected_last &&
+                    index + unsigned(wide) >= selected_first);
+        };
+        unsigned begin = 0, end = screen.width;
+        if (!full_damage) {
+            const bool cursor_changed = cursor != old_cursor || shape != old_shape;
+            const auto changed_cell = [&](unsigned col) {
+                const unsigned index = row * screen.width + col;
+                return displayed[index] != cell_at(col) ||
+                       (cursor_changed && (index == cursor || index == old_cursor));
+            };
+            while (begin < end && !changed_cell(begin))
+                ++begin;
+            while (end > begin && !changed_cell(end - 1))
+                --end;
+            if (begin == end) {
+                screen.dirty[row] = false;
+                continue;
+            }
+            // A continuation shares the pixel span of the preceding glyph.
+            const auto pair_crosses = [&](unsigned column) {
+                return column && column < screen.width &&
+                    (Screen::scalar(cell_at(column)) == Screen::continuation ||
+                     Screen::scalar(displayed[row * screen.width + column]) ==
+                         Screen::continuation);
+            };
+            if (pair_crosses(begin))
+                --begin;
+            if (pair_crosses(end))
+                ++end;
+        }
+        auto* row_pixels = pixels + size_t(row) * font.height * width;
+        const unsigned first = row * screen.width;
+        for (unsigned col = begin; col < end; ++col) {
+            const unsigned index = first + col;
+            const auto cell = cell_at(col);
+            displayed[index] = cell;
+            const bool block = inverted(index, col);
+            const uint32_t bg = rgb(block ? cell.foreground : cell.background);
+            auto* dst = row_pixels + col * font.width;
+            for (unsigned y = 0; y < font.height; ++y, dst += width)
+                for (unsigned x = 0; x < font.width; ++x)
+                    dst[x] = bg;
+        }
+        for (unsigned col = begin; col < end; ++col) {
+            const unsigned index = first + col;
+            const auto cell = cell_at(col);
+            const auto scalar = Screen::scalar(cell);
+            if (scalar == Screen::continuation)
+                continue;
+            const bool block = inverted(index, col);
+            const uint32_t fg = rgb(block ? cell.background : cell.foreground);
+            const uint32_t bg = rgb(block ? cell.foreground : cell.background);
+            auto* dst = row_pixels + col * font.width;
+            const unsigned columns = col + 1 < screen.width && Screen::scalar(cell_at(col + 1)) == Screen::continuation ? 2 : 1;
+            const auto flags = Screen::character(cell) & Screen::presentation_mask;
+            const auto presentation = flags == Screen::emoji_presentation ? TerminalFont::Presentation::emoji :
+                flags == Screen::text_presentation ? TerminalFont::Presentation::text : TerminalFont::Presentation::automatic;
+            if (!font.paint(scalar, dst, width, columns, fg, bg, presentation))
+                font.paint('?', dst, width, columns, fg, bg);
+        }
+        if (cursor >= first && cursor - first < screen.width &&
+            (shape == TU_CURSOR_UNDERLINE || shape == TU_CURSOR_BAR)) {
+            auto* dst = row_pixels + (cursor - first) * font.width;
+            const unsigned top = shape == TU_CURSOR_UNDERLINE ? font.height - 2 : 0;
+            const unsigned span = shape == TU_CURSOR_UNDERLINE ? font.width : 2;
+            for (unsigned y = top; y < font.height; ++y)
+                for (unsigned x = 0; x < span; ++x)
+                    dst[y * width + x] = 0xffffff;
+        }
+        if (!full_damage)
+            wl_surface_damage(surface, begin * font.width, row * font.height,
+                              (end - begin) * font.width, font.height);
+        screen.dirty[row] = false;
+        changed = true;
+    }
+    if (full_damage)
+        wl_surface_damage(surface, 0, 0, width, height);
+    full_damage = false;
+    old_cursor = cursor;
+    old_shape = shape;
+    if (changed) {
+        wl_surface_attach(surface, buffer, 0, 0);
+        wl_surface_commit(surface);
+        busy = true;
+    }
+    return true;
+}
+
+int Terminal::run() {
+    while (!closed) {
+        if (wl_display_dispatch_pending(display) < 0)
+            return 1;
+        const auto now = monotonic();
+        if (now >= repeat_at && repeat_rate > 0) {
+            send_key(*this, repeating);
+            repeat_at = now + 1000000000u / unsigned(repeat_rate) + 1;
+        }
+        if (!render(now))
+            return 1;
+        if (wl_display_prepare_read(display) < 0)
+            continue;
+        const bool flush_blocked = wl_display_flush(display) < 0;
+        if (flush_blocked && errno != EAGAIN) {
+            wl_display_cancel_read(display);
+            return 1;
+        }
+        if (ended && !busy && !flush_blocked) {
+            wl_display_cancel_read(display);
+            break;
+        }
+        pollfd fds[]{
+            {wl_display_get_fd(display), short(POLLIN | (flush_blocked ? POLLOUT : 0)), 0},
+            {ended ? -1 : master, short(POLLIN | (input_size ? POLLOUT : 0)), 0},
+        };
+        const uint64_t deadline = !busy && blink.next_phase < repeat_at ? blink.next_phase : repeat_at;
+        const int timeout = deadline == UINT64_MAX ? -1 :
+                            deadline <= now ? 0 : (deadline - now + 999999) / 1000000;
+        const int ready = poll(fds, 2, timeout);
+        const int error = errno;
+        if (ready > 0 && (fds[0].revents & POLLIN)) {
+            if (wl_display_read_events(display) < 0)
+                return 1;
+        } else
+            wl_display_cancel_read(display);
+        if (ready < 0 && error != EINTR)
+            return 1;
+        if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL))
+            return 1;
+        if (fds[1].revents & POLLNVAL)
+            return 1;
+        if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) {
+            uint8_t bytes[8192];
+            const ssize_t count = read(master, bytes, sizeof(bytes));
+            if (count > 0) {
+                const bool previous_view = history.view != nullptr;
+                screen.feed(bytes, count);
+                if (previous_view || history.view || selection_start != UINT_MAX) {
+                    full_damage = true;
+                    selection_start = selection_end = UINT_MAX;
+                    selecting = false;
+                }
+            }
+            else if (!count || errno == EIO)
+                ended = true;
+            else if (errno != EAGAIN && errno != EINTR)
+                return 1;
+        }
+        if (!ended && (fds[1].revents & POLLOUT)) {
+            const auto written = write(master, input, input_size);
+            if (written > 0) {
+                input_size -= written;
+                memmove(input, input + written, input_size);
+            } else if (written < 0 && errno != EAGAIN && errno != EINTR && errno != EIO)
+                return 1;
+        }
+    }
+    if (!ended)
+        return failed ? 1 : 0;
+    int status;
+    pid_t waited;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited == child)
+        child = -1;
+    return waited > 0 && WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+}
+
+int main() {
+    Terminal terminal;
+    if (!terminal.start_window() || !terminal.start_shell()) {
+        perror("tvvt");
+        return 1;
+    }
+    return terminal.run();
+}

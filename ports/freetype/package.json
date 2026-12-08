@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "freetype",
+  "package_version": "2.14.3",
+  "source": {
+    "kind": "archive",
+    "url": "https://download-mirror.savannah.gnu.org/releases/freetype/freetype-2.14.3.tar.xz",
+    "sha256": "36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f"
+  },
+  "host_tools": ["meson", "ninja", "pkg-config", "install"],
+  "build_system": "meson",
+  "configure_args": [
+    "--buildtype=release", "-Dbrotli=disabled", "-Dbzip2=disabled",
+    "-Dharfbuzz=disabled", "-Dpng=enabled", "-Dzlib=disabled"
+  ],
+  "build_dependencies": ["libpng-dev"],
+  "runtime_dependencies": ["libpng16-16t64"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/docs/FTL.TXT", "{destdir}/usr/share/licenses/libfreetype6/FTL.TXT"]
+  ],
+  "package_name": "libfreetype6",
+  "subpackages": {
+    "libfreetype-dev": {
+      "paths": ["usr/include", "usr/lib/libfreetype.so", "usr/lib/pkgconfig/freetype2.pc"],
+      "runtime_dependencies": ["libfreetype6"]
+    }
+  }
+}

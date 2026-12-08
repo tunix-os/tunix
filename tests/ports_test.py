@@ -78,6 +78,26 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
         (directory / 'package.json').write_text(json.dumps(value))
         return directory, source, value
 
+    # Share repo-private source with a local port without putting it in
+    # the SDK. Edits must select a new prepared tree without changing the old.
+    extra, _, extra_recipe = recipe('repo-extra')
+    header = base / 'private-header'
+    header.write_text('private source v1\n')
+    extra_recipe['source']['files'] = [
+        dict(repo_path=str(header.relative_to(ROOT)), path='shared/private-header'),
+    ]
+    manifest = extra / 'package.json'
+    manifest.write_text(json.dumps(extra_recipe))
+    older, old_key = ports.prepare('repo-extra')
+    header.write_text('private source v2\n')
+    newer, new_key = ports.prepare('repo-extra')
+    assert old_key != new_key
+    assert (older / 'shared/private-header').read_text() == 'private source v1\n'
+    assert (newer / 'shared/private-header').read_text() == 'private source v2\n'
+    extra_recipe['source']['files'][0]['path'] = '../outside'
+    manifest.write_text(json.dumps(extra_recipe))
+    rejected(lambda: ports.prepare('repo-extra'))
+
     a, source_a, value_a = recipe('a')
     b, source_b, value_b = recipe('b', ['a'])
     value_b['install_files'] = [dict(**{'from': 'data'}, to='usr/share/b/data')]

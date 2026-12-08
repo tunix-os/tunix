@@ -10,6 +10,7 @@ interfaces.
 - @subpage native_ptys "Pseudo-terminals and terminal emulation"
 - @subpage md_docs_2terminal-direct "Direct terminal transport integration"
 - @subpage md_docs_2terminal-screen "Userspace terminal screen"
+- @subpage tvvt_terminal "Tunix Virtual VT"
 - @subpage ordinary_daemons "Ordinary daemons and cron"
 
 ## Packaging and the development environment

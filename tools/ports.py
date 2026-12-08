@@ -385,6 +385,18 @@ class Ports:
             if len(fields) != 4 or fields[0] != '160000' or fields[2] != '0':
                 raise ValueError('source is not a resolved submodule gitlink: ' + source['path'])
             source = dict(source, commit=fields[1])
+        if any('repo_path' in entry for entry in source.get('files', [])):
+            if source['kind'] != 'local':
+                raise ValueError('repository source files require a local port')
+            files = []
+            for entry in source['files']:
+                if 'repo_path' in entry:
+                    repo_file = (ROOT / entry['repo_path']).resolve()
+                    if not repo_file.is_relative_to(ROOT) or not repo_file.is_file():
+                        raise ValueError('invalid supplemental repository file: ' + entry['repo_path'])
+                    entry = dict(entry, sha256=tpkg.file_hash(repo_file))
+                files.append(entry)
+            source = dict(source, files=files)
         return source
 
     def source_inputs(self, recipe, directory):
@@ -485,12 +497,19 @@ class Ports:
                             or not re.fullmatch('[0-9a-f]{64}', checksum)):
                         raise ValueError('invalid supplemental source')
                     target = tree / relative
-                    if (target.exists() or target.is_symlink() or target.resolve() != target
-                            or not target.parent.is_dir()):
+                    if target.exists() or target.is_symlink() or target.resolve() != target:
                         raise ValueError('invalid supplemental source destination: ' + str(relative))
-                    cached = self.build / 'distfiles' / (checksum + '.data')
-                    fetch_file(entry['url'], cached, checksum)
-                    shutil.copyfile(cached, target)
+                    if 'repo_path' in entry:
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copyfile((ROOT / entry['repo_path']).resolve(), target)
+                        if tpkg.file_hash(target) != checksum:
+                            raise ValueError('supplemental repository file changed during preparation: ' + str(relative))
+                    else:
+                        if not target.parent.is_dir():
+                            raise ValueError('missing supplemental source directory: ' + str(relative))
+                        cached = self.build / 'distfiles' / (checksum + '.data')
+                        fetch_file(entry['url'], cached, checksum)
+                        shutil.copyfile(cached, target)
                 for patch in patches:
                     subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(patch)],
                                    cwd=tree, check=True)

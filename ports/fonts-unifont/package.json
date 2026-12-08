@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "name": "fonts-unifont",
+  "package_version": "18.0.02",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/unifont/unifont-18.0.02/unifont-18.0.02.tar.gz",
+    "sha256": "a36f000d6f465880a285c0b9aa45bcbed66fb9a217e9d593efc81e8b7066f8c7"
+  },
+  "build_system": "data",
+  "install_files": [
+    {"source": true, "from": "font/precompiled/unifont-18.0.02.otf", "to": "usr/share/fonts/opentype/unifont/unifont.otf"},
+    {"source": true, "from": "OFL-1.1.txt", "to": "usr/share/licenses/fonts-unifont/OFL-1.1.txt"}
+  ]
+}

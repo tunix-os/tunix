@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "name": "libpng",
+  "package_version": "1.6.59",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/pnggroup/libpng/tar.gz/refs/tags/v1.6.59",
+    "sha256": "2540302a1844ad2b2b501977abecfa850f265f97b78f065a712ab4074a89f5b5"
+  },
+  "host_tools": ["cmake", "make", "gcc", "pkg-config", "install"],
+  "build_system": "cmake",
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release", "-DPNG_STATIC=OFF", "-DPNG_TESTS=OFF", "-DPNG_TOOLS=OFF",
+    "-DHAVE_LD_VERSION_SCRIPT=FALSE", "-DHAVE_SOLARIS_LD_VERSION_SCRIPT=FALSE"
+  ],
+  "build_dependencies": ["zlib1g-dev"],
+  "runtime_dependencies": ["zlib1g"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/LICENSE", "{destdir}/usr/share/licenses/libpng16-16t64/LICENSE"]
+  ],
+  "package_name": "libpng16-16t64",
+  "subpackages": {
+    "libpng-dev": {
+      "paths": ["usr/include", "usr/lib/libpng.so", "usr/lib/libpng16.so", "usr/lib/pkgconfig", "usr/lib/cmake", "usr/lib/libpng", "usr/bin", "usr/share/man"],
+      "runtime_dependencies": ["libpng16-16t64"]
+    }
+  }
+}

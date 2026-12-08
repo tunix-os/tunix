@@ -23,17 +23,21 @@ struct Scene {
     struct wl_event_source *repaint;
     pixman_region32_t damage;
     struct Seat *seat;
+    pixman_image_t *cursor_image;
     int cursor_x, cursor_y;
     bool cursor_visible;
     bool suspended;
     bool repaint_pending;
     bool failed;
+    bool interactive;
+    uint64_t last_present_ns;
 };
 
 bool scene_start(struct Scene *, struct wl_display *, struct Output *);
 void scene_stop(struct Scene *);
 /** Commit the initial background before reporting readiness. */
 bool scene_present_initial(struct Scene *);
+void scene_output_changed(struct Scene *);
 void scene_suspend(struct Scene *);
 
 /* Seat queries use committed geometry and top-to-bottom input hit testing. */

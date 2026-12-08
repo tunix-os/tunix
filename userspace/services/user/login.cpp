@@ -242,7 +242,7 @@ extern "C" int main(int argc, char** argv) {
             utsname host{};
             char prompt[96];
             snprintf(prompt, sizeof(prompt), "%s login: ", !uname(&host) ? host.nodename : "tunix");
-            if (!response(prompt, request.name, sizeof(request.name), false) ||
+            if (!response(graphical ? "login: " : prompt, request.name, sizeof(request.name), false) ||
                 !response("Password: ", request.password, sizeof(request.password), true)) {
                 explicit_bzero(&request, sizeof(request));
                 if (interrupted == SIGINT)
@@ -292,7 +292,14 @@ extern "C" int main(int argc, char** argv) {
         }
         if (reply.error || !reply.group_count || reply.uid == UINT32_MAX ||
             reply.gid == UINT32_MAX) {
-            dprintf(1, "Login incorrect.\n");
+            if (graphical) {
+                tunix_greeter_prompt notice{};
+                notice.operation = TU_GREETER_NOTICE;
+                strcpy(notice.label, "Login incorrect.");
+                if (send(dialog, &notice, sizeof(notice), MSG_NOSIGNAL) != sizeof(notice))
+                    return 1;
+            } else
+                dprintf(1, "Login incorrect.\n");
             continue;
         }
         if (graphical) {

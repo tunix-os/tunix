@@ -1763,7 +1763,7 @@ test-wide-smp: check-qemu
 test: test-terminal-screen
 test-terminal-screen: $(BUILD_DIR)/tests/terminal_screen_test
 	"$<"
-$(BUILD_DIR)/tests/terminal_screen_test: tests/terminal_screen_test.cpp userspace/services/terminal/screen.hpp userspace/services/terminal/cursor.hpp include/tunix/terminal_cursor.h include/tunix/terminal_cell.h userspace/libc/unicode_properties.hpp userspace/libc/unicode_ctype_data.inc
+$(BUILD_DIR)/tests/terminal_screen_test: tests/terminal_screen_test.cpp userspace/programs/compositor/tvvt_compose.hpp userspace/programs/compositor/tvvt_latin_composition.inc userspace/programs/compositor/tvvt_history.hpp userspace/services/terminal/screen.hpp userspace/services/terminal/cursor.hpp include/tunix/terminal_cursor.h include/tunix/terminal_cell.h userspace/libc/unicode_properties.hpp userspace/libc/unicode_ctype_data.inc
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude "$<" -o "$@"
 test-top test-top-uefi: busybox-default-images
@@ -3214,12 +3214,13 @@ test-wayland-seat: check-qemu
 
 .PHONY: test-wayland-login test-wayland-greeter
 WAYLAND_LOGIN_POLICY ?= firstboot
+TVVT_TEST_APPS ?= 0
 test-wayland-greeter: WAYLAND_LOGIN_POLICY=graphical
 test-wayland-greeter: test-wayland-login
 test-wayland-login: check-qemu test-display-handoff
-	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/wayland-login" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland-login/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=768 ROOT_LOGIN_POLICY=$(WAYLAND_LOGIN_POLICY) ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 PORTS="wayland-scene-test"
+	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/wayland-login" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland-login/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=768 ROOT_LOGIN_POLICY=$(WAYLAND_LOGIN_POLICY) ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 PORTS="wayland-scene-test $(if $(filter 1,$(TVVT_TEST_APPS)),vim htop)"
 	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/wayland-login/kernel/tunix.elf" --output "$(BUILD_DIR)/wayland-login/images/wayland-login.img" --virtio-gpu
-	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture --wayland-login $(if $(filter graphical,$(WAYLAND_LOGIN_POLICY)),--wayland-greeter) --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wayland-login/root.img" --disk "$(BUILD_DIR)/wayland-login/images/wayland-login.img" --executables "$(BUILD_DIR)/wayland-login/userspace" --output "$(BUILD_DIR)/wayland-login/results"
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture --wayland-login $(if $(filter graphical,$(WAYLAND_LOGIN_POLICY)),--wayland-greeter $(if $(filter 1,$(TVVT_TEST_APPS)),--tvvt-apps)) --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wayland-login/root.img" --disk "$(BUILD_DIR)/wayland-login/images/wayland-login.img" --executables "$(BUILD_DIR)/wayland-login/userspace" --output "$(BUILD_DIR)/wayland-login/results"
 
 .PHONY: test-wlroots
 test-wlroots: check-qemu

@@ -207,7 +207,7 @@ and client-defined cursor images remain future work.
 
 | Action | Result |
 | --- | --- |
-| `startwayland` | Opens a private Wayland display and starts Weston's SHM example. |
+| `startwayland` | Opens a private Wayland display and starts the fullscreen `tvvt` terminal. |
 | `startwayland -- program args...` | Starts the named client after the first compositor frame. The client inherits the login environment, private runtime directory and display name. Session exit returns its status to the shell. |
 | `startwayland --gpu -- program` | Selects accelerated composition on a VirGL-capable GPU. |
 | Ctrl+Alt+F12 | Switches between graphics and the retained text console. Switching back requires the original login to hold the foreground VT. |
@@ -248,6 +248,8 @@ checks exercise the VirtIO GPU on QEMU/KVM.
 `make -j32 test-wayland-greeter` reads the graphical prompts from the scanout,
 types first-account and login responses, checks a rejected password and verifies
 the fresh greeter after graphical logout. It then exercises a text-VT login.
+The fullscreen terminal and its PTY latency checks are described in the
+[Tunix Virtual VT guide](tvvt.md).
 
 ## Accelerated EGL windows
 
