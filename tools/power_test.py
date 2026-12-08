@@ -114,7 +114,7 @@ def run(args, action):
                             time.sleep(.08)
                         if action == 'button':
                             execute('system_powerdown')
-                            wait_text('init: power button; launching /bin/reboot')
+                            wait_text('init: power button; requesting orderly reboot')
                         if args.unsupported:
                             wait_text(action + ': Operation not supported')
                             if execute('query-status')['status'] != 'running':
@@ -125,8 +125,16 @@ def run(args, action):
                                 event = json.loads(stream.readline())
                                 if 'event' in event:
                                     events.append(event)
-                            if 'filesystems frozen and clean; ACPI ' not in transcript():
-                                raise RuntimeError('missing filesystem/ACPI transition marker')
+                            phases = ['shutdown: stopping supervised user daemons',
+                                      'shutdown: sending TERM to user processes']
+                            if root_disk:
+                                phases.append('shutdown: sending KILL to remaining user processes')
+                            phases += ['shutdown: stopping Tunix services and drivers',
+                                       'filesystems frozen and clean; ACPI ']
+                            boot_log = transcript()
+                            positions = [boot_log.find(phase) for phase in phases]
+                            if -1 in positions or positions != sorted(positions):
+                                raise RuntimeError('missing or misordered shutdown phases')
                             if args.programs and args.transport == 'nvme' and 'normal shutdown complete; backing retained' not in transcript():
                                 raise RuntimeError('missing NVMe controller shutdown completion')
                         record.update(events=events)
@@ -136,8 +144,8 @@ def run(args, action):
                 process.terminate()
                 process.wait(timeout=5)
                 if root_disk:
-                    if 'power-test: retained orphan refused; persistent data written' not in transcript():
-                        raise RuntimeError('missing orphan/refusal checks')
+                    if 'power-test: stopped process retains orphan; persistent data written' not in transcript():
+                        raise RuntimeError('missing retained orphan setup')
                     raw = work / 'volume.img'
                     with root_disk.open('rb') as source, raw.open('wb') as output:
                         source.seek(root_image.FIRST)

@@ -13,6 +13,7 @@ public:
     bool start(int nic, int compatibility);
     void collected(int pid, int status);
     void tick();
+    void stop();
 
 private:
     service::Supervisor users_, storage_;

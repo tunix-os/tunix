@@ -29,6 +29,7 @@ namespace {
 constinit IdentityIndex identities;
 SpinLock relationships; // Queue -> relationships -> task metadata; index callbacks only pin.
 ObjectIndex processes;
+bool process_admission_closed = false; // relationships
 uint64_t next_incarnation = 1;
 uint64_t relationship_epoch = 1;
 Group* orphan_events = nullptr;
@@ -201,6 +202,11 @@ Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_pr
     }
 }
 
+void close_process_admission() {
+    LockedIrq guard(relationships);
+    process_admission_closed = true;
+}
+
 bool register_process(Process& process, Process* parent, task_resource::Error* error) {
     auto result = identities.reserve();
     if (result.error != IdentityIndex::Error::none) {
@@ -222,7 +228,7 @@ bool register_process(Process& process, Process* parent, task_resource::Error* e
     bool registered = false;
     {
         LockedIrq guard(relationships);
-        if (next_incarnation != UINT64_MAX) {
+        if (!process_admission_closed && next_incarnation != UINT64_MAX) {
             process.identity = result.identity;
             process.pid = int32_t(result.identity.number);
             process.incarnation = next_incarnation++;
@@ -914,8 +920,8 @@ void terminal_owner_exit(Process& process) {
     terminal::release(*endpoint); // Initial relationship snapshot.
 }
 
-ProcessCursor::ProcessCursor(int32_t group, Process* parent)
-    : parent_(parent), group_filter_(group != 0) {
+ProcessCursor::ProcessCursor(int32_t group, Process* parent, bool include_building)
+    : parent_(parent), group_filter_(group != 0), include_building_(include_building) {
     LockedIrq guard(relationships);
     limit_ = next_incarnation - 1;
     if (parent_)
@@ -949,8 +955,8 @@ Process* ProcessCursor::next() {
             auto* process = static_cast<Process*>(node->object);
             if (!parent_ && process->incarnation > limit_)
                 return nullptr;
-            if (process->incarnation <= limit_ &&
-                __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != State::building) {
+            if (process->incarnation <= limit_ && (include_building_ ||
+                __atomic_load_n(&process->state, __ATOMIC_ACQUIRE) != State::building)) {
                 retain(*process);
                 return process;
             }

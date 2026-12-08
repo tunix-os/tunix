@@ -21,6 +21,8 @@ public:
     Supervisor& operator=(const Supervisor&) = delete;
     int start(unsigned timeout_ms = 2000, int user_scope = -1);
     int stop(unsigned grace_ms = 2000);
+    /** Close control pipes so the owned provider can drain and exit. */
+    void request_stop() { close_pipes(); }
     bool collected(int pid, int status); // Integrates init's waitpid(-1) reaper.
     int reap(); // 1 collected, 0 still running, -1 error; status() is waitpid format.
 

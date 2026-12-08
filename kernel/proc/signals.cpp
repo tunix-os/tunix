@@ -858,6 +858,29 @@ long signal_suspend(uintptr_t address, bool pause) {
     return -TU_EINTR; // Signal delivery restores the old mask after its handler.
 }
 
+long drain_for_shutdown(bool include_services, int signal) {
+    long remaining = 0;
+    ProcessCursor cursor(0, nullptr, true);
+    while (auto* target = cursor.next()) {
+        const auto state = __atomic_load_n(&target->state, __ATOMIC_ACQUIRE);
+        if (target->pid != 1 && state != State::zombie &&
+            (include_services || active_service_role(*target) == service_image::Role::none)) {
+            ++remaining;
+            // A pre-fence fork may still be assembling. Count it until it
+            // finishes and catch it on the next sweep, without signaling an
+            // unpublished task. Zombie publication follows resource teardown.
+            if (signal && state == State::live &&
+                !__atomic_load_n(&target->dying, __ATOMIC_ACQUIRE) &&
+                (signal != TU_SIGTERM || !target->shutdown_terminated)) {
+                target->shutdown_terminated = true;
+                post_signal(*target, signal, {signal, 0, 1, 0, 0});
+            }
+        }
+        put(*target);
+    }
+    return remaining;
+}
+
 long signal_send(int32_t pid, int signo, int32_t tid, uint64_t incarnation) {
     if (signo < 0 || signo > TU_SIGRTMAX)
         return -TU_EINVAL;

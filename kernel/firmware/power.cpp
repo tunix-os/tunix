@@ -13,6 +13,7 @@
 #include <uacpi/status.h>
 #include <uacpi/tables.h>
 #include <uacpi/acpi.h>
+#include <uacpi/namespace.h>
 #include <uacpi/kernel_api.h>
 #endif
 
@@ -22,8 +23,35 @@ namespace {
 // successful freeze keeps it until power-off, preventing a late writable mount.
 constinit thread::Mutex mutex;
 bool button_pending = false;
+constexpr unsigned claimed = 1u << 8;
+unsigned pending_request = 0;
 OwnedArray<Storage*> storage;
 OwnedArray<Controller*> controllers;
+
+#if TUNIX_ACPI_NAMESPACE && TUNIX_ACPI_HARDWARE
+struct Reset {
+    bool cf9 = false;
+    uint8_t value = 0;
+};
+
+bool describe_reset(Reset& reset) {
+    uacpi_table table{};
+    if (uacpi_table_find_by_signature("FACP", &table) != UACPI_STATUS_OK)
+        return false;
+    const auto* fadt = static_cast<const acpi_fadt*>(table.ptr);
+    const bool supported = table.hdr->length >= offsetof(acpi_fadt, reset_value) + 1 &&
+                           (fadt->flags & ACPI_RESET_REG_SUP) && fadt->reset_reg.address &&
+                           (fadt->reset_reg.address_space_id == 0 ||
+                            fadt->reset_reg.address_space_id == 1 ||
+                            fadt->reset_reg.address_space_id == 2);
+    if (supported && fadt->reset_reg.address_space_id == 1 &&
+        fadt->reset_reg.address == 0xcf9 && fadt->reset_reg.register_bit_width == 8 &&
+        !fadt->reset_reg.register_bit_offset)
+        reset = {true, fadt->reset_value};
+    uacpi_table_unref(&table);
+    return supported;
+}
+#endif
 
 // Owners keep entries stable through removal. Reuse vacant positions so mount
 // churn does not grow the vector beyond peak simultaneous participation.
@@ -49,6 +77,42 @@ void button_pressed() {
 
 bool take_button() {
     return __atomic_exchange_n(&button_pending, false, __ATOMIC_ACQ_REL);
+}
+
+long request(unsigned operation) {
+    if (operation != TU_POWER_REBOOT && operation != TU_POWER_OFF)
+        return -TU_EINVAL;
+#if TUNIX_ACPI_NAMESPACE && TUNIX_ACPI_HARDWARE
+    if (!TUNIX_ACPI_RUNTIME || !acpi::runtime_ready())
+        return -TU_ENOTSUP;
+    if (!acpi::begin_evaluation())
+        return -TU_EBUSY;
+    Reset reset;
+    uacpi_namespace_node* s5 = nullptr;
+    const bool supported = operation == TU_POWER_REBOOT ? describe_reset(reset) :
+                           uacpi_namespace_node_find(nullptr, "\\_S5", &s5) == UACPI_STATUS_OK;
+    acpi::end_evaluation();
+    if (!supported)
+        return -TU_ENOTSUP;
+    unsigned idle = 0;
+    return __atomic_compare_exchange_n(&pending_request, &idle, operation, false,
+                                       __ATOMIC_RELEASE, __ATOMIC_RELAXED) ? 0 : -TU_EBUSY;
+#else
+    return -TU_ENOTSUP;
+#endif
+}
+
+long take_request() {
+    unsigned next = __atomic_load_n(&pending_request, __ATOMIC_ACQUIRE);
+    if (!next || (next & claimed))
+        return 0;
+    return __atomic_compare_exchange_n(&pending_request, &next, next | claimed, false,
+                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? next : 0;
+}
+
+unsigned active_request() {
+    const auto request = __atomic_load_n(&pending_request, __ATOMIC_ACQUIRE);
+    return (request & claimed) ? request & ~claimed : 0;
 }
 
 bool add_controller(Controller& entry) {
@@ -80,7 +144,7 @@ void remove(Storage& entry, void (*retire)(void*)) {
     mutex.unlock();
 }
 
-long request(unsigned operation) {
+long finish(unsigned operation) {
     if (operation != TU_POWER_REBOOT && operation != TU_POWER_OFF)
         return -TU_EINVAL;
 #if TUNIX_ACPI_NAMESPACE && TUNIX_ACPI_HARDWARE
@@ -93,29 +157,12 @@ long request(unsigned operation) {
         return -TU_EBUSY;
     struct Evaluation { ~Evaluation() { acpi::end_evaluation(); } } evaluation;
 
-    bool reset_cf9 = false;
-    uint8_t reset_value = 0;
+    Reset reset;
     // Refuse an absent FADT reset interface before freezing or closing disks.
     if (operation == TU_POWER_REBOOT) {
-        uacpi_table table{};
-        if (uacpi_table_find_by_signature("FACP", &table) != UACPI_STATUS_OK)
+        if (!describe_reset(reset))
             return -TU_ENOTSUP;
-        const auto* fadt = static_cast<const acpi_fadt*>(table.ptr);
-        const bool supported = table.hdr->length >= offsetof(acpi_fadt, reset_value) + 1 &&
-                               (fadt->flags & ACPI_RESET_REG_SUP) && fadt->reset_reg.address &&
-                               (fadt->reset_reg.address_space_id == 0 ||
-                                fadt->reset_reg.address_space_id == 1 ||
-                                fadt->reset_reg.address_space_id == 2);
-        if (supported && fadt->reset_reg.address_space_id == 1 &&
-            fadt->reset_reg.address == 0xcf9 && fadt->reset_reg.register_bit_width == 8 &&
-            !fadt->reset_reg.register_bit_offset) {
-            reset_cf9 = true;
-            reset_value = fadt->reset_value;
-        }
-        uacpi_table_unref(&table);
-        if (!supported)
-            return -TU_ENOTSUP;
-        if (reset_cf9 && !device::reserve_ownership({device::SpaceKind::io, 0},
+        if (reset.cf9 && !device::reserve_ownership({device::SpaceKind::io, 0},
                                                    {0xcf9, 0xcfa}, 0))
             return -TU_EBUSY;
     }
@@ -158,11 +205,11 @@ long request(unsigned operation) {
     KLOG(info, "power", "filesystems frozen and clean; ACPI %s",
          operation == TU_POWER_REBOOT ? "reboot" : "S5 shutdown");
     thread::BspControlScope control;
-    if (reset_cf9) {
+    if (reset.cf9) {
         // CF9 aliases the protected PCI-config port range. Generic AML remains
         // denied there. Only this committed transition may issue the exact
         // byte and value from the checked FADT; this is never a guessed fallback.
-        x86::out8(0xcf9, reset_value);
+        x86::out8(0xcf9, reset.value);
         for (unsigned i = 0; i < 10000; ++i)
             uacpi_kernel_stall(100);
         debug::panic("power", "FADT reset timed out; frozen storage retained");

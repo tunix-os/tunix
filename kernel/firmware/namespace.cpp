@@ -924,6 +924,10 @@ bool discover_namespace() {
 }
 #else
 namespace kernel::acpi {
+namespace {
+constinit NamespaceRoots empty_roots{};
+}
+
 bool runtime_ready() {
     return false;
 }
@@ -943,8 +947,7 @@ bool discover_namespace() {
 }
 
 const NamespaceRoots& namespace_roots() {
-    static NamespaceRoots empty;
-    return empty;
+    return empty_roots;
 }
 }
 #endif

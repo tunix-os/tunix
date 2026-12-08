@@ -1,5 +1,6 @@
 #include "login.hpp"
 #include "storage.hpp"
+#include "shutdown.hpp"
 #include "../services/user/client.hpp"
 #include <tunix/login.h>
 #include <tunix/greeter.h>
@@ -144,6 +145,13 @@ bool Manager::start(int nic, int compatibility) {
     configured_ = true;
     tick();
     return true;
+}
+
+void Manager::stop() {
+    storage_.request_stop();
+    powerdown::child(storage_.pid(), false);
+    users_.request_stop();
+    powerdown::child(users_.pid(), false);
 }
 
 void Manager::spawn(unsigned index) {

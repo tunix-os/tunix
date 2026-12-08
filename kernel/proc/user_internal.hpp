@@ -219,6 +219,7 @@ struct Process {
     Process* finalize_next = nullptr;
     unsigned finalize_queue = 0; ///< Original task-retirement shard, not a CPU binding.
     bool controller_done = false;
+    bool shutdown_terminated = false; ///< Written only by PID 1's shutdown sweep.
     State state = State::building;
     bool dying = false, stopped = false, executed = false;
     int status = 0;
@@ -319,7 +320,7 @@ Process* lookup(int32_t pid);
 // concurrent removals/group changes may be skipped. Every result owns a pin.
 class ProcessCursor {
 public:
-    explicit ProcessCursor(int32_t group = 0, Process* parent = nullptr);
+    explicit ProcessCursor(int32_t group = 0, Process* parent = nullptr, bool include_building = false);
     ~ProcessCursor();
     Process* next();
     ProcessCursor(const ProcessCursor&) = delete;
@@ -330,8 +331,11 @@ private:
     Process* parent_ = nullptr;
     uint64_t next_ = 1, limit_ = 0;
     bool group_filter_ = false;
+    bool include_building_ = false;
 };
 
+void close_process_admission();
+long drain_for_shutdown(bool include_services, int signal);
 bool register_process(Process&, Process*, task_resource::Error*);
 bool remove_process(Process&, Process* collector = nullptr);
 account::Usage collected_usage(Process&);

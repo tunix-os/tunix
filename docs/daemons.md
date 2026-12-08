@@ -31,9 +31,9 @@ sv start crond
 `runsv` restarts an enabled daemon if it exits. A `down` file in its service
 directory keeps it down on a fresh supervisor launch. Removing the link
 withdraws the daemon from supervision. Init logs loss of `runsvdir`; the
-administrator can investigate and relaunch it. For an orderly stop of a daemon
-before a machine shutdown, use `sv stop` and wait for success. The native power
-commands retain their existing filesystem and ACPI behavior.
+administrator can investigate and relaunch it. During machine shutdown, init
+asks runsvdir to stop the daemons and gives finish hooks and loggers time to
+exit before signaling the remaining user processes. See [shutdown and reboot](power.md).
 
 The runit package enables SNTP through `/etc/service/sntp`. Its run script
 executes `/bin/sntp -Ds` to synchronize the wall clock with `pool.ntp.org`.

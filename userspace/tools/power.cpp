@@ -10,12 +10,12 @@ extern "C" int main(int argc, char** argv) {
             name = at + 1;
     const bool reboot = !strcmp(name, "reboot");
     if (argc != 1 || (!reboot && strcmp(name, "shutdown") && strcmp(name, "poweroff"))) {
-        fprintf(stderr, "usage: reboot | shutdown (immediate; no options)\n");
+        fprintf(stderr, "usage: reboot | shutdown (no options)\n");
         return 2;
     }
     if (tunix_power(reboot ? TU_POWER_REBOOT : TU_POWER_OFF)) {
         fprintf(stderr, "%s: %s\n", name, strerror(errno));
         return 1;
     }
-    return 1; // A completed transition never returns to this process.
+    return 0; // PID 1 owns the asynchronous transition.
 }

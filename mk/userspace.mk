@@ -622,8 +622,10 @@ $(BUILD_DIR)/userspace/login.elf: $(BUILD_DIR)/userspace/services/user/login.o $
 
 ifneq ($(DIAGNOSTIC_BOOT),1)
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/init/login.o
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/init/shutdown.o
 endif
 -include $(BUILD_DIR)/userspace/init/login.d
+-include $(BUILD_DIR)/userspace/init/shutdown.d
 
 -include $(BUILD_DIR)/userspace/services/user/prompt.d $(BUILD_DIR)/userspace/tools/user_admin.d
 

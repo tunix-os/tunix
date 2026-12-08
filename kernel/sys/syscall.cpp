@@ -161,9 +161,33 @@ long dispatch(x86::InterruptFrame& frame) {
             return -TU_EINVAL;
         if (!may_administer_machine(p))
             return -TU_EPERM;
+        if (a == TU_POWER_REBOOT || a == TU_POWER_OFF)
+            return power::request(unsigned(a));
+        if (a < TU_POWER_TAKE_BUTTON || a > TU_POWER_FINISH)
+            return -TU_EINVAL;
+        if (p.pid != 1 || active_service_role(p) != service_image::Role::init)
+            return -TU_EPERM;
         if (a == TU_POWER_TAKE_BUTTON)
-            return p.pid == 1 ? long(power::take_button()) : -TU_EPERM;
-        return power::request(unsigned(a));
+            return power::take_button();
+        if (a == TU_POWER_TAKE_REQUEST)
+            return power::take_request();
+        const auto request = power::active_request();
+        if (!request)
+            return -TU_EINVAL;
+        if (a == TU_POWER_TERM_USERS) {
+            if (const auto users = drain_for_shutdown(false, TU_SIGTERM))
+                return users;
+            // Give TERM handlers time to finish ordinary work, including child
+            // creation. After the fence, catch forks that raced the first scan.
+            close_process_admission();
+            return drain_for_shutdown(false, TU_SIGTERM);
+        }
+        close_process_admission();
+        if (a == TU_POWER_KILL_USERS)
+            return drain_for_shutdown(false, TU_SIGKILL);
+        if (a == TU_POWER_DRAIN_SERVICES)
+            return drain_for_shutdown(true, TU_SIGKILL);
+        return drain_for_shutdown(true, 0) ? -TU_EBUSY : power::finish(request);
     }
     case TU_SERVICE_CONTROL:
         if (e || frame.r9)

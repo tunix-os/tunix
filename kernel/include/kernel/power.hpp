@@ -23,4 +23,7 @@ void button_pressed();
 /** Consume the coalesced latch. Syscall admission restricts this to root PID 1. */
 bool take_button();
 long request(unsigned operation);
+long take_request();
+unsigned active_request();
+long finish(unsigned operation);
 }

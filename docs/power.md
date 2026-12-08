@@ -1,11 +1,17 @@
 # Reboot and shutdown
 
-`reboot` immediately requests an ACPI reset. `shutdown` immediately requests ACPI
-S5 (soft off). Both take no arguments. The kernel admits unconfined effective
-root in ordinary processes and signed init. They are available in
-embedded `/bin` and newly created ext2 roots. Existing disk images are preserved;
-use `/recovery/bin/reboot` or `/recovery/bin/shutdown` there, or copy the new tools
-from `/recovery/bin` into the disk root.
+`reboot` and `shutdown` ask init to stop the system and then perform an ACPI
+reset or S5 power-off. Both take no arguments. A successful command confirms
+that the request was queued. Save interactive application work before
+running either command. Use the copies in `/recovery/bin` on an older disk
+installation.
+
+| Order | Owner and behavior |
+| --- | --- |
+| 1. Ordinary daemons | Init sends SIGHUP to runsvdir, which asks its runsv children to stop the daemons, run finish hooks, and drain logs. Their process group gets a three-second grace period. Anything left takes part in the user-process drain. |
+| 2. User processes | Init suspends normal supervision. The kernel sends one SIGTERM per ordinary process, including sessions and detached processes. After two seconds, init escalates remaining clients to SIGKILL. A process-admission fence prevents forks from extending the drain. |
+| 3. Tunix services and drivers | Init retires the display policy, storage broker, account, compatibility, and network providers. It then stops input and terminal service and retires NIC and GPU drivers. Supervised providers receive their existing stop-channel close before any forced signal. |
+| 4. Storage and firmware | The kernel waits for process retirement, freezes writable filesystems, flushes dirty data, marks them clean and drains storage controller shutdown hooks. It then calls firmware. |
 
 ### Power request admission
 
@@ -15,13 +21,13 @@ Libc exposes `tunix_power()` through `TU_POWER_CONTROL` in
 | Condition | Outcome |
 | --- | --- |
 | Invalid operation | `EINVAL` |
-| Caller lacks power-control authority | `EPERM` |
-| Hardware ACPI runtime unavailable | `ENOTSUP`; the system keeps running. |
-| Writable filesystem under construction or retaining unlinked inodes | `EBUSY`; retry after construction finishes or the retained files close. |
+| Caller lacks power-control authority | `EPERM`. Only unconfined effective root can submit a request. Signed PID 1 owns the drain and final transition. |
+| Missing firmware support or disabled ACPI runtime | `ENOTSUP`; the system keeps running. |
+| Another request is pending or active | `EBUSY`. The original request owns the transition. |
 
-The commands act immediately. Save application-owned buffers before invoking
-them. They do not send termination signals, run a service-stop phase or
-provide scheduled shutdown and cancellation.
+Shutdown can wait for in-flight file and device retirement after sending
+SIGKILL. Init keeps waiting if retirement is slow. The kernel starts the
+storage/firmware phase only after all other registered processes have retired.
 
 ## Transition and storage lifetime
 
@@ -42,12 +48,11 @@ Preparation/flush errors release the acquired filesystem leases and return an
 error. This is not a general rollback of arbitrary firmware AML side effects.
 
 After preparation, filesystems write and flush their clean-state records while
-still frozen. Boot-owned controller hooks then drain and stop NVMe through its
-normal shutdown protocol, retaining backing. A close failure or firmware transition that returns causes a
-fail-stop with storage/backing retained; applications must not resume writing to
-closed mutators. This is a filesystem freeze, not a whole-machine driver unload
-or service shutdown protocol. Other CPUs and interrupt workers remain available
-for firmware and storage completion until the hardware transition.
+still frozen. Kernel storage drivers stay available for that work. Boot-owned
+controller hooks then drain and stop NVMe through its normal shutdown protocol,
+retaining backing. A close failure or firmware transition that returns causes a
+fail-stop with storage backing retained. Other CPUs and interrupt workers remain
+available for firmware and storage completion until the hardware transition.
 
 Reset uses the FADT register/value via uACPI. A narrow committed-path write handles
 an exact FADT-declared byte reset at I/O port `0xcf9`: generic AML access remains
@@ -74,12 +79,17 @@ whose origin is the guest, plus the ACPI transition marker. The opt-in PID 1 pro
 reject invalid/reserved arguments, non-root callers and capability-confined root.
 The unsupported profile verifies that commands fail without stopping the guest.
 
-Disk-root profiles exercise retained-orphan refusal, then verify written bytes,
-the ext2 clean flag and `e2fsck -fn` after actual reboot and shutdown. They use fresh
+Disk-root profiles hold an orphan inode in a stopped process and require the
+SIGKILL phase before service teardown. They verify written bytes, the ext2 clean
+flag and `e2fsck -fn` after actual reboot and shutdown. They use fresh
 temporary disk images and reviewed ACS storage fixtures, never host block devices.
 `ROOT_TRANSPORT=nvme` selects NVMe; `POWER_MIXED=1` enrolls an unused disk on the
 other transport and verifies root selection and unchanged peer bytes.
 Evidence is retained under `build/power-results`.
+
+The production TVVT demo also passed S5 from its zsh PTY. A runit finish hook
+and an ordinary process's SIGTERM handler wrote markers in that order.
+`e2fsck -fn` accepted the resulting image.
 
 BIOS and OVMF/KVM reset/S5 are qualified. Native N100 reset and S5 were also
 validated on 2026-10-30 through the USB shell: reboot returned to Linux without
@@ -108,10 +118,9 @@ Root PID 1 outside capability mode consumes the latch using
 `TU_POWER_TAKE_BUTTON` (0 means empty, 1 means one or more presses). Other
 processes cannot steal the request, even with effective UID 0.
 
-Init checks every 100 ms in its normal supervisor loop and launches `/bin/reboot`,
-falling back to `/recovery/bin/reboot` only if the disk command is absent. Only
-one reboot child is active at a time. A returned/refused transition is reported;
-a later press can retry. The ordinary storage freeze/clean/ACPI path is unchanged.
+Init checks every 100 ms in its normal supervisor loop and queues the same
+orderly reboot request used by the command. A press during a pending or active
+transition leaves that transition in control.
 This policy needs live SCI delivery, scheduling and init; it cannot recover a
 complete kernel hang. A long physical button hold remains firmware/hardware policy.
 

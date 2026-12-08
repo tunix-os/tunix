@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <sys/random.h>
 #include <string.h>
+#include "../init/shutdown.hpp"
 
 int activate_fstab_root();
 
@@ -163,6 +164,10 @@ extern "C" int main(int argc, char**, char**) {
         stop("Signed init identity is required.");
     dprintf(1, "Tunix survey is locating the results partition.\r\n");
     if (activate_fstab_root()) {
+        if (tunix_power(TU_POWER_TAKE_REQUEST) > 0) {
+            powerdown::users();
+            powerdown::finish();
+        }
         dprintf(2, "Tunix survey root admission: %s.\r\n", strerror(errno));
         show_boot_storage();
         stop("Could not admit the results partition. Capture the screen and run the Linux entry.");
@@ -207,7 +212,8 @@ extern "C" int main(int argc, char**, char**) {
         stop("Could not complete or synchronize the report.");
 
     dprintf(1, "Tunix survey saved /surveys/%s. Powering off.\r\n", name);
-    if (tunix_power(TU_POWER_OFF))
+    if (tunix_power(TU_POWER_OFF) || tunix_power(TU_POWER_TAKE_REQUEST) != TU_POWER_OFF)
         stop("Report is saved. Firmware power-off was unavailable.");
-    return 0;
+    powerdown::users();
+    powerdown::finish();
 }

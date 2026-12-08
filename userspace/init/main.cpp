@@ -33,6 +33,7 @@ extern "C" void user_service_tests();
 #include <string.h>
 #include "../services/supervisor.hpp"
 #include "login.hpp"
+#include "shutdown.hpp"
 #if TUNIX_GPU_CONSOLE_TEST
 #include "console_qualification.hpp"
 #endif
@@ -1596,6 +1597,13 @@ public:
                 return true;
         return false;
     }
+
+    void stop() {
+        for (unsigned i = 0; i < count_; ++i)
+            drivers_[i].request_stop();
+        for (unsigned i = 0; i < count_; ++i)
+            powerdown::child(drivers_[i].pid(), false);
+    }
 };
 }
 extern "C" int main(int argc, char** argv, char**) {
@@ -1613,6 +1621,11 @@ extern "C" int main(int argc, char** argv, char**) {
                                     : "init: native wait backend=unavailable (using fallback)\n");
 #if TUNIX_ROOT_DISK
     const bool disk_root_active = activate_fstab_root() == 0;
+    // An offline checker may require reboot before any service starts.
+    if (tunix_power(TU_POWER_TAKE_REQUEST) > 0) {
+        powerdown::users();
+        powerdown::finish();
+    }
     if (!disk_root_active)
         dprintf(2, "root: disk refused: %s; using embedded recovery\n", strerror(errno));
 #else
@@ -1758,8 +1771,9 @@ extern "C" int main(int argc, char** argv, char**) {
         const auto child = fork();
         check(child >= 0, "power authority fork");
         if (!child) {
-            if (tunix_power(TU_POWER_TAKE_BUTTON) != -1 || errno != EPERM)
-                _exit(5);
+            for (unsigned operation = TU_POWER_TAKE_BUTTON; operation <= TU_POWER_FINISH; ++operation)
+                if (tunix_power(operation) != -1 || errno != EPERM)
+                    _exit(5);
             if (confined) {
                 if (tunix_syscall6(TU_CAP_ENTER, 0, 0, 0, 0, 0, 0))
                     _exit(2);
@@ -1778,8 +1792,19 @@ extern "C" int main(int argc, char** argv, char**) {
         const int fd = open("/tmp/power-orphan", O_CREAT | O_RDWR | O_TRUNC, 0600);
         check(fd >= 0 && write(fd, "held", 4) == 4 && !unlink("/tmp/power-orphan"),
               "power retained orphan setup");
-        check(tunix_power(TU_POWER_OFF) == -1 && errno == EBUSY,
-              "power refuses retained unlinked file");
+        const auto holder = fork();
+        check(holder >= 0, "power orphan holder");
+        if (!holder) {
+            // Retain the orphan even after TERM. The shutdown path must wait
+            // for KILL and kernel descriptor retirement before marking clean.
+            for (;;)
+                delay(1000000000);
+        }
+        // The child inherits the already unlinked open file.
+        check(kill(holder, SIGSTOP) == 0, "power orphan holder stop");
+        int stopped = 0;
+        check(waitpid(holder, &stopped, WUNTRACED) == holder && WIFSTOPPED(stopped),
+              "power orphan holder parked");
         check(!close(fd), "power orphan release");
         const int persistent = open("/tmp/power-persist", O_CREAT | O_WRONLY | O_TRUNC, 0600);
         // Grow durably, then overwrite without fsync. Shutdown must drain any
@@ -1787,7 +1812,7 @@ extern "C" int main(int argc, char** argv, char**) {
         check(persistent >= 0 && write(persistent, "stale persisted\n", 16) == 16 &&
                   pwrite(persistent, "power persisted\n", 16, 0) == 16 &&
                   !close(persistent), "power persistence setup");
-        print("power-test: retained orphan refused; persistent data written\n");
+        print("power-test: stopped process retains orphan; persistent data written\n");
     }
 #endif
     print("power-test: invalid arguments and unprivileged/confined callers rejected\n");
@@ -1796,6 +1821,11 @@ extern "C" int main(int argc, char** argv, char**) {
     // service captures the intended filesystem view. Keep PID 1 alive on errors
     // and report the applied prefix for an administrator to repair explicitly.
     const bool filesystems_ready = (!TUNIX_ROOT_DISK || disk_root_active) && !mount_fstab(true);
+    if (tunix_power(TU_POWER_TAKE_REQUEST) > 0) {
+        powerdown::users();
+        graphics.stop();
+        powerdown::finish();
+    }
     const bool embedded_console = disk_root_active && !filesystems_ready;
     if (!filesystems_ready)
         print("init: required fstab mounts failed; optional services skipped, using recovery console\n");
@@ -2208,8 +2238,9 @@ extern "C" int main(int argc, char** argv, char**) {
         managed_login = logins.start(nic_running ? primary_nic : -1,
                                     compatibility_running ? compatibility.scope() : -1);
 #endif
+    pid_t daemon_supervisor = -1;
 #if TUNIX_ROOT_DISK
-    const pid_t daemon_supervisor =
+    daemon_supervisor =
         filesystems_ready && disk_root_active ? start_daemon_supervisor() : -1;
 #endif
     pid_t interactive_child = -1;
@@ -2284,9 +2315,37 @@ extern "C" int main(int argc, char** argv, char**) {
             fail("interactive process exec");
         }
     }
-    pid_t button_child = -1;
     // Init remains the orphan reaper. PID 1 exiting is a fatal system error.
     for (;;) {
+        if (tunix_power(TU_POWER_TAKE_BUTTON) == 1) {
+            print("init: power button; requesting orderly reboot\n");
+            if (tunix_power(TU_POWER_REBOOT) && errno != EBUSY)
+                perror("init: power-button request");
+        }
+        if (tunix_power(TU_POWER_TAKE_REQUEST) > 0) {
+            // The normal supervisor loop is suspended throughout shutdown.
+            print("shutdown: stopping supervised user daemons\n");
+            powerdown::daemons(daemon_supervisor);
+            powerdown::users();
+            print("shutdown: stopping Tunix services and drivers\n");
+#if TUNIX_ROOT_DISK && TUNIX_WAYLAND_OUTPUT_TEST == 0
+            powerdown::child(display_policy);
+#endif
+            logins.stop();
+            compatibility.request_stop();
+            powerdown::child(compatibility.pid(), false);
+            if (network_running) {
+                close(network.stop);
+                powerdown::child(network.pid, false);
+            }
+            // The display policy restores the VT while input, terminal and
+            // graphics providers are still present. Retire consumers first.
+            powerdown::child(input_pid);
+            powerdown::child(terminal_pid);
+            nics.stop();
+            graphics.stop();
+            powerdown::finish();
+        }
         int status;
         pid_t child;
         while ((child = waitpid(-1, &status, WNOHANG)) > 0) {
@@ -2297,16 +2356,16 @@ extern "C" int main(int argc, char** argv, char**) {
                 recover_display = true;
             }
 #endif
-#if TUNIX_ROOT_DISK
-            if (child == daemon_supervisor)
+            if (child == daemon_supervisor) {
+                daemon_supervisor = -1;
                 print("init: ordinary daemon supervisor exited\n");
-#endif
-            if (child == button_child) {
-                button_child = -1;
-                print("init: power-button reboot returned; press again to retry\n");
             }
-            if (child == terminal_pid)
+            if (child == input_pid)
+                input_pid = -1;
+            if (child == terminal_pid) {
+                terminal_pid = -1;
                 print("init: terminal service exited; endpoints closed, no automatic restart\n");
+            }
             if (compatibility.collected(child, status)) {
                 compatibility_running = false;
                 print("init: compatibility service exited; views retired, no automatic restart\n");
@@ -2348,23 +2407,6 @@ extern "C" int main(int argc, char** argv, char**) {
                           : "init: Bash exited abnormally\n");
             }
 #endif
-        }
-        // Physical button policy belongs in init, never SCI/AML callback context.
-        // Consume at most one coalesced request while a reboot child is active.
-        if (button_child < 0 && tunix_power(TU_POWER_TAKE_BUTTON) == 1) {
-            print("init: power button; launching /bin/reboot\n");
-            button_child = fork();
-            if (!button_child) {
-                char name[] = "/bin/reboot";
-                char* arguments[]{name, nullptr};
-                execve(name, arguments, nullptr);
-                if (errno == ENOENT)
-                    execve("/recovery/bin/reboot", arguments, nullptr);
-                perror("init power-button exec");
-                _exit(1);
-            }
-            if (button_child < 0)
-                perror("init power-button fork");
         }
 #if TUNIX_ROOT_DISK && TUNIX_WAYLAND_OUTPUT_TEST == 0
         if (recover_display) {
