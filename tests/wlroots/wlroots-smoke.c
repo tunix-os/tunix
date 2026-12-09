@@ -1,4 +1,5 @@
 #include <drm_fourcc.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,6 +16,7 @@
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_scene.h>
+#include <wlr/types/wlr_shm.h>
 #include <wlr/types/wlr_xdg_shell.h>
 
 #include "nested.h"
@@ -46,7 +48,29 @@ static void registry_remove(void *data, struct wl_registry *registry, uint32_t n
     (void)name;
 }
 
-static bool client_shm(struct wl_display *server, struct wl_event_loop *loop) {
+static bool pixman_damage(struct wlr_renderer *renderer, struct wlr_buffer *buffer, int fd) {
+    struct wlr_texture *texture = wlr_texture_from_buffer(renderer, buffer);
+    if (!texture)
+        return false;
+    uint32_t pixels[2];
+    const struct wlr_texture_read_pixels_options readback = {
+        .data = pixels, .format = DRM_FORMAT_XRGB8888, .stride = sizeof(pixels),
+        .src_box = {0, 0, 2, 1},
+    };
+    const uint32_t green[] = {0x0000ff00, 0x0000ff00};
+    pixman_region32_t damage;
+    pixman_region32_init_rect(&damage, 0, 0, 1, 1);
+    const bool updated = pwrite(fd, green, sizeof(green), 0) == sizeof(green) &&
+                         wlr_texture_update_from_buffer(texture, buffer, &damage) &&
+                         wlr_texture_read_pixels(texture, &readback) &&
+                         (pixels[0] & 0xffffff) == green[0] &&
+                         (pixels[1] & 0xffffff) == 0x00ff0000;
+    pixman_region32_fini(&damage);
+    wlr_texture_destroy(texture);
+    return updated;
+}
+
+static bool client_shm(struct wl_display *server, struct wl_event_loop *loop, struct wlr_renderer *renderer) {
     const struct wl_registry_listener listener = {registry_global, registry_remove};
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair))
@@ -75,6 +99,8 @@ static bool client_shm(struct wl_display *server, struct wl_event_loop *loop) {
     for (unsigned i = 0; i < width; ++i)
         row[i] = 0x00ff0000;
     for (unsigned i = 0; i < width; ++i) {
+        row[5] = 0x00ff0000 + i;
+        row[6] = 0x00ff0100 + i;
         if (write(fd, row, sizeof(row)) != sizeof(row)) {
             close(fd);
             goto done;
@@ -90,7 +116,17 @@ static bool client_shm(struct wl_display *server, struct wl_event_loop *loop) {
             void *pixels;
             uint32_t format;
             size_t pitch;
-            pass = red_pixel(buffer) && !ftruncate(fd, 0);
+            const pixman_box32_t small = {5, 3, 7, 5};
+            const pixman_box32_t crossing = {5, 15, 7, 17};
+            const pixman_box32_t outside = {width - 1, 0, width + 1, 1};
+            uint32_t patch[4];
+            pass = red_pixel(buffer) && pixman_damage(renderer, buffer, fd) &&
+                !ftruncate(fd, stride * 16) &&
+                wlr_tunix_shm_copy_rect(buffer, &outside, patch) == EINVAL &&
+                !wlr_tunix_shm_copy_rect(buffer, &small, patch) &&
+                patch[0] == 0x00ff0003 && patch[1] == 0x00ff0103 &&
+                patch[2] == 0x00ff0004 && patch[3] == 0x00ff0104 &&
+                wlr_tunix_shm_copy_rect(buffer, &crossing, patch) == EFAULT;
             if (pass && wlr_buffer_begin_data_ptr_access(buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ,
                                                          &pixels, &format, &pitch)) {
                 wlr_buffer_end_data_ptr_access(buffer);
@@ -141,7 +177,7 @@ int main(void) {
             wlr_output_state_finish(&state);
         }
     }
-    pass = pass && client_shm(display, loop);
+    pass = pass && client_shm(display, loop, renderer);
     if (scene)
         wlr_scene_node_destroy(&scene->tree.node);
     if (backend)

@@ -269,6 +269,71 @@ compositor in a separate session without the panel or debug tracing.
 The samples include host input and capture overhead. Use the same placement
 and observer to compare future compositor and scheduler changes in W9.
 
+### Desktop interactivity benchmark
+
+`make -j32 benchmark-tvvt-interactive IOMMU_TEST_VENDOR=amd` starts the
+Pixman desktop with Waybar and the TVVT background after a real VT login.
+Add `TVVT_NATIVE_RENDERER=egl` for VirGL. The
+fixture runs four cases in one session. Each case warms up for 64 key presses
+and records 300 matched color changes by default.
+
+| Case | Work between key press and pixels |
+| --- | --- |
+| GUI idle | A Wayland SHM window attaches its next prepainted buffer. |
+| Terminal idle | A PTY application changes a row segment with an RGB escape sequence. TVVT parses, paints, and commits it. |
+| GUI and terminal loaded | Repeat each case with two runnable compute processes in the two-vCPU guest. |
+
+The Ryzen reference uses one host LLC for the vCPUs and the other for QEMU
+render helpers. Tunix schedules its own threads normally. Run comparisons
+sequentially with the same QEMU and host load. Set `TVVT_INTERACTIVE_SAMPLES`
+to change the sample count and `TVVT_NATIVE_RESULTS` to keep each run in a
+separate directory. The default output is
+`build/tvvt-native/pixman-interactive-results` or `egl-interactive-results`.
+Each case retains its raw input-to-RFB-pixel observations, forced-refresh
+control, and verified thread placement. The VirGL guest report also records bytes
+copied on successful partial SHM uploads and the bytes that full snapshots
+would have copied for those same updates.
+
+Both profiles use QEMU's EGL headless display listener with RFB capture to
+keep the host refresh cadence fixed. The listener also works with the guest's
+software renderer and avoids RFB's adaptive idle polling. The RFB frontend
+typically took about 30 ms for a forced refresh here.
+It uses a different update path for damage, so treat that interval as a
+control and report the observed percentiles directly. The benchmark covers a
+localized redraw and CPU contention. Application startup, continuous
+animation, and physical input-to-photon time need separate measurements.
+
+Native frame pacing counts composition and synchronous presentation against
+the advertised refresh interval. VirGL and Pixman snapshot only the damaged
+rectangles for partial XRGB8888 and ARGB8888 updates. They stage every
+rectangle before publishing the complete texture update. Pixman retains one
+private texture per such surface and reads it directly when repainting an
+unchanged surface. Initial texture creation and generic data-pointer access
+still take full snapshots.
+
+#### Ryzen KVM measurements
+
+The 1920×1080 AMD-Vi runs used two guest vCPUs, 8 GiB RAM, and 300 samples per
+case. The baseline used the desktop and wlroots from `948d5c2`. Values are
+host-observed p50 / p95 / p99 in milliseconds.
+
+| Renderer | Case | Baseline | With frame pacing and damage snapshots |
+| --- | --- | ---: | ---: |
+| Pixman | GUI idle | 15.9 / 28.8 / 30.5 | 15.9 / 28.8 / 30.1 |
+| Pixman | GUI loaded | 16.8 / 29.8 / 42.4 | 16.7 / 29.6 / 37.3 |
+| Pixman | Terminal idle | 21.4 / 35.4 / 37.0 | 15.3 / 28.5 / 29.8 |
+| Pixman | Terminal loaded | 27.2 / 44.1 / 47.8 | 17.6 / 30.6 / 34.5 |
+| VirGL | GUI idle | 17.9 / 31.8 / 44.9 | 17.5 / 30.8 / 32.4 |
+| VirGL | GUI loaded | 19.4 / 34.6 / 43.1 | 19.0 / 32.7 / 34.9 |
+| VirGL | Terminal idle | 20.4 / 34.4 / 35.4 | 17.6 / 30.6 / 32.1 |
+| VirGL | Terminal loaded | 26.0 / 42.4 / 45.2 | 20.4 / 34.8 / 39.2 |
+
+The pacing-only VirGL run reached 31.8 ms p99 for the idle GUI case. Its
+loaded terminal p95 was 42.5 ms. With damage snapshots enabled, 2,032
+partial VirGL uploads copied 42.1 MB. Full snapshots of those buffers would
+have copied 10.3 GB. Raw samples and placement reports from these runs are
+under `build/tvvt-interactive/`.
+
 | 1920×1080 native demo session | AMD virtual IOMMU | Intel virtual IOMMU |
 | --- | --- | --- |
 | Pixman with Waybar | Passed | Passed |

@@ -606,6 +606,8 @@ static bool visible_global(const struct wl_client *client, const struct wl_globa
 static void frame(struct wl_listener *listener, void *data) {
     (void)data;
     struct Desktop *desktop = wl_container_of(listener, desktop, frame);
+    if (desktop->native)
+        native_begin_frame(desktop->native);
     if (!wlr_scene_output_commit(desktop->scene_output, NULL)) {
         wlr_log(WLR_ERROR, "Desktop frame submission failed");
         return;

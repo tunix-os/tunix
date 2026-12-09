@@ -39,7 +39,7 @@ struct NativeDesktop {
     struct wlr_buffer *buffer;
     int control, input;
     uint32_t presented;
-    struct timespec presented_at;
+    struct timespec frame_started_at, presented_at;
     unsigned width, height;
     bool failed, ready, enabled, accelerated;
 };
@@ -178,6 +178,7 @@ static bool output_commit(struct wlr_output *output, const struct wlr_output_sta
     if (!native->enabled)
         return wl_event_source_timer_update(native->frame_timer, 0) == 0;
 
+    int delay_ms = 1;
     if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
         if (native->accelerated)
             wlr_log(WLR_DEBUG, "Native output present (GPU)");
@@ -189,11 +190,21 @@ static bool output_commit(struct wlr_output *output, const struct wlr_output_sta
         }
         native->presented = output->commit_seq + 1;
         clock_gettime(CLOCK_MONOTONIC, &native->presented_at);
+        const int32_t refresh = output->refresh; // millihertz
+        if (refresh > 0) {
+            const struct timespec *start = &native->frame_started_at;
+            const int64_t elapsed_ns = (native->presented_at.tv_sec - start->tv_sec) * 1000000000ll +
+                                       native->presented_at.tv_nsec - start->tv_nsec;
+            const int64_t remaining_ns = 1000000000000ll / refresh - elapsed_ns;
+            if (remaining_ns > 0)
+                delay_ms = (remaining_ns + 999999) / 1000000;
+        }
     }
 
-    // Target a 60 Hz client callback cadence while work is pending. With no
-    // fresh scene damage or frame callback the one-shot timer stays disarmed.
-    return wl_event_source_timer_update(native->frame_timer, 16) == 0;
+    // Present is synchronous. Spend only the unused part of the refresh
+    // interval waiting, then reopen frame scheduling. Keep a one-shot event
+    // loop turn when rendering overruns or a mode commit has no buffer.
+    return wl_event_source_timer_update(native->frame_timer, delay_ms) == 0;
 }
 
 static void output_destroy(struct wlr_output *output) {
@@ -476,6 +487,10 @@ struct wlr_renderer *native_renderer(struct NativeDesktop *native) {
         return wlr_pixman_renderer_create();
     native->accel = accel_create(native->display, native->gpu.provider);
     return native->accel ? accel_renderer(native->accel) : NULL;
+}
+
+void native_begin_frame(struct NativeDesktop *native) {
+    clock_gettime(CLOCK_MONOTONIC, &native->frame_started_at);
 }
 
 bool native_publish(struct NativeDesktop *native) {

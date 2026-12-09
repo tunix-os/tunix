@@ -3235,9 +3235,15 @@ test-tvvt-desktop: check-qemu
 TVVT_NATIVE_RENDERER ?= pixman
 TVVT_NATIVE_PANEL ?= none
 TVVT_NATIVE_LATENCY ?= 0
+TVVT_INTERACTIVE_SAMPLES ?= 0
 TVVT_NATIVE_DIR := $(BUILD_DIR)/tvvt-native
-TVVT_NATIVE_RESULTS := $(TVVT_NATIVE_DIR)/$(TVVT_NATIVE_RENDERER)-$(if $(filter 1,$(TVVT_NATIVE_LATENCY)),latency,$(TVVT_NATIVE_PANEL))-results
-.PHONY: test-tvvt-native
+TVVT_NATIVE_RESULTS ?= $(TVVT_NATIVE_DIR)/$(TVVT_NATIVE_RENDERER)-$(if $(filter 1,$(TVVT_NATIVE_LATENCY)),latency,$(TVVT_NATIVE_PANEL))-results
+.PHONY: test-tvvt-native benchmark-tvvt-interactive
+benchmark-tvvt-interactive:
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=waybar \
+	  TVVT_NATIVE_LATENCY=1 TVVT_INTERACTIVE_SAMPLES=$(if $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),$(TVVT_INTERACTIVE_SAMPLES),300) \
+	  TVVT_NATIVE_RESULTS="$(if $(filter file,$(origin TVVT_NATIVE_RESULTS)),$(TVVT_NATIVE_DIR)/$(TVVT_NATIVE_RENDERER)-interactive-results,$(TVVT_NATIVE_RESULTS))" LTO_DEFAULT=1
+
 test-tvvt-native: check-qemu
 	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset \
 	  BUILD_DIR="$(TVVT_NATIVE_DIR)" ROOT_IMAGE="$(abspath $(TVVT_NATIVE_DIR)/root.img)" \
@@ -3249,11 +3255,20 @@ test-tvvt-native: check-qemu
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture \
 	  --wayland-login --tvvt-native "$(TVVT_NATIVE_RENDERER)" --tvvt-native-panel "$(TVVT_NATIVE_PANEL)" \
 	  $(if $(filter 1,$(TVVT_TEST_APPS)),--tvvt-apps) \
+	  $(if $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),--tvvt-interactive-samples "$(TVVT_INTERACTIVE_SAMPLES)") \
 	  $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),--tvvt-native-latency) --uefi --vendor "$(IOMMU_TEST_VENDOR)" \
 	  --root-source "$(TVVT_NATIVE_DIR)/root.img" --disk "$(TVVT_NATIVE_DIR)/images/tvvt-native.img" \
 	  --executables "$(TVVT_NATIVE_DIR)/userspace" --output "$(TVVT_NATIVE_RESULTS)"
 ifeq ($(TVVT_NATIVE_LATENCY),1)
+ifeq ($(TVVT_INTERACTIVE_SAMPLES),0)
 	$(PYTHON) tools/wayland_latency_summary.py "$(TVVT_NATIVE_RESULTS)/latency.jsonl"
+else
+	@set -e; for case in gui-idle gui-loaded terminal-idle terminal-loaded; do \
+	  printf '%s\n' "$$case"; \
+	  $(PYTHON) tools/wayland_latency_summary.py "$(TVVT_NATIVE_RESULTS)/$$case.jsonl" \
+	    --sample-count "$(TVVT_INTERACTIVE_SAMPLES)"; \
+	done
+endif
 endif
 
 test-wayland-egl: check-qemu

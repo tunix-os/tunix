@@ -1,0 +1,102 @@
+--- a/include/wlr/types/wlr_shm.h
++++ b/include/wlr/types/wlr_shm.h
+@@ -12,6 +12,19 @@
+ #include <wayland-server-core.h>
+ 
+ struct wlr_renderer;
++#ifdef __tunix__
++struct wlr_buffer;
++struct pixman_box32;
++
++/**
++ * Copy a rectangle from a client SHM buffer into tightly packed 32-bit rows.
++ * The caller supplies storage for the whole rectangle. Only ARGB8888 and
++ * XRGB8888 are supported. Returns 0 or an errno; ENOTSUP permits the normal
++ * buffer access path. On EFAULT the destination may contain a partial copy.
++ */
++int wlr_tunix_shm_copy_rect(struct wlr_buffer *buffer,
++	const struct pixman_box32 *rect, void *destination);
++#endif
+ 
+ /**
+  * Shared memory buffer interface.
+--- a/types/wlr_shm.c
++++ b/types/wlr_shm.c
+@@ -8,6 +8,8 @@
+ #include <sys/mman.h>
+ #include <unistd.h>
+ #ifdef __tunix__
++#include <errno.h>
++#include <pixman.h>
+ #include <tunix/checked_copy.h>
+ #endif
+ #include <wayland-server-protocol.h>
+@@ -195,6 +197,52 @@
+ }
+ 
+ #ifdef __tunix__
++static const struct wlr_buffer_impl buffer_impl;
++
++static bool copy_snapshot(struct wlr_shm_buffer *buffer, size_t offset,
++		void *destination, size_t bytes) {
++	const char *source = buffer->pool->mapping->data;
++	if (!tunix_copy_checked(destination, source + buffer->offset + offset, bytes)) {
++		return true;
++	}
++	if (buffer->resource != NULL) {
++		wl_resource_post_error(buffer->resource, WL_SHM_ERROR_INVALID_FD,
++			"SHM backing became inaccessible");
++	}
++	return false;
++}
++
++int wlr_tunix_shm_copy_rect(struct wlr_buffer *base,
++		const struct pixman_box32 *rect, void *destination) {
++	if (base->impl != &buffer_impl) {
++		return ENOTSUP;
++	}
++	struct wlr_shm_buffer *buffer = wl_container_of(base, buffer, base);
++	if (buffer->drm_format != DRM_FORMAT_ARGB8888 &&
++			buffer->drm_format != DRM_FORMAT_XRGB8888) {
++		return ENOTSUP;
++	}
++	if (rect->x1 < 0 || rect->x2 <= rect->x1 || rect->x2 > base->width ||
++			rect->y1 < 0 || rect->y2 <= rect->y1 || rect->y2 > base->height) {
++		return EINVAL;
++	}
++	const size_t stride = buffer->stride;
++	const size_t row = (size_t)(rect->x2 - rect->x1) * 4;
++	const size_t start = (size_t)rect->y1 * stride + (size_t)rect->x1 * 4;
++	char *pixels = destination;
++	if (row == stride) {
++		return copy_snapshot(buffer, start, pixels,
++			row * (rect->y2 - rect->y1)) ? 0 : EFAULT;
++	}
++	for (int y = rect->y1; y < rect->y2; ++y, pixels += row) {
++		if (!copy_snapshot(buffer, start + (size_t)(y - rect->y1) * stride,
++				pixels, row)) {
++			return EFAULT;
++		}
++	}
++	return 0;
++}
++
+ /* A client can shrink its pool at any time. Keep one checked snapshot of
+  * this buffer for the duration of read access. The output allocator is
+  * independent and retains its direct, writable data pointers. */
+@@ -210,14 +258,9 @@
+ 	if (buffer->snapshot == NULL) {
+ 		return false;
+ 	}
+-	if (tunix_copy_checked(buffer->snapshot,
+-			(char *)buffer->pool->mapping->data + buffer->offset, bytes)) {
++	if (!copy_snapshot(buffer, 0, buffer->snapshot, bytes)) {
+ 		free(buffer->snapshot);
+ 		buffer->snapshot = NULL;
+-		if (buffer->resource != NULL) {
+-			wl_resource_post_error(buffer->resource, WL_SHM_ERROR_INVALID_FD,
+-				"SHM backing became inaccessible");
+-		}
+ 		return false;
+ 	}
+ 	*data = buffer->snapshot;

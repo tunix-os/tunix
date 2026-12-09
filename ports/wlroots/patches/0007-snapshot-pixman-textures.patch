@@ -1,0 +1,231 @@
+--- a/include/wlr/types/wlr_shm.h
++++ b/include/wlr/types/wlr_shm.h
+@@ -13,6 +13,8 @@
+ 
+ struct wlr_renderer;
+ #ifdef __tunix__
++#include <pixman.h>
++
+ struct wlr_buffer;
+ struct pixman_box32;
+ 
+@@ -24,6 +26,15 @@
+  */
+ int wlr_tunix_shm_copy_rect(struct wlr_buffer *buffer,
+ 	const struct pixman_box32 *rect, void *destination);
++
++/**
++ * Snapshot the rectangles of a client SHM damage region before publishing
++ * any of them. The result packs tight 32-bit rows in region rectangle order.
++ * The caller frees *pixels. An empty region returns NULL and zero bytes.
++ * ENOTSUP permits generic buffer access; other errors publish no snapshot.
++ */
++int wlr_tunix_shm_snapshot_damage(struct wlr_buffer *buffer,
++	const pixman_region32_t *damage, void **pixels, size_t *bytes);
+ #endif
+ 
+ /**
+--- a/types/wlr_shm.c
++++ b/types/wlr_shm.c
+@@ -199,6 +199,15 @@
+ #ifdef __tunix__
+ static const struct wlr_buffer_impl buffer_impl;
+ 
++static bool is_shm32(struct wlr_buffer *base) {
++	if (base->impl != &buffer_impl) {
++		return false;
++	}
++	struct wlr_shm_buffer *buffer = wl_container_of(base, buffer, base);
++	return buffer->drm_format == DRM_FORMAT_ARGB8888 ||
++		buffer->drm_format == DRM_FORMAT_XRGB8888;
++}
++
+ static bool copy_snapshot(struct wlr_shm_buffer *buffer, size_t offset,
+ 		void *destination, size_t bytes) {
+ 	const char *source = buffer->pool->mapping->data;
+@@ -214,14 +223,10 @@
+ 
+ int wlr_tunix_shm_copy_rect(struct wlr_buffer *base,
+ 		const struct pixman_box32 *rect, void *destination) {
+-	if (base->impl != &buffer_impl) {
++	if (!is_shm32(base)) {
+ 		return ENOTSUP;
+ 	}
+ 	struct wlr_shm_buffer *buffer = wl_container_of(base, buffer, base);
+-	if (buffer->drm_format != DRM_FORMAT_ARGB8888 &&
+-			buffer->drm_format != DRM_FORMAT_XRGB8888) {
+-		return ENOTSUP;
+-	}
+ 	if (rect->x1 < 0 || rect->x2 <= rect->x1 || rect->x2 > base->width ||
+ 			rect->y1 < 0 || rect->y2 <= rect->y1 || rect->y2 > base->height) {
+ 		return EINVAL;
+@@ -240,6 +245,42 @@
+ 			return EFAULT;
+ 		}
+ 	}
++	return 0;
++}
++
++int wlr_tunix_shm_snapshot_damage(struct wlr_buffer *base,
++		const pixman_region32_t *damage, void **pixels, size_t *bytes) {
++	if (!is_shm32(base)) {
++		return ENOTSUP;
++	}
++	int count;
++	const pixman_box32_t *boxes = pixman_region32_rectangles(damage, &count);
++	size_t size = 0;
++	for (int i = 0; i < count; ++i) {
++		const pixman_box32_t *box = &boxes[i];
++		if (box->x1 < 0 || box->y1 < 0 || box->x2 > base->width || box->y2 > base->height) {
++			return EINVAL;
++		}
++		// Pixman regions are disjoint. The allocation cannot exceed the
++		// already validated backing of this one buffer.
++		size += (size_t)(box->x2 - box->x1) * (box->y2 - box->y1) * 4;
++	}
++	char *snapshot = size ? malloc(size) : NULL;
++	if (size && !snapshot) {
++		return ENOMEM;
++	}
++	char *next = snapshot;
++	for (int i = 0; i < count; ++i) {
++		const pixman_box32_t *box = &boxes[i];
++		int error = wlr_tunix_shm_copy_rect(base, box, next);
++		if (error) {
++			free(snapshot);
++			return error;
++		}
++		next += (size_t)(box->x2 - box->x1) * (box->y2 - box->y1) * 4;
++	}
++	*pixels = snapshot;
++	*bytes = size;
+ 	return 0;
+ }
+ 
+--- a/include/render/pixman.h
++++ b/include/render/pixman.h
+@@ -42,6 +42,9 @@
+ 	pixman_format_code_t format;
+ 	const struct wlr_pixel_format_info *format_info;
+ 
++#ifdef __tunix__
++	bool shm_snapshot; // Pixman owns pixels captured at client commit.
++#endif
+ 	void *data; // if created via texture_from_pixels
+ 	struct wlr_buffer *buffer; // if created via texture_from_buffer
+ };
+--- a/render/pixman/renderer.c
++++ b/render/pixman/renderer.c
+@@ -2,6 +2,11 @@
+ #include <drm_fourcc.h>
+ #include <pixman.h>
+ #include <stdlib.h>
++#ifdef __tunix__
++#include <errno.h>
++#include <string.h>
++#include <wlr/types/wlr_shm.h>
++#endif
+ #include <wayland-util.h>
+ #include <wlr/render/interface.h>
+ #include <wlr/util/box.h>
+@@ -122,7 +127,50 @@
+ 	return get_drm_format_from_pixman(pixman_format);
+ }
+ 
++#ifdef __tunix__
++static bool update_shm_texture(struct wlr_texture *base, struct wlr_buffer *buffer,
++		const pixman_region32_t *damage) {
++	struct wlr_pixman_texture *texture = get_texture(base);
++	struct wlr_shm_attributes shm;
++	if (!texture->shm_snapshot || base->width != (unsigned)buffer->width ||
++			base->height != (unsigned)buffer->height ||
++			!wlr_buffer_get_shm(buffer, &shm) || shm.format != texture->format_info->drm_format) {
++		return false;
++	}
++
++	void *snapshot;
++	size_t bytes;
++	if (wlr_tunix_shm_snapshot_damage(buffer, damage, &snapshot, &bytes)) {
++		return false;
++	}
++	if (!bytes) {
++		return true;
++	}
++
++	// Replace only committed pixels. Later redraws can read this texture
++	// without resnapshotting the client pool.
++	const size_t stride = pixman_image_get_stride(texture->image);
++	char *image = (char *)pixman_image_get_data(texture->image);
++	const char *pixels = snapshot;
++	int count;
++	const pixman_box32_t *boxes = pixman_region32_rectangles(damage, &count);
++	for (int i = 0; i < count; ++i) {
++		const pixman_box32_t *box = &boxes[i];
++		const size_t row = (size_t)(box->x2 - box->x1) * 4;
++		const size_t x = (size_t)box->x1 * 4;
++		for (int y = box->y1; y < box->y2; ++y, pixels += row) {
++			memcpy(image + (size_t)y * stride + x, pixels, row);
++		}
++	}
++	free(snapshot);
++	return true;
++}
++#endif
++
+ static const struct wlr_texture_impl texture_impl = {
++#ifdef __tunix__
++	.update_from_buffer = update_shm_texture,
++#endif
+ 	.read_pixels = texture_read_pixels,
+ 	.preferred_read_format = pixman_texture_preferred_read_format,
+ 	.destroy = texture_destroy,
+@@ -241,9 +289,49 @@
+ 	return texture;
+ }
+ 
++#ifdef __tunix__
++static int pixman_snapshot_texture(struct wlr_pixman_renderer *renderer,
++		struct wlr_buffer *buffer, struct wlr_texture **result) {
++	struct wlr_shm_attributes shm;
++	if (!wlr_buffer_get_shm(buffer, &shm) ||
++			(shm.format != DRM_FORMAT_ARGB8888 && shm.format != DRM_FORMAT_XRGB8888)) {
++		return ENOTSUP;
++	}
++	struct wlr_pixman_texture *texture = pixman_texture_create(renderer,
++		shm.format, buffer->width, buffer->height);
++	if (!texture) {
++		return ENOMEM;
++	}
++	texture->image = pixman_image_create_bits_no_clear(texture->format,
++		buffer->width, buffer->height, NULL, 0);
++	int error = ENOMEM;
++	if (texture->image) {
++		const pixman_box32_t full = {0, 0, buffer->width, buffer->height};
++		assert((size_t)pixman_image_get_stride(texture->image) == (size_t)buffer->width * 4);
++		error = wlr_tunix_shm_copy_rect(buffer, &full, pixman_image_get_data(texture->image));
++		if (!error) {
++			texture->shm_snapshot = true;
++			*result = &texture->wlr_texture;
++			return 0;
++		}
++		pixman_image_unref(texture->image);
++	}
++	wl_list_remove(&texture->link);
++	free(texture);
++	return error;
++}
++#endif
++
+ static struct wlr_texture *pixman_texture_from_buffer(
+ 		struct wlr_renderer *wlr_renderer, struct wlr_buffer *buffer) {
+ 	struct wlr_pixman_renderer *renderer = get_renderer(wlr_renderer);
++#ifdef __tunix__
++	struct wlr_texture *snapshot = NULL;
++	int error = pixman_snapshot_texture(renderer, buffer, &snapshot);
++	if (error != ENOTSUP) {
++		return snapshot;
++	}
++#endif
+ 
+ 	void *data = NULL;
+ 	uint32_t drm_format;

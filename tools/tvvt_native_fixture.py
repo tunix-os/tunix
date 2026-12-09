@@ -12,12 +12,16 @@ class NativeDesktopFixture(GraphicalLoginFixture):
     panels = {'gtk': ('/usr/bin/tvvt-gtk-probe', (56, 160, 122)),
               'waybar': ('/usr/bin/waybar', (31, 38, 48))}
 
-    def __init__(self, qmp, serial, uefi, work, renderer, panel, measure, *, apps=False):
+    def __init__(self, qmp, serial, uefi, work, renderer, panel, measure, *, apps=False,
+                 interactive_samples=0, workers=0):
         super().__init__(qmp, serial, uefi)
         self.work = work
         self.renderer = renderer
         self.panel = panel
         self.measure = measure
+        self.interactive_samples = interactive_samples
+        self.workers = workers
+        self.damage_uploads = None
         self.apps = apps
         self.htop_cycles = 0
         self.capture_path = serial.with_suffix('.desktop-failed.ppm')
@@ -219,18 +223,34 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.button('middle')
         self.expect(window, visible=False)
 
-    def measure_client(self):
+    def measure_client(self, case='latency', samples=1000):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             width, height, pixels = self.frame()
             # PNG/PPM gives RGB, while the RFB observer compares its raw BGR bytes.
             at = pixels.find(bytes((64, 32, 128)) * 32)
             if at >= 0 and at % 3 == 0:
-                self.measure(at // 3 % width + 15, at // 3 // width)
+                self.measure(at // 3 % width + 15, at // 3 // width, case=case, samples=samples)
                 self.keyboard.key('a')  # Let the client retire its test surfaces.
                 return
         self.capture_path.write_bytes(f'P6\n{width} {height}\n255\n'.encode() + pixels)
         raise RuntimeError('latency client never painted its sample patch')
+
+    def measure_desktop(self):
+        self.expect(self.panels['waybar'][1], panel=True, timeout=15)
+        for workload in ('gui', 'terminal'):
+            for workers in (0, self.workers):
+                case = f'{workload}-{"loaded" if workers else "idle"}'
+                self.keyboard.type_text(
+                    f'/usr/bin/wayland-latency {workload} {self.interactive_samples} {workers}'
+                    ' && printf "\\033[48;2;22;77;144m            \\033[0m\\n"\n')
+                self.measure_client(case, self.interactive_samples)
+                # The shell paints this marker only after normal client exit
+                # and collection of all CPU workers.
+                self.expect((22, 77, 144), minimum=128)
+                self.keyboard.type_text("printf '\\033[2J\\033[H'\n")
+                self.expect((22, 77, 144), visible=False, minimum=128)
+                print(f'PASS: {case} desktop latency ({self.interactive_samples} samples)', flush=True)
 
     def tick(self, text):
         if self.done:
@@ -248,6 +268,9 @@ class NativeDesktopFixture(GraphicalLoginFixture):
 
         observed = text[self.after:].replace('\r', '')
         window = (213, 64, 96)
+        if self.interactive_samples:
+            self.tick_interactive(text, observed)
+            return
         if self.stage == 5 and has_shell_prompt(observed):
             self.after = len(text)
             gpu = ' --gpu' if self.renderer == 'egl' else ''
@@ -358,7 +381,29 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 raise RuntimeError('could not close the latency session: ' + observed)
             self.done = True
 
+    def tick_interactive(self, text, observed):
+        if self.stage == 5 and has_shell_prompt(observed):
+            self.after = len(text)
+            gpu = ' --gpu' if self.renderer == 'egl' else ''
+            self.keyboard.type_text(f'TUNIX_DESKTOP_PROFILE=1 startwayland{gpu}; echo benchmark-desktop:$?\n')
+            self.stage += 1
+        elif self.stage == 6 and 'Tunix native desktop ready' in observed:
+            self.measure_desktop()
+            self.keyboard.key('ctrl-alt-backspace')
+            self.stage += 1
+        elif self.stage == 7 and has_shell_prompt(observed):
+            if 'benchmark-desktop:0' not in observed.splitlines():
+                raise RuntimeError('interactive desktop did not close cleanly: ' + observed)
+            damage = re.search(r'Desktop SHM damage: uploads=(\d+) copied=(\d+) whole=(\d+)', observed)
+            if damage:
+                self.damage_uploads = dict(zip(('uploads', 'copied_bytes', 'whole_buffer_bytes'),
+                                               map(int, damage.groups()), strict=True))
+            self.done = True
+
     def report(self):
+        if self.interactive_samples:
+            return dict(renderer=self.renderer, panel=self.panel, samples_per_case=self.interactive_samples,
+                        loaded_workers=self.workers, damage_uploads=self.damage_uploads, text_restored=True)
         return dict(renderer=self.renderer, authenticated_user='tester', terminal_wayland_launch=True,
                     native_scanout=True, vt_roundtrip=True, text_restored=True,
                     accelerated_client=self.renderer == 'egl', panel=self.panel,

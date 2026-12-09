@@ -18,6 +18,8 @@ struct wlr_output *native_output(struct NativeDesktop *);
 struct wlr_renderer *native_renderer(struct NativeDesktop *);
 bool native_enable(struct NativeDesktop *);
 
+/// Start the refresh budget before composing a frame.
+void native_begin_frame(struct NativeDesktop *);
 /// Arm session transitions after the first complete frame is visible.
 bool native_publish(struct NativeDesktop *);
 bool native_failed(const struct NativeDesktop *);

@@ -13,10 +13,10 @@ def summarize(values):
             for p in (50, 95, 99)}
 
 
-def report(path, trace=None):
+def report(path, trace=None, samples=1000):
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    if [r['sequence'] for r in rows[1:]] != list(range(1, 1001)):
-        raise ValueError("expected one observation for each of 1000 injected keys")
+    if [r['sequence'] for r in rows[1:]] != list(range(1, samples + 1)):
+        raise ValueError(f"expected one observation for each of {samples} injected keys")
     result = {"rfb_observed": summarize([r['rfb_ns'] for r in rows[1:]]),
               "forced_refresh_control": summarize(rows[0]['refresh_control_ns'])}
     if trace:
@@ -60,5 +60,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("samples", type=Path)
     parser.add_argument("--guest-frames", type=Path)
+    parser.add_argument("--sample-count", type=int, default=1000)
     args = parser.parse_args()
-    print(json.dumps(report(args.samples, args.guest_frames), indent=2))
+    print(json.dumps(report(args.samples, args.guest_frames, args.sample_count), indent=2))

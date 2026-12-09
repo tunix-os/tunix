@@ -7,7 +7,9 @@
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 #include <drm_fourcc.h>
+#include <errno.h>
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
 #include <tunix/display_inventory.h>
@@ -16,6 +18,7 @@
 #include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/render/drm_format_set.h>
 #include <wlr/render/interface.h>
+#include <wlr/types/wlr_shm.h>
 #include <wlr/util/box.h>
 
 struct Accel {
@@ -29,6 +32,8 @@ struct Accel {
     GLint origin, scale, coords, tint, solid, swizzle, opaque, opacity;
     int width, height, texture_limit;
     PFNGLEGLIMAGETARGETTEXTURE2DOESPROC image_target;
+    uint64_t damage_uploads, damage_bytes, whole_bytes;
+    bool profile;
 };
 
 struct Imported {
@@ -42,6 +47,7 @@ struct Imported {
 
 struct Texture {
     struct wlr_texture base;
+    struct Accel *owner;
     struct wlr_buffer *import;
     GLuint texture;
     bool swizzle, opaque;
@@ -274,15 +280,63 @@ static void bind_manager(struct wl_client *client, void *opaque, uint32_t versio
         wl_client_post_no_memory(client);
 }
 
+static size_t rect_bytes(const pixman_box32_t *box) {
+    return (size_t)(box->x2 - box->x1) * (box->y2 - box->y1) * 4;
+}
+
+static int upload_shm_damage(struct Texture *texture, struct wlr_buffer *buffer,
+                             const pixman_region32_t *damage) {
+    struct wlr_shm_attributes shm;
+    if (!wlr_buffer_get_shm(buffer, &shm) ||
+        (shm.format != DRM_FORMAT_ARGB8888 && shm.format != DRM_FORMAT_XRGB8888))
+        return ENOTSUP;
+
+    // Stage all damaged pixels first so a backing fault cannot leave the
+    // visible texture with only part of the commit applied.
+    void *snapshot;
+    size_t bytes;
+    const int error = wlr_tunix_shm_snapshot_damage(buffer, damage, &snapshot, &bytes);
+    if (error || !bytes)
+        return error;
+
+    texture->swizzle = true;
+    texture->opaque = shm.format == DRM_FORMAT_XRGB8888;
+    glBindTexture(GL_TEXTURE_2D, texture->texture);
+    const char *pixels = snapshot;
+    int count;
+    const pixman_box32_t *boxes = pixman_region32_rectangles(damage, &count);
+    for (int i = 0; i < count; ++i) {
+        const pixman_box32_t *box = &boxes[i];
+        glTexSubImage2D(GL_TEXTURE_2D, 0, box->x1, box->y1, box->x2 - box->x1, box->y2 - box->y1,
+                       GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        pixels += rect_bytes(box);
+    }
+    free(snapshot);
+    if (glGetError() != GL_NO_ERROR)
+        return EIO;
+    if (texture->owner->profile) {
+        ++texture->owner->damage_uploads;
+        texture->owner->damage_bytes += bytes;
+        texture->owner->whole_bytes += (uint64_t)shm.stride * buffer->height;
+    }
+    return 0;
+}
+
 static bool upload(struct Texture *texture, struct wlr_buffer *buffer,
                    const pixman_region32_t *damage) {
     const uint32_t width = texture->base.width, height = texture->base.height;
+    if (texture->import || width != (unsigned)buffer->width || height != (unsigned)buffer->height)
+        return false;
+    if (damage) {
+        const int error = upload_shm_damage(texture, buffer, damage);
+        if (error != ENOTSUP)
+            return error == 0;
+    }
+
     void *data;
     uint32_t format;
     size_t stride;
-    if (texture->import || width != (unsigned)buffer->width || height != (unsigned)buffer->height ||
-        !wlr_buffer_begin_data_ptr_access(buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ,
-                                          &data, &format, &stride))
+    if (!wlr_buffer_begin_data_ptr_access(buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format, &stride))
         return false;
     const bool supported = (format == DRM_FORMAT_ARGB8888 || format == DRM_FORMAT_XRGB8888) &&
                            stride % 4 == 0 && stride / 4 <= INT_MAX;
@@ -338,6 +392,7 @@ static struct wlr_texture *create_texture(struct wlr_renderer *renderer, struct 
     struct Texture *texture = calloc(1, sizeof(*texture));
     if (!texture)
         return NULL;
+    texture->owner = gpu;
     wlr_texture_init(&texture->base, renderer, &texture_impl, buffer->width, buffer->height);
     if (buffer->impl == &import_impl) {
         struct Imported *import = wl_container_of(buffer, import, base);
@@ -461,6 +516,10 @@ static const struct wlr_drm_format_set *texture_formats(struct wlr_renderer *ren
 
 static void destroy_renderer(struct wlr_renderer *renderer) {
     struct Accel *gpu = wl_container_of(renderer, gpu, renderer);
+    if (gpu->profile)
+        fprintf(stderr, "Desktop SHM damage: uploads=%llu copied=%llu whole=%llu\n",
+                (unsigned long long)gpu->damage_uploads, (unsigned long long)gpu->damage_bytes,
+                (unsigned long long)gpu->whole_bytes);
     if (gpu->context) {
         retire_frame(gpu);
         glDeleteBuffers(1, &gpu->vertices);
@@ -484,6 +543,7 @@ struct Accel *accel_create(struct wl_display *wayland, uint64_t provider) {
     if (!gpu)
         return NULL;
     gpu->provider = provider;
+    gpu->profile = getenv("TUNIX_DESKTOP_PROFILE") != NULL;
     gpu->display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
     if (gpu->display == EGL_NO_DISPLAY || !eglInitialize(gpu->display, NULL, NULL) || !eglBindAPI(EGL_OPENGL_ES_API))
         goto failed;

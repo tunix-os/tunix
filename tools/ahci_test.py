@@ -525,6 +525,11 @@ def run(args):
                             '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_3d',
                             '-trace', 'enable=virtio_gpu_cmd_res_xfer_fromh_3d']),
                         '-vnc', f'unix:{work}/graphics.sock']
+        elif args.tvvt_interactive_samples:
+            # Keep the same frontend clock as VirGL. VNC alone backs off to
+            # idle polling and would bury isolated 2D updates behind the host.
+            command[command.index('-display') + 1] = 'egl-headless'
+            command += ['-vnc', f'unix:{work}/graphics.sock']
         if args.multi_controller:
             command += ['-device', 'pcie-root-port,id=secondport,bus=pcie.0,addr=6,chassis=6',
                         '-device', 'ich9-ahci,id=second,bus=secondport,addr=0']
@@ -620,10 +625,12 @@ def run(args):
                         measure = None
                         if args.tvvt_native_latency:
                             from wayland_latency import measure_tunix
-                            def measure(x, y):
-                                measure_tunix(args, process, affinity, work, qmp, qtest, x=x, y=y)
+                            def measure(x, y, **case):
+                                measure_tunix(args, process, affinity, work, qmp, qtest, x=x, y=y, **case)
                         login = NativeDesktopFixture(qmp, serial, args.uefi, work, args.tvvt_native,
-                                                     args.tvvt_native_panel, measure, apps=args.tvvt_apps)
+                                                     args.tvvt_native_panel, measure, apps=args.tvvt_apps,
+                                                     interactive_samples=args.tvvt_interactive_samples,
+                                                     workers=args.build_cpus)
                     elif args.wayland_greeter:
                         login = BootGreeterFixture(qmp, serial, args.uefi, apps=args.tvvt_apps)
                     else:
@@ -1105,7 +1112,7 @@ def run(args):
                         if n:
                             assert disk_digest(path) == original_hashes[n]
                         else:
-                            if clean_shutdown:
+                            if clean_shutdown or args.tvvt_interactive_samples:
                                 # e2fsprogs accepts an offset IO option. Inspect the
                                 # stopped multi-GiB scratch image in place.
                                 raw = str(path) + '?offset=' + str(2048 * 512)
@@ -1291,6 +1298,8 @@ if __name__ == '__main__':
     parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
     parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar'), default='none')
     parser.add_argument('--tvvt-native-latency', action='store_true')
+    parser.add_argument('--tvvt-interactive-samples', type=int, default=0,
+                        help='run desktop GUI and terminal latency cases with and without CPU load')
     parser.add_argument('--root-count', type=int, default=1)
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
     parser.add_argument('--shell', action='store_true')
@@ -1391,8 +1400,11 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
-    if args.tvvt_native_latency and args.tvvt_native != 'egl':
+    if args.tvvt_native_latency and args.tvvt_native != 'egl' and not args.tvvt_interactive_samples:
         parser.error('the native TVVT latency fixture requires --tvvt-native egl')
+    if args.tvvt_interactive_samples and (args.tvvt_interactive_samples < 1 or
+            not args.tvvt_native or not args.tvvt_native_latency or args.tvvt_native_panel != 'waybar'):
+        parser.error('--tvvt-interactive-samples requires a positive count, native latency and Waybar')
     if args.multi_controller and (args.profile not in ("normal", "io-error") or args.transport != "ahci" or args.one_disk):
         parser.error("two-controller coverage requires the two-disk AHCI normal or io-error fixture")
     if args.app_bench and not (args.profile == 'root' and args.shell and args.root_source):

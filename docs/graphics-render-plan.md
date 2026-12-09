@@ -324,6 +324,11 @@ from input latency. Guest intervals use the guest monotonic clock throughout.
 Driver reply includes the scoped presentation RPC and fenced output work.
 Physical input-to-light measurement belongs with native display qualification.
 
+For the wlroots desktop with Waybar and TVVT, use
+[`benchmark-tvvt-interactive`](tvvt.md#desktop-interactivity-benchmark).
+It exercises the production Pixman and VirGL renderers with both idle and
+CPU-loaded GUI and terminal redraws.
+
 ### Recovery and restart
 
 | Failure | Recovery |

@@ -103,7 +103,8 @@ def observe(sock, x, y, samples, seed, output, before_tail=None, after_warmup=No
         print(json.dumps(dict(sequence=sequence, rfb_ns=elapsed)), file=output, flush=True)
 
 
-def measure_tunix(args, process, affinity, work, qmp, qtest, *, x=16, y=16):
+def measure_tunix(args, process, affinity, work, qmp, qtest, *, x=16, y=16,
+                  case='latency', samples=1000):
     from qemu_affinity import pin_helpers, verify_affinity
     def placed():
         affinity["renderer_warmup_moves"] = pin_helpers(process, affinity)
@@ -120,8 +121,8 @@ def measure_tunix(args, process, affinity, work, qmp, qtest, *, x=16, y=16):
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(5)
         connection.connect(str(work / 'graphics.sock'))
-        with (args.output / 'latency.jsonl').open('w') as samples:
-            observe(connection, x, y, 1000, 1, samples,
+        with (args.output / f'{case}.jsonl').open('w') as output:
+            observe(connection, x, y, samples, 1, output,
                     mark_tail if args.wayland_latency_trace else None, placed)
     if args.wayland_latency_trace:
         trace = interactive.snapshot(qmp, qtest, kernel, args.build_cpus)
@@ -131,7 +132,7 @@ def measure_tunix(args, process, affinity, work, qmp, qtest, *, x=16, y=16):
             raise RuntimeError("missing input report in 32-key trace tail")
         (args.output / "input-tail.json").write_text(json.dumps(chains))
     affinity["measurement_end"] = verify_affinity(process, affinity)
-    (args.output / 'latency-affinity.json').write_text(json.dumps(affinity, indent=2))
+    (args.output / f'{case}-affinity.json').write_text(json.dumps(affinity, indent=2))
 
 
 def collect_guest_frames(text, output):

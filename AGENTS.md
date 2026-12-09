@@ -317,6 +317,10 @@ Use benchmark-wayland-interactive for isolated key-to-RFB-pixel measurements.
 WAYLAND_LATENCY_TRACE=1 collects guest input, client, compositor and driver
 intervals. Run the Linux/Weston reference sequentially at the same active
 mode. The graphics render plan documents the frontend control and raw results.
+Use `benchmark-tvvt-interactive` for the full TVVT and Waybar desktop with
+idle and CPU-loaded GUI and terminal cases. Run Pixman and
+`TVVT_NATIVE_RENDERER=egl` sequentially. Keep the fixed-cadence host listener
+and verify affinity at both measurement boundaries. See docs/tvvt.md.
 
 The optional Wayland ports use Pixman or VirGL composition, a private
 session runtime directory and one output. Read
