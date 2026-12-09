@@ -1,4 +1,5 @@
 #include <sys/resource.h>
+#include <time.h>
 #include <pthread.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -128,6 +129,133 @@ void* exit_initial(void* p) {
           "join initial thread");
     return nullptr;
 }
+void fair_share_test() {
+    if (sched_get_priority_max(SCHED_FIFO) < 0)
+        return;
+    int start[2][2], result[2];
+    check(!pipe(start[0]) && !pipe(start[1]) && !pipe(result), "fair share pipes");
+    pid_t competitors[2]{};
+    for (unsigned i = 0; i < 2; ++i) {
+        competitors[i] = fork();
+        check(competitors[i] >= 0, "fork fair competitor");
+        if (competitors[i])
+            continue;
+        cpu_set_t available{};
+        check(!pthread_getaffinity_np(pthread_self(), sizeof(available), &available),
+              "read fair fixture placement");
+        const auto cpu = unsigned(__builtin_ctzll(available.__bits));
+        CPU_ZERO(&available);
+        CPU_SET(cpu, &available);
+        check(!pthread_setaffinity_np(pthread_self(), sizeof(available), &available),
+              "place both fair competitors on one CPU");
+        timespec start_time{};
+        check(read(start[i][0], &start_time, sizeof(start_time)) == sizeof(start_time) &&
+              !clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &start_time, nullptr),
+              "align fair competitor start");
+        auto ns = [](clockid_t clock) {
+            timespec t{};
+            check(!clock_gettime(clock, &t), "fair share clock");
+            return uint64_t(t.tv_sec) * 1000000000 + t.tv_nsec;
+        };
+        const auto before = ns(CLOCK_PROCESS_CPUTIME_ID);
+        const auto end = uint64_t(start_time.tv_sec) * 1000000000 + start_time.tv_nsec + 600000000;
+        while (ns(CLOCK_MONOTONIC) < end)
+            asm volatile("pause");
+        const uint64_t report[]{i, ns(CLOCK_PROCESS_CPUTIME_ID) - before};
+        check(write(result[1], report, sizeof(report)) == sizeof(report), "report fair service");
+        _exit(0);
+    }
+    check(!setpriority(PRIO_PROCESS, competitors[1], 5), "reweight existing competitor");
+    timespec begin{};
+    check(!clock_gettime(CLOCK_MONOTONIC, &begin), "read common start clock");
+    begin.tv_nsec += 100000000;
+    if (begin.tv_nsec >= 1000000000) {
+        begin.tv_nsec -= 1000000000;
+        ++begin.tv_sec;
+    }
+    for (auto& channel : start)
+        check(write(channel[1], &begin, sizeof(begin)) == sizeof(begin), "release fair competitor");
+    uint64_t service[2]{};
+    for (unsigned i = 0; i < 2; ++i) {
+        uint64_t report[2]{};
+        check(read(result[0], report, sizeof(report)) == sizeof(report) &&
+              report[0] < 2 && !service[report[0]], "read fair competitor report");
+        service[report[0]] = report[1];
+        int status;
+        check(waitpid(competitors[i], &status, 0) == competitors[i] && !status, "retire fair competitor");
+        close(start[i][0]);
+        close(start[i][1]);
+    }
+    close(result[0]);
+    close(result[1]);
+    check(service[0] + service[1] >= 250000000 &&
+          service[0] * 10 >= service[1] * 25 && service[0] * 10 <= service[1] * 37,
+          "live CPU shares follow 1024:335 weights");
+    printf("userspace: live fair CPU shares passed (%llu/%llu ns)\n",
+           (unsigned long long)service[0], (unsigned long long)service[1]);
+}
+
+void fair_controls_tests() {
+    if (sched_get_priority_max(SCHED_FIFO) < 0)
+        return;
+    const auto parent = getpid();
+    const auto child = fork();
+    check(child >= 0, "fork fair controls fixture");
+    if (!child) {
+        check(getpriority(PRIO_PROCESS, 0) == 0 && setsid() == getpid(), "fresh process nice and group");
+        check(!setpriority(PRIO_PROCESS, 0, -100), "clamp minimum nice");
+        check(getpriority(PRIO_PROCESS, 0) == -20, "minimum nice value");
+        check(!setpriority(PRIO_PGRP, 0, -1), "set nice for private process group");
+        errno = 0;
+        check(getpriority(PRIO_PROCESS, 0) == -1 && !errno, "negative nice is not errno");
+        check(!setpriority(PRIO_PROCESS, 0, 4), "set live nice");
+
+        pthread_t thread;
+        auto inspect = [](void*) -> void* {
+            check(tunix_sched_get_latency(0) == TU_LATENCY_BATCH &&
+                  getpriority(PRIO_PROCESS, 0) == 4, "new thread inherits process controls");
+            check(!tunix_sched_set_latency(TU_LATENCY_INTERACTIVE, 0),
+                  "new thread overrides its own hint");
+            return nullptr;
+        };
+        check(!tunix_sched_set_latency(TU_LATENCY_BATCH, 1) &&
+              !pthread_create(&thread, nullptr, inspect, nullptr) &&
+              !pthread_join(thread, nullptr) &&
+              tunix_sched_get_latency(0) == TU_LATENCY_AUTO, "thread and process hints are independent");
+        check(!tunix_sched_set_latency(TU_LATENCY_INTERACTIVE, 0), "set current latency hint");
+
+        const rlimit limit{18, 18}; // May raise priority to nice 2.
+        check(!setrlimit(RLIMIT_NICE, &limit) && !setuid(1234), "delegate nice floor and drop authority");
+        check(setpriority(PRIO_PROCESS, parent, 4) == -1 && errno == EPERM, "foreign UID cannot renice");
+        check(setpriority(PRIO_PROCESS, 0, 1) == -1 && errno == EACCES, "nice floor enforced");
+        check(nice(-2) == 2 && getpriority(PRIO_USER, 0) == 2 &&
+              getpriority(PRIO_PGRP, 0) == 2, "nice adjustment and selectors");
+        check(!setpriority(PRIO_USER, 0, 5) && getpriority(PRIO_PROCESS, 0) == 5,
+              "same UID can lower priority");
+        const auto descendant = fork();
+        check(descendant >= 0, "fork controlled process");
+        if (!descendant) {
+            rlimit inherited{};
+            check(getpriority(PRIO_PROCESS, 0) == 5 &&
+                  tunix_sched_get_latency(0) == TU_LATENCY_INTERACTIVE &&
+                  tunix_sched_get_latency(1) == TU_LATENCY_BATCH &&
+                  !getrlimit(RLIMIT_NICE, &inherited) && inherited.rlim_cur == 18 &&
+                  inherited.rlim_max == 18, "fair controls inherited on fork");
+            char image[] = "child", mode[] = "fair-controls-test";
+            char* args[]{image, mode, nullptr};
+            execv("/bin/child", args);
+            _exit(98);
+        }
+        int status;
+        check(waitpid(descendant, &status, 0) == descendant && !status, "fair controls retained on exec");
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && !status &&
+          getpriority(PRIO_PROCESS, 0) == 0, "fair controls isolation and inheritance");
+    puts("userspace: fair niceness with resource authority and latency hints passed");
+}
+
 void realtime_scheduling_tests() {
     if (sched_get_priority_max(SCHED_FIFO) < 0)
         return; // Experimental scheduler profiles implement the ordinary class only.
@@ -379,6 +507,8 @@ extern "C" void pthread_tests() {
         check(!munmap(stack, 65536), "caller retains stack ownership");
         check(!pthread_attr_destroy(&a), "attributes destroy");
         realtime_scheduling_tests();
+        fair_controls_tests();
+        fair_share_test();
 
         const size_t settled_storage = __tunix_thread_storage(-1);
         for (unsigned round = 0; round < 32; ++round) {

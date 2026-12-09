@@ -20,10 +20,30 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
 from port_sources import fetch_file
 import tpkg
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def extract_zip(archive, destination):
+    """Extract regular files and directories from a pinned release ZIP."""
+    with zipfile.ZipFile(archive) as data:
+        for member in data.infolist():
+            path = Path(member.filename)
+            kind = stat.S_IFMT(member.external_attr >> 16)
+            if (not path.parts or path.is_absolute() or '..' in path.parts
+                    or '\\' in member.filename
+                    or kind not in (0, stat.S_IFDIR if member.is_dir() else stat.S_IFREG)):
+                raise ValueError('unsupported ZIP member: ' + member.filename)
+            target = destination / path
+            if member.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with data.open(member) as source, target.open('xb') as output:
+                    shutil.copyfileobj(source, output)
 
 
 def digest(path, *, skip=None):
@@ -523,8 +543,11 @@ class Ports:
                         decoded = temporary / 'decoded.tar'
                         with decoded.open('wb') as output:
                             subprocess.run([tool, '-dc', str(archive)], stdout=output, check=True)
-                    with tarfile.open(decoded) as data:
-                        data.extractall(unpack, filter='data')
+                    if zipfile.is_zipfile(decoded):
+                        extract_zip(decoded, unpack)
+                    else:
+                        with tarfile.open(decoded) as data:
+                            data.extractall(unpack, filter='data')
                     members = list(unpack.iterdir())
                     original = members[0] if len(members) == 1 and members[0].is_dir() else unpack
                 shutil.copytree(original, tree, symlinks=True, ignore=shutil.ignore_patterns('.git'))
@@ -1201,5 +1224,6 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, KeyError, tarfile.TarError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, tarfile.TarError, zipfile.BadZipFile,
+            subprocess.CalledProcessError) as error:
         raise SystemExit('Port workflow failed: ' + str(error))

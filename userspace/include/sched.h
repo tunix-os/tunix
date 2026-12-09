@@ -67,6 +67,10 @@ int sched_get_priority_min(int);
 int sched_get_priority_max(int);
 int sched_getscheduler(pid_t);
 int sched_setscheduler(pid_t, int, const struct sched_param*);
+/// Pass nonzero for the default for new threads, or zero for the calling thread.
+int tunix_sched_set_latency(enum tunix_latency_hint hint, int process_default);
+/** Return the selected tunix_latency_hint, or -1 with errno set. */
+int tunix_sched_get_latency(int process_default);
 int sched_getparam(pid_t, struct sched_param*);
 int sched_setparam(pid_t, const struct sched_param*);
 int sched_rr_get_interval(pid_t, struct timespec*);

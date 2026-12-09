@@ -186,6 +186,9 @@ struct Process {
     UserAccount* resource_owner = nullptr;
     ResourceLimits resource_limits;
     ResourceCounters resource_usage;
+    thread::Mutex fair_controls; ///< Serializes priority updates and task-list lifetime.
+    int fair_nice = 0; ///< Writes hold fair_controls and authority_lock.
+    unsigned default_latency = 0; ///< Protected by authority_lock.
     thread::Mutex cpu_limit_gate;
     CpuTimerClock* cpu_limit_clock = nullptr; ///< Owning reference under cpu_limit_gate.
     unsigned references = 1; // Registry plus tasks and temporary lookup pins.
@@ -382,6 +385,8 @@ long usage_query(uintptr_t address);
 long cpu_clock(unsigned kind, uint64_t& value);
 long clock_reference(uint64_t operation, uintptr_t address);
 long thread_schedule(uint64_t operation, uintptr_t argument);
+long fair_priority(unsigned operation, unsigned which, uint32_t who, int value);
+uint32_t fair_nice_weight(int value);
 long decode_schedule(const tunix_sched_param&, thread::Scheduling&);
 long thread_affinity(uint64_t operation, uintptr_t address);
 long referenced_clock(int32_t id, uint64_t* value);

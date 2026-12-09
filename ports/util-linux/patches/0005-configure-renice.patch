@@ -1,0 +1,41 @@
+Allow the reduced native build to opt into renice.
+
+--- a/configure.ac
++++ b/configure.ac
+@@ -2181,3 +2181,5 @@
+ 
+-UL_BUILD_INIT([renice], [yes])
++AC_ARG_ENABLE([renice], AS_HELP_STRING([--enable-renice], [build renice]),
++  [], [UL_DEFAULT_ENABLE([renice], [yes])])
++UL_BUILD_INIT([renice])
+ AM_CONDITIONAL([BUILD_RENICE], [test "x$build_renice" = xyes])
+--- a/configure
++++ b/configure
+@@ -1485,2 +1485,3 @@
+ enable_lsns
++enable_renice
+ enable_rfkill
+@@ -2338,2 +2339,3 @@
+   --disable-lsns          do not build lsns
++  --enable-renice         build renice
+   --disable-rfkill        do not build rfkill
+@@ -41195,13 +41197,9 @@
+ 
+-  if test "x$ul_default_estate" != x; then
+-  enable_renice=$ul_default_estate
+-  build_renice=yes
+-  if test "x$ul_default_estate" = xno; then
++  if test ${enable_renice+y}; then
++    build_renice=$enable_renice
++  elif test "x$ul_default_estate" = xno; then
+     build_renice=no
+-  fi
+-else
+-
+-  build_renice=yes
+-  enable_renice=yes
+-fi
++  else
++    build_renice=yes
++  fi
+ 

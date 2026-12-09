@@ -42,10 +42,12 @@ struct Scheduler {
     sched::RealtimeQueue realtime;
     sched::RealtimeBudget realtime_budget;
     uint64_t realtime_start = 0; // Local execution cursor, under the queue lock.
-    sched::FairPolicy fair{[](bool short_burst) {
+    sched::FairPolicy fair{[](bool short_burst, tunix_latency_hint hint) {
         const auto request = tuning::get(tuning::scheduler_request);
         constexpr uint64_t cap = sched::FairPolicy::short_burst_ns;
-        return short_burst && request > cap && tuning::get(tuning::scheduler_adaptive) ? cap : request;
+        const bool shorten = short_burst && (hint == TU_LATENCY_INTERACTIVE ||
+            (hint == TU_LATENCY_AUTO && tuning::get(tuning::scheduler_adaptive)));
+        return shorten && request > cap ? cap : request;
     }};
     Thread *ready_head = nullptr, *ready_tail = nullptr;
     uint64_t fair_clock = 0;
@@ -82,6 +84,8 @@ struct Scheduler {
     Thread* worker = nullptr;
     WaitQueue work_wait;
     uint64_t deadline = UINT64_MAX, preemptions = 0;
+    uint64_t due() const { return __atomic_load_n(&deadline, __ATOMIC_RELAXED); }
+    void set_due(uint64_t when) { __atomic_store_n(&deadline, when, __ATOMIC_RELAXED); }
 #if TUNIX_PERF_TESTS
     SchedulerStatistics statistics;
 #endif
@@ -244,6 +248,9 @@ private:
 // publication precedes the kick, so a waking CPU can observe runnable work.
 void kick(x86::CpuId cpu) {
     if (cpu.value == x86::current_cpu().id.value) {
+#if TUNIX_SCHED_WAKE_PROFILE
+        interactive::kick(interactive::Kick::local);
+#endif
 #if TUNIX_PERF_TESTS
         ++scheduler().statistics.local_kicks;
 #endif
@@ -262,6 +269,9 @@ void kick(x86::CpuId cpu) {
         if (!apic::send(x86::cpu_at(cpu).apic_id, apic::call_vector))
             debug::panic("scheduler", "reschedule IPI failed");
     } else {
+#if TUNIX_SCHED_WAKE_PROFILE
+        interactive::kick(interactive::Kick::outstanding);
+#endif
 #if TUNIX_PERF_TESTS
         ++scheduler().statistics.coalesced_ipis;
 #endif
@@ -468,11 +478,13 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
             : placement(t);
     if (t.fair.owner()) {
         auto& old = scheduler_for(t.fair_cpu);
+        bool use_timer = false;
         {
             QueueGuard guard(old);
             const auto now = fair_time(old);
-            if (t.fair.state() == sched::FairState::sleeping ||
-                t.fair.state() == sched::FairState::delayed)
+            const bool waking = t.fair.state() == sched::FairState::sleeping ||
+                                t.fair.state() == sched::FairState::delayed;
+            if (waking)
                 fair_check(old.fair.wake(t.fair, now));
             if (target.value != t.fair_cpu)
                 fair_check(old.fair.extract(t.fair, now, t.fair_lag));
@@ -492,12 +504,27 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
                     old.fair.trace_wake(t.fair);
 #endif
                 __atomic_add_fetch(&old.load, 1u, __ATOMIC_RELAXED);
+                // The busy owner will check this same runqueue at its next
+                // fair deadline. Recomputing that deadline also examines the
+                // publication under this lock. Idle, moved and scoped wakes
+                // retain their normal immediate notification.
+                if (waking && !expedite_until && target.value != x86::current_cpu().id.value &&
+                    old.fair.current()) {
+                    const auto window = tuning::get(tuning::scheduler_wake_defer);
+                    const auto due = old.due();
+                    use_timer = window && clock::common_tsc() && due != UINT64_MAX && due > now && due - now <= window;
+                }
             }
         }
         if (target.value != t.fair_cpu)
             kick({t.fair_cpu});
         else {
-            kick(target);
+            if (!use_timer)
+                kick(target);
+#if TUNIX_SCHED_WAKE_PROFILE
+            else
+                interactive::kick(interactive::Kick::timer);
+#endif
             return;
         }
     }
@@ -830,7 +857,7 @@ bool fair_preempt(bool dispatch = false) {
         s.statistics.dispatch_preempts += dispatch && decision.preempt;
         s.statistics.short_events += decision.after_ns > 0 && decision.after_ns < 50000;
 #endif
-        s.deadline = decision.after_ns < UINT64_MAX - now ? now + decision.after_ns : UINT64_MAX;
+        auto due = decision.after_ns < UINT64_MAX - now ? now + decision.after_ns : UINT64_MAX;
 #if TUNIX_SCHED_LLC_ASSIST
         const bool demand = !realtime && __atomic_load_n(&s.mobile_ready, __ATOMIC_RELAXED) &&
                             __atomic_load_n(&s.load, __ATOMIC_RELAXED) > 1;
@@ -839,11 +866,12 @@ bool fair_preempt(bool dispatch = false) {
         else if (s.balance_due == UINT64_MAX)
             s.balance_due = now + balance_interval;
         const bool balance = demand && now >= s.balance_due;
-        s.deadline = sched::balance_event(s.balance_due, s.deadline);
+        due = sched::balance_event(s.balance_due, due);
 #if TUNIX_PERF_TESTS
         s.statistics.balance_expiries += balance && !dispatch;
 #endif
 #endif
+        s.set_due(due);
         const bool forced = __atomic_exchange_n(&s.force_reschedule, false, __ATOMIC_ACQ_REL);
         // Before worker startup, only the idle continuation can deliver timer
         // callbacks. Fairness must not suppress that required handoff.
@@ -1198,8 +1226,8 @@ static bool apply_current_priority(Thread& task, Scheduling requested) {
             s.realtime_start = now;
         }
 
-        refresh_timer = s.deadline != UINT64_MAX;
-        s.deadline = UINT64_MAX;
+        refresh_timer = s.due() != UINT64_MAX;
+        s.set_due(UINT64_MAX);
 #if TUNIX_SCHED_LLC_ASSIST
         s.balance_due = UINT64_MAX;
         s.publish_running_mask(task.migration_pins || requested.priority ? nullptr : &task.affinity);
@@ -1260,6 +1288,64 @@ static void request_schedule_locked(Thread& task, sched::RealtimeChange order) {
     apply_schedule_offstack(task);
 }
 #endif
+
+void set_fair_weight(Thread& task, uint32_t weight) {
+#if TUNIX_SCHED_EEVDF
+    LockedIrq guard(task.lock);
+    if (task.state == State::free || task.state >= State::dead)
+        return;
+    auto& queue = scheduler_for(task.fair_cpu);
+    bool reconsider = false;
+    {
+        QueueGuard lock(queue);
+        if (task.fair.account().weight() == weight)
+            return;
+        if (task.fair.owner()) {
+            fair_check(task.fair.owner() == &queue.fair);
+            fair_check(queue.fair.reweight(task.fair, fair_time(queue), weight));
+            reconsider = task.fair.state() == sched::FairState::ready ||
+                         task.fair.state() == sched::FairState::running;
+        } else {
+            fair_check(task.fair.detached_weight(weight));
+        }
+    }
+    if (reconsider)
+        kick({task.fair_cpu});
+#else
+    (void)task;
+    (void)weight;
+#endif
+}
+
+long set_latency_hint(Thread& task, unsigned hint) {
+#if TUNIX_SCHED_EEVDF
+    LockedIrq guard(task.lock);
+    if (task.state == State::free || task.state >= State::dead)
+        return -TU_ESRCH;
+    auto& queue = scheduler_for(task.fair_cpu);
+    QueueGuard lock(queue);
+    const auto policy = static_cast<tunix_latency_hint>(hint);
+    if (task.fair.owner())
+        fair_check(queue.fair.set_latency(task.fair, fair_time(queue), policy));
+    else
+        task.fair.latency_hint(policy);
+#else
+    (void)task;
+    (void)hint;
+#endif
+    return 0;
+}
+
+long get_latency_hint(Thread& task) {
+#if TUNIX_SCHED_EEVDF
+    LockedIrq guard(task.lock);
+    return task.state == State::free || task.state >= State::dead
+        ? -TU_ESRCH : long(task.fair.latency_hint());
+#else
+    (void)task;
+    return 0;
+#endif
+}
 
 long get_scheduling(Thread& task, Scheduling& result) {
     LockedIrq guard(task.lock);
@@ -1712,8 +1798,7 @@ bool run_one() {
 #elif TUNIX_SCHED_EEVDF
     fair_preempt(true);
 #else
-    s.deadline =
-        __atomic_load_n(&s.load, __ATOMIC_RELAXED) > 1 ? clock::now() + 5000000 : UINT64_MAX;
+    s.set_due(__atomic_load_n(&s.load, __ATOMIC_RELAXED) > 1 ? clock::now() + 5000000 : UINT64_MAX);
     timer::refresh();
 #endif
     x86::current_cpu().kernel_shadow_top = uintptr_t(t->shadow.base) + t->shadow.count * 4096 - 8;
@@ -1791,7 +1876,7 @@ bool run_one() {
 
     // Execution has switched back onto the CPU's idle stack. Finish accounting
     // and remove the running marker before making the old thread stealable.
-    s.deadline = UINT64_MAX;
+    s.set_due(UINT64_MAX);
     timer::refresh();
     s.current = nullptr;
     x86::current_cpu().draining_work = false;
@@ -1880,16 +1965,16 @@ bool run_one() {
 }
 
 uint64_t slice_deadline() {
-    return scheduler().deadline;
+    return scheduler().due();
 }
 
 void on_timer(uint64_t now) {
     auto& s = scheduler();
-    if (s.current && now >= s.deadline) {
+    if (s.current && now >= s.due()) {
 #if TUNIX_PERF_TESTS
         ++s.statistics.slice_expiries;
 #endif
-        s.deadline = UINT64_MAX;
+        s.set_due(UINT64_MAX);
         preempt::request();
     }
 }

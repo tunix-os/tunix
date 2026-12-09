@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "name": "sdl2",
+  "package_name": "libsdl2-2.0-0",
+  "package_version": "2.32.10",
+  "build_system": "cmake",
+  "source": {
+    "kind": "archive",
+    "url": "https://www.libsdl.org/release/SDL2-2.32.10.tar.gz",
+    "sha256": "5f5993c530f084535c65a6879e9b26ad441169b3e25d789d83287040a9ca5165"
+  },
+  "host_tools": [
+    "cmake",
+    "make",
+    "gcc",
+    "pkg-config",
+    "wayland-scanner",
+    "patch",
+    "install"
+  ],
+  "build_dependencies": [
+    "libwayland-dev",
+    "wayland-protocols",
+    "libxkbcommon-dev",
+    "mesa-dev",
+    "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libwayland-client0",
+    "libwayland-cursor0",
+    "libwayland-egl1",
+    "libxkbcommon0",
+    "libegl-mesa0",
+    "libgles2",
+    "libm"
+  ],
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DSDL_WAYLAND=ON",
+    "-DSDL_PTHREADS=ON",
+    "-DSDL_OPENGLES=ON",
+    "-DSDL_SHARED=ON",
+    "-DSDL_ALSA=OFF",
+    "-DSDL_ARTS=OFF",
+    "-DSDL_DBUS=OFF",
+    "-DSDL_ESD=OFF",
+    "-DSDL_HAPTIC=OFF",
+    "-DSDL_HIDAPI=OFF",
+    "-DSDL_IBUS=OFF",
+    "-DSDL_JACK=OFF",
+    "-DSDL_JOYSTICK=OFF",
+    "-DSDL_KMSDRM=OFF",
+    "-DSDL_LIBSAMPLERATE=OFF",
+    "-DSDL_LIBUDEV=OFF",
+    "-DSDL_MISC=OFF",
+    "-DSDL_NAS=OFF",
+    "-DSDL_OPENGL=OFF",
+    "-DSDL_OSS=OFF",
+    "-DSDL_PIPEWIRE=OFF",
+    "-DSDL_PULSEAUDIO=OFF",
+    "-DSDL_RPATH=OFF",
+    "-DSDL_SNDIO=OFF",
+    "-DSDL_STATIC=OFF",
+    "-DSDL_TESTS=OFF",
+    "-DSDL_VULKAN=OFF",
+    "-DSDL_WAYLAND_LIBDECOR=OFF",
+    "-DSDL_WAYLAND_QT_TOUCH=OFF",
+    "-DSDL_WAYLAND_SHARED=OFF",
+    "-DSDL_X11=OFF"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE.txt",
+      "{destdir}/usr/share/licenses/libsdl2-2.0-0/LICENSE.txt"
+    ]
+  ],
+  "subpackages": {
+    "libsdl2-dev": {
+      "paths": [
+        "usr/bin/sdl2-config",
+        "usr/include",
+        "usr/lib/libSDL2.so",
+        "usr/lib/libSDL2-2.0.so",
+        "usr/lib/libSDL2main.a",
+        "usr/lib/libSDL2_test.a",
+        "usr/lib/pkgconfig",
+        "usr/lib/cmake",
+        "usr/share/aclocal"
+      ],
+      "runtime_dependencies": [
+        "libsdl2-2.0-0"
+      ]
+    }
+  }
+}

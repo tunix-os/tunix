@@ -11,6 +11,7 @@ import sys
 import subprocess
 import tarfile
 import tempfile
+import zipfile
 import sqlite3
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -355,6 +356,19 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     (c / 'package.json').write_text(json.dumps(value_c))
     tree, _ = ports.prepare('c')
     assert (tree / 'data').read_text() == 'changed\n'
+    zipped = base / 'source.zip'
+    z, _, value_z = recipe('zipped')
+    for member in ('release/data', '../outside', '/absolute'):
+        with zipfile.ZipFile(zipped, 'w') as data:
+            data.writestr(member, 'release fixture\n')
+        value_z['source'] = dict(kind='archive', url=zipped.as_uri(),
+                                 sha256=hashlib.sha256(zipped.read_bytes()).hexdigest())
+        (z / 'package.json').write_text(json.dumps(value_z))
+        if member == 'release/data':
+            tree_z, _ = ports.prepare('zipped')
+            assert (tree_z / 'data').read_text() == 'release fixture\n'
+        else:
+            rejected(lambda: ports.prepare('zipped'))
     # External weights land in the prepared tree only after checksum validation.
     asset = base / 'weights.bin'
     asset.write_bytes(b'pinned weights')

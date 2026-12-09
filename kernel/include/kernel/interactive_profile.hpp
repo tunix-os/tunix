@@ -24,6 +24,8 @@ void unsafe_return();
 uint64_t take_unsafe_return();
 #endif
 void sent_ipi();
+enum class Kick : unsigned { local, outstanding, timer };
+void kick(Kick);
 void dispatched();
 void event(uint64_t sequence, Phase phase, uint64_t observed_ns = 0);
 void latency(Delay delay, uint64_t ns); // Owner CPU, IF clear.

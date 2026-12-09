@@ -1,0 +1,23 @@
+Use a color-only config for the ending screen and handle failed initialization.
+
+--- a/textscreen/txt_sdl.c
++++ b/textscreen/txt_sdl.c
+@@ -254,4 +254,6 @@
+         return 0;
+ 
++    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
++    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+     renderer = SDL_CreateRenderer(TXT_SDLWindow, -1, SDL_RENDERER_PRESENTVSYNC);
+ 
+--- a/src/i_endoom.c
++++ b/src/i_endoom.c
+@@ -40,5 +40,8 @@
+     // Set up text mode screen
+ 
+-    TXT_Init();
++    if (!TXT_Init())
++    {
++        return;
++    }
+ 
+     TXT_SetWindowTitle(PACKAGE_STRING);

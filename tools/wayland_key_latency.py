@@ -117,7 +117,8 @@ def collect(text, output, case, workers, order, raw, stages=None, forwards=None,
 
 
 def measure_tunix_keys(args, process, affinity, qmp, qtest, case, samples):
-    from interactive_fixture import input_events, input_trace, key_cursors, profile_pages, read_profile_rows
+    from interactive_fixture import (input_events, input_trace, key_cursors, kick_counts,
+                                     profile_pages, read_profile_rows)
     from qemu_affinity import Qmp, pin_helpers, verify_affinity
 
     kernel = args.disk.parent.parent / 'kernel/tunix.elf'
@@ -172,6 +173,7 @@ def measure_tunix_keys(args, process, affinity, qmp, qtest, case, samples):
 
     pin_helpers(process, affinity)
     affinity['measurement_start'] = verify_affinity(process, affinity)
+    first_kicks = kick_counts(qtest, pages)
     monitor = Qmp(qmp, process)
     try:
         order = inject(monitor, samples, args.tvvt_key_latency, args.key_seed,
@@ -179,6 +181,9 @@ def measure_tunix_keys(args, process, affinity, qmp, qtest, case, samples):
     finally:
         monitor.close()
     affinity['measurement_end'] = verify_affinity(process, affinity)
+    last_kicks = kick_counts(qtest, pages)
+    (args.output / f'{case}-kicks.json').write_text(json.dumps(
+        {kind: last_kicks[kind] - begin for kind, begin in first_kicks.items()}, indent=2) + '\n')
     if args.tvvt_key_pointer:
         reports = sum(0 in event for event in stages.values())
         if reports < 2 * len(order) + len(order) // 4:

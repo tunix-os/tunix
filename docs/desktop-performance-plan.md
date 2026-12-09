@@ -3,7 +3,8 @@
 The P track evaluates how quickly an ordinary application can act on input while
 other work continues to make progress. Use the existing TVVT desktop from the
 first run. Introduce each new workload early enough to measure it on the unchanged
-scheduler. The ports and policy changes below are planned work.
+scheduler. The table records the implementation and evidence gates for each
+stage.
 See [current scheduling policy](scheduler-plan.md), [interactive benchmarks](scheduler-interactive.md)
 and [W9 graphics measurements](graphics-render-plan.md).
 
@@ -35,6 +36,94 @@ each OS.
 | [Geany](https://github.com/geany/geany) | Use the existing GTK3 stack and upstream Scintilla editor. Replay typing, selection, scrolling, tab changes and a large-file open on a fixed source tree. Reset the document and preferences between runs. | Visible edit latency and build progress. Report warm editing and cold file-open separately. Use the instrumented probe for exact callback attribution. |
 | [glmark2](https://github.com/glmark2/glmark2) | Build the Wayland EGL/GLES2 executable. Pin scene list, window size, duration and swap policy. Record renderer identity in both guests and flag software fallback. | Foreground key and frame tails alongside *completed background frames* per scene. This reveals when throttling the GPU competitor merely transfers the delay. |
 | [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) and [Freedoom](https://freedoom.github.io/) | Audit and package the required SDL components, then package engine and redistributable game data separately. Pin engine, WAD, map, audio mode and replay. Use a timedemo for repeatable engine load and a separate live-input run at normal game speed. | Frame or simulation pacing under contention, plus live input-to-action. Record audio coverage explicitly if the first profile uses silent playback. |
+
+## P2–P3 qualification
+
+The [scheduler model](scheduler-model.md) checks retained debt and request
+time across live updates. `test-userspace` exercises the native interfaces
+through libc, including negative nice values, group and UID selection,
+`RLIMIT_NICE`, fork and exec inheritance, and actual CPU shares.
+[Fair scheduling controls](scheduler-interactive.md#fair-scheduling-controls)
+
+The live share test ran nice 0 and nice 5 on one guest CPU. The processes
+received 451.66 and 146.94 ms of CPU time, a 3.07:1 ratio against the weight
+ratio of 3.06:1.
+
+`benchmark-desktop-doom` installs Chocolate Doom 3.1.0, Freedoom 0.13.0
+and SDL2 2.32.10 as separate native packages. The fixture uses the Phase 1
+IWAD, E1M1, fullscreen GLES2 and silent playback. The engine's opt-in trace
+timestamps accepted turns and the first simulation command to apply them.
+The host independently records changed game pixels through QEMU RFB. Each run
+also plays the supplied `DEMO1` timedemo and checks that every CPU
+competitor made progress during each workload.
+
+```sh
+make -j32 benchmark-desktop-doom IOMMU_TEST_VENDOR=amd \
+    TVVT_W9_TUNING='kern.sched.short_bursts=0 kern.sched.wake_defer_ns=0' \
+    TVVT_NATIVE_RESULTS=build/p23/doom-control
+make -j32 benchmark-desktop-doom IOMMU_TEST_VENDOR=amd \
+    TVVT_W9_TUNING='kern.sched.short_bursts=1 kern.sched.wake_defer_ns=50000' \
+    TVVT_NATIVE_RESULTS=build/p23/doom-candidate
+```
+
+`DOOM_LOAD=idle` omits the CPU competitors. For the callback-only workload,
+run `benchmark-wayland-keys` with the same sysctls, `TVVT_W9_LOADS=cpu`,
+and separate results directories. The key fixture's `*-kicks.json` records
+local requests, remote IPIs, reuse of outstanding IPIs and reuse of
+scheduler timers during injection.
+
+### P3 callback results on Ryzen 9 9950X
+
+Each run used the same release/LTO image, 8 GiB of guest RAM, KVM with MWAITX,
+and two vCPUs pinned to cores 1 and 2. Two scheduler-managed CPU workers ran
+throughout each 192-press sequence. Press latency starts at the PS/2 IRQ entry
+and ends at the client callback.
+
+| Policy | p50 | p95 | p99 | Presses over 4 ms | Remote reschedule IPIs | Worker units/s, total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 99 µs | 121 µs | 7.45 ms | 3 | 1,922 | 2.725 billion |
+| Short-burst renewals | 106 µs | 113 µs | 2.34 ms | 1 | 2,451 | 2.734 billion |
+| Short renewals + 50 µs timer reuse | 108 µs | 150 µs | 0.45 ms | 0 | 1,675 | 2.735 billion |
+
+The last run used an existing scheduler timer for 882 ordinary remote
+wakes. Worker progress varied by less than 0.4% across the three boots.
+
+| Mixed pointer and keyboard | p50 | p95 | p99 | Presses over 4 ms | Remote reschedule IPIs | Worker units/s, total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 110 µs | 6.02 ms | 9.82 ms | 32 | 5,131 | 2.566 billion |
+| Short renewals + 50 µs timer reuse | 104 µs | 5.93 ms | 7.79 ms | 24 | 4,547 | 2.541 billion |
+
+The mixed run reused the timer on 1,396 wakes. It reduced the far tail while
+worker progress fell by about 1%. Both switches remain opt-in pending the
+production default matrix in P9.
+
+### P3 game and editor replays
+
+Both policies completed all 7,117 demo tics with two CPU workers and verified
+12 live turns by their simulation commands and changed pixels. The timedemo
+uses the same window and renderer without the live game's 35 Hz simulation pace.
+
+| Policy | Timedemo FPS | RFB-observed live turn p50 | RFB-observed live turn p95 | Remote IPIs during the live sample |
+| --- | ---: | ---: | ---: | ---: |
+| Stock | 198.32 | 31.22 ms | 61.14 ms | 2,047 |
+| Short renewals + 50 µs timer reuse | 230.43 | 31.13 ms | 61.36 ms | 3,490 |
+
+These paired runs show similar visible response. The candidate completed the
+timedemo faster, with more remote activity during the separate live replay
+even after 955 timer reuses. CPU work progressed in every competitor in both
+profiles. The 12 live turns establish functional coverage and a rough frame
+timing comparison.
+
+The separate GLFW 60 Hz probe missed zero ticks in both 64-press runs, with a
+second redrawing client at 49.3 and 49.4 swaps/s. Guest IRQ-to-callback p95 was
+51 and 47 µs. The candidate had one 2.54 ms callback outlier, and host
+key-to-pixel p95 was 42.29 ms versus 38.30 ms on stock.
+
+The Geany compile replay verified the saved edit with both settings. Host
+key-to-pixel p50 stayed at 30 ms, and p95 was 59.10 ms on stock and 58.09 ms
+with the candidate. Both runs completed one measured compile round. Pass the
+same `TVVT_W9_TUNING` options to `benchmark-desktop-geany GEANY_LOAD=compile`
+to reproduce the pair with the disposable root login.
 
 ## Timing and comparison
 

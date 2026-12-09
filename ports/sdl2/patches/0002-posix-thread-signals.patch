@@ -1,0 +1,17 @@
+Use the process timer signals exposed by the target libc.
+
+--- a/src/thread/pthread/SDL_systhread.c
++++ b/src/thread/pthread/SDL_systhread.c
+@@ -64,5 +64,11 @@
+ static const int sig_list[] = {
+     SIGHUP, SIGINT, SIGQUIT, SIGPIPE, SIGALRM, SIGTERM, SIGCHLD, SIGWINCH,
+-    SIGVTALRM, SIGPROF, 0
++#ifdef SIGVTALRM
++    SIGVTALRM,
++#endif
++#ifdef SIGPROF
++    SIGPROF,
++#endif
++    0
+ };
+ #endif

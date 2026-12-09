@@ -1,0 +1,31 @@
+Keep the backend error when renderer creation was attempted.
+
+--- a/src/render/SDL_render.c
++++ b/src/render/SDL_render.c
+@@ -963,4 +963,5 @@
+     const char *hint;
+     int rc = -1;
++    SDL_bool attempted = SDL_FALSE;
+ 
+ #if defined(__ANDROID__)
+@@ -1008,4 +1009,5 @@
+                 if (SDL_strcasecmp(hint, driver->info.name) == 0) {
+                     /* Create a new renderer instance */
++                    attempted = SDL_TRUE;
+                     rc = driver->CreateRenderer(renderer, window, flags);
+                     if (rc == 0) {
+@@ -1026,4 +1028,5 @@
+                 if ((driver->info.flags & flags) == flags) {
+                     /* Create a new renderer instance */
++                    attempted = SDL_TRUE;
+                     rc = driver->CreateRenderer(renderer, window, flags);
+                     if (rc == 0) {
+@@ -1038,5 +1041,7 @@
+         }
+         if (rc == -1) {
+-            SDL_SetError("Couldn't find matching render driver");
++            if (!attempted) {
++                SDL_SetError("Couldn't find matching render driver");
++            }
+             goto error;
+         }

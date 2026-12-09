@@ -81,6 +81,16 @@ def read_profile_rows(qtest, pages):
     return [b''.join(data[i:i+3]) for i in range(0, len(data), 3)]
 
 
+def kick_counts(qtest, pages):
+    aligned = [(row[0] + 40, 24) for row in pages]
+    aligned += [(row[0] + 136, 16) for row in pages]
+    data = read_physical(qtest, aligned)
+    kicks = zip(*(struct.unpack('<3Q', item) for item in data[:len(pages)]), strict=True)
+    dispatch = zip(*(struct.unpack('<2Q', item) for item in data[len(pages):]), strict=True)
+    return dict(zip(('local', 'outstanding', 'timer', 'dispatches', 'remote_ipis'),
+                    map(sum, (*kicks, *dispatch)), strict=True))
+
+
 def input_trace(rows):
     return b''.join(row[128:128+11072] for row in rows)
 

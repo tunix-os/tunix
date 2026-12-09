@@ -1,0 +1,47 @@
+Trace input consumption for Tunix desktop latency qualification.
+
+--- a/src/doom/g_game.c
++++ b/src/doom/g_game.c
+@@ -22,2 +22,4 @@
+ #include <math.h>
++#include <stdint.h>
++#include <time.h>
+ 
+@@ -322,2 +324,15 @@
+     return weapon_order_table[i].weapon_num;
++}
++
++// Optional replay instrumentation. Both endpoints use the guest monotonic
++// clock. Observe the first simulation command that actually consumed a turn.
++static int trace_turn = -1;
++static uint64_t turn_received;
++
++static uint64_t TurnTraceTime(void)
++{
++    struct timespec ts;
++    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
++        return 0;
++    return (uint64_t) ts.tv_sec * 1000000000u + ts.tv_nsec;
+ }
+@@ -409,3 +424,9 @@
+ 	if (gamekeydown[key_left] || mousebuttons[mousebturnleft])
+-	    cmd->angleturn += angleturn[tspeed]; 
++	    cmd->angleturn += angleturn[tspeed];
++        if (turn_received && cmd->angleturn)
++        {
++            printf("P3DOOMTURN %llu %llu %d\n", (unsigned long long) turn_received,
++                   (unsigned long long) TurnTraceTime(), cmd->angleturn);
++            turn_received = 0;
++        } 
+         if (use_analog && joyxmove)
+@@ -873,2 +894,10 @@
+         {
++            if (!gamekeydown[ev->data1] &&
++                (ev->data1 == key_right || ev->data1 == key_left))
++            {
++                if (trace_turn < 0)
++                    trace_turn = M_ParmExists("-tunix-input-trace");
++                if (trace_turn)
++                    turn_received = TurnTraceTime();
++            }
+ 	    gamekeydown[ev->data1] = true; 

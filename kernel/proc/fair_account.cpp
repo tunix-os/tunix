@@ -217,7 +217,7 @@ bool FairAccount::eligibility_after_runtime(int64_t runtime, uint64_t& ns) const
     uint64_t remainder, quotient;
     // The running entity may retain up to weight-1 scaled service units in
     // its remainder instead of advancing sum_. Include that maximum delay;
-    // the returned whole-ns event is conservative by at most one extra ns.
+    // the whole-ns event adds less than 1 + (maximum_weight - 1) / scale ns.
     if (!divide(UnsignedWide(gap) + maximum_weight - 1, scale, quotient, remainder) ||
         (remainder && quotient == UINT64_MAX))
         return false;

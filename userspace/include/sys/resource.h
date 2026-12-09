@@ -2,6 +2,8 @@
 #include <tunix.h>
 #include <tunix/resource.h>
 #include <sys/time.h>
+#include <sys/types.h>
+#include <tunix/scheduling.h>
 
 #define RUSAGE_SELF 0
 #define RUSAGE_CHILDREN (-1)
@@ -20,6 +22,10 @@ typedef uint64_t rlim_t;
 #define RLIMIT_NOFILE TU_RLIMIT_NOFILE
 #define RLIMIT_MEMLOCK TU_RLIMIT_MEMLOCK
 #define RLIMIT_SIGPENDING TU_RLIMIT_SIGPENDING
+#define RLIMIT_NICE TU_RLIMIT_NICE
+#define PRIO_PROCESS TU_PRIO_PROCESS
+#define PRIO_PGRP TU_PRIO_PGRP
+#define PRIO_USER TU_PRIO_USER
 #define RLIMIT_MSGQUEUE TU_RLIMIT_MSGQUEUE
 #define RLIMIT_TUNIX_THREADS TU_RLIMIT_THREADS
 #define RLIMIT_TUNIX_TASK_BYTES TU_RLIMIT_TASK_BYTES
@@ -38,6 +44,9 @@ struct rlimit {
 extern "C" {
 #endif
 int getrusage(int who, struct rusage* usage);
+/// A successful query may return -1. Clear errno before calling to detect failure.
+int getpriority(int which, id_t who);
+int setpriority(int which, id_t who, int priority);
 /// Read this process's selected limit; unknown resources fail with EINVAL.
 int getrlimit(int resource, struct rlimit* limit);
 /// Set soft/hard ceilings, requiring rlim_cur <= rlim_max; see stack policy above.

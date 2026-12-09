@@ -1,0 +1,11 @@
+Select the Wayland EGL platform explicitly on multiplatform Mesa.
+
+--- a/src/video/wayland/SDL_waylandopengles.c
++++ b/src/video/wayland/SDL_waylandopengles.c
+@@ -41,5 +41,5 @@
+     SDL_VideoData *data = (SDL_VideoData *)_this->driverdata;
+ 
+-    ret = SDL_EGL_LoadLibrary(_this, path, (NativeDisplayType) data->display, 0);
++    ret = SDL_EGL_LoadLibrary(_this, path, (NativeDisplayType) data->display, EGL_PLATFORM_WAYLAND_KHR);
+ 
+     Wayland_PumpEvents(_this);

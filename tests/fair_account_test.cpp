@@ -94,7 +94,7 @@ void failure_and_lifetime() {
     FairAccount domain, wrong;
     FairEntity a, b;
     assert(!domain.attach(a));
-    assert(!a.initialize(0, 1) && !a.initialize(65537, 1));
+    assert(!a.initialize(0, 1) && !a.initialize(FairAccount::maximum_weight + 1, 1));
     assert(!a.initialize(1, 0) && !a.initialize(1, UINT64_MAX));
     assert(a.initialize(1, 100) && b.initialize(1, 100));
     assert(domain.attach(a) && domain.attach(b));

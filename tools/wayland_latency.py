@@ -1,5 +1,6 @@
 """Measure single outstanding keystrokes against a private QEMU RFB frontend."""
 import argparse
+from contextlib import contextmanager
 import json
 import random
 import re
@@ -81,6 +82,30 @@ class Rfb:
 
     def close(self):
         self.stream.close()
+
+
+@contextmanager
+def damage_region(socket_path, box):
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(5)
+        connection.connect(str(socket_path))
+        rfb = Rfb(connection)
+        pixels = bytearray(box[2] * box[3] * 4)
+        rfb.update(box, pixels, incremental=False)
+
+        def until_difference(reference, minimum, *, restore=False):
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                rfb.update(box, pixels, incremental=True)
+                distance = sum(a != b for a, b in zip(reference, pixels, strict=True))
+                if (distance < minimum if restore else distance >= minimum):
+                    return time.monotonic_ns()
+            raise RuntimeError('RFB region did not reach the expected pixel change')
+
+        try:
+            yield pixels, until_difference, lambda: rfb.update(box, pixels, incremental=False)
+        finally:
+            rfb.close()
 
 
 def observe(sock, x, y, samples, seed, output, before_tail=None, after_warmup=None,

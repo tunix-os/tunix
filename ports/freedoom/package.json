@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "name": "freedoom",
+  "package_version": "0.13.0",
+  "build_system": "data",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/freedoom/freedoom/releases/download/v0.13.0/freedoom-0.13.0.zip",
+    "sha256": "3f9b264f3e3ce503b4fb7f6bdcb1f419d93c7b546f4df3e874dd878db9688f59"
+  },
+  "install_files": [
+    {
+      "from": "freedoom1.wad",
+      "to": "usr/share/games/doom/freedoom1.wad",
+      "source": true
+    },
+    {
+      "from": "freedoom2.wad",
+      "to": "usr/share/games/doom/freedoom2.wad",
+      "source": true
+    },
+    {
+      "from": "CREDITS.txt",
+      "to": "usr/share/doc/freedoom/CREDITS.txt",
+      "source": true
+    },
+    {
+      "from": "CREDITS-MUSIC.txt",
+      "to": "usr/share/doc/freedoom/CREDITS-MUSIC.txt",
+      "source": true
+    },
+    {
+      "from": "NEWS.html",
+      "to": "usr/share/doc/freedoom/NEWS.html",
+      "source": true
+    },
+    {
+      "from": "README.html",
+      "to": "usr/share/doc/freedoom/README.html",
+      "source": true
+    },
+    {
+      "from": "freedoom-manual-en.pdf",
+      "to": "usr/share/doc/freedoom/freedoom-manual-en.pdf",
+      "source": true
+    },
+    {
+      "from": "freedoom-manual-es.pdf",
+      "to": "usr/share/doc/freedoom/freedoom-manual-es.pdf",
+      "source": true
+    },
+    {
+      "from": "freedoom-manual-fr.pdf",
+      "to": "usr/share/doc/freedoom/freedoom-manual-fr.pdf",
+      "source": true
+    },
+    {
+      "from": "COPYING.txt",
+      "to": "usr/share/licenses/freedoom/COPYING.txt",
+      "source": true
+    }
+  ]
+}

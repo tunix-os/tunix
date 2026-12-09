@@ -130,6 +130,10 @@ extern "C" int main(int argc, char** argv, char** envp) {
                        request.mask != strtoull(argv[2], nullptr, 10) ||
                        request.allowed != strtoull(argv[3], nullptr, 10) ? 110 : 0;
     }
+    if (argc == 2 && equal(argv[1], "fair-controls-test"))
+        return getpriority(PRIO_PROCESS, 0) != 5 ||
+               tunix_sched_get_latency(0) != TU_LATENCY_INTERACTIVE ||
+               tunix_sched_get_latency(1) != TU_LATENCY_BATCH ? 113 : 0;
     if (argc == 4 && equal(argv[1], "schedule-test")) {
         int policy = -1;
         sched_param parameter{};

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_revision": 3,
+  "package_revision": 4,
   "package_version": "9.12",
   "name": "coreutils",
   "source": {
@@ -20,7 +20,7 @@
     "--without-selinux",
     "--without-libsmack",
     "--disable-xattr",
-    "--enable-no-install-program=arch,coreutils,hostname,kill,uptime,chcon,chroot,df,hostid,logname,mknod,nice,pinky,runcon,stdbuf,stty,timeout,users,who"
+    "--enable-no-install-program=arch,coreutils,hostname,kill,uptime,chcon,chroot,df,hostid,logname,mknod,pinky,runcon,stdbuf,stty,timeout,users,who"
   ],
   "test_dependencies": [
     "coreutils-smoke"
@@ -937,6 +937,16 @@
       "from": "AUTHORS",
       "source": true,
       "to": "usr/share/licenses/coreutils/AUTHORS"
+    },
+    {
+      "to": "usr/bin/nice",
+      "mode": "755",
+      "from": "src/nice"
+    },
+    {
+      "to": "usr/share/man/man1/nice.1",
+      "source": true,
+      "from": "man/nice.1"
     }
   ],
   "build_dependencies": [

@@ -21,6 +21,7 @@
     "--enable-libblkid",
     "--enable-libfdisk",
     "--enable-uuidgen",
+    "--enable-renice",
     "--enable-blkid",
     "--disable-nls",
     "--without-python",
@@ -120,5 +121,5 @@
   "runtime_dependencies": [
     "ncurses"
   ],
-  "package_revision": 1
+  "package_revision": 2
 }

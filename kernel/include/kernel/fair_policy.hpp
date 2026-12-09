@@ -1,6 +1,7 @@
 #pragma once
 #include <kernel/fair_account.hpp>
 #include <kernel/fair_queue.hpp>
+#include <tunix/scheduling.h>
 
 namespace kernel::sched {
 class FairPolicy;
@@ -37,6 +38,10 @@ public:
     WakeDecision wake_decision = WakeDecision::deferred;
 #endif
 
+    tunix_latency_hint latency_hint() const { return latency_; }
+    void latency_hint(tunix_latency_hint hint) { latency_ = hint; }
+    bool detached_weight(uint32_t weight);
+
     const FairEntity& account() const {
         return account_;
     }
@@ -53,7 +58,10 @@ private:
     FairEntity account_;
     // Runtime since the last actual block, carried across preemption and migration.
     uint32_t burst_ns_ = 0;
+    uint32_t blocked_burst_ns_ = 0;
+    uint64_t blocked_at_ = 0;
     bool short_burst_ = false;
+    tunix_latency_hint latency_ = TU_LATENCY_AUTO;
     FairPolicy* owner_ = nullptr;
     FairState state_ = FairState::detached;
 };
@@ -76,7 +84,7 @@ public:
     static constexpr uint64_t expedited_dispatch_ns = 50000;
 
     /// Optional lock-free tuning read at expiry. The callback must return a valid request length.
-    explicit constexpr FairPolicy(uint64_t (*renewal_length)(bool short_burst) = nullptr)
+    explicit constexpr FairPolicy(uint64_t (*renewal_length)(bool short_burst, tunix_latency_hint) = nullptr)
         : renewal_length_(renewal_length) {}
     bool admit(FairTask& task, uint64_t now, int64_t lag = 0);
     bool wake(FairTask& task, uint64_t now);
@@ -96,6 +104,7 @@ public:
     bool retire(FairTask& task, uint64_t now);                // Off-CPU tasks only.
     bool extract(FairTask& task, uint64_t now, int64_t& lag); // Off-CPU migration/class changes.
     bool reweight(FairTask& task, uint64_t now, uint32_t weight);
+    bool set_latency(FairTask& task, uint64_t now, tunix_latency_hint hint);
     bool request_length(FairTask& task, uint64_t now, uint64_t request_ns);
     bool observe(uint64_t now, FairDecision& decision);
     bool rebase();
@@ -139,7 +148,7 @@ private:
 #if TUNIX_KEY_LATENCY_PROFILE
     void trace_decision(uint64_t now, WakeDecision reason);
 #endif
-    uint64_t (*renewal_length_)(bool short_burst);
+    uint64_t (*renewal_length_)(bool short_burst, tunix_latency_hint);
     FairAccount account_;
     FairQueue ready_;
     FairTask* expedited(uint64_t now);

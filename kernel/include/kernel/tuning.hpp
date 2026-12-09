@@ -136,6 +136,7 @@ enum Key : unsigned {
     pty_pairs,
     mount_namespace_uid_max,
     mount_max,
+    scheduler_wake_defer,
 
     count
 };

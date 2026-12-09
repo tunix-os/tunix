@@ -1,3 +1,4 @@
+#include <tunix/scheduling.h>
 #include <tunix_build_version.h>
 #include <kernel/tuning.hpp>
 #include <kernel/file_pages.hpp>
@@ -117,6 +118,11 @@ long dispatch(x86::InterruptFrame& frame) {
         if (b || c || d || e || frame.r9)
             return -TU_EINVAL;
         return hardware_query(a);
+    case TU_FAIR_PRIORITY:
+        if (a > UINT32_MAX || b > UINT32_MAX || c > UINT32_MAX ||
+            int64_t(d) < INT32_MIN || int64_t(d) > INT32_MAX || e || frame.r9)
+            return -TU_EINVAL;
+        return fair_priority(unsigned(a), unsigned(b), uint32_t(c), int(d));
     case TU_THREAD_SCHEDULE:
         if (c || d || e || frame.r9)
             return -TU_EINVAL;

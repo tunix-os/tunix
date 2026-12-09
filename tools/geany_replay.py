@@ -1,11 +1,9 @@
 """Check Geany's project replay through guest content and RFB pixels."""
-from contextlib import contextmanager
 import json
 import re
-import socket
 import time
 
-from wayland_latency import Rfb
+from wayland_latency import damage_region
 from wayland_latency_summary import summarize
 
 
@@ -28,30 +26,6 @@ def viewport(frame):
             x = row.index(EDITOR_BACKGROUND)
             return width, x, y, pixels
     return None
-
-
-@contextmanager
-def region(fixture, box):
-    with socket.socket(socket.AF_UNIX) as connection:
-        connection.settimeout(5)
-        connection.connect(str(fixture.work / 'graphics.sock'))
-        rfb = Rfb(connection)
-        pixels = bytearray(box[2] * box[3] * 4)
-        rfb.update(box, pixels, incremental=False)
-
-        def until_difference(reference, minimum, *, restore=False):
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
-                rfb.update(box, pixels, incremental=True)
-                distance = sum(a != b for a, b in zip(reference, pixels, strict=True))
-                if (distance < minimum if restore else distance >= minimum):
-                    return time.monotonic_ns()
-            raise RuntimeError('Geany viewport did not respond')
-
-        try:
-            yield pixels, until_difference
-        finally:
-            rfb.close()
 
 
 def replay(fixture):
@@ -86,7 +60,7 @@ def replay(fixture):
     shell.key('end')
 
     edits = []
-    with region(fixture, line) as (pixels, until_difference):
+    with damage_region(fixture.work / 'graphics.sock', line) as (pixels, until_difference, _):
         for char in EDIT:
             before = bytes(pixels)
             start_edit = time.monotonic_ns()
@@ -99,7 +73,7 @@ def replay(fixture):
     shell.key('left')
 
     # Exclude the caret and selected line from the scroll oracle.
-    with region(fixture, page) as (pixels, until_difference):
+    with damage_region(fixture.work / 'graphics.sock', page) as (pixels, until_difference, _):
         original = bytes(pixels)
         start_scroll = time.monotonic_ns()
         shell.key('pgdn')

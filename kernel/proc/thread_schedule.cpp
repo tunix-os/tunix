@@ -4,6 +4,108 @@
 
 namespace kernel::user {
 
+uint32_t fair_nice_weight(int value) {
+    // Match the Linux nice table. A +5 adjustment is approximately a 3:1
+    // reduction in fair service, with unity at nice zero.
+    static constexpr uint32_t weights[] = {
+        88761, 71755, 56483, 46273, 36291, 29154, 23254, 18705, 14949, 11916,
+        9548, 7620, 6100, 4904, 3906, 3121, 2501, 1991, 1586, 1277,
+        1024, 820, 655, 526, 423, 335, 272, 215, 172, 137,
+        110, 87, 70, 56, 45, 36, 29, 23, 18, 15,
+    };
+    return weights[value + 20];
+}
+
+namespace {
+long priority_for(Process& target, bool mutate, bool relative, int value,
+                  bool admin, uint32_t uid, bool filter_uid, uint32_t selected_uid) {
+    if (mutate && !target.fair_controls.lock())
+        return -TU_EBUSY;
+    long result;
+    bool changed = false;
+    int nice;
+    {
+        LockedIrq guard(target.authority_lock);
+        const auto user = target.credentials.user;
+        const auto state = __atomic_load_n(&target.state, __ATOMIC_ACQUIRE);
+        nice = target.fair_nice;
+        const auto requested = int64_t(value) + (relative ? nice : 0);
+        const int next = requested < -20 ? -20 : requested > 19 ? 19 : int(requested);
+        if (state != State::live || (filter_uid && user.real != selected_uid))
+            result = -TU_ESRCH;
+        else if (!mutate)
+            result = 20 - nice;
+        else if (!admin && uid != user.real && uid != user.effective)
+            result = -TU_EPERM;
+        else if (!admin && next < nice &&
+                 uint64_t(20 - next) > target.resource_limits.nice.current)
+            result = -TU_EACCES;
+        else {
+            changed = next != nice;
+            nice = target.fair_nice = next;
+            result = relative ? 20 - nice : 0;
+        }
+    }
+    if (changed) {
+        // Publication and unlink both take this sleepable gate. Each queue
+        // mutation has its own short IRQ exclusion; no scan masks IRQs.
+        const auto weight = fair_nice_weight(nice);
+        for (auto* task = target.tasks; task; task = task->next)
+            thread::set_fair_weight(*task->thread, weight);
+    }
+    if (mutate)
+        target.fair_controls.unlock();
+    return result;
+}
+}
+
+long fair_priority(unsigned operation, unsigned which, uint32_t who, int value) {
+    if (operation > TU_PRIO_ADJUST || which > TU_PRIO_USER ||
+        (operation == TU_PRIO_GET && value) ||
+        (operation == TU_PRIO_ADJUST && (which != TU_PRIO_PROCESS || who)) ||
+        (which != TU_PRIO_USER && who > INT32_MAX))
+        return -TU_EINVAL;
+    const bool mutate = operation != TU_PRIO_GET;
+    if (mutate && !TUNIX_SCHED_EEVDF)
+        return -TU_ENOTSUP;
+    auto& self = *current_task()->process;
+    const auto identity = credentials(self).user;
+    const bool admin = may_administer_machine(self);
+    if (capability_mode(self) && (which != TU_PRIO_PROCESS || (who && who != uint32_t(self.pid))))
+        return -TU_EPERM;
+    const bool relative = operation == TU_PRIO_ADJUST;
+    if (which == TU_PRIO_PROCESS) {
+        const bool foreign = who && who != uint32_t(self.pid);
+        auto* target = foreign ? lookup(int32_t(who)) : &self;
+        if (!target)
+            return -TU_ESRCH;
+        const auto result = priority_for(*target, mutate, relative, value, admin,
+                                         identity.effective, false, 0);
+        if (foreign)
+            put(*target);
+        return result;
+    }
+
+    if (!who) {
+        if (which == TU_PRIO_PGRP)
+            who = uint32_t(__atomic_load_n(&self.group, __ATOMIC_ACQUIRE));
+        else
+            who = identity.real;
+    }
+    ProcessCursor cursor(which == TU_PRIO_PGRP ? int32_t(who) : 0);
+    long best = -TU_ESRCH, error = 0;
+    while (auto* target = cursor.next()) {
+        const auto result = priority_for(*target, mutate, false, value, admin,
+                                         identity.effective, which == TU_PRIO_USER, who);
+        put(*target);
+        if (result >= 0 && result > best)
+            best = result;
+        else if (result < 0 && result != -TU_ESRCH && !error)
+            error = result;
+    }
+    return error ? error : best;
+}
+
 long decode_schedule(const tunix_sched_param& raw, thread::Scheduling& schedule) {
     using enum thread::Policy;
     switch (raw.policy) {
@@ -39,7 +141,8 @@ long thread_schedule(uint64_t operation, uintptr_t argument) {
     const bool process_target = operation & TU_SCHED_PROCESS;
     operation &= ~uint64_t(TU_SCHED_PROCESS);
     const bool interval = process_target && operation == TU_SCHED_INTERVAL;
-    if (operation > TU_SCHED_SET_PRIORITY && !interval)
+    const bool latency = operation == TU_SCHED_GET_LATENCY || operation == TU_SCHED_SET_LATENCY;
+    if (operation > TU_SCHED_SET_PRIORITY && !interval && !latency)
         return -TU_EINVAL;
 
     auto& self = *current_task();
@@ -61,6 +164,38 @@ long thread_schedule(uint64_t operation, uintptr_t argument) {
             return -TU_EPERM;
         if (id.process_generation != process.identity.generation)
             return -TU_ESRCH;
+    }
+
+    if (latency) {
+        const bool set = operation == TU_SCHED_SET_LATENCY;
+        if (foreign || (process_target && !current))
+            return -TU_EPERM;
+        if (request.parameters.priority || (set ? request.parameters.policy < TU_LATENCY_AUTO ||
+                request.parameters.policy > TU_LATENCY_BATCH : request.parameters.policy != 0))
+            return -TU_EINVAL;
+        if (!TUNIX_SCHED_EEVDF && set)
+            return -TU_ENOTSUP;
+        if (process_target) {
+            LockedIrq authority(process.authority_lock);
+            if (set)
+                process.default_latency = unsigned(request.parameters.policy);
+            else
+                request.parameters.policy = int32_t(process.default_latency);
+        } else {
+            auto* target = current ? &self : lookup_task(id.pid, id.tid, id.thread_incarnation);
+            if (!target)
+                return -TU_ESRCH;
+            const auto result = set
+                ? thread::set_latency_hint(*target->thread, unsigned(request.parameters.policy))
+                : thread::get_latency_hint(*target->thread);
+            if (!current)
+                put_task(*target);
+            if (result < 0)
+                return result;
+            if (!set)
+                request.parameters.policy = int32_t(result);
+        }
+        return set || copy_to(*process.space, argument, &request, sizeof(request)) ? 0 : -TU_EFAULT;
     }
 
     thread::Scheduling schedule;

@@ -75,9 +75,9 @@ the runtime charges elapsed dispatch time including IRQs and host descheduling.
 `FairAccount` uses an intrusive aggregate accounting AVL. Relative runtime and
 deadline coordinates are bounded to `[-2^60, 2^60]`; absolute coordinates use
 signed 128-bit epochs bounded by 2^88. One nanosecond advances virtual time by
-`65536/weight` ticks. Weights are 1–65536, future requests 1–1,000,000,000 ns, and
-the arithmetic member ceiling is 2^20. Aggregate weights fit 36 bits and placement
-products fit 112 bits. These are arithmetic bounds, not production admission
+`65536/weight` ticks. Weights are 1–88761, future requests 1–1,000,000,000 ns, and
+the arithmetic member ceiling is 2^20. Aggregate weights fit 37 bits and placement
+products fit 114 bits. These are arithmetic bounds, not production admission
 budgets or proof that such populations fit memory.
 
 Per-entity division remainders carry service smaller than a virtual tick into
@@ -95,8 +95,8 @@ coordinates are negative. Eligibility compares the unrounded weighted sum to
 `runtime * total_weight`, which agrees with integer-tree selection at the floored
 mean. An ineligible stationary competitor's event is derived from its deficit
 in that sum. The returned whole-ns interval allows for the executing entity's
-unconverted remainder: it is conservative by less than two ns relative to the
-integer ledger's continuous crossing. The caller must recompute after membership
+unconverted remainder. The bound relative to the integer ledger's continuous
+crossing is less than `1 + (88761 - 1) / 65536` ns. The caller must recompute after membership
 changes and combine it with request completion and external events.
 
 A sole accounting member has no relative runtime to preserve. Charging it resets

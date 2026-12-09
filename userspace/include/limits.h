@@ -9,6 +9,9 @@
 #define NGROUPS_MAX TU_NGROUPS_MAX
 #define _POSIX_ARG_MAX 4096
 #define _POSIX_OPEN_MAX 20
+#define _POSIX_PIPE_BUF 512
+/* Atomic pipe-write granule, enforced by the kernel pipe transport. */
+#define PIPE_BUF 4096
 #define HOST_NAME_MAX 64
 #define CHAR_BIT __CHAR_BIT__
 #define SCHAR_MAX __SCHAR_MAX__

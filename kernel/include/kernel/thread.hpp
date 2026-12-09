@@ -35,6 +35,10 @@ inline constexpr uint64_t realtime_quantum_ns = 5000000;
 /// Authorize the change before calling. A running target applies it at its next handoff.
 long set_scheduling(Thread&, Scheduling,
                     SchedulingChange = SchedulingChange::policy_and_priority);
+/// Update fair policy under the thread and owning run queue locks.
+void set_fair_weight(Thread&, uint32_t weight);
+long set_latency_hint(Thread&, unsigned hint);
+long get_latency_hint(Thread&);
 long get_scheduling(Thread&, Scheduling&);
 /**
  * Intrusive priority source owned by a synchronization object. The protocol

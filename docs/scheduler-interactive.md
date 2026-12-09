@@ -7,16 +7,50 @@ deadlines. Weight still determines fair service. Changing request length
 preserves a task's existing remainder, virtual lag and deadline until renewal.
 A task alone on a CPU can continue ticklessly.
 
+## Fair scheduling controls
+
+| Control | Scope | Effect |
+| --- | --- | --- |
+| `nice`, `renice`, `getpriority`, `setpriority` | Process, process group or real UID | All live threads of a selected process use the same nice value. The range is −20 through 19, using Linux's weights. Nice 0 has weight 1024 and nice 5 has weight 335. A group or UID query returns the lowest nice value. |
+| `RLIMIT_NICE` | Process | An unprivileged caller can change a process whose real or effective UID matches the caller's effective UID. Increasing that process's priority requires a soft limit of at least `20 - requested_nice`. The default limit is zero. A machine administrator can set any nice value. |
+| `tunix_sched_set_latency(hint, 0)` | Calling thread | Selects renewal policy independently of weight or real-time priority. Pass 1 instead to set the default for subsequently created threads. |
+| `tunix_sched_get_latency(process_default)` | Calling thread or process default | Returns the active hint or −1 with errno set. The native ABI also supports generation-checked access to sibling threads. |
+
+Live reweighting charges execution at the old weight and preserves service debt
+and remaining request time. Each runnable fair thread contributes its weight
+independently. Fork inherits the calling thread's hint and the
+process controls. New threads use the process default. Exec retains both the
+surviving thread's hint and the process controls. Group and user mutations work
+one process at a time and can report an error after updating other members.
+For `getpriority()`, clear errno before the call to distinguish nice −1 from
+failure. Experimental FIFO and shared-domain builds report ordinary defaults
+and reject mutations with `ENOTSUP`.
+
+| Hint | Request renewal |
+| --- | --- |
+| `TU_LATENCY_AUTO` | Follows `kern.sched.short_bursts`, which defaults to off. |
+| `TU_LATENCY_INTERACTIVE` | Enables short-burst renewal for the thread. |
+| `TU_LATENCY_BATCH` | Always uses the normal configured request length. |
+
 Single-waiter timeouts finish in the timer interrupt on the CPU that owns
 the wait. This lets a woken FIFO thread retire its timer immediately.
 General timer callbacks still run in CPU-local deferred workers. Timer
 profiling therefore records deferred delivery only for those callbacks.
 
-The optional short-burst policy caps a renewal at 1 ms after a short blocking
-burst while the current burst is also under 1 ms. Elapsed CPU service accumulates
-across yields, preemption and migration. A real block starts a new burst. The
-same classifier applies to applications and services. Initial requests use the
-configured length. See [runtime tuning](runtime-tuning.md).
+Short-burst renewal caps the next request at 1 ms. The preceding CPU burst must
+be shorter than 1 ms and the task must actually sleep for at least as long as it
+ran. The current burst must also be under 1 ms at renewal. CPU time accumulates
+across yields, preemption and migration. An immediate retry or yield cannot
+create a short request. Initial requests use the configured length.
+
+`kern.sched.wake_defer_ns` optionally lets an ordinary remote fair wake use a
+busy CPU's imminent scheduling deadline. The wake is published under that
+CPU's queue lock before notification is considered. A finite deadline within
+the configured window on a qualified common-TSC system can avoid a separate
+IPI. The default window is zero. Idle targets, migration, real-time and scoped
+wakes retain immediate notification, with duplicate remote IPIs coalesced
+until the receiving CPU handles the first.
+[Runtime tuning](runtime-tuning.md)
 The wlroots desktop measurements compare these settings using GPU completion
 tails and background CPU progress.
 [W9 graphics measurements](graphics-render-plan.md#wayland-w9)

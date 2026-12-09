@@ -58,7 +58,7 @@ private:
 class FairAccount {
 public:
     static constexpr uint64_t scale = 1ull << 16; // Virtual ticks per ns / weight.
-    static constexpr uint32_t maximum_weight = 65536;
+    static constexpr uint32_t maximum_weight = 88761;
     static constexpr size_t maximum_members = 1ull << 20;
     static constexpr uint64_t maximum_request = 1000000000;
     static constexpr int64_t coordinate_limit = 1ll << 60;

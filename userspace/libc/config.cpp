@@ -13,8 +13,9 @@ long path_limit(int name) {
         return 1;
     case _PC_CHOWN_RESTRICTED:
         return 1;
-    case _PC_LINK_MAX:
     case _PC_PIPE_BUF:
+        return PIPE_BUF;
+    case _PC_LINK_MAX:
     case _PC_SYMLINK_MAX:
         return -1; // Backend-dependent limits are not published by stat yet.
     default:

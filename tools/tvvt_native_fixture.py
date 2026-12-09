@@ -15,7 +15,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
     def __init__(self, qmp, serial, uefi, work, renderer, panel, measure, *, apps=False,
                  interactive_samples=0, workers=0, loads=(), w9_trace=False,
                  tuning=(), results=None, animation=0, key_latency=False, key_flush=False,
-                 game=None, game_delay=False, geany=None, profile_trace=False):
+                 game=None, game_delay=False, geany=None, doom=None, profile_trace=False):
         super().__init__(qmp, serial, uefi)
         self.work = work
         self.renderer = renderer
@@ -33,8 +33,10 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.game = game
         self.game_delay = game_delay
         self.geany = geany
+        self.doom = doom
         self.profile_trace = profile_trace
         self.damage_uploads = None
+        self.doom_error = None
         self.apps = apps
         self.htop_cycles = 0
         self.capture_path = serial.with_suffix('.desktop-failed.ppm')
@@ -251,6 +253,10 @@ class NativeDesktopFixture(GraphicalLoginFixture):
 
     def measure_desktop(self):
         self.expect(self.panels['waybar'][1], panel=True, timeout=15)
+        if self.doom:
+            from doom_replay import replay
+            replay(self)
+            return
         if self.geany:
             from geany_replay import replay
             replay(self)
@@ -295,7 +301,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
     def tick(self, text):
         if self.done:
             return
-        if self.loads and not self.geany and self.stage < 5:
+        if self.loads and (not self.geany or self.tuning) and self.stage < 5:
             # W9 uses a disposable demo account so runtime tuning can run
             # before the session under the usual machine-admin authority.
             if self.stage == 0:
@@ -457,7 +463,15 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             for variable in self.tuning:
                 if variable.replace('=', ' = ') not in observed.splitlines():
                     raise RuntimeError(f'startup did not confirm {variable}')
-            self.measure_desktop()
+            if self.doom:
+                try:
+                    self.measure_desktop()
+                except (RuntimeError, OSError) as error:
+                    # End the graphical session so the shell can print the
+                    # game's redirected diagnostic output on COM1.
+                    self.doom_error = error
+            else:
+                self.measure_desktop()
             self.keyboard.key('ctrl-alt-backspace')
             self.stage += 1
         elif self.stage == 6 and re.search(r'^benchmark-desktop:[1-9]\d*$', observed, re.MULTILINE):
@@ -469,7 +483,12 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             if damage:
                 self.damage_uploads = dict(zip(('uploads', 'copied_bytes', 'whole_buffer_bytes'),
                                                map(int, damage.groups()), strict=True))
-            if self.geany:
+            if self.doom:
+                if self.doom_error:
+                    raise RuntimeError(observed) from self.doom_error
+                from doom_replay import collect
+                collect(observed, self)
+            elif self.geany:
                 from geany_replay import collect
                 collect(observed, self.results, self.geany)
             elif self.game is not None:

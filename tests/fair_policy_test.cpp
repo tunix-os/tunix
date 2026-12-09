@@ -384,10 +384,12 @@ void retirement_reclamation() {
 
 static uint64_t next_request;
 static bool renewal_short;
+static tunix_latency_hint renewal_hint;
 
 void renewal() {
-    FairPolicy policy{[](bool short_burst) {
+    FairPolicy policy{[](bool short_burst, tunix_latency_hint hint) {
         renewal_short = short_burst;
+        renewal_hint = hint;
         return next_request;
     }};
     FairTask task;
@@ -397,14 +399,41 @@ void renewal() {
     next_request = 500;
     assert(policy.stop(700, FairStop::blocked));
     assert(task.account().remaining() == 300 && task.account().request() == 1000);
-    assert(policy.wake(task, 800) && policy.begin(800, selected));
-    assert(policy.stop(1100, FairStop::ready));
+    assert(policy.wake(task, 1400) && policy.begin(1400, selected));
+    assert(policy.stop(1700, FairStop::ready));
     assert(renewal_short && task.account().remaining() == 500);
     next_request = 250;
-    assert(policy.begin(1100, selected) && policy.stop(2230, FairStop::ready));
+    assert(policy.begin(1700, selected) && policy.stop(2830, FairStop::ready));
     assert(task.account().remaining() == 120 && task.account().request() == 250);
-    assert(policy.begin(2230, selected) && policy.stop(2000000, FairStop::retired));
+    assert(policy.begin(2830, selected) && policy.stop(2000000, FairStop::retired));
     assert(!renewal_short);
+}
+
+void short_wake_admission() {
+    for (const auto stop : {FairStop::ready, FairStop::blocked}) {
+        for (const uint64_t sleep : {0, 699, 700}) {
+            FairPolicy policy{[](bool short_burst, tunix_latency_hint hint) -> uint64_t {
+                renewal_short = short_burst;
+                renewal_hint = hint;
+                return 500;
+            }};
+            FairTask task;
+            FairTask* selected;
+            assert(task.initialize(1, 1024, 1000) && policy.admit(task, 0));
+            assert(policy.begin(0, selected) && selected == &task);
+            assert(policy.set_latency(task, 400, TU_LATENCY_BATCH));
+            assert(task.account().remaining() == 600 && task.account().weight() == 1024);
+            assert(policy.stop(700, stop));
+            if (stop == FairStop::blocked)
+                assert(policy.wake(task, 700 + sleep));
+            assert(policy.begin(700 + sleep, selected) && selected == &task);
+            assert(policy.stop(1000 + sleep, FairStop::ready));
+            assert(renewal_hint == TU_LATENCY_BATCH);
+            assert(renewal_short == (stop == FairStop::blocked && sleep >= 700));
+            assert(task.account().remaining() == 500);
+            assert(policy.retire(task, 1000 + sleep));
+        }
+    }
 }
 
 void randomized_transitions() {
@@ -412,7 +441,7 @@ void randomized_transitions() {
     std::array<FairTask, 16> tasks;
     std::mt19937_64 random(0x71ee);
     for (unsigned i = 0; i < tasks.size(); ++i) {
-        assert(tasks[i].initialize(i + 1, 1 + random() % 65536, 1000 + random() % 1000));
+        assert(tasks[i].initialize(i + 1, 1 + random() % FairAccount::maximum_weight, 1000 + random() % 1000));
         assert(policies[i % 2].admit(tasks[i], 0));
     }
     uint64_t now = 0;
@@ -440,7 +469,7 @@ void randomized_transitions() {
                 assert(policy.wake(t, now));
             break;
         case 1:
-            assert(policy.reweight(t, now, 1 + random() % 65536));
+            assert(policy.reweight(t, now, 1 + random() % FairAccount::maximum_weight));
             break;
         case 2:
             assert(policy.request_length(t, now, 1 + random() % 2000));
@@ -458,7 +487,7 @@ void randomized_transitions() {
         case 5:
             if (t.state() != FairState::running) {
                 assert(policy.retire(t, now));
-                assert(t.initialize(t.identity(), 1 + random() % 65536, 1000));
+                assert(t.initialize(t.identity(), 1 + random() % FairAccount::maximum_weight, 1000));
                 assert(policy.admit(t, now));
             }
             break;
@@ -539,6 +568,7 @@ int main(int argc, char** argv) {
     protected_weighted_service();
     retirement_reclamation();
     renewal();
+    short_wake_admission();
     randomized_transitions();
     puts(
         "Fair policy: lifecycle leases, tickless events, weighted service and 30000 transitions passed");

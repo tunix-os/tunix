@@ -7,6 +7,8 @@
 #include <getopt.h>
 #include <stdio.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <tunix/cpu_features.h>
 extern "C" auto resolve_memcpy() -> void* (*)(void*, const void*, size_t);
 #if TUNIX_SELF_TESTS
@@ -20,6 +22,13 @@ void check(bool value, const char* text) {
 }
 
 extern "C" void libc_expansion_tests() {
+    int ends[2];
+    check(!pipe(ends) && fpathconf(ends[1], _PC_PIPE_BUF) == PIPE_BUF, "pipe atomic size");
+    close(ends[0]);
+    close(ends[1]);
+    char temporary[] = "/tmp/tunix-port-XXXXXX";
+    check(mkostemp(temporary, O_DIRECTORY) == -1 && errno == EINVAL,
+          "reject unsupported temporary-file flags");
     check(memcpy == resolve_memcpy(), "IFUNC capability selection");
     printf("userspace: libc IFUNC usable AVX2=%u AVX512=%u ERMS=%u FSRM=%u\n",
            unsigned(bool(__tunix_cpu_features & TU_CPU_AVX2)),

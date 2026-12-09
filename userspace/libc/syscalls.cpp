@@ -2,6 +2,7 @@
 #include <tunix/display_inventory.h>
 #include <tunix/seat.h>
 #include <tunix/scheduling.h>
+#include <unistd.h>
 #include <net/if.h>
 #include <signal.h>
 #include <string.h>
@@ -1396,6 +1397,33 @@ int isatty(int fd) {
 
 int nanosleep(const timespec* p, timespec* r) {
     return call_cancel(TU_NANOSLEEP, pointer(p), pointer(r));
+}
+
+int getpriority(int which, id_t who) {
+    const auto result = call(TU_FAIR_PRIORITY, TU_PRIO_GET, uintptr_t(which), who);
+    return result < 0 ? -1 : 20 - int(result);
+}
+
+int setpriority(int which, id_t who, int priority) {
+    return int(call(TU_FAIR_PRIORITY, TU_PRIO_SET, uintptr_t(which), who, uintptr_t(priority)));
+}
+
+int nice(int increment) {
+    const auto result = call(TU_FAIR_PRIORITY, TU_PRIO_ADJUST, TU_PRIO_PROCESS, 0, uintptr_t(increment));
+    return result < 0 ? -1 : 20 - int(result);
+}
+
+int tunix_sched_set_latency(tunix_latency_hint hint, int process_default) {
+    tunix_thread_schedule request{};
+    request.parameters.policy = hint;
+    const auto op = TU_SCHED_SET_LATENCY | (process_default ? TU_SCHED_PROCESS : 0);
+    return int(call(TU_THREAD_SCHEDULE, op, pointer(&request)));
+}
+
+int tunix_sched_get_latency(int process_default) {
+    tunix_thread_schedule request{};
+    const auto op = TU_SCHED_GET_LATENCY | (process_default ? TU_SCHED_PROCESS : 0);
+    return call(TU_THREAD_SCHEDULE, op, pointer(&request)) < 0 ? -1 : request.parameters.policy;
 }
 
 extern "C" int sched_get_priority_min(int policy) {

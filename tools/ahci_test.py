@@ -602,7 +602,8 @@ def run(args):
                 if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                         args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
                         args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.app_bench or measure_wayland):
-                    from qemu_affinity import Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins
+                    from qemu_affinity import (Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins,
+                                               verify_affinity)
                     pins, helpers = args.vcpu_pins, args.helper_cpus
                     validate_pins(pins, helpers, host_topology())
                     monitor = Qmp(qmp, process)
@@ -623,7 +624,17 @@ def run(args):
                     if args.tvvt_native:
                         from tvvt_native_fixture import NativeDesktopFixture
                         measure = None
-                        if args.tvvt_key_latency:
+                        if args.tvvt_doom:
+                            from interactive_fixture import kick_counts, profile_pages
+
+                            def measure(*, repin=False):
+                                if repin:
+                                    pin_helpers(process, affinity)
+                                verified = verify_affinity(process, affinity)
+                                kernel = args.disk.parent.parent / 'kernel/tunix.elf'
+                                return dict(affinity=verified, counts=kick_counts(
+                                    qtest, profile_pages(qtest, kernel, args.build_cpus)))
+                        elif args.tvvt_key_latency:
                             from wayland_key_latency import measure_tunix_keys
                             def measure(case, samples):
                                 measure_tunix_keys(args, process, affinity, qmp, qtest, case, samples)
@@ -639,7 +650,8 @@ def run(args):
                                                      results=args.output, animation=args.tvvt_w9_animation,
                                                      key_latency=args.tvvt_key_latency, key_flush=args.tvvt_key_flush,
                                                      game=args.tvvt_game, game_delay=args.tvvt_game_delay,
-                                                     geany=args.tvvt_geany, profile_trace=args.tvvt_profile_trace)
+                                                     geany=args.tvvt_geany, doom=args.tvvt_doom,
+                                                     profile_trace=args.tvvt_profile_trace)
                     elif args.wayland_greeter:
                         login = BootGreeterFixture(qmp, serial, args.uefi, apps=args.tvvt_apps)
                     else:
@@ -849,7 +861,8 @@ def run(args):
                             # covers SCI delivery and clean power transitions.
                             if args.shell:
                                 input_prompt_count = shell_prompt_count(text)
-                                authenticated = login and (not args.tvvt_w9_load or args.tvvt_geany)
+                                authenticated = login and (not args.tvvt_w9_load or
+                                                            (args.tvvt_geany and not args.sysctl))
                                 destination = '/home/tester/shellroot' if authenticated else '/var/shellroot'
                                 keys = ['spc' if c == ' ' else 'shift-dot' if c == '>' else
                                         'slash' if c == '/' else c
@@ -1317,6 +1330,7 @@ if __name__ == '__main__':
     parser.add_argument('--tvvt-w9-animation', type=int, default=0)
     parser.add_argument('--tvvt-profile-trace', action='store_true')
     parser.add_argument('--tvvt-geany', choices=('idle', 'compile'))
+    parser.add_argument('--tvvt-doom', choices=('idle', 'cpu'))
     parser.add_argument('--tvvt-game', type=int, choices=(0, 60, 120))
     parser.add_argument('--tvvt-game-delay', action='store_true')
     parser.add_argument('--tvvt-key-pointer', action='store_true')
@@ -1441,6 +1455,10 @@ if __name__ == '__main__':
     if args.tvvt_geany and (args.tvvt_w9_load != ['idle'] or args.tvvt_native != 'egl' or
             args.tvvt_game is not None or args.tvvt_key_latency or not args.tvvt_native_latency):
         parser.error('Geany replay needs its own native EGL latency profile')
+    if args.tvvt_doom and (args.tvvt_w9_load != [args.tvvt_doom] or
+            not args.tvvt_interactive_samples or args.tvvt_geany or args.tvvt_game is not None or
+            args.tvvt_key_latency or args.tvvt_native != 'egl'):
+        parser.error('Doom needs a dedicated native EGL idle or CPU-load run')
     if args.tvvt_game_delay and args.tvvt_game is None:
         parser.error('frame delay requires the game fixture')
     if args.tvvt_game is not None and (args.tvvt_w9_load != ['idle'] or

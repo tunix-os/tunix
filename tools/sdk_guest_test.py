@@ -228,10 +228,15 @@ def main():
             root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                               packages=overlay, size_mb=512)
     else:
+        # The coreutils I/O fixture needs room for its source, copies and
+        # split parts in addition to the installed userland.
+        size_mb = (12288 if args.cmake_source else 3072 if native_product else
+                   1024 if args.toolchain_root else
+                   512 if args.coreutils or args.terminal_tools or args.vim else 256)
         root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                           packages=args.toolchain_root or (None if args.toolchain_probes or args.dg_work else build / 'ports-root'),
                           fixture_files=fixtures,
-                          size_mb=12288 if args.cmake_source else 3072 if native_product else 1024 if args.toolchain_root else 512 if args.terminal_tools or args.vim else 256)
+                          size_mb=size_mb)
     subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
                     '--shell-kind', 'busybox', *([] if args.storage_tools else ['--one-disk']),
                     '--transport', args.transport, '--vendor', args.vendor, '--sdk-smoke', '--root-source', str(root),

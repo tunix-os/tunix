@@ -41,6 +41,7 @@ static const char* const commands[] = {
     "mkdir",
     "mktemp",
     "mv",
+    "nice",
     "nl",
     "nproc",
     "nohup",

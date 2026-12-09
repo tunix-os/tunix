@@ -331,7 +331,7 @@ extern "C" [[noreturn]] void __assert_fail(const char* expression, const char* f
 namespace {
 enum class Temporary { file, directory, name };
 
-int temporary(char* pattern, Temporary kind) {
+int temporary(char* pattern, Temporary kind, int flags = 0) {
     const size_t length = strlen(pattern);
     if (length < 6 || strcmp(pattern + length - 6, "XXXXXX")) {
         errno = EINVAL;
@@ -350,7 +350,7 @@ int temporary(char* pattern, Temporary kind) {
             if (lstat(pattern, &info)) return errno == ENOENT ? 0 : -1;
         } else {
             const int result = kind == Temporary::directory ? mkdir(pattern, 0700)
-                : open(pattern, O_RDWR | O_CREAT | O_EXCL, 0600);
+                : open(pattern, O_RDWR | O_CREAT | O_EXCL | flags, 0600);
             if (result >= 0 || errno != EEXIST) return result;
         }
     }
@@ -361,6 +361,14 @@ int temporary(char* pattern, Temporary kind) {
 
 extern "C" int mkstemp(char* pattern) {
     return temporary(pattern, Temporary::file);
+}
+
+extern "C" int mkostemp(char* pattern, int flags) {
+    if (flags & ~(O_CLOEXEC | O_APPEND | O_SYNC)) {
+        errno = EINVAL;
+        return -1;
+    }
+    return temporary(pattern, Temporary::file, flags);
 }
 
 extern "C" char* mkdtemp(char* pattern) {

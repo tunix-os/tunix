@@ -20,8 +20,22 @@ bool FairTask::initialize(uint64_t identity, uint32_t weight, uint64_t request_n
         return false;
     burst_ns_ = 0;
     short_burst_ = false;
+    latency_ = TU_LATENCY_AUTO;
+    blocked_at_ = 0;
+    blocked_burst_ns_ = 0;
     node_.identity = identity;
     return true;
+}
+
+bool FairTask::detached_weight(uint32_t weight) {
+    if (owner_)
+        return false;
+    FairAccount temporary;
+    if (!temporary.attach(account_))
+        return false;
+    const bool result = temporary.reweight(account_, weight);
+    invariant(temporary.remove(account_));
+    return result;
 }
 
 FairTask* FairPolicy::task(FairNode* node) {
@@ -83,7 +97,7 @@ bool FairPolicy::advance(uint64_t now) {
         const auto burst = current_->burst_ns_ + (elapsed < left ? uint32_t(elapsed) : left);
         // Only the next request changes. Preemptions and yields do not create a new burst.
         if (renewal_length_ && elapsed >= current_->account_.remaining()) {
-            const auto request = renewal_length_(current_->short_burst_ && burst < long_burst);
+            const auto request = renewal_length_(current_->short_burst_ && burst < long_burst, current_->latency_);
             invariant(account_.request_length(current_->account_, request));
         }
         if (!account_.charge(current_->account_, elapsed)) {
@@ -131,6 +145,10 @@ bool FairPolicy::wake(FairTask& t, uint64_t now) {
     } else {
         invariant(account_.undelay(t.account_));
     }
+    // A real off-stack sleep must at least match its preceding CPU burst.
+    // Yield and a wake racing park never pass through this classification.
+    t.short_burst_ = t.blocked_burst_ns_ != 0 && t.blocked_burst_ns_ < short_burst_ns &&
+                     now > t.blocked_at_ && now - t.blocked_at_ >= t.blocked_burst_ns_;
     t.state_ = FairState::ready;
     index(t);
     prune();
@@ -207,7 +225,8 @@ bool FairPolicy::stop(uint64_t now, FairStop disposition) {
         return false;
     auto& t = *current_;
     if (disposition == FairStop::blocked) {
-        t.short_burst_ = t.burst_ns_ < short_burst_ns;
+        t.blocked_at_ = now;
+        t.blocked_burst_ns_ = t.burst_ns_;
         t.burst_ns_ = 0;
     }
     current_ = nullptr;
@@ -280,13 +299,21 @@ bool FairPolicy::reweight(FairTask& t, uint64_t now, uint32_t weight) {
         invariant(temporary.remove(t.account_));
         return true;
     }
-    unindex(t);
+    if (t.state_ == FairState::ready)
+        invariant(ready_.remove(t.node_));
     bool changed = account_.reweight(t.account_, weight);
     if (!changed && rebase())
         changed = account_.reweight(t.account_, weight);
     index(t);
     prune();
     return changed;
+}
+
+bool FairPolicy::set_latency(FairTask& t, uint64_t now, tunix_latency_hint hint) {
+    if (t.owner_ != this || !advance(now))
+        return false;
+    t.latency_ = hint;
+    return true;
 }
 
 bool FairPolicy::request_length(FairTask& t, uint64_t now, uint64_t request_ns) {

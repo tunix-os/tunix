@@ -21,9 +21,8 @@ static_assert(sizeof(Event) == 40 && sizeof(CpuTrace) == 11072);
 // row once, before AP startup, so heap pages need no physical contiguity.
 struct alignas(memory::page_size) ProfileRow {
     uint64_t next, pages[3];
-#if TUNIX_KEY_LATENCY_PROFILE
     uint64_t unsafe_return_ns;
-#endif
+    uint64_t kicks[3];
     alignas(64) WakeSample wakes[2];
     CpuTrace trace;
 };
@@ -74,6 +73,10 @@ uint64_t take_unsafe_return() {
 
 void sent_ipi() {
     ++rows[x86::current_cpu().id.value].trace.ipis;
+}
+
+void kick(Kick kind) {
+    ++rows[x86::current_cpu().id.value].kicks[unsigned(kind)];
 }
 
 void dispatched() {

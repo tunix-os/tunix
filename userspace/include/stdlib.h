@@ -61,6 +61,7 @@ lldiv_t lldiv(long long, long long);
 long atol(const char*);
 long long atoll(const char*);
 int mkstemp(char*);
+int mkostemp(char*, int);
 char* mkdtemp(char*);
 /** Unix98 PTY allocation. No terminal is acquired by opening the master. */
 int posix_openpt(int);

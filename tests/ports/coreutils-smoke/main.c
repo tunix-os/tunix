@@ -325,6 +325,7 @@ int main(void) {
     directories();
     files();
     text_tools();
+    RUN("nice", 0, "5\n", "-n", "5", "/usr/bin/nice");
     large_copy();
     RUN("du", 0, NULL, "-s", ".");
     RUN("rm", 0, "", "words");

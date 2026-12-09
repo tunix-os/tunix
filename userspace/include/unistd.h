@@ -93,6 +93,7 @@ unsigned sleep(unsigned);
 /** Replace/cancel ITIMER_REAL in one syscall; remaining seconds round upward. */
 unsigned alarm(unsigned);
 int usleep(unsigned);
+int nice(int increment);
 int getpagesize(void);
 int gethostname(char*, size_t);
 char* ttyname(int);

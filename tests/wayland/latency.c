@@ -209,7 +209,36 @@ static void start_workers(pid_t *pids, size_t count) {
     close(ready[0]);
 }
 
+/* Run a real application under the same measured CPU load as the probes. */
+static int run_loaded_command(char *const args[]) {
+    char *end;
+    const unsigned long count = strtoul(args[0], &end, 10);
+    CHECK(*args[0] && !*end && count <= SIZE_MAX / sizeof(struct LatencyWorker));
+    struct LatencyWorker *load = calloc(count, sizeof(*load));
+    CHECK(load || !count);
+    for (size_t i = 0; i < count; ++i)
+        CHECK(!latency_worker_start(&load[i], LOAD_CPU));
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (!child) {
+        execvp(args[1], args + 1);
+        _exit(127);
+    }
+    int status;
+    CHECK(waitpid(child, &status, 0) == child);
+    for (size_t i = 0; i < count; ++i) {
+        struct LatencyWork work;
+        CHECK(!latency_worker_stop(&load[i], &work));
+        printf("P3WORK %zu %llu %llu %llu\n", i, (unsigned long long)work.elapsed_ns,
+               (unsigned long long)work.cpu_ns, (unsigned long long)work.units);
+    }
+    free(load);
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+}
+
 int main(int argc, char **argv) {
+    if (argc >= 4 && !strcmp(argv[1], "load"))
+        return run_loaded_command(argv + 2);
     if (argc == 1) {
         run_latency_window(1064, NULL, NULL);
         return 0;

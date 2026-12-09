@@ -357,6 +357,8 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             p->credentials = parent->credentials;
             p->login = parent->login;
             p->resource_limits = parent->resource_limits;
+            p->fair_nice = parent->fair_nice;
+            p->default_latency = parent->default_latency;
             p->capability_mode = parent->capability_mode;
             p->no_new_privileges = parent->no_new_privileges;
             p->secure_exec = parent->secure_exec;
@@ -538,6 +540,19 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
         t->machine.user_gs_base = x86::rdmsr(0xc0000102);
     }
     retain(p);
+    if (!p.fair_controls.lock())
+        debug::panic("user", "task scheduling publication outside thread context");
+    if (p.fair_nice)
+        thread::set_fair_weight(*t, fair_nice_weight(p.fair_nice));
+    unsigned hint;
+    {
+        LockedIrq authority(p.authority_lock);
+        hint = p.default_latency;
+    }
+    if (source && source->process != &p)
+        hint = thread::get_latency_hint(*source->thread);
+    if (hint)
+        thread::set_latency_hint(*t, hint);
     {
         LockedIrq guard(p.tasks_lock);
         task->next = p.tasks;
@@ -547,6 +562,7 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
         ++p.live_tasks;
         __atomic_add_fetch(&p.task_count, 1u, __ATOMIC_RELEASE);
     }
+    p.fair_controls.unlock();
     task->charge.commit();
     task->shadow_charge.commit();
     return task;
@@ -554,6 +570,8 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
 
 void discard_task(Task& task) {
     auto& p = *task.process;
+    if (!p.fair_controls.lock())
+        debug::panic("user", "task scheduling unlink outside thread context");
     {
         LockedIrq guard(p.tasks_lock);
         unregister_task(task);
@@ -565,6 +583,7 @@ void discard_task(Task& task) {
         if (task.next)
             task.next->previous = task.previous;
     }
+    p.fair_controls.unlock();
     publish_job_stop(p);
     if (!release_shadow_stack(*p.space, task.shadow_base))
         debug::panic("user", "discarded task shadow stack not reclaimable");
@@ -1386,6 +1405,8 @@ void reap_task(Task& task) {
             return;
         }
     }
+    if (!p.fair_controls.lock())
+        debug::panic("user", "task scheduling unlink outside thread context");
     {
         LockedIrq guard(p.tasks_lock);
         if (task.previous)
@@ -1395,6 +1416,7 @@ void reap_task(Task& task) {
         if (task.next)
             task.next->previous = task.previous;
     }
+    p.fair_controls.unlock();
     retire_cpu_timer_watch(thread::cpu_timer_watch(*task.thread));
     retire_priority_mutexes(task);
     if (!thread::reap(*task.thread))

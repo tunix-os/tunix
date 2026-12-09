@@ -1,0 +1,13 @@
+Request a color-only graphics configuration for the 2D renderer.
+
+--- a/src/i_video.c
++++ b/src/i_video.c
+@@ -1285,4 +1285,8 @@
+     }
+ 
++    // The game's 2D renderer needs neither depth nor stencil. Set that
++    // explicitly so EGL can select a color-only native window configuration.
++    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
++    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+     renderer = SDL_CreateRenderer(screen, -1, renderer_flags);
+ 

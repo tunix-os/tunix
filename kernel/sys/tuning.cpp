@@ -162,6 +162,7 @@ Setting settings[] = {
     {"kernel.pty.nr", "pairs", 0, INT32_MAX, 0, 0, false},
     {"user.max_mnt_namespaces", "namespaces", 0, INT32_MAX, UINT64_MAX, UINT64_MAX},
     {"fs.mount-max", "mounts", 1, INT32_MAX, 100000, 100000},
+    {"kern.sched.wake_defer_ns", "ns", 0, 50000, 0, 0, bool(TUNIX_SCHED_EEVDF)},
 };
 static_assert(sizeof(settings) / sizeof(settings[0]) == count);
 unsigned ext2_publishers = 0;

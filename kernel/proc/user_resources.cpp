@@ -116,6 +116,8 @@ tunix_rlimit* select(ResourceLimits& limits, uint64_t resource) {
         return &limits.bytes;
     case TU_RLIMIT_UID_TASK_BYTES:
         return &limits.uid_bytes;
+    case TU_RLIMIT_NICE:
+        return &limits.nice;
     case TU_RLIMIT_SIGPENDING:
         return &limits.sigpending;
     case TU_RLIMIT_MSGQUEUE:

@@ -299,7 +299,7 @@ class IntegerTests(unittest.TestCase):
 
     def test_integer_service_against_exact_long_trace(self):
         rng = random.Random(0x40eefd)
-        weights = [1, 3, 7, 1024, 1027, 65521, 65536]
+        weights = [1, 3, 7, 1024, 1027, 65521, 65536, 88761]
         queue, commands, expected = LocalEEVDF(), [], []
         tasks = [Entity(i, weight, 1000 + 37*i) for i, weight in enumerate(weights)]
         scale = 65536
@@ -343,7 +343,7 @@ class IntegerTests(unittest.TestCase):
                 else:
                     fluid_crossing = (v - integer_mean) * total / scale
                     self.assertGreaterEqual(event, fluid_crossing)
-                    self.assertLess(event - fluid_crossing, 2)
+                    self.assertLess(event - fluid_crossing, 1 + F(88761 - 1, scale))
                     # Every possible current entity must actually advance the
                     # integer average across this boundary at the derived event.
                     for current in rows.values():
