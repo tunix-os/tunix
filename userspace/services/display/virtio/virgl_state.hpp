@@ -1,4 +1,5 @@
 #pragma once
+#include "render_budget.hpp"
 #include <tunix/render.h>
 #include <tunix/internal/object_index.hpp>
 #include <errno.h>
@@ -17,29 +18,30 @@ class VirglState {
 
     struct Object {
         Node node;
-        int charge;
+        uint64_t bytes;
     };
 
     struct Subcontext {
         Node node;
         Index objects;
-        int charge;
+        uint64_t bytes;
     };
 
-    static void release(Object& object) {
-        close(object.charge);
+    void release(Object& object) {
+        budget_.release(object.bytes);
         free(&object);
     }
 
-    static void release(Subcontext& context) {
+    void release(Subcontext& context) {
         while (auto* node = context.objects.lower_bound(0)) {
             context.objects.remove(*node);
             release(*static_cast<Object*>(node->object));
         }
-        close(context.charge);
+        budget_.release(context.bytes);
         free(&context);
     }
 
+    RenderBudget& budget_;
     Index contexts_;
     Index root_;
     Index* selected_ = &root_;
@@ -68,7 +70,7 @@ class VirglState {
         return 0;
     }
 
-    static void finish(Edit* last, bool accepted) {
+    void finish(Edit* last, bool accepted) {
         while (last) {
             auto* edit = last;
             last = edit->previous;
@@ -90,16 +92,15 @@ class VirglState {
         }
     }
 
-    template <class T> static int prepare(T*& object, uint64_t bytes) {
+    template <class T> int prepare(T*& object, uint64_t bytes) {
         object = static_cast<T*>(calloc(1, sizeof(T)));
         if (!object)
             return ENOMEM;
-        object->charge = ioctl(0, TU_RENDER_RESERVE, &bytes);
-        if (object->charge < 0) {
-            const int error = errno;
+        if (const auto error = budget_.acquire(bytes)) {
             free(object);
             return error;
         }
+        object->bytes = bytes;
         return 0;
     }
 
@@ -153,6 +154,8 @@ class VirglState {
     }
 
 public:
+    explicit VirglState(RenderBudget& budget) : budget_(budget) {}
+
     /** Call only after structural validation. publish receives one prepared
      * command stream and returns the device completion status. */
     template <class Publish> int submit(const uint32_t* words, size_t count, Publish publish) {

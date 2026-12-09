@@ -6,6 +6,7 @@
 #include <kernel/clock.hpp>
 #include <kernel/x86_io.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/interactive_profile.hpp>
 
 namespace kernel::keyboard {
 namespace {
@@ -40,7 +41,7 @@ bool publish_input() {
 void input_snapshot() {
     uint8_t report[8];
     key_state.report(report);
-    if (!usb::runtime::report(input_handle, report, sizeof(report)))
+    if (!usb::runtime::report(input_handle, report, sizeof(report), true))
         debug::panic("keyboard", "lost normalized input publication");
 }
 
@@ -103,6 +104,11 @@ void drain() {
 }
 
 void interrupt(void*) {
+#if TUNIX_KEY_LATENCY_PROFILE
+    // Linux probes i8042_interrupt at entry too. Bytes drained by this IRQ
+    // share its origin, including the final byte of a set-2 break sequence.
+    const auto arrival = clock::now();
+#endif
     // Stable, preallocated storage only. Keep port draining bounded, publish
     // before waking, and leave LAPIC EOI to the IRQ core.
     {
@@ -118,6 +124,11 @@ void interrupt(void*) {
                 overflow = true;
                 continue;
             }
+#if TUNIX_KEY_LATENCY_PROFILE
+            // Diagnostic driver-entry stamp. Sequence zero is reserved by
+            // the trace writer, so encode the byte plus one.
+            thread::interactive::event(uint64_t(byte) + 1, thread::interactive::ps2_byte, arrival);
+#endif
             raw[(head + pending++) % capacity] = byte;
         }
     }

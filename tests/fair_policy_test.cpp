@@ -242,6 +242,49 @@ void protected_dispatch() {
     assert(tiny.stop(71, FairStop::retired) && tiny.retire(b, 71));
 }
 
+void expedited_wakeup() {
+    FairPolicy policy;
+    FairTask compute, input;
+    FairTask* running;
+    FairDecision decision;
+    assert(compute.initialize(1, 1024, 250000));
+    assert(input.initialize(2, 1024, 5000000));
+    assert(policy.admit(compute, 0));
+    assert(policy.begin(0, running, 50000) && running == &compute);
+    assert(policy.admit(input, 1000));
+    assert(policy.observe(1000, decision) && !decision.preempt);
+    policy.expedite(input, 1000000);
+    assert(policy.observe(1000, decision) && decision.preempt && decision.candidate == &input);
+    assert(policy.stop(1000, FairStop::ready));
+    assert(policy.begin(1000, running) && running == &input);
+    const auto end = 1000 + FairPolicy::expedited_dispatch_ns;
+    assert(policy.observe(end - 1, decision) && !decision.preempt && decision.after_ns == 1);
+    assert(policy.observe(end, decision) && decision.preempt && decision.candidate == &compute);
+    assert(input.account().remaining() == 5000000 - FairPolicy::expedited_dispatch_ns);
+    assert(policy.stop(end, FairStop::ready));
+
+    // An expired admission must not reorder the ready queue at dispatch.
+    policy.expedite(input, end + 1);
+    assert(policy.begin(end + 1, running) && running == &compute);
+    policy.expedite(input, end + 1000000);
+    // Even a live reservation cannot run the input worker while it owes service.
+    assert(policy.observe(end + 1, decision) && decision.candidate == &compute && !decision.preempt);
+    assert(policy.retire(input, end + 1));
+    assert(policy.observe(end + 1, decision) && decision.candidate == &compute);
+    assert(policy.stop(end + 1, FairStop::retired));
+
+    FairPolicy imminent;
+    FairTask runner, waiter;
+    assert(runner.initialize(3, 1024, 300000) && waiter.initialize(4, 1024, 200000));
+    assert(imminent.admit(runner, 0) && imminent.begin(0, running, 50000) && running == &runner);
+    assert(imminent.admit(waiter, 1000));
+    imminent.expedite(waiter, 1000000);
+    assert(imminent.observe(1000, decision) && !decision.preempt && decision.after_ns == 49000);
+    assert(imminent.observe(50000, decision) && decision.preempt && decision.candidate == &waiter);
+    assert(imminent.stop(50000, FairStop::retired));
+    assert(imminent.retire(waiter, 50000));
+}
+
 void protected_arrival_storm() {
     FairPolicy policy;
     FairTask runner, newcomer;
@@ -482,6 +525,7 @@ int main(int argc, char** argv) {
     extract_sleepers();
     weighted_service();
     protected_dispatch();
+    expedited_wakeup();
     protected_arrival_storm();
     protected_weighted_service();
     retirement_reclamation();

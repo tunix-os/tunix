@@ -96,7 +96,7 @@ long prepare(user::Process& controller, user::Process& compositor, bool session_
         return error;
     for (auto* endpoint : endpoints)
         ipc::bind_service_transport(*endpoint);
-    ipc::bind_display_transport(*endpoints[0], compositor, 0);
+    ipc::bind_seat_transport(*endpoints[0], compositor);
     const long descriptor = vfs::install_reference(*compositor.files, *endpoints[0], true,
                                                    TU_RIGHT_READ | TU_RIGHT_POLL | TU_RIGHT_STAT);
     if (descriptor < 0) {

@@ -29,6 +29,19 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
         return;
     }
     wlr_seat_set_keyboard(desktop->seat, keyboard->device);
+    if (desktop->probe.rows && pressed && key->keycode == 30)
+        probe_key(desktop, key->time_msec);
+    if (desktop->key_forwards && pressed && desktop->key_count < desktop->key_capacity) {
+        const char *id = desktop->focus ? desktop->focus->toplevel->app_id : NULL;
+        if (id && (!strcmp(id, "org.tunix.KeyLatency") || !strcmp(id, "org.tunix.GameLatency"))) {
+            desktop->key_forwards[desktop->key_count++] = (struct KeyForward){
+                .ns = probe_clock(), .received = native_input_received(desktop->native), .code = key->keycode,
+                .frame_start = desktop->last_frame_start, .frame_end = desktop->last_frame_end,
+            };
+            if (desktop->key_flush)
+                desktop->key_flush_client = wl_resource_get_client(desktop->focus->toplevel->resource);
+        }
+    }
     wlr_seat_keyboard_notify_key(desktop->seat, key->time_msec, key->keycode, key->state);
 }
 

@@ -379,6 +379,13 @@ ifeq ($(filter $(SCHED_WAKE_PROFILE),0 1),)
 $(error SCHED_WAKE_PROFILE must be 0 or 1)
 endif
 CPPFLAGS += -DTUNIX_SCHED_WAKE_PROFILE=$(SCHED_WAKE_PROFILE)
+KEY_LATENCY_PROFILE ?= 0
+ifeq ($(KEY_LATENCY_PROFILE),1)
+ifneq ($(SCHED_WAKE_PROFILE),1)
+$(error KEY_LATENCY_PROFILE requires SCHED_WAKE_PROFILE=1)
+endif
+CPPFLAGS += -DTUNIX_KEY_LATENCY_PROFILE=1
+endif
 CPPFLAGS += -DTUNIX_SCHED_PROTECT_NS=$(SCHED_PROTECT_NS)
 ifeq ($(filter $(SCHED_POLICY),fifo eevdf eevdf-shared),)
 $(error SCHED_POLICY must be fifo, eevdf or eevdf-shared)

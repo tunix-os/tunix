@@ -18,7 +18,9 @@ enum tunix_input_operation {
     TU_INPUT_WAIT,
     TU_INPUT_KICK_TERMINAL,
     TU_INPUT_TRACE_PUBLISH, TU_INPUT_TRACE_CONSUME, /* Profiling scalar sequence. */
-    TU_INPUT_NEXT_BUFFERED, TU_INPUT_OUTPUT_BUFFERED, TU_INPUT_OUTPUT_RESULT_BUFFERED
+    TU_INPUT_NEXT_BUFFERED, TU_INPUT_OUTPUT_BUFFERED, TU_INPUT_OUTPUT_RESULT_BUFFERED,
+    TU_INPUT_WAIT_LATENCY_SENSITIVE = 18, /* Signed input owner, physical report wakes only. */
+    TU_INPUT_TRACE_SEAT_SEND = 19 /* Diagnostic sequence before sending a seat batch. */
 };
 
 enum tunix_input_event_kind {

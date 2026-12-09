@@ -13,7 +13,9 @@ class NativeDesktopFixture(GraphicalLoginFixture):
               'waybar': ('/usr/bin/waybar', (31, 38, 48))}
 
     def __init__(self, qmp, serial, uefi, work, renderer, panel, measure, *, apps=False,
-                 interactive_samples=0, workers=0):
+                 interactive_samples=0, workers=0, loads=(), w9_trace=False,
+                 tuning=(), results=None, animation=0, key_latency=False, key_flush=False,
+                 game=None, game_delay=False):
         super().__init__(qmp, serial, uefi)
         self.work = work
         self.renderer = renderer
@@ -21,6 +23,15 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.measure = measure
         self.interactive_samples = interactive_samples
         self.workers = workers
+        self.loads = loads
+        self.w9_trace = w9_trace
+        self.tuning = tuning
+        self.results = results
+        self.animation = animation
+        self.key_latency = key_latency
+        self.key_flush = key_flush
+        self.game = game
+        self.game_delay = game_delay
         self.damage_uploads = None
         self.apps = apps
         self.htop_cycles = 0
@@ -223,7 +234,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.button('middle')
         self.expect(window, visible=False)
 
-    def measure_client(self, case='latency', samples=1000):
+    def measure_client(self, case='latency', samples=1000, retire='a'):
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             width, height, pixels = self.frame()
@@ -231,29 +242,60 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             at = pixels.find(bytes((64, 32, 128)) * 32)
             if at >= 0 and at % 3 == 0:
                 self.measure(at // 3 % width + 15, at // 3 // width, case=case, samples=samples)
-                self.keyboard.key('a')  # Let the client retire its test surfaces.
+                self.keyboard.key(retire)  # Let the client retire its test surfaces.
                 return
         self.capture_path.write_bytes(f'P6\n{width} {height}\n255\n'.encode() + pixels)
         raise RuntimeError('latency client never painted its sample patch')
 
     def measure_desktop(self):
         self.expect(self.panels['waybar'][1], panel=True, timeout=15)
-        for workload in ('gui', 'terminal'):
-            for workers in (0, self.workers):
-                case = f'{workload}-{"loaded" if workers else "idle"}'
+        if self.game is not None:
+            self.keyboard.type_text(
+                '/usr/bin/glfw-interop --redraw >> "$LATENCY_REPORT" & redraw=$!; sleep 1; '
+                f'/usr/bin/glfw-interop --game {self.game} {self.interactive_samples + 64}; '
+                'game=$?; kill -TERM "$redraw"; wait "$redraw" && [ "$game" -eq 0 ] && '
+                'printf "\\033[48;2;22;77;144m            \\033[0m\\n"\n')
+            self.measure_client('game', self.interactive_samples, retire='q')
+            self.expect((22, 77, 144), minimum=128)
+            return
+        for workload in (('keys',) if self.key_latency else ('gui', 'terminal')):
+            for load in self.loads or ('idle', 'loaded'):
+                workers = 0 if load == 'idle' else self.workers if load in ('cpu', 'loaded') else 1
+                case = f'{workload}-{load}'
+                kind = ' ' + load if self.loads else ''
                 self.keyboard.type_text(
-                    f'/usr/bin/wayland-latency {workload} {self.interactive_samples} {workers}'
+                    f'/usr/bin/wayland-latency {workload} {self.interactive_samples} {workers}{kind}'
                     ' && printf "\\033[48;2;22;77;144m            \\033[0m\\n"\n')
-                self.measure_client(case, self.interactive_samples)
+                if self.key_latency:
+                    self.expect((64, 32, 128), minimum=512, timeout=15)
+                    self.measure(case, self.interactive_samples)
+                else:
+                    self.measure_client(case, self.interactive_samples)
                 # The shell paints this marker only after normal client exit
                 # and collection of all CPU workers.
                 self.expect((22, 77, 144), minimum=128)
                 self.keyboard.type_text("printf '\\033[2J\\033[H'\n")
                 self.expect((22, 77, 144), visible=False, minimum=128)
                 print(f'PASS: {case} desktop latency ({self.interactive_samples} samples)', flush=True)
+        if self.animation:
+            for shape in ('window', 'fullscreen'):
+                self.keyboard.type_text(
+                    f'/usr/bin/glfw-interop --animate {shape} {self.animation} >> "$LATENCY_REPORT"'
+                    ' && printf "\\033[48;2;22;77;144m            \\033[0m\\n"\n')
+                self.expect((22, 77, 144), minimum=128, timeout=30)
+                self.keyboard.type_text("printf '\\033[2J\\033[H'\n")
+                self.expect((22, 77, 144), visible=False, minimum=128)
 
     def tick(self, text):
         if self.done:
+            return
+        if self.loads and self.stage < 5:
+            # W9 uses a disposable demo account so runtime tuning can run
+            # before the session under the usual machine-admin authority.
+            if self.stage == 0:
+                self.advance(text, ' login: ', 'root')
+            elif self.advance(text, 'Password: ', '') or has_shell_prompt(text[self.after:]):
+                self.stage = 5
             return
         phases = [
             ('Administrator name: ', 'tester'),
@@ -385,12 +427,33 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         if self.stage == 5 and has_shell_prompt(observed):
             self.after = len(text)
             gpu = ' --gpu' if self.renderer == 'egl' else ''
-            self.keyboard.type_text(f'TUNIX_DESKTOP_PROFILE=1 startwayland{gpu}; echo benchmark-desktop:$?\n')
+            command = f'TUNIX_DESKTOP_PROFILE=1 startwayland{gpu}; echo benchmark-desktop:$?'
+            if self.loads:
+                settings = ''.join(f'sysctl {variable} && ' for variable in self.tuning)
+                trace = (f'TUNIX_W9_TRACE={len(self.loads) * (self.interactive_samples + 64)} '
+                         'LATENCY_GUEST_TRACE=1 ' if self.w9_trace else '')
+                if self.game is not None:
+                    trace = f'TUNIX_KEY_TRACE={self.interactive_samples + 65} '
+                    if self.game_delay:
+                        trace += 'TUNIX_P0_FRAME_DELAY=1 '
+                if self.key_latency and self.w9_trace:
+                    trace = f'TUNIX_KEY_TRACE={len(self.loads) * (self.interactive_samples + 64)} '
+                    if self.key_flush:
+                        trace += 'TUNIX_KEY_FLUSH=1 '
+                command = (f'{settings}LATENCY_REPORT=$HOME/.w9-report {trace}'
+                           f'TUNIX_DESKTOP_PROFILE=1 startwayland{gpu}; '
+                           's=$?; cat "$HOME/.w9-report" 2>/dev/null; echo benchmark-desktop:$s')
+            self.keyboard.type_text(command + '\n')
             self.stage += 1
         elif self.stage == 6 and 'Tunix native desktop ready' in observed:
+            for variable in self.tuning:
+                if variable.replace('=', ' = ') not in observed.splitlines():
+                    raise RuntimeError(f'startup did not confirm {variable}')
             self.measure_desktop()
             self.keyboard.key('ctrl-alt-backspace')
             self.stage += 1
+        elif self.stage == 6 and re.search(r'^benchmark-desktop:[1-9]\d*$', observed, re.MULTILINE):
+            raise RuntimeError('interactive desktop failed to start: ' + observed)
         elif self.stage == 7 and has_shell_prompt(observed):
             if 'benchmark-desktop:0' not in observed.splitlines():
                 raise RuntimeError('interactive desktop did not close cleanly: ' + observed)
@@ -398,12 +461,23 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             if damage:
                 self.damage_uploads = dict(zip(('uploads', 'copied_bytes', 'whole_buffer_bytes'),
                                                map(int, damage.groups()), strict=True))
+            if self.game is not None:
+                from desktop_game_latency import collect
+                collect(observed, self.results, self.game, self.interactive_samples, self.game_delay)
+            elif self.key_latency:
+                from wayland_key_latency import collect_tunix
+                collect_tunix(observed, self.results, self.loads, self.workers, self.w9_trace)
+            elif self.loads:
+                from wayland_w9 import collect
+                collect(observed, self.results, self.loads, self.interactive_samples,
+                        self.workers, self.w9_trace, self.animation)
             self.done = True
 
     def report(self):
         if self.interactive_samples:
             return dict(renderer=self.renderer, panel=self.panel, samples_per_case=self.interactive_samples,
-                        loaded_workers=self.workers, damage_uploads=self.damage_uploads, text_restored=True)
+                        loaded_workers=self.workers, loads=self.loads, tuning=self.tuning,
+                        damage_uploads=self.damage_uploads, text_restored=True)
         return dict(renderer=self.renderer, authenticated_user='tester', terminal_wayland_launch=True,
                     native_scanout=True, vt_roundtrip=True, text_restored=True,
                     accelerated_client=self.renderer == 'egl', panel=self.panel,

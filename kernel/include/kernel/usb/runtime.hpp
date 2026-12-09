@@ -10,7 +10,7 @@ namespace kernel::usb::runtime {
 bool publish_ps2(const Description&, Handle&);
 bool publish_usb(OutputRoute route, const Description&, Handle&);
 void withdraw(Handle);
-bool report(Handle, const uint8_t*, size_t);
+bool report(Handle, const uint8_t*, size_t, bool ps2 = false);
 bool describe(Handle, Description&);
 bool next_interface(unsigned& cursor, Description&);
 Fetch next(Event&, size_t capacity);

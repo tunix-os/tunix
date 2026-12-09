@@ -2,6 +2,7 @@
 #include <kernel/interactive_profile.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/tuning.hpp>
 #include <new>
 #include <tunix/abi.h>
 
@@ -12,6 +13,7 @@ constinit thread::WaitQueue changed;
 constinit Registry registry;
 constinit Outputs outputs;
 uint64_t generation = 0;
+uint64_t next_expedite = 0; // Serialized by the report wait queue.
 }
 
 uint64_t sequence() {
@@ -114,7 +116,8 @@ void withdraw(Handle handle) {
     notify_change();
 }
 
-bool report(Handle handle, const uint8_t* bytes, size_t size) {
+bool report(Handle handle, const uint8_t* bytes, size_t size, bool ps2) {
+    (void)ps2;
     if (!bytes || !size || size > tunix::hid::report_bytes)
         return false;
     ReportPayload* payload = nullptr;
@@ -129,14 +132,20 @@ bool report(Handle handle, const uint8_t* bytes, size_t size) {
         if (!registry.report(handle, bytes, size, payload))
             return false;
 #if TUNIX_SCHED_WAKE_PROFILE
-        thread::interactive::event(registry.last_sequence(), thread::interactive::report);
+        auto phase = thread::interactive::report;
+#if TUNIX_KEY_LATENCY_PROFILE
+        if (ps2)
+            phase = thread::interactive::ps2_report;
+#endif
+        thread::interactive::event(registry.last_sequence(), phase);
 #endif
         return true;
     })) {
         memory::deallocate(payload);
         return false;
     }
-    notify_change();
+    __atomic_add_fetch(&generation, 1, __ATOMIC_RELEASE);
+    changed.wake_latency_sensitive(next_expedite, tuning::get(tuning::scheduler_input_wakeup));
     return true;
 }
 

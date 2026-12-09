@@ -63,22 +63,37 @@ struct Positioner {
     uint32_t anchor, gravity, constraints;
 };
 
+static uint64_t monotonic_ns(void) {
+    struct timespec now;
+    return clock_gettime(CLOCK_MONOTONIC, &now) ? 0
+        : (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
+static int paint(void *opaque);
+
+static void paint_idle(void *opaque) {
+    struct Scene *scene = opaque;
+    scene->idle_repaint = NULL;
+    paint(scene);
+}
+
 static void schedule(struct Scene *scene) {
     if (scene->suspended || scene->repaint_pending)
         return;
     const uint64_t interval = UINT64_C(1000000000000) / scene->output->refresh_mhz;
-    unsigned delay = (interval + 999999) / 1000000;
-    if (scene->interactive) {
-        struct timespec time;
-        if (!clock_gettime(CLOCK_MONOTONIC, &time)) {
-            const uint64_t now = (uint64_t)time.tv_sec * 1000000000 + time.tv_nsec;
-            const uint64_t elapsed = now - scene->last_present_ns;
-            // Wayland's timer uses zero to disarm. Wake on its next tick if
-            // the output has already been idle for a refresh interval.
-            delay = elapsed >= interval ? 1 : (interval - elapsed + 999999) / 1000000;
-        }
-    }
+    const uint64_t now = monotonic_ns();
+    const uint64_t elapsed = now ? now - scene->last_frame_ns : 0;
     scene->repaint_pending = true;
+    // Coalesce damage until the end of this event-loop turn once the
+    // refresh deadline has passed. Rendering and presentation spend part
+    // of that interval, so a busy client does not accumulate extra delay.
+    if (elapsed >= interval || !scene->last_frame_ns) {
+        scene->idle_repaint = wl_event_loop_add_idle(wl_display_get_event_loop(scene->display),
+                                                     paint_idle, scene);
+        if (scene->idle_repaint)
+            return;
+    }
+    const unsigned delay = elapsed >= interval ? 1 : (interval - elapsed + 999999) / 1000000;
     if (wl_event_source_timer_update(scene->repaint, delay) < 0) {
         scene->failed = true;
         wl_display_terminate(scene->display);
@@ -155,6 +170,7 @@ static int paint(void *opaque) {
     scene->repaint_pending = false;
     if (scene->suspended)
         return 0;
+    scene->last_frame_ns = monotonic_ns();
     if (pixman_region32_not_empty(&scene->damage)) {
         PROBE_STAMP(paint);
         if (output->gpu) {
@@ -179,10 +195,7 @@ static int paint(void *opaque) {
         pixman_region32_clear(&scene->damage);
     }
 
-    struct timespec time;
-    clock_gettime(CLOCK_MONOTONIC, &time);
-    scene->last_present_ns = (uint64_t)time.tv_sec * 1000000000 + time.tv_nsec;
-    uint32_t ms = scene->last_present_ns / 1000000;
+    const uint32_t ms = monotonic_ns() / 1000000;
     wl_list_for_each(item, &scene->surfaces, link) {
         if (!mapped(item))
             continue;
@@ -1217,6 +1230,8 @@ bool scene_start(struct Scene *scene, struct wl_display *display, struct Output 
 }
 
 void scene_stop(struct Scene *scene) {
+    if (scene->idle_repaint)
+        wl_event_source_remove(scene->idle_repaint);
     if (scene->repaint)
         wl_event_source_remove(scene->repaint);
     if (scene->cursor_image)
@@ -1230,6 +1245,10 @@ bool scene_present_initial(struct Scene *scene) {
                                    scene->output->width, scene->output->height))
         pixman_region32_reset(&scene->damage, &(pixman_box32_t){0, 0, scene->output->width,
                                                                scene->output->height});
+    if (scene->idle_repaint) {
+        wl_event_source_remove(scene->idle_repaint);
+        scene->idle_repaint = NULL;
+    }
     if (wl_event_source_timer_update(scene->repaint, 0) < 0)
         return false;
     paint(scene);
@@ -1255,5 +1274,9 @@ void scene_output_changed(struct Scene *scene) {
 void scene_suspend(struct Scene *scene) {
     scene->suspended = true;
     scene->repaint_pending = false;
+    if (scene->idle_repaint) {
+        wl_event_source_remove(scene->idle_repaint);
+        scene->idle_repaint = NULL;
+    }
     wl_event_source_timer_update(scene->repaint, 0);
 }

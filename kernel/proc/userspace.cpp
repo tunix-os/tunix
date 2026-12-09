@@ -2401,6 +2401,13 @@ bool service_display_charge(Process& p, uint64_t bytes, service_instance::Charge
            service_ledger.charge(p.service, p.incarnation, image, {.dma_bytes = bytes}, charge);
 }
 
+bool service_display_resize(Process& p, service_instance::Charge& charge, uint64_t bytes) {
+    LockedIrq guard(service_lock);
+    const auto image = __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
+    return service_ledger.role(p.service, p.incarnation, image) == service_image::Role::gpu_driver &&
+           service_ledger.resize_dma(p.service, p.incarnation, image, charge, bytes);
+}
+
 bool may_administer_machine(Process& p) {
     LockedIrq guard(p.authority_lock);
     if (p.capability_mode || p.credentials.user.effective != 0)

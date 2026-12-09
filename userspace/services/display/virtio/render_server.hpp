@@ -174,8 +174,10 @@ template <class Driver> bool serve_render(Driver& driver, int listener, uint64_t
                         if (!room) { done.error = ENOMEM; break; }
                         int watch = -1;
                         uint64_t allocation{};
-                        done.error = objects.export_private(client.context, client.sequence, client.names,
+                        done.error = objects.export_private(client.context, client.sequence,
                                                             request.arguments.name, watch, allocation, reply_fd);
+                        if (done.error == EMFILE || done.error == ENFILE)
+                            objects.report_pressure();
                         if (watch >= 0) {
                             clients[count] = {};
                             clients[count].allocation = allocation;
@@ -198,7 +200,7 @@ template <class Driver> bool serve_render(Driver& driver, int listener, uint64_t
                         if (!client.virgl) {
                             void* memory = malloc(sizeof(VirglState));
                             if (!memory) { done.error = ENOMEM; break; }
-                            client.virgl = new (memory) VirglState;
+                            client.virgl = new (memory) VirglState(objects.budget());
                         }
                         done.error = objects.virgl(client.context, *client.virgl,
                             static_cast<const char*>(client.lane) + batch.offset, batch.count);
@@ -283,6 +285,7 @@ template <class Driver> bool serve_render(Driver& driver, int listener, uint64_t
             if (!driver.render_close(client.context))
                 return false;
             if (client.virgl) {
+                QueueLock lock(registry);
                 client.virgl->~VirglState();
                 free(client.virgl);
             }

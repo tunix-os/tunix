@@ -17,6 +17,8 @@
 #define TU_RENDER_WATCH 0x54554705u
 /** Operating GPU only. Reserve ledger bytes until final close or grant retirement. */
 #define TU_RENDER_RESERVE 0x54554706u
+/** Resize a provider-owned reservation. The argument points to a nonzero byte count. */
+#define TU_RENDER_RESIZE_RESERVATION 0x54554707u
 
 enum { TU_RENDER_SAMPLE = 1, TU_RENDER_TARGET = 2 };
 

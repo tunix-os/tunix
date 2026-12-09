@@ -9,6 +9,10 @@ struct SeatEvents {
     int repeat, delay, last_motion_x;
     unsigned key_presses, key_releases, clicks, scrolls, capabilities;
     xkb_keysym_t last_symbol;
+#ifdef LATENCY_PROBE
+    void (*observe_key)(void *, uint32_t, uint32_t);
+    void *key_context;
+#endif
 };
 
 static void received_keymap(void *opaque, struct wl_keyboard *kbd, uint32_t format, int fd, uint32_t size) {
@@ -51,6 +55,10 @@ static void received_key(void *opaque, struct wl_keyboard *kbd, uint32_t serial,
                          uint32_t key, uint32_t state) {
     (void)kbd; (void)serial; (void)time;
     struct SeatEvents *events = opaque;
+#ifdef LATENCY_PROBE
+    if (events->observe_key)
+        events->observe_key(events->key_context, key, state);
+#endif
     CHECK(events->keyboard_focus);
     if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
         events->last_symbol = xkb_state_key_get_one_sym(events->keys, key + 8);

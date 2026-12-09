@@ -33,6 +33,8 @@ help:
 	  'make test-userland-tools[-uefi]  Test native archive/compression/text tools' \
 	  'make benchmark-userland        Time codecs/timers with verified VM placement' \
 	  'make benchmark-tvvt-interactive  Measure desktop keyboard-to-pixel latency under CPU load' \
+	  'make benchmark-wayland-w9  Measure TVVT latency and competing CPU, storage and GPU work' \
+	  'make benchmark-wayland-keys  Measure PS/2 driver entry to Wayland key callback' \
 	  'make lto-info         Show effective USER_LTO/KERNEL_LTO settings (auto/0/1)' \
 	  'make busybox-build    Build the native default sh and reviewed applets' \
 	  'make test-busybox-default  Check default sh, installed aliases and PS/2 jobs' \

@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <tunix/display_inventory.h>
 #include <tunix/render.h>
 #include <unistd.h>
@@ -575,13 +576,18 @@ struct wlr_renderer *accel_renderer(struct Accel *gpu) {
     return &gpu->renderer;
 }
 
-bool accel_present(struct Accel *gpu, const struct tunix_gpu_output *lease) {
+bool accel_present(struct Accel *gpu, const struct tunix_gpu_output *lease, uint64_t *exported) {
     glFlush();
     if (glGetError())
         return false;
     const int fd = eglExportTunixImageTUNIX(gpu->display, gpu->frame);
     if (fd < 0)
         return false;
+    if (exported) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        *exported = (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+    }
     const int result = tunix_display_present_gpu(lease, fd);
     close(fd);
     return result == 0;

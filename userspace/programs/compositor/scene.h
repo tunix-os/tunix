@@ -20,7 +20,7 @@ struct Scene {
     struct Output *output;
     struct wl_list surfaces;
     struct wl_list outputs;
-    struct wl_event_source *repaint;
+    struct wl_event_source *repaint, *idle_repaint;
     pixman_region32_t damage;
     struct Seat *seat;
     pixman_image_t *cursor_image;
@@ -29,8 +29,7 @@ struct Scene {
     bool suspended;
     bool repaint_pending;
     bool failed;
-    bool interactive;
-    uint64_t last_present_ns;
+    uint64_t last_frame_ns;
 };
 
 bool scene_start(struct Scene *, struct wl_display *, struct Output *);

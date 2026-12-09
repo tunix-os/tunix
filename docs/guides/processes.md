@@ -25,6 +25,7 @@ guarantees.
 - @subpage md_docs_2scheduler-interactive "Interactive scheduling and service latency"
 - @subpage md_docs_2scheduler-comparison "Scheduler comparison and measurement workflow"
 - @subpage md_docs_2scheduler-plan "Scheduler direction and remaining work"
+- @subpage md_docs_2desktop-performance-plan "Desktop interactivity roadmap (P0–P9)"
 
 ## Address spaces and backing pages
 

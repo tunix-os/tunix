@@ -5,6 +5,32 @@
 using namespace kernel::service_instance;
 
 namespace {
+void render_reservation_growth() {
+    Ledger ledger;
+    Lease gpu, other;
+    Charge reservation, extra;
+    const auto ceiling = kernel::service_policy::lookup(Role::gpu_driver)->per_instance.dma_bytes;
+    assert(ledger.prepare_devices(1, 2, 0, 1));
+    assert(ledger.reserve(gpu, Role::gpu_driver, 1, 1));
+    assert(ledger.reserve(other, Role::gpu_driver, 2, 1));
+    assert(ledger.activate(gpu, 1, 1) && ledger.activate(other, 2, 1));
+    assert(ledger.charge(gpu, 1, 1, {.dma_bytes = 4096}, reservation));
+    assert(!ledger.resize_dma(other, 2, 1, reservation, 8192));
+    assert(!ledger.resize_dma(gpu, 1, 2, reservation, 8192));
+    assert(!ledger.resize_dma(gpu, 1, 1, reservation, 0));
+    assert(!ledger.resize_dma(gpu, 1, 1, reservation, UINT64_MAX));
+    assert(ledger.resize_dma(gpu, 1, 1, reservation, ceiling));
+    assert(!ledger.charge(gpu, 1, 1, {.dma_bytes = 1}, extra));
+    assert(ledger.resize_dma(gpu, 1, 1, reservation, ceiling - 8192));
+    assert(ledger.charge(gpu, 1, 1, {.dma_bytes = 8192}, extra));
+    ledger.revoke(gpu);
+    assert(!ledger.resize_dma(gpu, 1, 1, reservation, 4096));
+    assert(!ledger.reclaim(gpu));
+    assert(ledger.release(extra) && ledger.release(reservation));
+    ledger.revoke(other);
+    assert(ledger.reclaim(gpu) && ledger.reclaim(other));
+}
+
 void device_partitions() {
     Ledger ledger, foreign;
     assert(!ledger.prepare_devices(1, 2, 2, 1));
@@ -73,6 +99,7 @@ void device_partitions() {
 }
 
 int main() {
+    render_reservation_growth();
     device_partitions();
     Ledger ledger, foreign;
     Lease init, first, second, third;

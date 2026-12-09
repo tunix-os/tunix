@@ -496,7 +496,7 @@ def run(args):
                    '-qmp', f'unix:{qmp},server=on,wait=off',
                    '-qtest', f'unix:{qtest},server=on,wait=off', '-qtest-log', '/dev/null', '-S',
                    '-nic', 'none', '-no-reboot', '-no-shutdown',
-                   *([] if args.native_product else
+                   *([] if args.native_product or args.tvvt_w9_load else
                      ['-trace', f'enable=ide_bus_exec_cmd,file={(args.output / (label + ".trace")).resolve()}']),
                    *(['-trace', 'enable=pci_nvme_io_cmd', '-trace', 'enable=pci_nvme_read',
                       '-trace', 'enable=pci_nvme_write', '-trace', f'enable=pci_nvme_enqueue_req_completion,file={(args.output / (label + ".trace")).resolve()}']
@@ -623,14 +623,22 @@ def run(args):
                     if args.tvvt_native:
                         from tvvt_native_fixture import NativeDesktopFixture
                         measure = None
-                        if args.tvvt_native_latency:
+                        if args.tvvt_key_latency:
+                            from wayland_key_latency import measure_tunix_keys
+                            def measure(case, samples):
+                                measure_tunix_keys(args, process, affinity, qmp, qtest, case, samples)
+                        elif args.tvvt_native_latency:
                             from wayland_latency import measure_tunix
                             def measure(x, y, **case):
                                 measure_tunix(args, process, affinity, work, qmp, qtest, x=x, y=y, **case)
                         login = NativeDesktopFixture(qmp, serial, args.uefi, work, args.tvvt_native,
                                                      args.tvvt_native_panel, measure, apps=args.tvvt_apps,
                                                      interactive_samples=args.tvvt_interactive_samples,
-                                                     workers=args.build_cpus)
+                                                     workers=args.build_cpus, loads=args.tvvt_w9_load,
+                                                     w9_trace=args.tvvt_w9_trace, tuning=args.sysctl,
+                                                     results=args.output, animation=args.tvvt_w9_animation,
+                                                     key_latency=args.tvvt_key_latency, key_flush=args.tvvt_key_flush,
+                                                     game=args.tvvt_game, game_delay=args.tvvt_game_delay)
                     elif args.wayland_greeter:
                         login = BootGreeterFixture(qmp, serial, args.uefi, apps=args.tvvt_apps)
                     else:
@@ -840,7 +848,7 @@ def run(args):
                             # covers SCI delivery and clean power transitions.
                             if args.shell:
                                 input_prompt_count = shell_prompt_count(text)
-                                destination = '/home/tester/shellroot' if login else '/var/shellroot'
+                                destination = '/home/tester/shellroot' if login and not args.tvvt_w9_load else '/var/shellroot'
                                 keys = ['spc' if c == ' ' else 'shift-dot' if c == '>' else
                                         'slash' if c == '/' else c
                                         for c in 'echo shellroot > ' + destination] + ['ret']
@@ -1178,7 +1186,8 @@ def run(args):
                                 expected[13 * 4096 + 1024] = ord('Y')
                                 assert reserved == expected, 'reserved file contents or size differ'
                             if args.shell:
-                                result = subprocess.run(['debugfs','-R','cat /home/tester/shellroot' if login else 'cat /var/shellroot',str(raw)],capture_output=True,check=True)
+                                result = subprocess.run(['debugfs', '-R', 'cat ' + destination, str(raw)],
+                                                        capture_output=True, check=True)
                                 assert result.stdout == b'shellroot\n', repr(result.stdout)
                                 if args.fsbench:
                                     names = (tuple('streams.' + str(i) for i in range(args.fsbench_streams))
@@ -1300,6 +1309,17 @@ if __name__ == '__main__':
     parser.add_argument('--tvvt-native-latency', action='store_true')
     parser.add_argument('--tvvt-interactive-samples', type=int, default=0,
                         help='run desktop GUI and terminal latency cases with and without CPU load')
+    parser.add_argument('--tvvt-w9-load', choices=('idle', 'cpu', 'io', 'gpu'),
+                        action='append', default=[])
+    parser.add_argument('--tvvt-w9-trace', action='store_true')
+    parser.add_argument('--tvvt-w9-animation', type=int, default=0)
+    parser.add_argument('--tvvt-game', type=int, choices=(0, 60, 120))
+    parser.add_argument('--tvvt-game-delay', action='store_true')
+    parser.add_argument('--tvvt-key-pointer', action='store_true')
+    parser.add_argument('--tvvt-key-flush', action='store_true')
+    parser.add_argument('--tvvt-key-latency', choices=('paced', 'burst'),
+                        help='measure PS/2 driver entry to Wayland callback without redraws')
+    parser.add_argument('--key-seed', type=int, default=1)
     parser.add_argument('--root-count', type=int, default=1)
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
     parser.add_argument('--shell', action='store_true')
@@ -1405,6 +1425,27 @@ if __name__ == '__main__':
     if args.tvvt_interactive_samples and (args.tvvt_interactive_samples < 1 or
             not args.tvvt_native or not args.tvvt_native_latency or args.tvvt_native_panel != 'waybar'):
         parser.error('--tvvt-interactive-samples requires a positive count, native latency and Waybar')
+    if args.tvvt_w9_load and (not args.tvvt_interactive_samples or
+            len(args.tvvt_w9_load) != len(set(args.tvvt_w9_load)) or
+            ('gpu' in args.tvvt_w9_load and args.tvvt_native != 'egl')):
+        parser.error('select distinct W9 load cases with native latency and VirGL for GPU load')
+    if args.tvvt_w9_trace and not args.tvvt_w9_load:
+        parser.error('W9 trace requires a selected workload')
+    if args.tvvt_game_delay and args.tvvt_game is None:
+        parser.error('frame delay requires the game fixture')
+    if args.tvvt_game is not None and (args.tvvt_w9_load != ['idle'] or
+            args.tvvt_native != 'egl' or args.tvvt_key_latency or not args.tvvt_native_latency):
+        parser.error('game fixture needs native EGL latency with idle load selection')
+    if args.tvvt_key_pointer and not args.tvvt_key_latency:
+        parser.error('mixed pointer traffic requires keyboard latency')
+    if args.tvvt_key_flush and not (args.tvvt_key_latency and args.tvvt_w9_trace):
+        parser.error('key flush experiment requires the keyboard trace')
+    if args.tvvt_key_latency and (not args.tvvt_w9_load or not args.tvvt_interactive_samples or
+            args.tvvt_w9_animation):
+        parser.error('key latency requires W9 load selection without animation')
+    if args.tvvt_w9_animation and (args.tvvt_w9_animation < 1 or
+            not args.tvvt_w9_load or args.tvvt_native != 'egl'):
+        parser.error('W9 animation requires VirGL, a selected load case, and a positive frame count')
     if args.multi_controller and (args.profile not in ("normal", "io-error") or args.transport != "ahci" or args.one_disk):
         parser.error("two-controller coverage requires the two-disk AHCI normal or io-error fixture")
     if args.app_bench and not (args.profile == 'root' and args.shell and args.root_source):

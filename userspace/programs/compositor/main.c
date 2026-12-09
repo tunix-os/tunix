@@ -141,7 +141,7 @@ int main(int argc, char **argv) {
     struct Output output = {.width = 1024, .height = 768, .refresh_mhz = 60000};
     const char *socket = NULL;
     struct OutputBackend backend = {0};
-    bool accelerated = false, terminal = false;
+    bool accelerated = false;
     bool managed_seat = false, local_session = false;
     char **client_argv = NULL;
     int bootstrap = -1, scope = -1, seat_fd = -1, connector = 0;
@@ -160,7 +160,7 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[i], "--capture") && i + 1 < argc) {
             backend.capture = argv[++i];
         } else if (!strcmp(argv[i], "--terminal")) {
-            terminal = true;
+            // Older startwayland scripts pass this pacing option.
         } else if (!strcmp(argv[i], "--gpu")) {
             accelerated = true;
         } else if (!strcmp(argv[i], "--local-session")) {
@@ -225,7 +225,7 @@ int main(int argc, char **argv) {
     struct wl_display *display = wl_display_create();
     if (!display)
         return 1;
-    struct Scene scene = {.interactive = terminal};
+    struct Scene scene = {0};
     const bool opened = accelerated ? graphics_start(&output, scope, connector)
                                     : output_start(&output, &backend, scope, connector);
     if (!opened || !scene_start(&scene, display, &output)) {

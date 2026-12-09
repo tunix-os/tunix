@@ -1,6 +1,7 @@
 #include <kernel/user_iovecs.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/ipc.hpp>
+#include <kernel/interactive_profile.hpp>
 #include <kernel/cap_profile.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/ram_copy.hpp>
@@ -446,6 +447,9 @@ struct Endpoint {
     uint64_t bound_process = 0, bound_image = 0;
     RenderLease render{}, scanout{};
     unsigned reply_bytes{};
+#if TUNIX_KEY_LATENCY_PROFILE
+    bool trace_seat = false;
+#endif
     bool needs_profile = false;
     vfs::File* pending_next = nullptr;
 };
@@ -694,6 +698,10 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
             discard_closed(queue);
             if (!copied)
                 return delivered;
+#if TUNIX_KEY_LATENCY_PROFILE
+            if (endpoint.trace_seat)
+                thread::interactive::event(1, thread::interactive::seat_recv);
+#endif
             return (flags & TU_MSG_TRUNC) && !byte_stream(transport)
                        ? long(consumed - sizeof(uint32_t))
                        : long(count);
@@ -1235,6 +1243,13 @@ void bind_display_transport(vfs::File& file, user::Process& owner, unsigned repl
     lease.link = &owner.render_leases;
     if (lease.next) lease.next->link = &lease.next;
     __atomic_store_n(&owner.render_leases, &lease, __ATOMIC_RELEASE);
+}
+
+void bind_seat_transport(vfs::File& file, user::Process& owner) {
+    bind_display_transport(file, owner, 0);
+#if TUNIX_KEY_LATENCY_PROFILE
+    static_cast<Endpoint*>(file.context)->trace_seat = true;
+#endif
 }
 
 // Register before publishing the connected pair. Comparing under the same

@@ -110,6 +110,7 @@ void set_service_peer(vfs::File& unpublished, const tunix_service_peer& peer, ui
 uint64_t account_incarnation();
 void retire_account_scope(user::Process&);
 void bind_display_transport(vfs::File& unpublished, user::Process& owner, unsigned reply_bytes);
+void bind_seat_transport(vfs::File& unpublished, user::Process& owner);
 bool track_scanout(vfs::File& unpublished, uint64_t grant);
 void withdraw_stale_scanouts();
 void retire_render_transports(user::Process& owner);

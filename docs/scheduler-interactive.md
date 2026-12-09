@@ -17,6 +17,33 @@ burst while the current burst is also under 1 ms. Elapsed CPU service accumulate
 across yields, preemption and migration. A real block starts a new burst. The
 same classifier applies to applications and services. Initial requests use the
 configured length. See [runtime tuning](runtime-tuning.md).
+The wlroots desktop measurements compare these settings using GPU completion
+tails and background CPU progress.
+[W9 graphics measurements](graphics-render-plan.md#wayland-w9)
+
+## Physical input wakeups
+
+The signed input owner can enroll the current waiter with
+`TU_INPUT_WAIT_LATENCY_SENSITIVE`. The wait queue ends enrollment on wake,
+timeout or interruption. Physical HID reports and normalized PS/2 reports
+can activate the preference. Device inventory, seat changes, LED completion
+and timer expiry use ordinary wakeups.
+
+With `kern.sched.input_wakeup=1`, the input source reserves at most one
+50 µs dispatch every 2 ms across all cores and provider incarnations.
+An unclaimed reservation expires after 1 ms. At a safe preemption point an
+eligible enrolled waiter can outrank other fair work. If ordinary scheduling
+will revisit selection within 50 µs, that handoff can take the reservation
+without forcing an earlier switch. Real-time queues retain precedence. At
+dispatch the reservation is consumed, and CPU execution charges the ordinary
+EEVDF ledger. Blocking or retirement ends execution. Leaving the ready queue consumes
+the preference, including when the scheduler migrates a ready task. The policy is opt-in
+and CPU-local EEVDF supplies the scheduling effect.
+
+The keyboard benchmark joins the first fair decision to the input worker's
+wake and dispatch, then follows seat send, compositor receive and the
+application callback.
+[Keyboard delivery benchmark](graphics-render-plan.md#wayland-key-latency)
 
 ## Reproducing measurements
 

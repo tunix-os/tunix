@@ -3236,9 +3236,38 @@ TVVT_NATIVE_RENDERER ?= pixman
 TVVT_NATIVE_PANEL ?= none
 TVVT_NATIVE_LATENCY ?= 0
 TVVT_INTERACTIVE_SAMPLES ?= 0
+TVVT_W9_LOADS ?=
+TVVT_W9_TRACE ?= 0
+TVVT_KEY_FLUSH ?= 0
+TVVT_KEY_POINTER ?= 0
+TVVT_W9_TUNING ?=
+TVVT_W9_ANIMATION ?= 0
+TVVT_KEY_PATTERN ?=
+TVVT_KEY_SEED ?= 1
 TVVT_NATIVE_DIR := $(BUILD_DIR)/tvvt-native
 TVVT_NATIVE_RESULTS ?= $(TVVT_NATIVE_DIR)/$(TVVT_NATIVE_RENDERER)-$(if $(filter 1,$(TVVT_NATIVE_LATENCY)),latency,$(TVVT_NATIVE_PANEL))-results
-.PHONY: test-tvvt-native benchmark-tvvt-interactive
+.PHONY: test-tvvt-native benchmark-tvvt-interactive benchmark-wayland-w9 benchmark-wayland-keys
+TVVT_GAME_HZ ?= 60
+TVVT_GAME_DELAY ?= 0
+.PHONY: benchmark-desktop-game
+benchmark-desktop-game:
+	+$(MAKE) benchmark-tvvt-interactive TVVT_NATIVE_RENDERER=egl TVVT_W9_LOADS=idle \
+	  TVVT_NATIVE_DIR="$(BUILD_DIR)/wayland-keys" TVVT_GAME="$(TVVT_GAME_HZ)" \
+	  TVVT_INTERACTIVE_SAMPLES=$(or $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),128) \
+	  TVVT_NATIVE_RESULTS="$(if $(filter file,$(origin TVVT_NATIVE_RESULTS)),$(BUILD_DIR)/p0/game-results,$(TVVT_NATIVE_RESULTS))"
+
+benchmark-wayland-keys:
+	+$(MAKE) benchmark-wayland-w9 TVVT_NATIVE_DIR="$(BUILD_DIR)/wayland-keys" \
+	  TVVT_KEY_PATTERN="$(or $(TVVT_KEY_PATTERN),paced)" \
+	  TVVT_INTERACTIVE_SAMPLES=$(or $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),1024) \
+	  TVVT_NATIVE_RESULTS="$(if $(filter file,$(origin TVVT_NATIVE_RESULTS)),$(BUILD_DIR)/wayland-keys/results,$(TVVT_NATIVE_RESULTS))"
+
+benchmark-wayland-w9:
+	+$(MAKE) benchmark-tvvt-interactive TVVT_NATIVE_RENDERER=egl \
+	  TVVT_W9_LOADS="$(or $(TVVT_W9_LOADS),idle cpu io gpu)" \
+	  TVVT_INTERACTIVE_SAMPLES=$(or $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),300) \
+	  TVVT_NATIVE_RESULTS="$(if $(filter file,$(origin TVVT_NATIVE_RESULTS)),$(BUILD_DIR)/wayland-w9/results,$(TVVT_NATIVE_RESULTS))"
+
 benchmark-tvvt-interactive:
 	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=waybar \
 	  TVVT_NATIVE_LATENCY=1 TVVT_INTERACTIVE_SAMPLES=$(if $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),$(TVVT_INTERACTIVE_SAMPLES),300) \
@@ -3247,23 +3276,30 @@ benchmark-tvvt-interactive:
 test-tvvt-native: check-qemu
 	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset \
 	  BUILD_DIR="$(TVVT_NATIVE_DIR)" ROOT_IMAGE="$(abspath $(TVVT_NATIVE_DIR)/root.img)" \
-	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=firstboot ROOT_BOOT_TEST=1 \
+	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=$(if $(TVVT_W9_LOADS),demo,firstboot) ROOT_BOOT_TEST=1 \
 	  BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 MESA_VIRGL=$(if $(filter egl,$(TVVT_NATIVE_RENDERER)),1,0) \
+	  $(if $(strip $(TVVT_KEY_PATTERN)$(TVVT_GAME)),SCHED_WAKE_PROFILE=1 KEY_LATENCY_PROFILE=1) \
 	  PORTS="tvvt-desktop-probe $(if $(filter 1,$(TVVT_TEST_APPS)),htop) $(if $(filter egl,$(TVVT_NATIVE_RENDERER)),glfw-interop) $(if $(filter gtk,$(TVVT_NATIVE_PANEL)),tvvt-gtk-probe) $(if $(filter waybar,$(TVVT_NATIVE_PANEL)),waybar tunix-appearance) $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),wayland-scene-test)"
 	$(PYTHON) tools/make_uefi.py --kernel "$(TVVT_NATIVE_DIR)/kernel/tunix.elf" \
 	  --output "$(TVVT_NATIVE_DIR)/images/tvvt-native.img" --virtio-gpu
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture \
 	  --wayland-login --tvvt-native "$(TVVT_NATIVE_RENDERER)" --tvvt-native-panel "$(TVVT_NATIVE_PANEL)" \
 	  $(if $(filter 1,$(TVVT_TEST_APPS)),--tvvt-apps) \
+	  $(foreach load,$(TVVT_W9_LOADS),--tvvt-w9-load "$(load)") $(if $(filter 1,$(TVVT_W9_TRACE)),--tvvt-w9-trace) \
+	  $(if $(filter-out 0,$(TVVT_W9_ANIMATION)),--tvvt-w9-animation "$(TVVT_W9_ANIMATION)") \
+	  $(if $(TVVT_KEY_PATTERN),--tvvt-key-latency "$(TVVT_KEY_PATTERN)" --key-seed "$(TVVT_KEY_SEED)") $(if $(filter 1,$(TVVT_KEY_FLUSH)),--tvvt-key-flush) \
+	  $(if $(filter 1,$(TVVT_KEY_POINTER)),--tvvt-key-pointer) \
+	  $(if $(TVVT_GAME),--tvvt-game "$(TVVT_GAME)" $(if $(filter 1,$(TVVT_GAME_DELAY)),--tvvt-game-delay)) \
+	  $(foreach knob,$(TVVT_W9_TUNING),--sysctl "$(knob)") \
 	  $(if $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),--tvvt-interactive-samples "$(TVVT_INTERACTIVE_SAMPLES)") \
 	  $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),--tvvt-native-latency) --uefi --vendor "$(IOMMU_TEST_VENDOR)" \
 	  --root-source "$(TVVT_NATIVE_DIR)/root.img" --disk "$(TVVT_NATIVE_DIR)/images/tvvt-native.img" \
 	  --executables "$(TVVT_NATIVE_DIR)/userspace" --output "$(TVVT_NATIVE_RESULTS)"
-ifeq ($(TVVT_NATIVE_LATENCY),1)
+ifeq ($(TVVT_NATIVE_LATENCY)$(TVVT_KEY_PATTERN)$(TVVT_GAME),1)
 ifeq ($(TVVT_INTERACTIVE_SAMPLES),0)
 	$(PYTHON) tools/wayland_latency_summary.py "$(TVVT_NATIVE_RESULTS)/latency.jsonl"
 else
-	@set -e; for case in gui-idle gui-loaded terminal-idle terminal-loaded; do \
+	@set -e; for case in $(foreach app,gui terminal,$(addprefix $(app)-,$(or $(TVVT_W9_LOADS),idle loaded))); do \
 	  printf '%s\n' "$$case"; \
 	  $(PYTHON) tools/wayland_latency_summary.py "$(TVVT_NATIVE_RESULTS)/$$case.jsonl" \
 	    --sample-count "$(TVVT_INTERACTIVE_SAMPLES)"; \

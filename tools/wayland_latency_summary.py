@@ -1,4 +1,4 @@
-"""Summarize W4 host samples and optional sequence-joined guest timings."""
+"""Summarize host samples and optional sequence-joined W4 guest timings."""
 import argparse
 import json
 import math

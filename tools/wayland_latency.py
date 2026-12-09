@@ -24,7 +24,7 @@ def renderer_helpers(pins, fallback):
     return sorted(available - busy)
 
 
-def observe(sock, x, y, samples, seed, output, before_tail=None, after_warmup=None):
+def observe(sock, x, y, samples, seed, output, before_tail=None, after_warmup=None, begin_batch=None, end_batch=None):
     stream = sock.makefile("rb")
 
     def receive(count):
@@ -84,6 +84,8 @@ def observe(sock, x, y, samples, seed, output, before_tail=None, after_warmup=No
     # Exercise a complete color cycle before placing any lazily created
     # shader workers and opening the measured interval.
     for ordinal in range(1, 64 + samples + 1):
+        if begin_batch and (ordinal - 1) % 8 == 0:
+            begin_batch()
         sequence = ordinal - 64
         if sequence == 1 and after_warmup:
             after_warmup()
@@ -92,12 +94,16 @@ def observe(sock, x, y, samples, seed, output, before_tail=None, after_warmup=No
         time.sleep(rng.uniform(0.01, 0.04))
         start = time.monotonic_ns()
         send("BB2xI", 4, 1, ord("a"))
+        if begin_batch:
+            time.sleep(.001)  # Keep PS/2 make and break in separate IRQ batches.
         send("BB2xI", 4, 0, ord("a"))
         expected = bytes((128, 32, 64 + ordinal % 64))
         while update(True) != expected:
             if time.monotonic_ns() - start > 5_000_000_000:
                 raise TimeoutError(f"missing event {sequence}")
         elapsed = time.monotonic_ns() - start
+        if end_batch and (ordinal % 8 == 0 or sequence == samples):
+            end_batch()
         if sequence <= 0:
             continue
         print(json.dumps(dict(sequence=sequence, rfb_ns=elapsed)), file=output, flush=True)
@@ -110,7 +116,7 @@ def measure_tunix(args, process, affinity, work, qmp, qtest, *, x=16, y=16,
         affinity["renderer_warmup_moves"] = pin_helpers(process, affinity)
         affinity["measurement_start"] = verify_affinity(process, affinity)
 
-    if args.wayland_latency_trace:
+    if args.wayland_latency_trace or args.tvvt_game is not None:
         import interactive_fixture as interactive
         kernel = args.disk.parent.parent / "kernel/tunix.elf"
         cursors = []
@@ -118,12 +124,38 @@ def measure_tunix(args, process, affinity, work, qmp, qtest, *, x=16, y=16,
         def mark_tail():
             cursors.extend(interactive.key_cursors(qtest, kernel, args.build_cpus))
 
+    raw = []
+    if args.tvvt_game is not None:
+        pages = interactive.profile_pages(qtest, kernel, args.build_cpus)
+
+        def before_batch():
+            cursors[:] = interactive.key_cursors(qtest, kernel, args.build_cpus)
+
+        def after_batch():
+            # A visible press can precede completion of its release interrupt.
+            time.sleep(.006)
+            for _ in range(4):
+                before = interactive.key_cursors(qtest, kernel, args.build_cpus)
+                trace = interactive.input_trace(interactive.read_profile_rows(qtest, pages))
+                if before == interactive.key_cursors(qtest, kernel, args.build_cpus):
+                    rows = interactive.input_events(cursors, trace)
+                    events = [(when, value - 1) for value, when, _, _, phase, _ in rows if phase == 5]
+                    raw.extend(sorted(events, key=lambda event: event[0]))
+                    return
+            raise RuntimeError("game IRQ capture did not settle")
+
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(5)
         connection.connect(str(work / 'graphics.sock'))
         with (args.output / f'{case}.jsonl').open('w') as output:
             observe(connection, x, y, samples, 1, output,
-                    mark_tail if args.wayland_latency_trace else None, placed)
+                    mark_tail if args.wayland_latency_trace else None, placed,
+                    before_batch if args.tvvt_game is not None else None,
+                    after_batch if args.tvvt_game is not None else None)
+    if args.tvvt_game is not None:
+        from wayland_key_latency import ORIGIN, decode_bytes
+        scan_set, edges = decode_bytes(raw, ['a'] * (samples + 64))
+        (args.output / f'{case}-irq.json').write_text(json.dumps(dict(origin=ORIGIN, scan_set=scan_set, edges=edges)))
     if args.wayland_latency_trace:
         trace = interactive.snapshot(qmp, qtest, kernel, args.build_cpus)
         chains = sorted(interactive.input_chains(cursors, trace["interactive_trace"], 3),

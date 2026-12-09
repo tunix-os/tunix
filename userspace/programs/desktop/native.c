@@ -40,9 +40,18 @@ struct NativeDesktop {
     int control, input;
     uint32_t presented;
     struct timespec frame_started_at, presented_at;
+    struct NativeFrameTiming timing;
+    uint64_t input_received_at;
+    void (*input_batch)(void *);
+    void *input_batch_context;
+    bool trace_input;
     unsigned width, height;
-    bool failed, ready, enabled, accelerated;
+    bool failed, ready, enabled, accelerated, profile_frame;
 };
+
+static uint64_t as_ns(struct timespec time) {
+    return (uint64_t)time.tv_sec * 1000000000 + time.tv_nsec;
+}
 
 static void fail(struct NativeDesktop *native) {
     native->failed = true;
@@ -182,14 +191,23 @@ static bool output_commit(struct wlr_output *output, const struct wlr_output_sta
     if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
         if (native->accelerated)
             wlr_log(WLR_DEBUG, "Native output present (GPU)");
+        if (native->profile_frame) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            native->timing.present = native->timing.exported = as_ns(now);
+        }
         const bool presented = native->accelerated
-            ? accel_present(native->accel, &native->gpu) : present_pixels(native, state);
+            ? accel_present(native->accel, &native->gpu,
+                            native->profile_frame ? &native->timing.exported : NULL)
+            : present_pixels(native, state);
         if (!presented) {
             fail(native);
             return false;
         }
         native->presented = output->commit_seq + 1;
         clock_gettime(CLOCK_MONOTONIC, &native->presented_at);
+        if (native->profile_frame)
+            native->timing.retired = as_ns(native->presented_at);
         const int32_t refresh = output->refresh; // millihertz
         if (refresh > 0) {
             const struct timespec *start = &native->frame_started_at;
@@ -317,8 +335,15 @@ static int input_event(int fd, uint32_t mask, void *opaque) {
             fail(native);
             return 0;
         }
+        if (native->trace_input) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            native->input_received_at = as_ns(now);
+        }
         for (size_t n = 0; n < (size_t)bytes / sizeof(packet[0]); ++n)
             consume_input(native, &packet[n]);
+        if (native->input_batch)
+            native->input_batch(native->input_batch_context);
     }
     return 0;
 }
@@ -470,6 +495,17 @@ struct NativeDesktop *native_create(struct wl_display *display, bool accelerated
     return NULL;
 }
 
+void native_trace_input(struct NativeDesktop *native, bool trace,
+                        void (*batch)(void *), void *context) {
+    native->trace_input = trace;
+    native->input_batch = batch;
+    native->input_batch_context = context;
+}
+
+uint64_t native_input_received(const struct NativeDesktop *native) {
+    return native->input_received_at;
+}
+
 struct wlr_allocator *native_allocator(struct NativeDesktop *native) {
     return &native->allocator;
 }
@@ -489,8 +525,15 @@ struct wlr_renderer *native_renderer(struct NativeDesktop *native) {
     return native->accel ? accel_renderer(native->accel) : NULL;
 }
 
-void native_begin_frame(struct NativeDesktop *native) {
+void native_begin_frame(struct NativeDesktop *native, bool profile) {
     clock_gettime(CLOCK_MONOTONIC, &native->frame_started_at);
+    native->profile_frame = profile;
+    if (profile)
+        native->timing = (struct NativeFrameTiming){.paint = as_ns(native->frame_started_at)};
+}
+
+struct NativeFrameTiming native_frame_timing(const struct NativeDesktop *native) {
+    return native->timing;
 }
 
 bool native_publish(struct NativeDesktop *native) {

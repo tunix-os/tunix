@@ -74,9 +74,10 @@ struct View {
     bool background, maximized, minimized;
     struct wlr_xdg_toplevel_decoration_v1 *decoration;
     struct wlr_foreign_toplevel_handle_v1 *task;
-    struct wl_listener commit, map, unmap, destroy, fullscreen, maximize, minimize, move, resize;
+    struct wl_listener commit, trace_commit, map, unmap, destroy, fullscreen, maximize, minimize, move, resize;
     struct wl_listener decoration_mode, decoration_destroy, title, app_id;
     struct wl_listener task_activate, task_maximize, task_minimize, task_close, task_fullscreen;
+    unsigned trace_sequence;
 };
 
 struct Panel {
@@ -89,6 +90,25 @@ struct PendingPopup {
     struct Desktop *desktop;
     struct wlr_xdg_popup *popup;
     struct wl_listener commit, destroy;
+};
+
+struct InputFrame {
+    char client[48];
+    unsigned sequence, input_ms;
+    uint64_t dispatch, commit, uploaded;
+    struct NativeFrameTiming output;
+};
+
+struct FrameProbe {
+    struct InputFrame *rows;
+    struct InputFrame pending;
+    struct View *target;
+    size_t count, capacity;
+};
+
+struct KeyForward {
+    uint64_t ns, received, flushing, frame_start, frame_end;
+    uint32_t code;
 };
 
 struct Desktop {
@@ -125,10 +145,80 @@ struct Desktop {
     sigset_t child_mask;
     bool terminal_above, terminal_shortcut;
     struct wlr_box usable;
+    struct FrameProbe probe;
+    struct KeyForward *key_forwards;
+    size_t key_count, key_capacity, key_batch_start;
+    uint64_t last_frame_start, last_frame_end;
+    struct wl_client *key_flush_client;
+    bool key_flush, game_frame_delay;
     struct wl_listener frame, mode, committed, output_destroy, toplevel, popup, layer, input;
     struct wl_listener motion, absolute, button, axis, pointer_frame, set_cursor, set_shape;
     int status;
 };
+
+static uint64_t probe_clock(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
+static void flush_key_batch(void *opaque) {
+    struct Desktop *desktop = opaque;
+    if (desktop->key_flush_client) {
+        const uint64_t flushing = probe_clock();
+        wl_client_flush(desktop->key_flush_client);
+        for (size_t i = desktop->key_batch_start; i < desktop->key_count; ++i)
+            desktop->key_forwards[i].flushing = flushing;
+        desktop->key_flush_client = NULL;
+    }
+    desktop->key_batch_start = desktop->key_count;
+}
+
+static void probe_key(struct Desktop *desktop, uint32_t time) {
+    struct FrameProbe *probe = &desktop->probe;
+    struct View *view = desktop->focus;
+    const char *id = view ? view->toplevel->app_id : NULL;
+    const char prefix[] = "org.tunix.W9.gui-";
+    if (!id || strncmp(id, prefix, sizeof(prefix) - 1) || strlen(id) >= sizeof(probe->pending.client))
+        return;
+    probe->pending = (struct InputFrame){
+        .sequence = ++view->trace_sequence, .input_ms = time, .dispatch = probe_clock(),
+    };
+    strcpy(probe->pending.client, id);
+    probe->target = view;
+}
+
+static void probe_commit(struct wl_listener *listener, void *data) {
+    (void)data;
+    struct View *view = wl_container_of(listener, view, trace_commit);
+    struct FrameProbe *probe = &view->desktop->probe;
+    if (probe->target == view && !probe->pending.commit)
+        probe->pending.commit = probe_clock();
+}
+
+static bool init_probe(struct FrameProbe *probe, const char *count) {
+    if (!count)
+        return true;
+    char *end;
+    unsigned long capacity = strtoul(count, &end, 10);
+    if (!capacity || *end || capacity > SIZE_MAX / sizeof(*probe->rows))
+        return false;
+    probe->capacity = capacity;
+    probe->rows = calloc(capacity, sizeof(*probe->rows));
+    return probe->rows != NULL;
+}
+
+static void finish_probe(struct FrameProbe *probe) {
+    for (size_t i = 0; i < probe->count; ++i) {
+        const struct InputFrame *r = &probe->rows[i];
+        fprintf(stdout, "W9FRAME %s %u %u %llu %llu %llu %llu %llu %llu %llu\n",
+                r->client, r->sequence, r->input_ms, (unsigned long long)r->dispatch,
+                (unsigned long long)r->commit, (unsigned long long)r->uploaded,
+                (unsigned long long)r->output.paint, (unsigned long long)r->output.present,
+                (unsigned long long)r->output.exported, (unsigned long long)r->output.retired);
+    }
+    free(probe->rows);
+}
 
 static void subscribe(struct wl_signal *signal, struct wl_listener *listener,
                    wl_notify_func_t notify) {
@@ -344,6 +434,9 @@ static void view_commit(struct wl_listener *listener, void *data) {
         // Size frames from acknowledged content, including fixed-size clients.
         layout_view(view, false);
     }
+    struct FrameProbe *probe = &view->desktop->probe;
+    if (probe->target == view && probe->pending.commit && !probe->pending.uploaded)
+        probe->pending.uploaded = probe_clock();
 }
 
 static void view_map(struct wl_listener *listener, void *data) {
@@ -378,6 +471,10 @@ static void view_destroy(struct wl_listener *listener, void *data) {
     struct View *view = wl_container_of(listener, view, destroy);
     if (view->desktop->terminal == view)
         view->desktop->terminal = NULL;
+    if (view->desktop->probe.target == view)
+        view->desktop->probe.target = NULL;
+    if (view->trace_commit.notify)
+        wl_list_remove(&view->trace_commit.link);
     wl_list_remove(&view->map.link);
     wl_list_remove(&view->unmap.link);
     wl_list_remove(&view->commit.link);
@@ -475,6 +572,8 @@ static void new_view(struct wl_listener *listener, void *data) {
     if (view->background)
         desktop->terminal = view;
     struct wlr_surface *surface = toplevel->base->surface;
+    if (desktop->probe.rows)
+        subscribe(&surface->events.client_commit, &view->trace_commit, probe_commit);
     subscribe(&surface->events.commit, &view->commit, view_commit);
     subscribe(&surface->events.map, &view->map, view_map);
     subscribe(&surface->events.unmap, &view->unmap, view_unmap);
@@ -606,17 +705,38 @@ static bool visible_global(const struct wl_client *client, const struct wl_globa
 static void frame(struct wl_listener *listener, void *data) {
     (void)data;
     struct Desktop *desktop = wl_container_of(listener, desktop, frame);
+    struct FrameProbe *probe = &desktop->probe;
+    const bool sample = probe->target && probe->pending.uploaded && probe->count < probe->capacity;
+    const uint64_t key_frame_start = desktop->key_forwards ? probe_clock() : 0;
     if (desktop->native)
-        native_begin_frame(desktop->native);
+        native_begin_frame(desktop->native, sample);
     if (!wlr_scene_output_commit(desktop->scene_output, NULL)) {
         wlr_log(WLR_ERROR, "Desktop frame submission failed");
         return;
+    }
+    if (sample) {
+        const struct NativeFrameTiming timing = native_frame_timing(desktop->native);
+        if (timing.retired) {
+            probe->pending.output = timing;
+            probe->rows[probe->count++] = probe->pending;
+            probe->target = NULL;
+        }
+    }
+    // P0 fixture models a synchronous fence wait on the event loop.
+    if (desktop->game_frame_delay && desktop->focus &&
+        !strcmp(desktop->focus->toplevel->app_id ?: "", "org.tunix.GameLatency")) {
+        const struct timespec delay = {.tv_nsec = 8000000};
+        nanosleep(&delay, NULL);
     }
     if (desktop->native && !native_publish(desktop->native))
         return;
     struct timespec now;
     if (!clock_gettime(CLOCK_MONOTONIC, &now))
         wlr_scene_output_send_frame_done(desktop->scene_output, &now);
+    if (key_frame_start) {
+        desktop->last_frame_start = key_frame_start;
+        desktop->last_frame_end = probe_clock();
+    }
 }
 
 static void output_mode(struct wl_listener *listener, void *data) {
@@ -891,13 +1011,32 @@ int main(int argc, char **argv) {
     struct wl_event_loop *loop = wl_display_get_event_loop(desktop.display);
     struct wl_event_source *interrupt = NULL, *terminate = NULL, *children = NULL;
     struct wlr_output_layout *layout = NULL;
+    bool key_trace_ready = true;
+    const char *limit = direct ? getenv("TUNIX_KEY_TRACE") : NULL;
+    if (limit) {
+        char *end;
+        const unsigned long count = strtoul(limit, &end, 10);
+        if (*end || !count || count > SIZE_MAX / sizeof(*desktop.key_forwards))
+            key_trace_ready = false;
+        else {
+            desktop.key_forwards = calloc(count, sizeof(*desktop.key_forwards));
+            key_trace_ready = desktop.key_forwards != NULL;
+            desktop.key_capacity = count;
+        }
+    }
+    const bool tracing = !direct || init_probe(&desktop.probe, getenv("TUNIX_W9_TRACE"));
     desktop.native = direct ? native_create(desktop.display, accelerated) : NULL;
+    if (desktop.native && desktop.key_forwards) {
+        desktop.game_frame_delay = getenv("TUNIX_P0_FRAME_DELAY") != NULL;
+        desktop.key_flush = getenv("TUNIX_KEY_FLUSH") != NULL;
+        native_trace_input(desktop.native, true, desktop.key_flush ? flush_key_batch : NULL, &desktop);
+    }
     struct wlr_backend *backend = desktop.native ? native_backend(desktop.native) :
         direct ? NULL : wlr_wl_backend_create(loop, NULL);
     struct wlr_renderer *renderer = desktop.native ? native_renderer(desktop.native) : wlr_pixman_renderer_create();
     struct wlr_allocator *allocator = desktop.native ? native_allocator(desktop.native) :
         backend && renderer ? wlr_allocator_autocreate(backend, renderer) : NULL;
-    if (!allocator || !renderer || !wlr_renderer_init_wl_shm(renderer, desktop.display) ||
+    if (!key_trace_ready || !tracing || !allocator || !renderer || !wlr_renderer_init_wl_shm(renderer, desktop.display) ||
         !wlr_compositor_create(desktop.display, 6, renderer) ||
         !wlr_subcompositor_create(desktop.display) || !wlr_data_device_manager_create(desktop.display))
         goto done;
@@ -1037,6 +1176,15 @@ done:
         FT_Done_Face(desktop.title_font);
     if (desktop.fonts)
         FT_Done_FreeType(desktop.fonts);
+    for (size_t i = 0; i < desktop.key_count; ++i)
+        fprintf(stdout, "W9KEY %zu %u %llu %llu %llu %llu %llu\n", i + 1, desktop.key_forwards[i].code,
+                (unsigned long long)desktop.key_forwards[i].ns,
+                (unsigned long long)desktop.key_forwards[i].received,
+                (unsigned long long)desktop.key_forwards[i].flushing,
+                (unsigned long long)desktop.key_forwards[i].frame_start,
+                (unsigned long long)desktop.key_forwards[i].frame_end);
+    free(desktop.key_forwards);
+    finish_probe(&desktop.probe);
     if (desktop.status)
         fputs("tunix-desktop: session failed\n", stderr);
     return desktop.status;

@@ -82,6 +82,10 @@ long control(unsigned operation, uintptr_t pointer) {
     if (operation == TU_INPUT_SWITCH_GRAPHICAL)
         return pointer ? -TU_EINVAL : seat::request_switch();
 #if TUNIX_SCHED_WAKE_PROFILE
+    if (operation == TU_INPUT_TRACE_SEAT_SEND) {
+        thread::interactive::event(pointer, thread::interactive::seat_send);
+        return 0;
+    }
     if (operation == TU_INPUT_TRACE_PUBLISH) {
         thread::interactive::event(pointer, thread::interactive::publication);
         return 0;
@@ -97,7 +101,7 @@ long control(unsigned operation, uintptr_t pointer) {
         const tunix_input_wait observation{runtime::sequence(), UINT64_MAX};
         return user::copy_to(*process.space, pointer, &observation, sizeof(observation)) ? 0 : -TU_EFAULT;
     }
-    if (operation == TU_INPUT_WAIT) {
+    if (operation == TU_INPUT_WAIT || operation == TU_INPUT_WAIT_LATENCY_SENSITIVE) {
         tunix_input_wait observation{};
         if (!user::copy_from(*process.space, &observation, pointer, sizeof(observation)))
             return -TU_EFAULT;
@@ -105,7 +109,8 @@ long control(unsigned operation, uintptr_t pointer) {
             return runtime::sequence() != static_cast<tunix_input_wait*>(p)->sequence;
         };
         user::InterruptWait registration(runtime::waiters());
-        const auto result = runtime::waiters().wait(changed, &observation, observation.deadline_ns, true);
+        const auto result = runtime::waiters().wait(changed, &observation, observation.deadline_ns,
+                true, nullptr, operation == TU_INPUT_WAIT_LATENCY_SENSITIVE);
         if (result == thread::WaitResult::interrupted)
             return -TU_EINTR;
         return result == thread::WaitResult::invalid ? -TU_EINVAL : 0;

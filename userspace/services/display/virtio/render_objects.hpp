@@ -1,4 +1,5 @@
 #pragma once
+#include "render_budget.hpp"
 #include "render_commands.hpp"
 #include "virgl_batch.hpp"
 #include "virgl_state.hpp"
@@ -36,19 +37,45 @@ template <class Driver> class RenderObjects {
     struct Private {
         Node node;
         uint32_t handle, context;
-        int reservation;
+        uint64_t bytes;
         tunix_virgl_resource layout;
     };
     Index private_;
     Index textures_, names_, attached_;
     Driver& driver_;
+    RenderBudget budget_;
 
     static unsigned __int128 key(uint32_t context, uint64_t value) {
         return (static_cast<unsigned __int128>(context) << 64) | value;
     }
 
+    int create_texture(int fd, const tunix_render_allocation& allocation, Texture*& result) {
+        auto* texture = static_cast<Texture*>(calloc(1, sizeof(Texture)));
+        if (!texture)
+            return ENOMEM;
+        texture->watch = ioctl(fd, TU_RENDER_WATCH, nullptr);
+        const int error = texture->watch < 0 ? errno
+            : driver_.render_texture(allocation.layout, texture->handle);
+        if (error) {
+            if (texture->watch >= 0)
+                close(texture->watch);
+            free(texture);
+            return error;
+        }
+        if (!textures_.insert(texture->node, allocation.allocation, texture))
+            _exit(1);
+        result = texture;
+        return 0;
+    }
+
 public:
     explicit RenderObjects(Driver& driver) : driver_(driver) {}
+    RenderBudget& budget() { return budget_; }
+
+    void report_pressure() const {
+        dprintf(2, "virtio-gpu: descriptor pressure private=%zu textures=%zu bindings=%zu\n",
+                private_.count(), textures_.count(), names_.count());
+    }
 
     int bind(uint32_t context, uint64_t sequence, uint32_t& issued, int fd, bool create,
              uint32_t& name, int& watch, uint64_t& identity, bool immutable = false) {
@@ -72,21 +99,10 @@ public:
         auto* texture = node ? static_cast<Texture*>(node->object) : nullptr;
         int error = 0;
         if (create && !texture) {
-            texture = static_cast<Texture*>(calloc(1, sizeof(Texture)));
-            if (!texture)
-                error = ENOMEM;
-            else if ((texture->watch = ioctl(fd, TU_RENDER_WATCH, nullptr)) < 0)
-                error = errno;
-            else if (!(error = driver_.render_texture(info.layout, texture->handle))) {
-                if (!textures_.insert(texture->node, info.allocation, texture))
-                    _exit(1);
+            error = create_texture(fd, info, texture);
+            if (!error) {
                 watch = texture->watch;
                 identity = info.allocation;
-            }
-            if (error && texture) {
-                if (texture->watch >= 0)
-                    close(texture->watch);
-                free(texture);
             }
         } else if (!texture)
             error = ESTALE;
@@ -146,9 +162,7 @@ public:
         bytes = bytes * (buffer ? 1 : 4) + sizeof(Private);
         auto* resource = static_cast<Private*>(calloc(1, sizeof(Private)));
         if (!resource) return ENOMEM;
-        resource->reservation = ioctl(0, TU_RENDER_RESERVE, &bytes);
-        if (resource->reservation < 0) {
-            const auto error = errno;
+        if (const auto error = budget_.acquire(bytes)) {
             free(resource);
             return error;
         }
@@ -168,18 +182,19 @@ public:
             }
         }
         if (error) {
-            close(resource->reservation);
+            budget_.release(bytes);
             free(resource);
             return error;
         }
         resource->context = context;
         resource->layout = layout;
+        resource->bytes = bytes;
         name = ++issued;
         if (!private_.insert(resource->node, key(context, name), resource)) _exit(1);
         return 0;
     }
 
-    int export_private(uint32_t context, uint64_t sequence, uint32_t& issued,
+    int export_private(uint32_t context, uint64_t sequence,
                        uint32_t source_name, int& watch, uint64_t& identity, int& reply) {
         auto* node = private_.find(key(context, source_name));
         if (!node) return ENOENT;
@@ -189,26 +204,33 @@ public:
         tunix_render_layout layout{width, height, TU_RENDER_SAMPLE | TU_RENDER_TARGET, 0};
         const int write_leaf = ioctl(0, TU_RENDER_CREATE, &layout);
         if (write_leaf < 0) return errno;
-        uint32_t snapshot{};
-        int error = bind(context, sequence, issued, write_leaf, true, snapshot, watch, identity);
+        tunix_render_import allocation{write_leaf, 0, {}};
+        Texture* target{};
+        int error = ioctl(0, TU_RENDER_IMPORT, &allocation) ? errno
+            : create_texture(write_leaf, allocation.allocation, target);
         if (!error) {
-            auto& target = *static_cast<Binding*>(names_.find(key(context, snapshot))->object);
+            watch = target->watch;
+            identity = allocation.allocation.allocation;
+            // The full blit initializes the texture before a read-only
+            // leaf is published. Keep this destination private until then.
+            driver_.render_resource(0x202, context, target->handle);
             RenderBlit region{{1, 0, 0, width, height}, {2, 0, 0, width, height}};
             BlitSubmission draw{};
             Header header{};
             header.context = context;
             auto resolve = [&](uint32_t name, RenderAccess, RenderView& view) {
                 view = name == 1 ? RenderView{source.handle, width, height, source.layout.format}
-                                 : RenderView{target.texture->handle, width, height};
+                                 : RenderView{target->handle, width, height};
                 return true;
             };
             if (!encode_blit(region, header, resolve, draw) || !driver_.render_blit(context, draw))
                 _exit(1);
-            target.texture->immutable = true;
+            driver_.render_resource(0x203, context, target->handle);
+            target->immutable = true;
+            target->written = {context, sequence};
             unsigned rights = TU_RENDER_SAMPLE;
             reply = ioctl(write_leaf, TU_RENDER_DERIVE, &rights);
             if (reply < 0) error = errno;
-            drop(context, snapshot);
         }
         close(write_leaf);
         return error;
@@ -221,7 +243,7 @@ public:
         driver_.render_resource(0x203, context, resource->handle);
         driver_.render_resource(0x102, 0, resource->handle);
         if (!private_.remove(*node)) _exit(1);
-        close(resource->reservation);
+        budget_.release(resource->bytes);
         free(resource);
         return 0;
     }

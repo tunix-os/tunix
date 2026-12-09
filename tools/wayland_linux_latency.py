@@ -1,4 +1,4 @@
-"""Run the W4 Linux reference with the same RFB observer as the Tunix guest."""
+"""Run the Linux/Weston reference with the Tunix benchmark's RFB observer."""
 import argparse
 import json
 import re
@@ -21,14 +21,28 @@ def main():
     parser.add_argument("--vendor", choices=("amd", "intel"), default="amd")
     parser.add_argument("--pins", default="1,2")
     parser.add_argument("--helpers", default="0,8,16,24")
+    parser.add_argument("--load", choices=("idle", "cpu", "io", "gpu"))
+    parser.add_argument("--samples", type=int, default=1000)
+    parser.add_argument("--keys", choices=("paced", "burst"))
+    parser.add_argument("--seed", type=int, default=1)
     args = parser.parse_args()
     pins, helpers = [list(map(int, value.split(","))) for value in (args.pins, args.helpers)]
+    if args.samples < 1 or (not args.load and args.samples != 1000):
+        parser.error("a variable sample count requires a W9 load case")
+    if args.keys and not args.load:
+        parser.error("key latency requires an explicit load case")
+    workers = len(pins) if args.load == "cpu" else int(args.load in ("io", "gpu"))
     helpers = renderer_helpers(pins, helpers)
     validate_pins(pins, helpers, host_topology())
     args.results.mkdir(parents=True, exist_ok=True)
     serial = args.results / "linux.serial"
     with tempfile.TemporaryDirectory() as tmp:
         qmp, rfb = Path(tmp) / "qmp", Path(tmp) / "rfb"
+        boot_args = "console=ttyS0 rdinit=/init"
+        if args.load:
+            boot_args += f" w9.load={args.load} w9.samples={args.samples} w9.workers={workers}"
+        if args.keys:
+            boot_args += " i8042.direct w9.keys=1"
         cmd = ["env", "GALLIUM_THREAD=0", "mesa_glthread=false", "taskset", "-c", ",".join(map(str, helpers)), "build/tools/qemu-build/qemu-system-x86_64",
                "-machine", "q35,kernel-irqchip=split", "-accel", "kvm",
                *native_wait_args("host,migratable=off", native_wait_profile()),
@@ -39,8 +53,17 @@ def main():
                            if args.vendor == "amd" else "intel-iommu,intremap=on,device-iotlb=off"),
                "-display", "egl-headless", "-vnc", f"unix:{rfb}", "-serial", f"file:{serial}",
                "-kernel", str(args.kernel), "-initrd", str(args.initrd),
-               "-append", "console=ttyS0 rdinit=/init", "-no-reboot",
+               "-append", boot_args, "-no-reboot",
                "-qmp", f"unix:{qmp},server=on,wait=off", "-S"]
+        if args.load == "io":
+            disk = Path(tmp) / "writeback.ext2"
+            with disk.open("wb") as image:
+                image.truncate(128 * 1024 * 1024)
+            subprocess.run(["mkfs.ext2", "-qF", str(disk)], check=True)
+            cmd += ["-device", "pcie-root-port,id=storage,bus=pcie.0,addr=5,chassis=5",
+                    "-device", "ich9-ahci,id=ahci,bus=storage,addr=0",
+                    "-drive", f"file={disk},format=raw,if=none,id=ext2,cache=writeback",
+                    "-device", "ide-hd,drive=ext2,bus=ahci.0,logical_block_size=512,physical_block_size=4096"]
         serial.unlink(missing_ok=True)
         (args.results / "command.json").write_text(json.dumps(cmd, indent=2))
         process = subprocess.Popen(cmd)
@@ -49,7 +72,8 @@ def main():
             placement = pin_vcpus(monitor, process, pins, helpers, place_render_helpers=True)
             monitor.command("cont")
             deadline = time.monotonic() + 25
-            while not serial.exists() or b"Wayland latency ready" not in serial.read_bytes():
+            ready = b"Key latency ready" if args.keys else b"Wayland latency ready"
+            while not serial.exists() or ready not in serial.read_bytes():
                 if process.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError(f"Linux client did not start; see {serial}")
                 time.sleep(.1)
@@ -61,19 +85,34 @@ def main():
                 placement["warmup_moves"] = pin_helpers(process, placement)
                 placement["measurement_start"] = verify_affinity(process, placement)
 
-            with socket.socket(socket.AF_UNIX) as connection:
-                connection.settimeout(5)
-                connection.connect(str(rfb))
-                with (args.results / "linux.jsonl").open("w") as stream:
-                    observe(connection, 940, 520, 1000, 1, stream, after_warmup=placed)
+            if args.keys:
+                from wayland_key_latency import inject
+                placed()
+                order = inject(monitor, args.samples, args.keys, args.seed)
+            else:
+                with socket.socket(socket.AF_UNIX) as connection:
+                    connection.settimeout(5)
+                    connection.connect(str(rfb))
+                    with (args.results / "linux.jsonl").open("w") as stream:
+                        observe(connection, 940, 520, args.samples, 1, stream, after_warmup=placed)
             placement["after"] = verify_affinity(process, placement)
             (args.results / "affinity.json").write_text(json.dumps(placement, indent=2))
             # One final, unmeasured key asks the probe to exit. PID 1 then
             # powers down this disposable Linux initramfs.
-            monitor.command("send-key", {"keys": [{"type": "qcode", "data": "a"}]})
+            if not args.keys:
+                monitor.command("send-key", {"keys": [{"type": "qcode", "data": "a"}]})
             monitor.close()
-            if process.wait(timeout=10) or b"W4_CLIENT_EXIT_OK" not in serial.read_bytes():
+            if process.wait(timeout=45 if args.keys else 10) or b"W4_CLIENT_EXIT_OK" not in serial.read_bytes():
                 raise RuntimeError("Linux reference failed to finish the client and power off")
+            if args.keys:
+                from wayland_key_latency import collect_linux
+                collect_linux(serial.read_text(errors="replace").replace("\r", ""),
+                              args.results, args.load, len(pins), order)
+            elif args.load:
+                from wayland_w9 import work_rows
+                report = work_rows(serial.read_text(errors="replace").replace("\r", ""),
+                                   f"gui-{args.load}", workers)
+                (args.results / "w9-work.json").write_text(json.dumps(report, indent=2) + "\n")
         finally:
             if process.poll() is None:
                 process.terminate()

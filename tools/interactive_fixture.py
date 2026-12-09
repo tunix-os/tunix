@@ -76,14 +76,22 @@ def read_physical(qtest, ranges):
             return results
 
 
+def read_profile_rows(qtest, pages):
+    data = read_physical(qtest, [(p, 4096) for row in pages for p in row])
+    return [b''.join(data[i:i+3]) for i in range(0, len(data), 3)]
+
+
+def input_trace(rows):
+    return b''.join(row[128:128+11072] for row in rows)
+
+
 def snapshot(qmp, qtest, kernel, cpus):
     qmp_commands(qmp, [('stop', {})])
     try:
         pages = profile_pages(qtest, kernel, cpus)
-        data = read_physical(qtest, [(p, 4096) for row in pages for p in row])
-        rows = [b''.join(data[i:i+3]) for i in range(0, len(data), 3)]
+        rows = read_profile_rows(qtest, pages)
         return dict(wake_placement=b''.join(row[64:128] for row in rows),
-                    interactive_trace=b''.join(row[128:128+11072] for row in rows))
+                    interactive_trace=input_trace(rows))
     finally:
         qmp_commands(qmp, [('cont', {})])
 
@@ -97,16 +105,22 @@ def key_cursors(qtest, kernel, cpus):
             read_physical(qtest, [(row[0] + 128, 8) for row in pages])]
 
 
-def input_chains(cursors, trace, phases=5):
-    events = {}
+def input_events(cursors, trace):
     for cpu, cursor in enumerate(cursors):
         offset = cpu * 11072
         written, = struct.unpack_from('<Q', trace, offset)
         for index in range(max(cursor, written-256), written):
             key, when, wake, dispatch, phase, origin = struct.unpack_from(
                 '<4Q2I', trace, offset + 792 + (index % 256) * 40)
-            if origin != cpu or phase > 4:
+            if origin != cpu or phase > 10:
                 raise ValueError('invalid sampled input event')
+            yield key, when, wake, dispatch, phase, cpu
+
+
+def input_chains(cursors, trace, phases=5):
+    events = {}
+    for key, when, wake, dispatch, phase, cpu in input_events(cursors, trace):
+        if phase < phases:
             events.setdefault(key, {})[phase] = [when, cpu, wake, dispatch]
     chains = []
     for key, event in events.items():

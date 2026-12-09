@@ -13,6 +13,9 @@ struct SeatLink {
     tunix_graphical_seat route{0, 0, 0, TU_SEAT_TERMINAL, 0};
     tunix_seat_event pending[TU_SEAT_PACKET_EVENTS];
     unsigned count = 0;
+#if TUNIX_KEY_LATENCY_PROFILE
+    uint64_t traces[TU_SEAT_PACKET_EVENTS];
+#endif
     bool resync = false;
 
     bool text() const { return route.fd == TU_SEAT_TERMINAL; }
@@ -42,6 +45,11 @@ struct SeatLink {
         if (!active() || !count)
             return;
         const size_t bytes = count * sizeof(pending[0]);
+#if TUNIX_KEY_LATENCY_PROFILE
+        for (unsigned i = 0; i < count; ++i)
+            if (traces[i])
+                tunix_input_service(TU_INPUT_TRACE_SEAT_SEND, reinterpret_cast<void*>(traces[i]));
+#endif
         if (send(route.fd, pending, bytes, MSG_NOSIGNAL | MSG_DONTWAIT) != ssize_t(bytes)) {
             if (errno != EAGAIN && errno != EINTR) {
                 discard();
@@ -52,13 +60,21 @@ struct SeatLink {
         count = 0;
     }
 
-    void emit(uint32_t kind, uint32_t time, int32_t a = 0, int32_t b = 0) {
+    void emit(uint32_t kind, uint32_t time, int32_t a = 0, int32_t b = 0, uint64_t trace = 0) {
         if (!active())
             return;
         if (resync && kind != TU_SEAT_RESET) {
+#if TUNIX_KEY_LATENCY_PROFILE
+            traces[count] = 0;
+#endif
             pending[count++] = {TU_SEAT_RESET, time, 0, 0};
         }
         resync = false;
+#if TUNIX_KEY_LATENCY_PROFILE
+        traces[count] = trace;
+#else
+        (void)trace;
+#endif
         pending[count++] = {kind, time, a, b};
         if (count == TU_SEAT_PACKET_EVENTS)
             flush();

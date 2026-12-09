@@ -409,6 +409,15 @@ void apply_schedule_offstack(Thread& task) {
 void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
     if (t.on_cpu)
         debug::panic("scheduler", "publishing active stack");
+#if TUNIX_SCHED_EEVDF
+    const auto expedite_until = t.expedite_until;
+#endif
+    t.expedite_until = 0;
+#if TUNIX_KEY_LATENCY_PROFILE
+    const bool trace_latency = t.profile_latency_enqueue;
+    t.profile_latency_enqueue = false;
+    (void)trace_latency;
+#endif
 #if TUNIX_PERF_TESTS
     // Preserve the original timestamp when affinity revalidation requeues a
     // detached candidate. Blocked time and on-stack handoff time are excluded.
@@ -462,6 +471,12 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
                 t.cpu = target;
                 __atomic_store_n(&t.state, State::ready, __ATOMIC_RELEASE);
                 fair_link(old, t);
+                if (expedite_until)
+                    old.fair.expedite(t.fair, expedite_until);
+#if TUNIX_KEY_LATENCY_PROFILE
+                if (trace_latency)
+                    old.fair.trace_wake(t.fair);
+#endif
                 __atomic_add_fetch(&old.load, 1u, __ATOMIC_RELAXED);
             }
         }
@@ -492,6 +507,12 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
             t.fair_cpu = t.cpu.value;
         }
         fair_link(s, t);
+        if (expedite_until)
+            s.fair.expedite(t.fair, expedite_until);
+#if TUNIX_KEY_LATENCY_PROFILE
+        if (trace_latency)
+            s.fair.trace_wake(t.fair);
+#endif
 #else
         s.policy.enqueue(t);
 #endif
@@ -1438,6 +1459,9 @@ void wake_locked(Thread& t) {
         debug::panic("wait", "wake of non-waiting thread");
 #if TUNIX_SCHED_WAKE_PROFILE
     t.profile_pending = clock::now();
+#endif
+#if TUNIX_KEY_LATENCY_PROFILE
+    t.profile_latency_enqueue = t.latency_sensitive_wait;
 #endif
     x86::CpuId target = automatic_cpu;
 #if TUNIX_SCHED_WAKE_PROFILE || TUNIX_SCHED_EEVDF

@@ -131,6 +131,11 @@ struct Thread {
 #if TUNIX_SCHED_WAKE_PROFILE
     uint64_t profile_pending = 0, profile_wake = 0, profile_dispatch = 0;
 #endif
+#if TUNIX_KEY_LATENCY_PROFILE
+    bool profile_latency_enqueue = false;
+#endif
+    bool latency_sensitive_wait = false;
+    uint64_t expedite_until = 0;
     bool timed_park = false, wait_pin_released = false;
     WaitResult wait_result = WaitResult::invalid;
     bool waiting = false;

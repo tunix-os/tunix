@@ -62,15 +62,25 @@ void dispatched() {
     ++rows[x86::current_cpu().id.value].trace.dispatches;
 }
 
-void event(uint64_t sequence, Phase phase) {
+void event(uint64_t sequence, Phase phase, uint64_t observed_ns) {
     if (!sequence)
         return;
     x86::IrqGuard guard;
     const auto cpu = x86::current_cpu().id.value;
     auto& trace = rows[cpu].trace;
     const auto* t = current();
+#if TUNIX_SCHED_EEVDF && TUNIX_KEY_LATENCY_PROFILE
+    // Associate the first fair-policy decision with the report consumed by
+    // this dispatch. A running consumer or idle direct pick may lack a check.
+    if (phase == input_fetch && t && t->fair.wake_decision_ns &&
+        t->profile_wake <= t->fair.wake_decision_ns &&
+        t->fair.wake_decision_ns <= t->profile_dispatch)
+        trace.recent[trace.written++ % 256] = {
+            sequence, t->fair.wake_decision_ns, t->profile_wake, t->profile_dispatch,
+            t->fair.wake_selected ? input_selected : input_deferred, cpu};
+#endif
     trace.recent[trace.written++ % 256] = {
-        sequence, clock::now(), t ? t->profile_wake : 0, t ? t->profile_dispatch : 0, phase, cpu};
+        sequence, observed_ns ? observed_ns : clock::now(), t ? t->profile_wake : 0, t ? t->profile_dispatch : 0, phase, cpu};
 }
 
 void latency(Delay delay, uint64_t ns) {

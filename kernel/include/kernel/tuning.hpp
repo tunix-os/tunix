@@ -91,6 +91,7 @@ enum Key : unsigned {
     free_pages,
     scheduler_request,
     scheduler_adaptive,
+    scheduler_input_wakeup,
     scheduler_idle_wake,
     scheduler_smt,
     scheduler_smt_process,

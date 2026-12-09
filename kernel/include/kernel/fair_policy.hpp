@@ -28,6 +28,11 @@ public:
         return node_.identity;
     }
 
+#if TUNIX_KEY_LATENCY_PROFILE
+    uint64_t wake_decision_ns = 0;
+    bool wake_selected = false;
+#endif
+
     const FairEntity& account() const {
         return account_;
     }
@@ -64,14 +69,21 @@ struct FairDecision {
 class FairPolicy {
 public:
     static constexpr uint32_t short_burst_ns = 1000000;
+    static constexpr uint64_t expedited_dispatch_ns = 50000;
 
     /// Optional lock-free tuning read at expiry. The callback must return a valid request length.
     explicit constexpr FairPolicy(uint64_t (*renewal_length)(bool short_burst) = nullptr)
         : renewal_length_(renewal_length) {}
     bool admit(FairTask& task, uint64_t now, int64_t lag = 0);
     bool wake(FairTask& task, uint64_t now);
-    // Selection is always strict. A bounded dispatch protection interval may
-    // defer subsequent fairness preemption; it never discounts charged service.
+    /// Called after enqueue. Only a kernel-admitted wait supplies an expiry.
+    void expedite(FairTask& task, uint64_t expires);
+#if TUNIX_KEY_LATENCY_PROFILE
+    void trace_wake(FairTask& task);
+#endif
+    // Select by virtual deadline unless an eligible waiter has an active
+    // wakeup preference. Dispatch protection can defer ordinary preemption while
+    // CPU service continues to charge the same ledger.
     bool begin(uint64_t now, FairTask*& task, uint64_t protection_ns = 0);
     bool stop(uint64_t now, FairStop disposition);
     /// End fair accounting for a class change on the same active stack.
@@ -122,7 +134,13 @@ private:
     uint64_t (*renewal_length_)(bool short_burst);
     FairAccount account_;
     FairQueue ready_;
+    FairTask* expedited(uint64_t now);
     FairTask* current_ = nullptr;
+    FairTask* expedited_ = nullptr;
+#if TUNIX_KEY_LATENCY_PROFILE
+    FairTask* traced_wake_ = nullptr;
+#endif
+    uint64_t expedite_until_ = 0;
     size_t owned_ = 0;
     uint64_t observed_ = 0, protection_left_ = 0;
     bool clock_started_ = false;

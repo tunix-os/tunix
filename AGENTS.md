@@ -317,6 +317,13 @@ Use benchmark-wayland-interactive for isolated key-to-RFB-pixel measurements.
 WAYLAND_LATENCY_TRACE=1 collects guest input, client, compositor and driver
 intervals. Run the Linux/Weston reference sequentially at the same active
 mode. The graphics render plan documents the frontend control and raw results.
+Use benchmark-wayland-w9 for the production wlroots desktop under CPU, storage
+and VirGL load. Keep raw times and worker progress together. Guest driver reply
+and host RFB observations use separate clocks and neither measures panel scanout.
+Use benchmark-wayland-keys to measure PS/2 IRQ-handler entry to the client
+callback. Pair Tunix and Linux with matching seeds and scan set 2. Never pool
+older post-read results with IRQ-entry samples. TVVT_W9_TRACE=1 splits the
+keyboard path at compositor dispatch without a client redraw.
 Use `benchmark-tvvt-interactive` for the full TVVT and Waybar desktop with
 idle and CPU-loaded GUI and terminal cases. Run Pixman and
 `TVVT_NATIVE_RENDERER=egl` sequentially. Keep the fixed-cadence host listener

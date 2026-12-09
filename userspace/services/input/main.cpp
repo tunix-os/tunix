@@ -169,7 +169,13 @@ void merge(bool deliver = true) {
                         tunix_input_service(TU_INPUT_TRACE_PUBLISH,
                                             reinterpret_cast<void*>(terminal_link.trace_id));
 #endif
-                    seat_link.emit(TU_SEAT_KEY, time / 1000000, code, keys.contains(usage));
+                    const bool down = keys.contains(usage);
+                    uint64_t trace = 0;
+#if TUNIX_KEY_LATENCY_PROFILE
+                    if (down)
+                        trace = terminal_link.trace_id;
+#endif
+                    seat_link.emit(TU_SEAT_KEY, time / 1000000, code, down, trace);
                 }
             }
         }
@@ -304,7 +310,10 @@ extern "C" int main(int argc, char** argv) {
                             !__atomic_load_n(&terminal_link.control->identity, __ATOMIC_ACQUIRE);
         tunix_input_event denied{};
         const bool refused = tunix_input_service(TU_INPUT_NEXT, &denied) == -1 && errno == EPERM;
-        _exit(closed && refused ? 0 : 1);
+        tunix_input_wait wait{};
+        const bool wait_refused = tunix_input_service(TU_INPUT_WAIT_LATENCY_SENSITIVE, &wait) == -1 &&
+                                  errno == EPERM;
+        _exit(closed && refused && wait_refused ? 0 : 1);
     }
     int status;
     if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status))
@@ -406,13 +415,17 @@ extern "C" int main(int argc, char** argv) {
 #if TUNIX_SCHED_WAKE_PROFILE
         terminal_link.trace_id = 0;
 #endif
-        if (!outputs())
-            return 6;
-        if (!layout.tick(now(), emit, nullptr))
-            lose();
         if (seat_link.active() && seat_link.resync && !seat_link.count)
             seat_link.emit(TU_SEAT_RESET, now() / 1000000);
+        // Let the compositor run while this worker handles LED completions
+        // and terminal repeat. The bounded report batch still sends together.
         seat_link.flush();
+        if (!outputs())
+            return 6;
+        if (!layout.tick(now(), emit, nullptr)) {
+            lose();
+            seat_link.flush();
+        }
         if (drained == 64)
             continue;
         observation.deadline_ns = layout.repeat_deadline();
@@ -421,7 +434,7 @@ extern "C" int main(int argc, char** argv) {
             if (retry < observation.deadline_ns)
                 observation.deadline_ns = retry;
         }
-        if (tunix_input_service(TU_INPUT_WAIT, &observation) && errno != EINTR)
+        if (tunix_input_service(TU_INPUT_WAIT_LATENCY_SENSITIVE, &observation) && errno != EINTR)
             return 2;
     }
 }

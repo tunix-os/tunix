@@ -138,6 +138,14 @@ lane extents and the context's command allowance charge the GPU service budget.
 The submit quantum follows the private command-page layout. Lane size and
 application texture counts can grow independently within the available budget.
 
+The driver accounts private VirGL textures, buffers and state objects through
+one growable reservation. `TU_RENDER_RESIZE_RESERVATION` sets its byte charge
+while the reservation and its provider incarnation are live. It takes a
+positive byte count and leaves the charge intact on refusal. Registry ownership
+serializes growth, and bytes become reusable after confirmed hardware retirement.
+Transferable allocations still carry individual lifetime references.
+[W9 GPU workload](graphics-render-plan.md#wayland-w9)
+
 The provider only publishes this endpoint for a VirGL v2 capset with BGRA8
 sample/render support, a nonzero 2D texture limit and the clear-texture feature.
 The wire audit uses virglrenderer 1.2.0's `virgl_hw.h`, `virgl_protocol.h`
@@ -163,8 +171,12 @@ carry no display authority.
 | End lease | Disable the output, detach sources, retire both fronts and release the connector reservation. A later owner presents its own content. |
 | Lose driver | Report EOF to the holder. Device retirement handles outstanding command and scanout references before rebinding. |
 
-EGL export makes one GPU snapshot blit. Scanout of that immutable source uses its existing texture. Mutable sources use one GPU copy per frame. Status acknowledges completed GPU and device commands rather
-than a measured vblank. The mutable path reuses two mode-sized fronts. The snapshot path retains the active leaf and a prepared replacement.
+EGL export initializes a private destination with one full GPU blit. The
+driver waits for completion before publishing the immutable sampling leaf.
+Scanout uses that texture directly. The mutable path copies into one of two
+reusable mode-sized fronts. The snapshot path retains the active leaf and a
+prepared replacement. Status acknowledges completed GPU and device commands,
+with vblank timing outside the lease contract.
 The Wayland compositor uses the same output lease when presenting EGL windows.
 
 ## Software compositor enrollment

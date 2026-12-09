@@ -19,7 +19,7 @@ class WaitQueue {
 public:
     using Predicate = bool (*)(void*);
     WaitResult wait(Predicate predicate, void* context, uint64_t deadline = UINT64_MAX,
-                    bool interruptible = false, bool* parked = nullptr);
+                    bool interruptible = false, bool* parked = nullptr, bool latency_sensitive = false);
     /// Wait for an absolute UTC deadline, including changes to the UTC anchor.
     WaitResult wait_realtime(Predicate, void*, uint64_t deadline, bool interruptible = false);
     /// Wake this thread only if its current wait belongs to this queue.
@@ -28,6 +28,9 @@ public:
     void wake_one();
     /// Notify every currently queued waiter; predicates must still be rechecked.
     void wake_all();
+    /// An admitted kernel event may expedite one enrolled waiter. Supply
+    /// source-owned admission state accessed only under this queue's lock.
+    void wake_latency_sensitive(uint64_t& next_expedite, bool enabled);
 
 private:
     friend struct Thread;
@@ -35,7 +38,7 @@ private:
     Thread* head_ = nullptr;
     Thread* tail_ = nullptr;
     void remove(Thread& thread);
-    void wake(Thread& thread, WaitResult result);
+    void wake(Thread& thread, WaitResult result, uint64_t expedite_until = 0);
 };
 
 /// Called after publishing a UTC anchor and before admitting another clock step.

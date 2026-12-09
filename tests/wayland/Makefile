@@ -16,8 +16,8 @@ xdg-shell-client.h: $(XDG)
 xdg-shell-protocol.c: $(XDG)
 	wayland-scanner private-code $< $@
 
-wayland-latency: latency.c window.h seat_events.h xdg-shell-client.h xdg-shell-protocol.c
-	$(CC) $(CFLAGS) $(LDFLAGS) -Wall -Wextra -o $@ latency.c xdg-shell-protocol.c -lwayland-client -lxkbcommon
+wayland-latency: latency.c latency_load.c latency_load.h window.h seat_events.h xdg-shell-client.h xdg-shell-protocol.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -Wall -Wextra -o $@ latency.c latency_load.c xdg-shell-protocol.c -lwayland-client -lxkbcommon -lEGL -lGLESv2
 
 wayland-session-test: session.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wall -Wextra -Werror -o $@ $<

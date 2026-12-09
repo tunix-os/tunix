@@ -131,6 +131,32 @@ bool Ledger::charge(Lease& lease, uint64_t incarnation, uint64_t image, const Bu
     return true;
 }
 
+bool Ledger::resize_dma(Lease& lease, uint64_t incarnation, uint64_t image,
+                        Charge& charge, uint64_t bytes) {
+    const auto current = role(lease, incarnation, image);
+    const auto amount = charge.amount_;
+    if (current == Role::none || charge.owner_ != this || charge.lease_ != &lease ||
+        !bytes || !amount.dma_bytes || amount.device_grants || amount.dma_objects ||
+        amount.irq_routes || amount.publications)
+        return false;
+    auto& total = used_[index(current)];
+    if (bytes > amount.dma_bytes) {
+        const Budget added{.dma_bytes = bytes - amount.dma_bytes};
+        const auto* ceiling = device_ceiling(current);
+        if (!service_policy::fits(lease.used_, added, lease.profile_->per_instance) ||
+            !service_policy::fits(total, added, ceiling ? ceiling->total : lease.profile_->total))
+            return false;
+        lease.used_.dma_bytes += added.dma_bytes;
+        total.dma_bytes += added.dma_bytes;
+    } else {
+        const uint64_t released = amount.dma_bytes - bytes;
+        lease.used_.dma_bytes -= released;
+        total.dma_bytes -= released;
+    }
+    charge.amount_.dma_bytes = bytes;
+    return true;
+}
+
 DeviceIdentity Ledger::device(const Lease& lease) const {
     return lease.owner_ == this ? lease.device_ : DeviceIdentity{};
 }

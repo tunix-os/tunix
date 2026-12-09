@@ -41,6 +41,12 @@ void FairPolicy::index(FairTask& t) {
 }
 
 void FairPolicy::unindex(FairTask& t) {
+#if TUNIX_KEY_LATENCY_PROFILE
+    if (traced_wake_ == &t)
+        traced_wake_ = nullptr;
+#endif
+    if (expedited_ == &t)
+        expedited_ = nullptr;
     if (t.state_ == FairState::ready)
         invariant(ready_.remove(t.node_));
 }
@@ -131,10 +137,34 @@ bool FairPolicy::wake(FairTask& t, uint64_t now) {
     return true;
 }
 
+void FairPolicy::expedite(FairTask& task, uint64_t expires) {
+    if (task.owner_ == this && task.state_ == FairState::ready && expires > observed_) {
+        expedited_ = &task;
+        expedite_until_ = expires;
+    }
+}
+
+#if TUNIX_KEY_LATENCY_PROFILE
+void FairPolicy::trace_wake(FairTask& task) {
+    task.wake_decision_ns = 0;
+    traced_wake_ = &task;
+}
+#endif
+
+FairTask* FairPolicy::expedited(uint64_t now) {
+    if (expedited_ && now >= expedite_until_)
+        expedited_ = nullptr;
+    return expedited_ && account_.eligible(expedited_->account_) ? expedited_ : nullptr;
+}
+
 bool FairPolicy::begin(uint64_t now, FairTask*& out, uint64_t protection_ns) {
     if (current_ || protection_ns > FairAccount::maximum_request || !advance(now))
         return false;
-    auto* t = task(ready_.eligible(account_.virtual_time()));
+    auto* t = expedited(now);
+    if (t)
+        protection_ns = expedited_dispatch_ns;
+    else
+        t = task(ready_.eligible(account_.virtual_time()));
     if (t) {
         unindex(*t);
         t->state_ = FairState::running;
@@ -314,6 +344,21 @@ bool FairPolicy::observe(uint64_t now, FairDecision& decision) {
                             ? protection_left_
                             : current_->account_.remaining();
     }
+    // An existing handoff or imminent fair boundary can take the reservation
+    // in begin(). Interrupt the runner early only when the next ordinary
+    // scheduling opportunity would arrive later than the expedited quantum.
+    if (auto* urgent = expedited(now); urgent && (!current_ || next.after_ns > expedited_dispatch_ns)) {
+        next.candidate = urgent;
+        next.preempt = current_ != nullptr;
+        next.after_ns = 0;
+    }
+#if TUNIX_KEY_LATENCY_PROFILE
+    if (traced_wake_) {
+        traced_wake_->wake_decision_ns = now;
+        traced_wake_->wake_selected = next.candidate == traced_wake_;
+        traced_wake_ = nullptr;
+    }
+#endif
     decision = next;
     return true;
 }

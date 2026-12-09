@@ -1,4 +1,5 @@
 #include "xdg-shell-client.h"
+#include "latency_load.h"
 
 #include <errno.h>
 #include <stdbool.h>
@@ -28,10 +29,75 @@
 
 /* Immutable pre-painted buffers keep allocation and disk activity outside
  * the measured input path. The host matches each update by its RGB value. */
-static void run_latency_window(unsigned last) {
+struct ClientTiming {
+    uint64_t delivered, submitted;
+};
+
+struct KeySample {
+    uint64_t arrived;
+    uint32_t code, state;
+};
+
+struct KeySamples {
+    struct KeySample *rows;
+    size_t count, capacity;
+};
+
+static void record_key(void *opaque, uint32_t code, uint32_t state) {
+    const uint64_t now = latency_clock(CLOCK_MONOTONIC);
+    struct KeySamples *samples = opaque;
+    // The terminal can grant focus before the shell's launching Enter is up.
+    if (!samples->count && state == WL_KEYBOARD_KEY_STATE_RELEASED)
+        return;
+    CHECK(samples->count < samples->capacity);
+    samples->rows[samples->count++] = (struct KeySample){now, code, state};
+}
+
+static void run_key_window(unsigned presses, const char *load, FILE *report) {
+    struct KeySamples samples = {.capacity = (size_t)presses * 2};
+    samples.rows = calloc(samples.capacity, sizeof(*samples.rows));
+    CHECK(samples.rows);
     struct Window window = {.display = wl_display_connect(NULL)};
     CHECK(window.display);
     create_window(&window, 96, 64);
+    xdg_toplevel_set_app_id(window.toplevel, "org.tunix.KeyLatency");
+    window.width = 96;
+    window.height = 64;
+    const int fd = backing(&window, 0x402080u);
+    struct wl_shm_pool *pool = wl_shm_create_pool(window.shm, fd, 96 * 64 * 4);
+    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, 96, 64, 96 * 4, WL_SHM_FORMAT_XRGB8888);
+    wl_shm_pool_destroy(pool);
+    close(fd);
+    wl_surface_attach(window.surface, buffer, 0, 0);
+    wl_surface_damage(window.surface, 0, 0, 96, 64);
+    wl_surface_commit(window.surface);
+    while (!window.input.keyboard_focus)
+        CHECK(wl_display_dispatch(window.display) >= 0);
+    window.input.observe_key = record_key;
+    window.input.key_context = &samples;
+    puts("Key latency ready");
+    CHECK(!fflush(stdout));
+    // Keep the initial surface unchanged and retain the trace in RAM until
+    // the last callback, so recording a sample never commits or logs a frame.
+    while (samples.count < samples.capacity)
+        CHECK(wl_display_dispatch(window.display) >= 0);
+    window.input.observe_key = NULL;
+    wl_buffer_destroy(buffer);
+    destroy_window(&window);
+    for (size_t i = 0; i < samples.count; ++i) {
+        const struct KeySample *row = &samples.rows[i];
+        fprintf(report, "KEYAPP %s %zu %u %u %llu\n", load, i + 1, row->code, row->state,
+                (unsigned long long)row->arrived);
+    }
+    free(samples.rows);
+}
+
+static void run_latency_window(unsigned last, const char *app_id, FILE *report) {
+    struct Window window = {.display = wl_display_connect(NULL)};
+    CHECK(window.display);
+    create_window(&window, 96, 64);
+    if (app_id)
+        xdg_toplevel_set_app_id(window.toplevel, app_id);
     window.width = 96;
     window.height = 64;
     enum { colors = 64 };
@@ -47,12 +113,21 @@ static void run_latency_window(unsigned last) {
     }
 
     const bool profile = getenv("TUNIX_LATENCY_TRACE") != NULL;
+    struct ClientTiming *timings = report ? calloc(last, sizeof(*timings)) : NULL;
+    CHECK(!report || timings);
     struct timespec delivered = {0};
     unsigned sequence = 0;
     for (;;) {
         wl_surface_attach(window.surface, buffers[sequence % colors], 0, 0);
         wl_surface_damage(window.surface, 0, 0, window.width, window.height);
         wl_surface_commit(window.surface);
+        if (timings && sequence) {
+            // The marshalled commit can be flushed by the next dispatch.
+            timings[sequence - 1] = (struct ClientTiming){
+                (uint64_t)delivered.tv_sec * 1000000000 + delivered.tv_nsec,
+                latency_clock(CLOCK_MONOTONIC),
+            };
+        }
         if (profile && sequence) {
             struct timespec submitted;
             clock_gettime(CLOCK_MONOTONIC, &submitted);
@@ -61,7 +136,7 @@ static void run_latency_window(unsigned last) {
                    (unsigned long long)delivered.tv_sec * 1000000000 + delivered.tv_nsec,
                    (unsigned long long)submitted.tv_sec * 1000000000 + submitted.tv_nsec);
             if (length > 0 && (size_t)length < sizeof(line))
-                (void)write(STDOUT_FILENO, line, (size_t)length);
+                CHECK(write(STDOUT_FILENO, line, (size_t)length) == length);
         }
         if (!sequence) {
             CHECK(wl_display_roundtrip(window.display) >= 0);
@@ -70,13 +145,19 @@ static void run_latency_window(unsigned last) {
         }
         while (window.input.key_presses == sequence)
             CHECK(wl_display_dispatch(window.display) >= 0);
-        if (profile)
+        if (profile || timings)
             clock_gettime(CLOCK_MONOTONIC, &delivered);
         sequence = window.input.key_presses;
         if (sequence > last)
             break;
     }
     destroy_window(&window);
+    if (timings) {
+        for (unsigned i = 0; i < last; ++i)
+            fprintf(report, "W9CLIENT %s %u %llu %llu\n", app_id, i + 1,
+                    (unsigned long long)timings[i].delivered, (unsigned long long)timings[i].submitted);
+        free(timings);
+    }
 }
 
 static void run_latency_terminal(unsigned last) {
@@ -130,15 +211,53 @@ static void start_workers(pid_t *pids, size_t count) {
 
 int main(int argc, char **argv) {
     if (argc == 1) {
-        run_latency_window(1064);
+        run_latency_window(1064, NULL, NULL);
         return 0;
     }
-    CHECK(argc == 4 && (!strcmp(argv[1], "gui") || !strcmp(argv[1], "terminal")));
+    const bool keys = argc == 5 && !strcmp(argv[1], "keys");
+    CHECK((argc == 4 || argc == 5) && (keys || !strcmp(argv[1], "gui") || !strcmp(argv[1], "terminal")));
     char *end;
     unsigned long samples = strtoul(argv[2], &end, 10);
     CHECK(*argv[2] && !*end && samples && samples <= UINT32_MAX - 65);
     unsigned long workers = strtoul(argv[3], &end, 10);
     CHECK(*argv[3] && !*end && workers <= SIZE_MAX / sizeof(pid_t));
+    if (argc == 5) {
+        const char *name = argv[4];
+        enum LoadKind kind = LOAD_CPU;
+        if (!strcmp(name, "gpu"))
+            kind = LOAD_GPU;
+        else if (!strcmp(name, "io"))
+            kind = LOAD_IO;
+        else
+            CHECK(!strcmp(name, "cpu") || (!strcmp(name, "idle") && !workers));
+        const char *destination = getenv("LATENCY_REPORT");
+        FILE *report = destination ? fopen(destination, "a") : stdout;
+        CHECK(report);
+        char id[48];
+        snprintf(id, sizeof(id), "org.tunix.W9.%s-%s", argv[1], name);
+        struct LatencyWorker *load = calloc(workers, sizeof(*load));
+        CHECK(load || !workers);
+        for (size_t i = 0; i < workers; ++i)
+            CHECK(!latency_worker_start(&load[i], kind));
+        if (keys)
+            run_key_window(samples + 64, name, report);
+        else if (!strcmp(argv[1], "terminal"))
+            run_latency_terminal(samples + 64);
+        else
+            run_latency_window(samples + 64, id, getenv("LATENCY_GUEST_TRACE") ? report : NULL);
+        for (size_t i = 0; i < workers; ++i) {
+            struct LatencyWork work;
+            CHECK(!latency_worker_stop(&load[i], &work));
+            fprintf(report, "W9WORK %s %zu %llu %llu %llu %llu\n", id, i,
+                    (unsigned long long)work.elapsed_ns, (unsigned long long)work.cpu_ns,
+                    (unsigned long long)work.units, (unsigned long long)work.batches);
+        }
+        CHECK(!fflush(report));
+        if (destination)
+            CHECK(!fclose(report));
+        free(load);
+        return 0;
+    }
     pid_t *pids = calloc(workers, sizeof(*pids));
     if (workers) {
         CHECK(pids);
@@ -147,7 +266,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "terminal"))
         run_latency_terminal(samples + 64);
     else
-        run_latency_window(samples + 64);
+        run_latency_window(samples + 64, NULL, NULL);
     for (unsigned long i = 0; i < workers; ++i)
         CHECK(!kill(pids[i], SIGTERM));
     for (unsigned long i = 0; i < workers; ++i) {

@@ -294,6 +294,11 @@ control, and verified thread placement. The VirGL guest report also records byte
 copied on successful partial SHM uploads and the bytes that full snapshots
 would have copied for those same updates.
 
+`benchmark-wayland-w9` adds storage and GPU load, joined guest timings and
+EGL frame pacing. [W9 benchmark](graphics-render-plan.md#wayland-w9)
+`benchmark-wayland-keys` times guest keyboard IRQ entry to a Wayland client
+callback with a static window. [Keyboard delivery benchmark](graphics-render-plan.md#wayland-key-latency)
+
 Both profiles use QEMU's EGL headless display listener with RFB capture to
 keep the host refresh cadence fixed. The listener also works with the guest's
 software renderer and avoids RFB's adaptive idle polling. The RFB frontend

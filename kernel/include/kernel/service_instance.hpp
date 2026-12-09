@@ -66,6 +66,8 @@ public:
     bool reclaim(Lease&);
     bool charge(Lease&, uint64_t incarnation, uint64_t image, const service_policy::Budget&,
                 Charge&);
+    /// Adjust an existing byte-only charge owned by this active lease.
+    bool resize_dma(Lease&, uint64_t incarnation, uint64_t image, Charge&, uint64_t bytes);
     bool release(Charge&);
     /// Atomically charge a hardware bundle and its per-device retained-instance
     /// slot. The slot survives grant release/revoke until final Lease reclamation.

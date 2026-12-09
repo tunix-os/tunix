@@ -1,0 +1,181 @@
+# Desktop interactivity roadmap (P0–P9)
+
+The P track evaluates how quickly an ordinary application can act on input while
+other work continues to make progress. Use the existing TVVT desktop from the
+first run. Introduce each new workload early enough to measure it on the unchanged
+scheduler. The ports and policy changes below are planned work.
+See [current scheduling policy](scheduler-plan.md), [interactive benchmarks](scheduler-interactive.md)
+and [W9 graphics measurements](graphics-render-plan.md).
+
+## Implementation and decision gates
+
+| Stage | Implementation | Evidence to advance |
+| --- | --- | --- |
+| P0 · Baseline and fixtures | Run the existing Wayland key, visible-pixel, TVVT and PTY benchmarks. Extend the GLFW probe with event-driven and fixed-step game loops. Add a focused input client alongside a second, continuously redrawing window. | Reproduce idle, CPU-loaded and mixed pointer/key distributions across boots. Show that a controlled presentation delay is distinguishable from delay before the application callback. Establish control-to-control variance for both foreground latency and competitor progress. |
+| P1 · Attribution and first desktop port | Trace event arrival, runnable transition, CPU selection, safe preemption decision, dispatch and callback. Build Geany and record a deterministic edit/scroll replay against an immutable project fixture with a parallel build in another workload. | Attribute a slow key to runnable delay, executing work, or a blocked dependency. Verify Geany's resulting document and viewport, and measure trace overhead. Save an ordinary-policy baseline before P2. |
+| P2 · User controls | Implement fair weights, nice/renice, priority queries and independent per-thread auto/interactive/batch hints. Enforce UID and resource limits. Account the old policy before a live change. | Verify sustained shares, fork/exec semantics and permissions. Compare Geany and the game-loop probe under the ordinary default before trying explicit hints. |
+| P3 · Automatic preemption | Refine short fair requests after genuine blocking. Preserve service debt, affinity, RT precedence and tickless operation. Compare local preemption, remote kicks and imminent ordinary selection. Add Chocolate Doom and Freedoom as a real game workload. | Measure ordinary editor and game threads under load, including background progress and IPI rates. Test yield/sleep loops. Record the game on the P0 control image or equivalent policy-disabled build before attributing a change to P3. |
+| P4 · Scoped service and driver wakes | Bind enrollment to the event source, current owner and waiting worker. Coalesce repeated readiness, enforce source and CPU-local budgets, and retire grants on owner loss. Qualify input first. Package glmark2's Wayland/GLES2 backend and save the graphics control runs for P5. | Test flooding, competing sources and restarts. Require an end-user benefit before enabling a source. Confirm the selected GPU and record glmark2 scene progress while a foreground client receives input. |
+| P5 · Asynchronous display | Move presentation waits off the compositor input loop. Specify buffer retirement across resize, output loss and driver restart. Evaluate an independent hardware cursor path separately. | Run the delayed two-window test and Geany over glmark2; check foreground p99, changed pixels, background frames and recovery. Compare presentation and cursor changes independently. P5 implementation can start after P1; collect the P4 graphics control before deciding its defaults. |
+| P6 · Workload identity | Introduce accounted launch groups for users, services, applications and shell jobs. Carry membership through fork/exec and expose membership and CPU usage before enforcing shares. | Inspect Geany, its descendants, shell pipelines, parallel builds, multiple logins and restarted services. Verify group lifetime and reclamation. |
+| P7 · Hierarchical fairness | Distribute fair time among runnable groups and their members, with CPU-local accounting and spare capacity available to peers. Qualify multicore accounting and migration separately. | Edit in Geany during identical builds at different job counts. Compare worker pools of 1, 8 and 32 threads, same-user and cross-user shares, least competitor progress and uncontended throughput. |
+| P8 · Synchronous dependency handoff | Trace a client blocked on an identifiable runnable service worker. Pass only its remaining latency allowance, with exact retirement on reply, cancellation or peer loss. | Demonstrate a production inversion and its removal, preserving syscall counts on shared-memory fast paths. Leave the mechanism disabled if the workloads reveal no qualifying path. |
+| P9 · Production defaults | Repeat the workload matrix on same-LLC, split-LLC and SMT Ryzen placements and the four-core N100 where supported. Compare Linux guests on equivalent paths. | Publish per-boot distributions, throughput, misses and hardware coverage. Select or withdraw each policy independently. |
+
+## Port and replay contracts
+
+Build pinned, optional binary packages for the benchmark image through the normal
+[ports workflow](ports.md). Cache them for reuse across kernel variants. Record
+package revisions, fixture hashes and launch options with each result. A scheduler
+comparison must keep the application binary and its configuration fixed within
+each OS.
+
+| Program | Port and fixture | Primary observation |
+| --- | --- | --- |
+| [Geany](https://github.com/geany/geany) | Use the existing GTK3 stack and upstream Scintilla editor. Replay typing, selection, scrolling, tab changes and a large-file open on a fixed source tree. Reset the document and preferences between runs. | Visible edit latency and build progress. Report warm editing and cold file-open separately. Use the instrumented probe for exact callback attribution. |
+| [glmark2](https://github.com/glmark2/glmark2) | Build the Wayland EGL/GLES2 executable. Pin scene list, window size, duration and swap policy. Record renderer identity in both guests and flag software fallback. | Foreground key and frame tails alongside *completed background frames* per scene. This reveals when throttling the GPU competitor merely transfers the delay. |
+| [Chocolate Doom](https://github.com/chocolate-doom/chocolate-doom) and [Freedoom](https://freedoom.github.io/) | Audit and package the required SDL components, then package engine and redistributable game data separately. Pin engine, WAD, map, audio mode and replay. Use a timedemo for repeatable engine load and a separate live-input run at normal game speed. | Frame or simulation pacing under contention, plus live input-to-action. Record audio coverage explicitly if the first profile uses silent playback. |
+
+## Timing and comparison
+
+- Stamp IRQ entry, application callback and simulation consumption in the guest.
+  Observe a uniquely identifiable changed pixel at the host. Keep guest and host
+  clock domains separate unless their correlation and uncertainty are qualified.
+- Exercise event-driven, 60 Hz and 120 Hz simulation. Vary input phase within
+  the tick and record actual output refresh separately. Count missing responses
+  and missed deadlines alongside median, p95 and p99.
+- Use identical input traces and endpoints in both guests. Match mode, renderer,
+  vCPU/helper placement, background load and scene; record compositor differences.
+  Run VMs sequentially and alternate controls and candidates across boots.
+- Run the cheapest callback and two-window regressions during development.
+  Reserve full editor, GPU, game and compile replays for stage decisions. Keep
+  the production demo independent of benchmark-only packages.
+
+## P0 benchmark commands
+
+Run the keyboard controls with the scheduler defaults. Repeat the commands
+with a fresh results directory to measure boot-to-boot variation.
+
+```sh
+make -j32 benchmark-wayland-keys IOMMU_TEST_VENDOR=amd \
+    TVVT_W9_LOADS='idle cpu' TVVT_W9_TRACE=1 TVVT_KEY_SEED=271 \
+    TVVT_INTERACTIVE_SAMPLES=256 TVVT_NATIVE_RESULTS=build/p0/control-1-plain
+make -j32 benchmark-wayland-keys IOMMU_TEST_VENDOR=amd \
+    TVVT_W9_LOADS=cpu TVVT_W9_TRACE=1 TVVT_KEY_POINTER=1 TVVT_KEY_SEED=271 \
+    TVVT_INTERACTIVE_SAMPLES=256 TVVT_NATIVE_RESULTS=build/p0/control-1-pointer
+```
+
+Build the reference initramfs and use the key runner for the same static
+client and IRQ-entry timing. [Linux/Weston workflow](graphics-render-plan.md#linuxweston-comparison)
+
+```sh
+python3 tools/wayland_linux_latency.py "$LINUX_KERNEL" "$LINUX_INITRD" \
+    build/p0/linux-cpu --keys paced --load cpu --samples 256 --seed 271
+```
+
+The existing TVVT, Wayland and PTY probes remain separate entry points.
+The TVVT call below records GUI and terminal pixels under idle and CPU load.
+The PTY run also exercises synthetic wakeups and verifies CPU placement.
+
+```sh
+make -j32 benchmark-tvvt-interactive IOMMU_TEST_VENDOR=amd \
+    TVVT_NATIVE_RENDERER=egl TVVT_W9_LOADS='idle cpu' \
+    TVVT_INTERACTIVE_SAMPLES=48 TVVT_NATIVE_RESULTS=build/p0/tvvt
+make -j32 benchmark-wayland-interactive IOMMU_TEST_VENDOR=amd \
+    WAYLAND_LATENCY_RESULTS=build/p0/wayland
+make -j32 benchmark-interactive IOMMU_TEST_VENDOR=amd INTERACTIVE_PROFILE=0 \
+    SERVICE_BENCH_VCPU_CPUS=1,2 SERVICE_BENCH_HELPER_CPUS=0,8,16,24 \
+    INTERACTIVE_RESULTS=build/p0/pty
+```
+
+The game runner draws a recognizable color for each input while another
+application continuously swaps a separate EGL window. Set `TVVT_GAME_HZ` to
+0, 60 or 120. Zero consumes input immediately after event dispatch. The periodic
+modes advance on absolute monotonic-clock deadlines and count skipped
+simulation periods. Run with `TVVT_GAME_DELAY=1` to insert an 8 ms wait in the
+compositor frame callback while the game has focus. This is a controlled model
+of a synchronous presentation wait. The fixture records the compositor's last
+frame interval at each key forward and verifies scan bytes, callback order,
+simulation timestamps, changed pixels and second-window swap progress. When P5
+moves completion off the event loop, move the injection point with it so the
+fixture still delays presentation completion.
+
+```sh
+make -j32 benchmark-desktop-game IOMMU_TEST_VENDOR=amd TVVT_GAME_HZ=60 \
+    TVVT_NATIVE_RESULTS=build/p0/game-60
+make -j32 benchmark-desktop-game IOMMU_TEST_VENDOR=amd TVVT_GAME_HZ=60 \
+    TVVT_GAME_DELAY=1 TVVT_NATIVE_RESULTS=build/p0/game-60-delay
+```
+
+`game-timing.json` contains paired guest IRQ, compositor, callback and
+simulation measurements, plus the host-side RFB observation for each measured
+press. Guest intervals use the guest monotonic clock. RFB intervals begin at
+the host's injection and include the frontend update cadence. The frame
+overlap is bounded by guest IRQ entry and compositor seat receipt.
+
+## P0 baseline on Ryzen 9 9950X
+
+The controls use the release/LTO benchmark configuration, stock CPU-local
+EEVDF, two KVM vCPUs pinned to physical cores 1 and 2 in one LLC, 8 GiB of
+guest RAM, and 1920×1080 VirGL output. QEMU renderer helpers use the other LLC.
+The guest qualified common TSC and selected native MWAITX. The runner captures
+the QEMU command, affinity snapshots, image hashes and raw timestamps under
+`build/p0/`. The working tree was based on `f66af74` with unpublished W9 and
+input tracing changes.
+
+Each control row represents two boots with the same replay seed and 256
+measured key presses per boot. The p99 columns show the two measurements in
+boot order.
+
+| Workload | IRQ-to-app p99 | Combined competing CPU progress |
+| --- | --- | --- |
+| Idle | 56 µs / 103 µs | — |
+| Two CPU workers | 2.10 ms / 4.04 ms | 2.74 / 2.63 billion iterations/s |
+| Two CPU workers with USB pointer motion | 7.35 ms / 6.75 ms | 2.50 / 2.51 billion iterations/s |
+
+The ordinary CPU workload showed nearly 2 ms of p99 spread between boots,
+with about 4% spread in background progress. Use repeated paired comparisons
+for scheduler decisions. Keep mixed pointer traffic in the matrix because it
+exercises frequent frame callbacks alongside keyboard dispatch. The table uses
+the first and third pointer runs. A build briefly began during the second
+pointer boot, so a fresh boot supplied the repeat.
+
+The matched Linux 7.0.14 and Weston 14 reference measured 25 µs idle p99.
+The three CPU-loaded boots measured 997, 21 and 994 µs p99, while the
+competing workers sustained similar progress. This variation is visible even
+with the same input seed on the first two boots. Keep the per-boot data instead
+of treating a single Linux tail as a fixed target.
+
+The two-window game runs used 48 measured inputs per mode after 64 warmup
+inputs. The output stayed at 60 Hz. Values are p95.
+
+| Simulation | IRQ to callback | Callback to simulation | IRQ wait overlapping last frame callback | Host input to pixel |
+| --- | ---: | ---: | ---: | ---: |
+| Event-driven | 39 µs | 0.6 µs | 0 µs | 34.29 ms |
+| 60 Hz | 91 µs | 16.02 ms | 0 µs | 39.42 ms |
+| 120 Hz | 43 µs | 8.07 ms | 0 µs | 37.98 ms |
+| 60 Hz with 8 ms frame delay | 4.77 ms | 15.94 ms | 4.76 ms | 48.26 ms |
+
+At 60 Hz the control and delayed run completed 49.26 and 49.28 background
+swaps per second respectively. The delay appeared before the application callback
+and overlapped the compositor frame, while the simulation wait stayed near
+16 ms at p95. Keep the game-loop and pixel intervals alongside callback latency
+when evaluating a graphics or scheduling change.
+
+The rebuilt fixture reproduced this separation. The 60 Hz control recorded
+58 µs IRQ-to-callback p95 over 128 inputs. The 48-input delay run recorded
+3.75 ms, with 3.74 ms overlapping the frame callback. The host-observed pixel
+p95 was 43.29 ms and 38.18 ms, respectively, across the two different sample
+counts. The RFB tail varies with presentation and observation phase.
+
+The existing RFB probes also passed. At p95 the standalone compositor took
+30.62 ms over 1,000 inputs. In TVVT, the GUI probe took 28.85 ms idle and
+34.62 ms with two CPU workers. The terminal probe took 31.32 ms idle and
+34.88 ms under the same load. The TVVT cases used 48 measured inputs each.
+These host-observed times include RFB update cadence.
+
+The PTY benchmark completed all 15 treatments. For its three stock 5 ms
+request trials at 120 Hz, PTY-to-consumer p99 was 25–86 µs idle, 1.63–4.64 ms
+with two CPU competitors, and 16.64–37.02 ms with six. The scheduler output
+contains the individual trials, fairness counters, synthetic paint timing and
+frame skips.

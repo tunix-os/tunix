@@ -174,6 +174,26 @@ static long allocate(Allocation*& first, user::Process& driver, uint64_t bytes,
     return 0;
 }
 
+static long resize_reservation(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t) {
+    if (command != TU_RENDER_RESIZE_RESERVATION)
+        return -TU_ENOTTY;
+    uint64_t bytes;
+    if (!transfer.in(transfer.context, 0, &bytes, sizeof(bytes)))
+        return -TU_EFAULT;
+    if (!bytes)
+        return -TU_EINVAL;
+    auto& reservation = *static_cast<Allocation*>(file.context);
+    auto& process = *user::current_task()->process;
+    if (process.incarnation != reservation.info.provider)
+        return -TU_EPERM;
+    // Retirement unlinks and releases under this same lock. A retained
+    // descriptor cannot reserve bytes on behalf of a retired grant.
+    LockedIrq guard(allocations_lock);
+    if (!reservation.link)
+        return -TU_ESTALE;
+    return user::service_display_resize(process, reservation.charge, bytes) ? 0 : -TU_ENOMEM;
+}
+
 long reserve(Allocation*& first, user::Process& driver, vfs::Transfer& transfer) {
     uint64_t bytes;
     if (!transfer.in(transfer.context, 0, &bytes, sizeof(bytes)))
@@ -188,7 +208,8 @@ long reserve(Allocation*& first, user::Process& driver, vfs::Transfer& transfer)
         put(object);
         return -TU_ENOMEM;
     }
-    static const vfs::Operations reservation_ops{nullptr, nullptr, nullptr, watch_release};
+    static const vfs::Operations reservation_ops{nullptr, nullptr, resize_reservation, watch_release};
+    object->info.provider = driver.incarnation;
     auto* file = new (storage) vfs::File;
     file->context = object;
     file->operations = &reservation_ops;

@@ -2,12 +2,15 @@
 #include <stdint.h>
 #include <stddef.h>
 
-// Private profiling image symbols. The host reads aligned input cursors before
-// injecting keys and stops both vCPUs for bulk snapshots outside the timed path.
-// The event records contain no key values.
+// Private profiling image symbols. The key benchmark reads aligned input
+// cursors around a quiet interval. Other bulk snapshots may pause the guest.
+// The separate KEY_LATENCY_PROFILE image records raw PS/2 scan bytes.
 #if TUNIX_SCHED_WAKE_PROFILE
 namespace kernel::thread::interactive {
-enum Phase : uint32_t { report, input_fetch, publication, consumption, output };
+enum Phase : uint32_t {
+    report, input_fetch, publication, consumption, output, ps2_byte,
+    input_selected, input_deferred, seat_send, seat_recv, ps2_report
+};
 
 enum Delay : unsigned { expiry_irq, deferred_delivery, wake_dispatch };
 
@@ -16,7 +19,7 @@ bool prepare(size_t aps);
 WakeSample& wake_sample(bool timed);
 void sent_ipi();
 void dispatched();
-void event(uint64_t sequence, Phase phase);
+void event(uint64_t sequence, Phase phase, uint64_t observed_ns = 0);
 void latency(Delay delay, uint64_t ns); // Owner CPU, IF clear.
 }
 #endif

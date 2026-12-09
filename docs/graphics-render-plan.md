@@ -359,8 +359,8 @@ fails the access instead of attempting to replace mappings in a SIGBUS handler.
 through a wlroots headless output. It checks pixel readback, frame commit,
 and rejection of a real Wayland client buffer whose backing was truncated.
 For W8 nested-output and toolkit coverage, see [interoperability](#wayland-w8).
-W9 repeats the baseline under CPU, I/O and GPU competition and tests candidate
-scheduler, service and driver changes against the measured slow intervals.
+The production wlroots desktop was measured under CPU, storage and GPU
+competition. [W9 latency and background progress](#wayland-w9)
 
 ### W8 toolkit and output interoperability {#wayland-w8}
 
@@ -403,13 +403,16 @@ window on the VirGL compositor. Each row summarizes its own samples.
 | Output request through driver reply | 1.29 ms | 1.56 ms | 1,000 |
 | Kernel report through driver reply | 20.19 ms | 20.76 ms | 32 |
 
-On first damage after idle, `schedule()` in the Tunix compositor arms a
-relative timer for an entire refresh interval, rounded up to milliseconds.
-At 60 Hz this introduces 17 ms even when no frame is in flight. A W9
-experiment should compare immediate repaint after idle with refresh-aware
-pacing during continuous updates. Measure CPU per frame and background
-progress as well as latency. Scheduler request-length experiments address a
-different question: how much extra time runnable tasks wait under competition.
+This baseline predates the W9 frame pacing change. The standalone compositor
+used to wait a full refresh interval after the first damage, including after
+idle. It now coalesces the first idle repaint within the current event-loop
+turn. Continuous updates wait for the remainder of the refresh interval from
+the previous frame's start.
+
+The 1,000-key W9 repeat on the same standalone fixture measured 0.009 ms
+p95 commit-to-paint, compared with 17.04 ms above. Report-to-driver-reply p95
+fell from 20.76 ms to 3.74 ms in the 32-key input trace, and RFB p95 fell from
+47.70 ms to 30.70 ms. The repeat is in `build/wayland-w9/stock-paced`.
 
 ### Host-observed comparison
 
@@ -430,3 +433,322 @@ forced-refresh control was approximately 30 ms, consistent with this QEMU
 frontend's base refresh interval. These figures describe isolated keystrokes
 through that frontend. Dragging, loaded frame pacing and a physical panel
 require separate measurements.
+
+## W9 desktop latency and frame pacing {#wayland-w9}
+
+Run `make -j32 benchmark-wayland-w9 IOMMU_TEST_VENDOR=amd` on the Ryzen
+host. It boots the production wlroots desktop with TVVT, Waybar, Mesa and
+VirGL. The observer injects one key at a time and waits for the resulting
+test-window or terminal pixel change. Save the raw RFB observations and
+affinity reports under `TVVT_NATIVE_RESULTS`.
+
+| Setting | Measurement |
+| --- | --- |
+| `TVVT_W9_LOADS="idle cpu io gpu"` | Idle control, one arithmetic worker per vCPU, ext2 overwrites with `fdatasync`, and offscreen GLES rendering with a fence every four draws. |
+| `TVVT_W9_TRACE=1` | Join the GUI client's sample sequence with desktop dispatch, upload, composition, snapshot export and driver reply. Use an untraced run for external latency comparisons. |
+| `TVVT_W9_ANIMATION=240` | Record visible GLFW EGL swap intervals and application CPU time at windowed and fullscreen sizes. |
+| `TVVT_W9_TUNING="kern.sched.request_ns=1000000"` | Apply runtime tuning to the disposable guest before timing. Use distinct result directories for each trial. |
+
+The GPU load checks a real framebuffer pixel and requires VirGL before timing.
+Each worker reports useful progress and consumed CPU time. The Linux reference
+uses the same SHM GUI probe and background loads on Weston through
+`tools/wayland_linux_initrd.sh` and `tools/wayland_linux_latency.py --load`.
+The terminal workload uses TVVT. Compare guests sequentially with the same
+mode, vCPU and helper placement, GPU frontend and host load. The RFB clock
+includes frontend polling and transport. The guest trace ends at device-command
+completion. Physical input-to-panel timing needs a separate measurement.
+
+The GPU workload exposed a descriptor limit in the render driver. Private
+VirGL objects and transient state each held a descriptor for their accounting
+charge. A growable reservation now accounts those objects under the existing
+byte budget. The driver returns charges after hardware retirement and keeps
+individual lifetime references for transferable resources. The EGL snapshot
+path also uses one full GPU blit into a private destination and publishes its
+immutable leaf after the copy completes.
+
+The old driver approached 1,024 open descriptors and returned `EMFILE`
+while exporting a snapshot. The replacement completed the GUI and terminal
+GPU-load cases on virtual AMD-Vi and VT-d, with sustained background progress
+above 3,650 draws/s on both.
+
+### Guest measurements at 1920×1080, 60 Hz
+
+The Ryzen 9950X VM used two vCPUs on host CPUs 1 and 2, the other LLC for
+QEMU helpers, 8 GiB RAM, KVM with native MWAITX, and an AMD-Vi guest. The
+traced run collected 240 samples per case after 64 warmup events. Values are
+per-interval p95 in milliseconds.
+
+| Competing work | Desktop to client | Commit to paint | Compose | Snapshot export | Driver reply | Desktop to retirement |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Idle | 0.014 | <0.001 | 0.007 | 1.83 | 1.45 | 3.22 |
+| CPU | 0.082 | <0.001 | 0.006 | 7.13 | 5.08 | 12.34 |
+| Storage | 0.050 | <0.001 | 0.021 | 2.00 | 1.50 | 3.58 |
+| GPU | 0.047 | 4.67 | 0.022 | 2.32 | 2.04 | 7.52 |
+
+CPU competition increased the export and present intervals much more than
+client dispatch. Under GPU load, an input update sometimes waited for the
+next frame before either operation began. Commit-to-paint p99 was 11–13 ms
+across the four cases. These intervals include any scheduling and queue wait
+that occurs inside the operation.
+
+Two 240-sample runs with fixed 5 ms requests gave 11.10–12.34 ms p95 desktop
+to retirement. Two 1 ms runs gave 5.62–9.36 ms. A 5 ms base request with
+`kern.sched.short_bursts=1` gave 7.86 ms. GUI CPU-worker progress was
+2.63–2.66 billion iterations/s across the trials. The improvement in the
+guest appears mainly in export and driver completion. The RFB p95 shift was
+smaller, and the trials leave the general scheduler default at 5 ms.
+
+| Unloaded EGL animation | Swaps/s | p95 swap interval | Client CPU/frame | Intervals over 1.5 refresh periods |
+| --- | ---: | ---: | ---: | ---: |
+| Window (1280×698) | 58.73 | 17.85 ms | 50 µs | 0 of 240 |
+| Fullscreen (1920×1080) | 58.38 | 18.07 ms | 52 µs | 0 of 240 |
+
+### Linux/Weston comparison
+
+The untraced Tunix and Linux runs used the same observer, KVM placement and
+display mode with 240 matched SHM updates per load. Linux used Weston 14 with
+its DRM kiosk backend. The AHCI test images were backed by host RAM. The
+control for an unchanged RFB pixel was about 30 ms in both guests.
+
+| Competing work | Tunix RFB p50 / p95 / p99 | Linux RFB p50 / p95 / p99 | Tunix background progress | Linux background progress |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 17.43 / 30.99 / 38.22 ms | 21.98 / 39.62 / 43.68 ms | — | — |
+| CPU | 19.39 / 33.60 / 40.78 ms | 23.34 / 41.45 / 44.10 ms | 2.66 billion iterations/s | 2.74 billion iterations/s |
+| Storage | 17.42 / 31.01 / 34.93 ms | 23.34 / 41.51 / 44.13 ms | 1.22 GB/s | 7.36 GB/s |
+| GPU | 17.48 / 31.33 / 34.93 ms | 22.95 / 40.99 / 44.12 ms | 3,782 draws/s | 5,217 draws/s |
+
+This comparison combines each compositor's scheduling and presentation policy
+with the QEMU capture path. The storage worker overwrites a reusable 8 MiB file
+with `fdatasync` after each MiB. The GPU worker reports completed 720p draws
+in batches of four. Background jobs run as fast as their guest allows, so
+the two guests can do different amounts of competing work.
+
+For the Tunix terminal probe, RFB p95 was 30.09 ms idle, 34.87 ms with CPU
+competition, 30.43 ms with storage competition and 30.85 ms with GPU
+competition. The benchmark retains guest-stage JSON and raw RFB samples
+under `build/wayland-w9` for these runs.
+
+## Keyboard delivery latency {#wayland-key-latency}
+
+`benchmark-wayland-keys` measures from entry to the guest PS/2 keyboard interrupt
+handler to the clock read at the start of the Wayland client's key callback.
+The client maps a surface at startup and holds it unchanged throughout measurement. It keeps timestamps in RAM and reports
+them after the last release. QEMU RFB and GPU presentation are outside the
+timing interval.
+
+| Guest | Start timestamp | End timestamp |
+| --- | --- | --- |
+| Tunix / wlroots desktop | At entry to the PS/2 driver IRQ handler, before the status and data port reads | Client `CLOCK_MONOTONIC` at the beginning of `wl_keyboard.key` |
+| Linux / Weston | Tracefs monotonic timestamp at entry to `i8042_interrupt`, before the same port reads | Same client callback and clock |
+
+The Linux launch uses `i8042.direct` to match Tunix's raw scan set 2. Release
+timing starts at the handler invocation that reads the final break byte.
+Tunix associates each byte drained with the entry timestamp for its IRQ.
+Linux traces `serio_interrupt` separately to identify the byte and associates
+it with the preceding i8042 handler on that CPU. The harness checks
+every scan byte and client edge against the injected WASD sequence. Each
+case discards 64 warmup presses and preserves press and release samples
+separately. Tunix reads the shared diagnostics between batches while the
+guest keeps running. Linux tracefs timestamps have microsecond precision.
+The Tunix build enables diagnostic scheduler/input tracing. Add
+`TVVT_W9_TRACE=1` to record when wlroots forwards each press. The fixture
+checks the focused probe's key order, timestamps and sample count. Times
+from both guests measure their native desktop stacks. Weston kiosk and TVVT
+with Waybar can do different amounts of background work. The earlier W4
+trace starts at Tunix's normalized report, after its PS/2 worker has decoded
+the byte. [Linux i8042 driver](https://codebrowser.dev/linux/linux/drivers/input/serio/i8042.c.html#i8042_handle_data)
+
+```sh
+make -j32 benchmark-wayland-keys IOMMU_TEST_VENDOR=amd \
+    TVVT_W9_LOADS='idle cpu io gpu' TVVT_INTERACTIVE_SAMPLES=1024 \
+    TVVT_KEY_PATTERN=paced TVVT_KEY_SEED=271 \
+    TVVT_NATIVE_RESULTS=build/key-response/tunix-paced
+
+python3 tools/wayland_linux_latency.py "$KERNEL_IMAGE" "$LINUX_INITRD" \
+    build/key-response/linux-paced-cpu --keys paced --seed 271 --load cpu --samples 1024
+```
+
+Rebuild the Linux initramfs with `tools/wayland_linux_initrd.sh` as above.
+Run Linux for each load, and use `burst` on both guests to test groups
+of up to six keys against the same competitors. The runner retains input-edge
+JSONL, percentile summaries, worker progress and verified host affinity.
+Pass the JSONL files for repeats of the same workload to
+`python3 tools/wayland_key_latency.py` to pool the measured edges.
+
+### Matched IRQ-entry comparison and tuning priorities
+
+Each guest ran sequentially under KVM on the Ryzen 9950X with two vCPUs on
+cores 1 and 2, 8 GiB, a Q35 PS/2 keyboard, AMD-Vi and 1080p60 VirGL. Both
+ran the same static-window Wayland client and paced WASD sequence. Kernel
+and userspace timestamps share each guest's monotonic clock. The interval
+excludes time spent waiting for IRQ delivery before the guest driver runs,
+and ends before the client's XKB lookup, simulation or rendering.
+
+| Load | Client stack | Presses | Median | p95 | p99 | Over 1 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Idle | Tunix / TVVT + Waybar | 1,024 | 42.4 µs | 46.5 µs | 54.1 µs | 1 |
+| Idle | Linux / Weston kiosk | 1,024 | 15.0 µs | 19.9 µs | 26.6 µs | 0 |
+| Two CPU workers | Tunix / TVVT + Waybar | 2,048 | 100.3 µs | 764.3 µs | 4.50 ms | 90 |
+| Two CPU workers | Linux / Weston kiosk | 2,048 | 13.6 µs | 21.1 µs | 26.2 µs | 0 |
+
+The CPU rows pool seeds 271 and 272 with the optional Tunix compositor
+probe disabled. The idle run used seed 271 and enabled that probe on Tunix.
+On Linux the interval from IRQ entry to the earlier serio timestamp alone
+had an 8 µs median under load. This is significant at keyboard-delivery
+timescales. Absolute values include the guest's tracing overhead.
+
+A separate Tunix CPU run enabled compositor tracing on seed 271. Of 1,024
+presses, 57 exceeded 1 ms. The table assigns each slow press to its longest
+individual stage. The percentiles describe all presses in that run.
+
+| Stage | Median | p99 | Slow presses dominated |
+| --- | ---: | ---: | ---: |
+| IRQ entry to normalized report from PS/2 worker | 24.0 µs | 42.6 µs | 2 |
+| Report publication to fetch by input-srv | 8.9 µs | 2.95 ms | 28 |
+| Fetch to decoded key queued for the seat | 1.1 µs | 1.5 µs | 0 |
+| Decoded key to compositor forwarding to the focused client | 52.4 µs | 2.67 ms | 16 |
+| Compositor forwarding to client callback | 14.6 µs | 989.3 µs | 11 |
+
+The wake-to-dispatch trace accounts for 96% of cumulative report-to-fetch
+time. For the 57 slow presses, 73.6 of the 73.8 ms in that stage overlapped
+the input worker's wake-to-dispatch interval. The compositor stamp is just
+before `wlr_seat_keyboard_notify_key`. Each adjacent interval can include
+queueing, flush delays and time waiting to run. They do not by themselves
+establish how much CPU the compositor or the client consumed.
+
+#### Scheduler controls and next experiments
+
+Seed 271, 1,024 presses per run, two runnable competitors, no compositor
+probe. Each row changes one runtime control from the stock configuration.
+
+| Tunix settings | Median | p95 | p99 | Presses over 1 ms | Background iterations/s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock 5 ms request, 50 µs dispatch protection | 99.4 µs | 973.3 µs | 4.56 ms | 50 | 2.620 billion |
+| Zero dispatch protection | 60.7 µs | 2.56 ms | 4.38 ms | 147 | 2.724 billion |
+| 1 ms request for all fair tasks | 61.1 µs | 122.8 µs | 774.1 µs | 9 | 2.629 billion |
+| 5 ms base with 1 ms short-burst renewals | 54.6 µs | 112.6 µs | 331.4 µs | 9 | 2.736 billion |
+
+Repeating the short-burst setting with seed 272 gave 582.8 µs p99 versus
+4.14 ms at stock. Across the two seeds the setting reduced presses over 1 ms
+from 90 to 17, with 5.80 ms p99.9 and sustained competitor progress.
+Enqueue already requests a local reschedule or sends a remote IPI. The
+scoped wakeup experiment below records time to the fair preemption check
+and the resulting decision.
+
+These runs motivated shorter interactive requests and instrumentation of the
+seat and compositor boundaries. A common minimal wlroots scene on Linux and
+Tunix would isolate compositor workload from differences in the two stacks.
+
+Raw guest serial, affinity, per-edge clocks and phase breakdowns are under
+`build/key-response/irq-*`. The earlier RFB and post-read results have
+different timing endpoints.
+
+#### Scoped physical-input wakeup experiment
+
+`kern.sched.input_wakeup=1` enables the signed input worker's scoped physical
+report admission. Use this with `kern.sched.short_bursts=1` to test faster
+dispatch through the rest of the desktop. The short-burst and wakeup controls
+are independent. [Scheduler contract](scheduler-interactive.md#physical-input-wakeups)
+
+```sh
+make -j32 benchmark-wayland-keys IOMMU_TEST_VENDOR=amd TVVT_W9_LOADS=cpu \
+    TVVT_W9_TRACE=1 TVVT_KEY_SEED=271 TVVT_INTERACTIVE_SAMPLES=1024 \
+    TVVT_W9_TUNING='kern.sched.short_bursts=1 kern.sched.input_wakeup=1'
+```
+
+The trace joins the first fair-policy check after the report wake to the
+actual dispatch and fetch. The signed input worker sends each ready batch
+before LED completion and repeat work. It can record the send timestamp.
+A compositor probe records receipt of the packet and forwarding to the
+focused Wayland client. The seat receive trace retains the compositor
+thread's most recent wake and dispatch. The compositor also records the
+last frame callback interval. Their overlap with the packet wait gives
+separate evidence of runnable delay and time inside a frame callback.
+`TVVT_KEY_FLUSH=1` tests flushing the focused client once
+per received packet, before the compositor returns to its event loop.
+Run `TVVT_KEY_POINTER=1` for mixed keyboard and mouse traffic.
+That profile checks for USB reports in addition to the normalized PS/2 events.
+
+The first implementation tested immediate preference for eligible waiters.
+All rows ran two competing CPU workers with short-burst scheduling enabled.
+
+| Activity | Samples per setting | Short bursts p99 | Short bursts plus input preference p99 |
+| --- | ---: | ---: | ---: |
+| Paced keys, seeds 271 and 272 pooled | 2,048 | 1.14 ms | 1.33 ms |
+| Key bursts, seed 273 | 1,024 | 1.33 ms | 136 µs |
+| Paced keys and relative USB mouse motion, seed 273 | 512 | 6.53 ms | 6.51 ms |
+
+For the two paced runs, the input preference selected the input worker at
+the first recorded fair decision in 1,911 of 1,912 joined samples.
+Twenty-eight of 31 presses over 1 ms spent their longest interval between
+the worker's publication and compositor forwarding. Both CPU competitors
+sustained progress. The short-burst controls produced 27 presses over 1 ms
+with approximately the same per-worker throughput. USB and PS/2
+inputs share the input worker in the mixed case.
+
+The refined policy uses an imminent ordinary scheduling boundary when one
+is already due within 50 µs. In its first traced paced run, publication
+to seat send was 3.45 µs at p99 and receipt to compositor forwarding was
+below 2 µs at p99. The run had 12 key presses over 1 ms. Across those presses,
+the last frame callback overlapped 21.34 ms of the 21.43 ms spent waiting
+for the compositor to receive the seat packet. The observed runnable
+interval overlapped 0.40 ms. Those intervals can overlap each other.
+This supports working on synchronous frame and cursor handling before
+granting the compositor preferential wakeups. The scoped input policy
+remains opt-in. The final burst replay on seed 273 measured 133 µs p99
+with short bursts and 551 µs with the refined input preference. Combined
+competitor progress was 2.72 and 2.56 billion iterations/s respectively.
+The initial burst improvement did not carry across boots and policy variants.
+
+With CPU competition and relative mouse motion, key-down p99 was 6.61 ms
+with short bursts and 6.52 ms with the refined input preference. In the
+short-burst run, the compositor's last frame callback overlapped 590 of
+592 ms of cumulative seat-packet delay across the 159 presses over 1 ms.
+The observed compositor runnable interval overlapped 6 ms. The native
+desktop uses a software cursor, so pointer motion can schedule a frame
+while the benchmark client's own surface stays unchanged.
+
+The early Wayland flush reduced pooled p99 from 1.22 ms to 593 µs in two
+refined-policy repeats. Per-boot p99 moved from 1.07 to 2.63 ms for seed
+271 and from 1.45 ms to 129 µs for seed 272. The two settings each measured
+eight presses over 4 ms among 2,048. The fixture retains early flushing
+as a diagnostic comparison.
+
+### Earlier post-read measurements on the 9950X
+
+These historical runs began after the port read, before decoding. Linux
+stamped at serio handoff and Tunix at raw-buffer insertion. The previous
+31 µs normalized-report measurement starts later still.
+
+Three sequential trials pooled 3,072 presses and 3,072 releases per guest
+and workload. Both ran Q35 with KVM, the same virtual PS/2 keyboard, 8 GiB
+of RAM, and two pinned vCPUs on distinct cores in one LLC. Tunix ran the
+native wlroots desktop with Waybar. Linux 7.0.14 ran Weston 14 DRM kiosk.
+All injected scan bytes and client edges matched. Values are key-down
+median / p95 / p99 in microseconds.
+
+| Input and competing work | Tunix / wlroots | Linux / Weston |
+| --- | ---: | ---: |
+| Paced, idle | 27.5 / 50.4 / 104.5 | 6.0 / 8.5 / 12.6 |
+| Paced, CPU | 92.3 / 162.6 / 4,171.7 | 5.3 / 6.1 / 7.3 |
+| Paced, storage | 75.9 / 146.2 / 198.3 | 14.2 / 52.5 / 89.7 |
+| Paced, GPU | 30.4 / 123.9 / 179.8 | 7.5 / 16.7 / 31.0 |
+| Burst, CPU | 81.7 / 107.0 / 2,328.5 | 256.5 / 928.1 / 986.9 |
+
+Under paced CPU load, 93 Tunix presses exceeded 1 ms, compared with zero
+in the three Linux trials. Tunix's p99.9 was 8.13 ms and the maximum was
+11.24 ms. In the two Tunix trials with stage traces, publication to app
+callback was the largest interval for 47 of 58 presses over 1 ms. That
+interval includes compositor handling and client wakeup. The key-release
+p99 under the same load was 3.37 ms on Tunix and 6.4 µs on Linux.
+
+One matched Tunix replay set `kern.sched.request_ns=1000000`. Its key-down
+p99 was 1.08 ms versus 4.69 ms at the 5 ms default with the same seed.
+p95 was about 0.14 ms in both runs, and CPU-worker progress was within 1%.
+
+The CPU burst results varied between Linux boots. Linux p95 was 949 µs,
+953 µs and 5.9 µs. Tunix's p95 ranged from 91.5 to 108.7 µs. CPU workers
+made similar progress across the guests. The storage and GPU workers ran
+at each guest's sustainable rate, which was higher on Linux in these trials.
+The measured inputs use virtual PS/2 and stop at the client callback. Raw
+data and the pooled summary are under `build/key-response`.

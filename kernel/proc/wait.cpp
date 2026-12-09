@@ -33,10 +33,11 @@ void WaitQueue::remove(Thread& t) {
 
 // The queue lock is already held. Remove membership before taking the
 // thread lock, preserving queue -> thread -> run-queue lock ordering.
-void WaitQueue::wake(Thread& t, WaitResult result) {
+void WaitQueue::wake(Thread& t, WaitResult result, uint64_t expedite_until) {
     remove(t);
     LockedIrq guard(t.lock);
     t.wait_result = result;
+    t.expedite_until = expedite_until;
     wake_locked(t);
 }
 
@@ -52,6 +53,24 @@ void WaitQueue::wake_all() {
         wake(*head_, WaitResult::ready);
 }
 
+void WaitQueue::wake_latency_sensitive(uint64_t& next_expedite, bool enabled) {
+    LockedIrq guard(lock_);
+    while (head_) {
+        uint64_t expedite_until = 0;
+        if (enabled && head_->latency_sensitive_wait) {
+            enabled = false;
+            const auto now = clock::now();
+            if (now >= next_expedite) {
+                // One 50 us dispatch reservation every 2 ms bounds this source
+                // across CPUs, including after the provider restarts.
+                next_expedite = now + 2000000;
+                expedite_until = now + 1000000;
+            }
+        }
+        wake(*head_, WaitResult::ready, expedite_until);
+    }
+}
+
 void WaitQueue::recheck(Thread& thread) {
     LockedIrq guard(lock_);
     LockedIrq member(thread.lock);
@@ -65,7 +84,7 @@ void WaitQueue::recheck(Thread& thread) {
 // Checking the predicate and publishing the waiter share one queue lock.
 // This closes the lost-wakeup window between checking and going to sleep.
 WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline,
-                           bool interruptible, bool* parked) {
+                           bool interruptible, bool* parked, bool latency_sensitive) {
     if (!predicate || !preempt::can_block())
         return WaitResult::invalid;
 
@@ -96,6 +115,7 @@ WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline
         t->wait_queue = this;
         t->waiting = true;
         t->wake_pending = false;
+        t->latency_sensitive_wait = latency_sensitive;
         t->wait_result = WaitResult::invalid;
         __atomic_store_n(&t->state, State::sleeping, __ATOMIC_RELEASE);
         t->wait_next = nullptr;
@@ -138,6 +158,7 @@ WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline
             LockedIrq guard(t->lock);
             result = t->wait_result;
             t->wait_queue = nullptr;
+            t->latency_sensitive_wait = false;
             if (!t->wait_pin_released)
                 __atomic_sub_fetch(&t->migration_pins, 1u, __ATOMIC_RELAXED);
             if (!t->affinity.contains(t->cpu.value))

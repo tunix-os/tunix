@@ -19,8 +19,8 @@ elf() {
         install -D "$dep" "$root${dep#"$sdk"}"
     done < <(ldd "$1" | awk '/=> \// {print $3} /^[[:space:]]*\// {print $1}')
 }
-cp tests/wayland/{Makefile,latency.c,seat_events.h,window.h} "$out"
-make -j32 -C "$out" wayland-latency PKG_CONFIG=pkg-config
+cp tests/wayland/{Makefile,latency.c,latency_load.c,latency_load.h,seat_events.h,window.h} "$out"
+make -j32 -C "$out" wayland-latency PKG_CONFIG=pkg-config CFLAGS=-O2
 elf "$out/wayland-latency" /probe
 elf "$sdk/usr/bin/weston" /usr/bin/weston
 elf "$seatd" /bin/seatd
@@ -42,7 +42,7 @@ name=Virtual-1
 mode=1920x1080@60
 CONFIG
 sed -i '/^\/draw$/,$d' "$root/init"
-for mod in evdev atkbd; do
+for mod in evdev atkbd ahci sd_mod; do
     while read -r op file _; do
         [[ $op == insmod ]] || continue
         name=$(basename "$file" .zst)
@@ -67,7 +67,60 @@ while ! busybox test -S /run/user/wayland-0; do
     kill -0 "$weston_pid" || { busybox poweroff -f; exit 1; }
     busybox sleep 1
 done
-if /probe; then echo W4_CLIENT_EXIT_OK; fi
+load=legacy
+samples=1000
+workers=0
+keys=0
+for arg in $(busybox cat /proc/cmdline); do
+    case "$arg" in
+        w9.load=*) load=${arg#*=} ;;
+        w9.samples=*) samples=${arg#*=} ;;
+        w9.workers=*) workers=${arg#*=} ;;
+        w9.keys=1) keys=1 ;;
+    esac
+done
+if [ "$load" = io ]; then
+    busybox mkdir -p /w9-data
+    for count in 1 2 3 4 5; do
+        busybox test -b /dev/sda && break
+        busybox sleep 1
+    done
+    if ! busybox mount -t ext4 /dev/sda /w9-data; then
+        echo W9_MOUNT_FAILED
+        busybox poweroff -f
+        exit 1
+    fi
+    export LATENCY_IO_DIRECTORY=/w9-data
+fi
+if [ "$keys" = 1 ]; then
+    busybox mkdir -p /trace
+    # Reserve space for all three scan bytes per press on any one CPU.
+    trace_kib=$((64 + ((samples + 64) * 6 * 128 + 1023) / 1024))
+    if ! (busybox mount -t tracefs tracefs /trace &&
+          echo 0 > /trace/tracing_on &&
+          echo "$trace_kib" > /trace/buffer_size_kb &&
+          echo mono > /trace/trace_clock &&
+          echo 'p:ps2_irq i8042_interrupt' > /trace/kprobe_events &&
+          echo 'p:ps2_byte serio_interrupt data=%si:u8' >> /trace/kprobe_events &&
+          echo 1 > /trace/events/kprobes/ps2_irq/enable &&
+          echo 1 > /trace/events/kprobes/ps2_byte/enable &&
+          echo 1 > /trace/tracing_on); then
+        echo KEYLAT_TRACE_FAILED
+        busybox cat /trace/trace_clock /trace/error_log
+        busybox poweroff -f
+        exit 1
+    fi
+    set -- keys "$samples" "$workers" "$load"
+elif [ "$load" = legacy ]; then
+    set --
+else
+    set -- gui "$samples" "$workers" "$load"
+fi
+if /probe "$@"; then echo W4_CLIENT_EXIT_OK; fi
+if [ "$keys" = 1 ]; then
+    echo 0 > /trace/tracing_on
+    busybox cat /trace/trace
+fi
 kill -TERM "$weston_pid"
 wait "$weston_pid"
 busybox poweroff -f
