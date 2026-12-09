@@ -7,6 +7,10 @@ class FairPolicy;
 
 enum class FairState : uint8_t { detached, ready, running, delayed, sleeping };
 enum class FairStop : uint8_t { ready, blocked, retired };
+#if TUNIX_KEY_LATENCY_PROFILE
+enum class WakeDecision : uint8_t { selected, deferred, idle, protected_dispatch, ineligible,
+                                    later_deadline, realtime };
+#endif
 
 // An owning lease spans ALL attached states, including neutral sleeping tasks.
 // The adapter retains its Thread before admit(). Retire returns that lease for
@@ -30,7 +34,7 @@ public:
 
 #if TUNIX_KEY_LATENCY_PROFILE
     uint64_t wake_decision_ns = 0;
-    bool wake_selected = false;
+    WakeDecision wake_decision = WakeDecision::deferred;
 #endif
 
     const FairEntity& account() const {
@@ -80,6 +84,7 @@ public:
     void expedite(FairTask& task, uint64_t expires);
 #if TUNIX_KEY_LATENCY_PROFILE
     void trace_wake(FairTask& task);
+    void trace_realtime(uint64_t now);
 #endif
     // Select by virtual deadline unless an eligible waiter has an active
     // wakeup preference. Dispatch protection can defer ordinary preemption while
@@ -131,6 +136,9 @@ private:
     void unindex(FairTask& task);
     void index(FairTask& task);
 
+#if TUNIX_KEY_LATENCY_PROFILE
+    void trace_decision(uint64_t now, WakeDecision reason);
+#endif
     uint64_t (*renewal_length_)(bool short_burst);
     FairAccount account_;
     FairQueue ready_;

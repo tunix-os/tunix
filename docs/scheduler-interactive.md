@@ -222,3 +222,31 @@ wake overlap fell to 40.53 ms, and no request arrived with both workers busy.
 Equal-weight workers delayed by CPU competition explain much of this queue
 time. These observations do not establish priority inversion. Admission
 signals one local worker per claimable request; teardown broadcasts to all.
+
+## Input wake attribution
+
+The key-latency profile joins the physical report, runnable publication,
+first scheduling decision, dispatch, seat delivery and application callback.
+It associates placement with the waiting thread's kernel identity. Queue
+destination, actual dispatch CPU and CPU at report fetch are recorded
+separately. A direct selection on the idle stack has its own reason. A
+retained runner can be explained by dispatch protection, fair eligibility,
+virtual-deadline ordering or real-time precedence.
+
+An unsafe IRQ return records the first observed pending reschedule that
+could not switch on that CPU before a dispatch. This is evidence of an
+unsafe boundary. It does not account for every interrupt-disabled interval
+or establish which wake caused the pending bit. The runner associates the
+stamp only when it falls between publication and dispatch.
+
+The compositor trace retains the last frame callback's elapsed time,
+thread CPU time, and synchronous export and present intervals. Off-CPU
+time in the callback can contain both blocked and preempted intervals.
+The operation boundaries identify which synchronous dependency overlapped
+a pending seat packet. The desktop game fixture supplies a controlled sleep
+outside those dependency intervals.
+
+Detailed events are available in the profiling image and optional desktop
+trace. The key runner drains the existing per-CPU diagnostic ring in small
+batches. These batches set the capture cadence.
+[Benchmark commands and baselines](desktop-performance-plan.md)

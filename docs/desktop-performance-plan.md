@@ -179,3 +179,113 @@ request trials at 120 Hz, PTY-to-consumer p99 was 25–86 µs idle, 1.63–4.64 
 with two CPU competitors, and 16.64–37.02 ms with six. The scheduler output
 contains the individual trials, fairness counters, synthetic paint timing and
 frame skips.
+
+## P1 fixtures and commands
+
+The P1 trace adds queue publication and thread identity, selected and actual
+dispatch CPUs, first-decision reasons, and evidence of unsafe IRQ returns.
+It joins these records to the existing terminal-seat and Wayland callback
+stamps. The desktop adds execution and synchronous GPU-operation boundaries
+to each recorded frame. [Trace contracts](scheduler-interactive.md#input-wake-attribution)
+
+```sh
+make -j32 benchmark-wayland-keys IOMMU_TEST_VENDOR=amd \
+    TVVT_W9_LOADS=cpu TVVT_W9_TRACE=1 TVVT_KEY_SEED=271 \
+    TVVT_NATIVE_RESULTS=build/p1/keys-cpu
+make -j32 benchmark-wayland-keys IOMMU_TEST_VENDOR=amd \
+    TVVT_W9_LOADS=cpu TVVT_W9_TRACE=1 TVVT_KEY_POINTER=1 TVVT_KEY_SEED=271 \
+    TVVT_NATIVE_RESULTS=build/p1/keys-pointer
+```
+
+For the overhead check, run the same TVVT pixel workload in two builds.
+Set `TVVT_PROFILE_TRACE=0` for the release control and `TVVT_PROFILE_TRACE=1`
+for kernel and compositor tracing. Select `TVVT_NATIVE_RENDERER=egl` and
+`TVVT_W9_LOADS=cpu` in both, and keep the results in distinct directories.
+Compare both host-observed pixels and competing CPU progress.
+
+The optional `geany` package uses GTK3 and its bundled Scintilla editor.
+It embeds its private editor library and uses native GTK and C++ runtime
+libraries. The first port disables VTE, plugins, instance forwarding and
+native language catalogs. The benchmark package supplies a fixed document,
+editor settings and parallel compilation project. Both are outside the demo
+package list. [Geany 2.1 release](https://github.com/geany/geany/releases/tag/2.1)
+
+```sh
+make -j32 benchmark-desktop-geany IOMMU_TEST_VENDOR=amd GEANY_LOAD=idle
+make -j32 benchmark-desktop-geany IOMMU_TEST_VENDOR=amd GEANY_LOAD=compile
+```
+
+The Geany replay authenticates a regular test account on a fresh disk.
+It observes the first open of a packaged read-only file, then opens an editable
+copy in a fresh process. It types a fixed edit, checks the selection color,
+pages down, verifies that the original viewport returns, and compares the
+entire saved file with the expected content. The loaded case runs a separate
+`make -j2` loop with the packaged native GCC and counts completed compile
+rounds during the editable application's lifetime. Warm editing and scrolling
+use a persistent RFB connection. These are host-observed results. Use the dedicated key probe for guest IRQ-to-callback
+comparisons.
+
+### Geany baseline on Ryzen 9 9950X
+
+Both runs used the stock policy, two vCPUs on cores 1 and 2, and the same
+Geany build and document. The replay verified the selection, return to the
+initial viewport, and the full saved file.
+
+| Load | First open observed | Median of seven warm edits | Page Down observed | Complete compiler rounds during editing |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 707 ms | 30.02 ms | 38.6 ms | 0 |
+| Two native GCC jobs | 1,049 ms | 29.99 ms | 67.8 ms | 1 |
+
+The warm-edit values are near the frontend's observation cadence. They
+establish a replay baseline and cannot resolve sub-millisecond scheduling
+effects. Raw observations live under `build/p1/geany-*`.
+
+### Trace overhead
+
+Two CPU competitors ran during each 64-sample pixel case. The profiled build
+enabled kernel input capture and the compositor's key and frame clocks.
+
+| Case | Trace off p95 | Trace on p95 | Competing work off / on |
+| --- | ---: | ---: | ---: |
+| TVVT GUI | 34.72 ms | 34.81 ms | 2.61 / 2.63 billion iterations/s |
+| TVVT terminal | 37.15 ms | 34.88 ms | 2.57 / 2.59 billion iterations/s |
+
+This pair shows no clear cost at the RFB observer's resolution. The baseline
+already exhibits boot-to-boot variation, so these runs do not bound
+sub-millisecond trace overhead.
+
+### Slow-key attribution
+
+The stock scheduler traces joined every measured press. The input worker's
+queue placement joined on all 256 keyboard-only presses and 244 of 256
+presses with concurrent pointer motion. Neither run observed a placement-to-
+dispatch migration or an unsafe return for the joined wakes.
+
+| Interval summed across presses above 1 ms | CPU competition | CPU and pointer motion |
+| --- | ---: | ---: |
+| Slow presses | 6 | 91 |
+| Seat send to compositor receive | 16.23 ms | 304.87 ms |
+| Overlap with the last compositor frame | 16.19 ms | 302.74 ms |
+| Overlap with GPU snapshot export | 4.17 ms | 84.38 ms |
+| Overlap with synchronous GPU presentation | 11.97 ms | 218.00 ms |
+| Compositor runnable overlap | 0.09 ms | 10.42 ms |
+| Input worker runnable overlap | 0.07 ms | 33.17 ms |
+
+The intervals can overlap. Snapshot export and output presentation account
+for almost all the observed seat delay in these runs. The mixed case also
+recorded 26 first decisions deferred by dispatch protection, 15 by virtual
+deadline and two by fair eligibility. The per-key records and summary
+are under `build/p1/keys-*`.
+
+The controlled two-window delay also remained distinguishable. Its slowest
+key took 6.84 ms from IRQ to callback. It overlapped 6.81 ms of a 10.05 ms
+frame callback that used 0.065 ms of compositor thread CPU time. That key
+arrived after snapshot export and presentation, during the injected sleep.
+
+For a CPU-contention control, the same keyboard-only workload ran with
+`TVVT_W9_TUNING='kern.sched.protect_ns=3000000'` and 128 samples. It recorded
+29 first decisions held by dispatch protection. Input placement to dispatch
+reached 2.23 ms at p95. Across the 102 presses over 1 ms, 188.42 ms of the
+191.54 ms seat interval overlapped compositor runnable time, while 3.91 ms
+overlapped a frame callback. This deliberate test setting reproduced a
+scheduler delay on the same input path.

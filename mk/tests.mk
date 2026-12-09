@@ -535,7 +535,7 @@ $(BUILD_DIR)/tests/fair_policy_test: tests/fair_policy_test.cpp kernel/proc/fair
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/fair_policy_test.cpp kernel/proc/fair_policy.cpp kernel/proc/fair_account.cpp kernel/proc/fair_ledger.cpp kernel/proc/fair_queue.cpp -o "$@"
+	  -DTUNIX_KEY_LATENCY_PROFILE=1 tests/fair_policy_test.cpp kernel/proc/fair_policy.cpp kernel/proc/fair_account.cpp kernel/proc/fair_ledger.cpp kernel/proc/fair_queue.cpp -o "$@"
 
 .PHONY: test-cpu-topology
 test: test-cpu-topology
@@ -3256,6 +3256,14 @@ benchmark-desktop-game:
 	  TVVT_INTERACTIVE_SAMPLES=$(or $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),128) \
 	  TVVT_NATIVE_RESULTS="$(if $(filter file,$(origin TVVT_NATIVE_RESULTS)),$(BUILD_DIR)/p0/game-results,$(TVVT_NATIVE_RESULTS))"
 
+GEANY_LOAD ?= compile
+.PHONY: benchmark-desktop-geany
+benchmark-desktop-geany:
+	+$(MAKE) benchmark-tvvt-interactive TVVT_NATIVE_RENDERER=egl TVVT_W9_LOADS=idle \
+	  TVVT_NATIVE_DIR="$(BUILD_DIR)/wayland-keys" TVVT_GEANY="$(GEANY_LOAD)" \
+	  TVVT_INTERACTIVE_SAMPLES=1 \
+	  TVVT_NATIVE_RESULTS="$(if $(filter file,$(origin TVVT_NATIVE_RESULTS)),$(BUILD_DIR)/p1/geany-$(GEANY_LOAD),$(TVVT_NATIVE_RESULTS))"
+
 benchmark-wayland-keys:
 	+$(MAKE) benchmark-wayland-w9 TVVT_NATIVE_DIR="$(BUILD_DIR)/wayland-keys" \
 	  TVVT_KEY_PATTERN="$(or $(TVVT_KEY_PATTERN),paced)" \
@@ -3276,10 +3284,10 @@ benchmark-tvvt-interactive:
 test-tvvt-native: check-qemu
 	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset \
 	  BUILD_DIR="$(TVVT_NATIVE_DIR)" ROOT_IMAGE="$(abspath $(TVVT_NATIVE_DIR)/root.img)" \
-	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=$(if $(TVVT_W9_LOADS),demo,firstboot) ROOT_BOOT_TEST=1 \
+	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=$(if $(TVVT_GEANY),2048,512) ROOT_LOGIN_POLICY=$(if $(TVVT_GEANY),firstboot,$(if $(TVVT_W9_LOADS),demo,firstboot)) ROOT_BOOT_TEST=1 \
 	  BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 MESA_VIRGL=$(if $(filter egl,$(TVVT_NATIVE_RENDERER)),1,0) \
-	  $(if $(strip $(TVVT_KEY_PATTERN)$(TVVT_GAME)),SCHED_WAKE_PROFILE=1 KEY_LATENCY_PROFILE=1) \
-	  PORTS="tvvt-desktop-probe $(if $(filter 1,$(TVVT_TEST_APPS)),htop) $(if $(filter egl,$(TVVT_NATIVE_RENDERER)),glfw-interop) $(if $(filter gtk,$(TVVT_NATIVE_PANEL)),tvvt-gtk-probe) $(if $(filter waybar,$(TVVT_NATIVE_PANEL)),waybar tunix-appearance) $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),wayland-scene-test)"
+	  $(if $(strip $(TVVT_KEY_PATTERN)$(TVVT_GAME)$(filter 1,$(TVVT_PROFILE_TRACE))),SCHED_WAKE_PROFILE=1 KEY_LATENCY_PROFILE=1) \
+	  PORTS="tvvt-desktop-probe $(if $(TVVT_GEANY),geany-benchmark) $(if $(filter 1,$(TVVT_TEST_APPS)),htop) $(if $(filter egl,$(TVVT_NATIVE_RENDERER)),glfw-interop) $(if $(filter gtk,$(TVVT_NATIVE_PANEL)),tvvt-gtk-probe) $(if $(filter waybar,$(TVVT_NATIVE_PANEL)),waybar tunix-appearance) $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),wayland-scene-test)"
 	$(PYTHON) tools/make_uefi.py --kernel "$(TVVT_NATIVE_DIR)/kernel/tunix.elf" \
 	  --output "$(TVVT_NATIVE_DIR)/images/tvvt-native.img" --virtio-gpu
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture \
@@ -3289,13 +3297,14 @@ test-tvvt-native: check-qemu
 	  $(if $(filter-out 0,$(TVVT_W9_ANIMATION)),--tvvt-w9-animation "$(TVVT_W9_ANIMATION)") \
 	  $(if $(TVVT_KEY_PATTERN),--tvvt-key-latency "$(TVVT_KEY_PATTERN)" --key-seed "$(TVVT_KEY_SEED)") $(if $(filter 1,$(TVVT_KEY_FLUSH)),--tvvt-key-flush) \
 	  $(if $(filter 1,$(TVVT_KEY_POINTER)),--tvvt-key-pointer) \
+	  $(if $(TVVT_GEANY),--tvvt-geany "$(TVVT_GEANY)") $(if $(filter 1,$(TVVT_PROFILE_TRACE)),--tvvt-profile-trace) \
 	  $(if $(TVVT_GAME),--tvvt-game "$(TVVT_GAME)" $(if $(filter 1,$(TVVT_GAME_DELAY)),--tvvt-game-delay)) \
 	  $(foreach knob,$(TVVT_W9_TUNING),--sysctl "$(knob)") \
 	  $(if $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),--tvvt-interactive-samples "$(TVVT_INTERACTIVE_SAMPLES)") \
 	  $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),--tvvt-native-latency) --uefi --vendor "$(IOMMU_TEST_VENDOR)" \
 	  --root-source "$(TVVT_NATIVE_DIR)/root.img" --disk "$(TVVT_NATIVE_DIR)/images/tvvt-native.img" \
 	  --executables "$(TVVT_NATIVE_DIR)/userspace" --output "$(TVVT_NATIVE_RESULTS)"
-ifeq ($(TVVT_NATIVE_LATENCY)$(TVVT_KEY_PATTERN)$(TVVT_GAME),1)
+ifeq ($(TVVT_NATIVE_LATENCY)$(TVVT_KEY_PATTERN)$(TVVT_GAME)$(TVVT_GEANY),1)
 ifeq ($(TVVT_INTERACTIVE_SAMPLES),0)
 	$(PYTHON) tools/wayland_latency_summary.py "$(TVVT_NATIVE_RESULTS)/latency.jsonl"
 else

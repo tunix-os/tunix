@@ -24,50 +24,74 @@ def renderer_helpers(pins, fallback):
     return sorted(available - busy)
 
 
-def observe(sock, x, y, samples, seed, output, before_tail=None, after_warmup=None, begin_batch=None, end_batch=None):
-    stream = sock.makefile("rb")
+class Rfb:
+    """Read raw rectangular damage from the private QEMU frontend."""
 
-    def receive(count):
-        data = stream.read(count)
+    def __init__(self, sock):
+        self.sock = sock
+        self.stream = sock.makefile("rb")
+        if self.receive(12) != b"RFB 003.008\n":
+            raise ValueError("expected QEMU RFB 3.8")
+        sock.sendall(b"RFB 003.008\n")
+        if 1 not in self.receive(self.receive(1)[0]):
+            raise ValueError("fixture requires a private local RFB socket without authentication")
+        self.send("B", 1)
+        if self.receive(4) != bytes(4):
+            raise ValueError("RFB setup failed")
+        self.send("B", 1)
+        self.width, self.height = struct.unpack("!HH", self.receive(4))
+        self.receive(16)
+        self.receive(int.from_bytes(self.receive(4), "big"))
+        self.send("B3xBBBBHHHBBB3x", 0, 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
+        self.send("BBHi", 2, 0, 1, 0)  # raw pixel encoding
+
+    def receive(self, count):
+        data = self.stream.read(count)
         if len(data) != count:
             raise EOFError("QEMU closed the RFB stream")
         return data
 
-    def send(fmt, *args):
-        sock.sendall(struct.pack("!" + fmt, *args))
+    def send(self, fmt, *args):
+        self.sock.sendall(struct.pack("!" + fmt, *args))
 
-    if receive(12) != b"RFB 003.008\n":
-        raise ValueError("expected QEMU RFB 3.8")
-    sock.sendall(b"RFB 003.008\n")
-    if 1 not in receive(receive(1)[0]):
-        raise ValueError("fixture requires a private local RFB socket without authentication")
-    send("B", 1)
-    if receive(4) != bytes(4):
-        raise ValueError("RFB setup failed")
-    send("B", 1)
-    width, height = struct.unpack("!HH", receive(4))
-    receive(16)
-    receive(int.from_bytes(receive(4), "big"))
-    if not (0 <= x < width and 0 <= y < height):
-        raise ValueError("sample coordinate outside guest display")
-    send("B3xBBBBHHHBBB3x", 0, 32, 24, 0, 1, 255, 255, 255, 16, 8, 0)
-    send("BBHi", 2, 0, 1, 0)  # raw pixel encoding
-
-    def update(incremental):
-        send("BBHHHH", 3, incremental, x, y, 1, 1)
-        kind, count = struct.unpack("!BxH", receive(4))
+    def update(self, box, pixels, *, incremental):
+        x, y, width, height = box
+        if x < 0 or y < 0 or x + width > self.width or y + height > self.height:
+            raise ValueError("sample box outside guest display")
+        self.send("BBHHHH", 3, incremental, x, y, width, height)
+        kind, count = struct.unpack("!BxH", self.receive(4))
         if kind != 0:
             raise ValueError(f"unexpected RFB response {kind}")
-        pixel = None
+        changed = False
         for _ in range(count):
-            left, top, w, h, encoding = struct.unpack("!HHHHi", receive(12))
-            if encoding or left + w > width or top + h > height:
+            left, top, w, h, encoding = struct.unpack("!HHHHi", self.receive(12))
+            if encoding or left + w > self.width or top + h > self.height:
                 raise ValueError("invalid raw rectangle")
-            data = receive(w * h * 4)
-            if left <= x < left + w and top <= y < top + h:
-                offset = ((y - top) * w + x - left) * 4
-                pixel = data[offset:offset + 3]
-        return pixel
+            data = self.receive(w * h * 4)
+            start, end = max(left, x), min(left + w, x + width)
+            if start >= end:
+                continue
+            for row in range(max(top, y), min(top + h, y + height)):
+                source = ((row - top) * w + start - left) * 4
+                dest = ((row - y) * width + start - x) * 4
+                length = (end - start) * 4
+                pixels[dest:dest + length] = data[source:source + length]
+                changed = True
+        return changed
+
+    def close(self):
+        self.stream.close()
+
+
+def observe(sock, x, y, samples, seed, output, before_tail=None, after_warmup=None,
+            begin_batch=None, end_batch=None):
+    rfb = Rfb(sock)
+    pixel = bytearray(4)
+
+    def update(incremental):
+        if rfb.update((x, y, 1, 1), pixel, incremental=incremental):
+            return pixel[:3]
+        return None
 
     if update(False) != bytes((128, 32, 64)):
         raise ValueError("coordinate must be inside the initial latency patch")
@@ -93,10 +117,10 @@ def observe(sock, x, y, samples, seed, output, before_tail=None, after_warmup=No
             before_tail()
         time.sleep(rng.uniform(0.01, 0.04))
         start = time.monotonic_ns()
-        send("BB2xI", 4, 1, ord("a"))
+        rfb.send("BB2xI", 4, 1, ord("a"))
         if begin_batch:
             time.sleep(.001)  # Keep PS/2 make and break in separate IRQ batches.
-        send("BB2xI", 4, 0, ord("a"))
+        rfb.send("BB2xI", 4, 0, ord("a"))
         expected = bytes((128, 32, 64 + ordinal % 64))
         while update(True) != expected:
             if time.monotonic_ns() - start > 5_000_000_000:
@@ -107,6 +131,7 @@ def observe(sock, x, y, samples, seed, output, before_tail=None, after_warmup=No
         if sequence <= 0:
             continue
         print(json.dumps(dict(sequence=sequence, rfb_ns=elapsed)), file=output, flush=True)
+    rfb.close()
 
 
 def measure_tunix(args, process, affinity, work, qmp, qtest, *, x=16, y=16,

@@ -112,7 +112,7 @@ def input_events(cursors, trace):
         for index in range(max(cursor, written-256), written):
             key, when, wake, dispatch, phase, origin = struct.unpack_from(
                 '<4Q2I', trace, offset + 792 + (index % 256) * 40)
-            if origin != cpu or phase > 10:
+            if origin != cpu or phase > 17:
                 raise ValueError('invalid sampled input event')
             yield key, when, wake, dispatch, phase, cpu
 

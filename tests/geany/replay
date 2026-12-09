@@ -1,0 +1,69 @@
+#!/bin/sh
+set -eu
+work=$(mktemp -d "$HOME/.p1-geany.XXXXXXXX")
+cd "$work"
+worker=
+cleanup() {
+    if [ -n "$worker" ]; then
+        touch stop
+        wait "$worker" || :
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+fixture=/usr/share/tunix/geany-benchmark
+mkdir -p config/colorschemes
+cp "$fixture/geany.conf" config/
+cp "$fixture/p1.conf" config/colorschemes/
+cp "$fixture/Makefile" .
+/usr/libexec/tunix/geany-project-data original
+cp original edit.txt
+{
+    printf 'baselinep1tunix\n'
+    tail -n +2 original
+} > expected
+if [ "$1" = compile ]; then
+    {
+        i=0
+        while [ "$i" -lt 800 ]; do
+            printf 'unsigned step_%d(unsigned n) { for (unsigned i=0; i<n; ++i) n=(n ^ (i+%du)) + (n >> 5); return n; }\n' "$i" "$i"
+            i=$((i + 1))
+        done
+    } > source.c
+    (
+        rounds=0
+        while [ ! -e stop ]; do
+            make -s -B -j2
+            rounds=$((rounds + 1))
+            printf '%s\n' "$rounds" > rounds.new
+            mv -f rounds.new rounds
+        done
+    ) > build.log 2>&1 &
+    worker=$!
+fi
+# The launch marker remains visible around the editor until its first map.
+printf '\033[48;2;83;20;109m            \033[0m\n'
+read -r _
+geany --config="$work/config" --no-session --no-ctags --read-only "$fixture/cold.txt" > geany.log 2>&1
+printf '\033[48;2;92;47;133m            \033[0m\n'
+read -r _
+before=0
+if [ -s rounds ]; then
+    read -r before < rounds
+fi
+status=0
+geany --config="$work/config" --no-session --no-ctags edit.txt >> geany.log 2>&1 || status=$?
+touch stop
+if [ -n "$worker" ]; then
+    wait "$worker" || { cat build.log >> "$LATENCY_REPORT"; exit 1; }
+    worker=
+    read -r rounds < rounds
+    rounds=$((rounds - before - 1))
+    [ "$rounds" -ge 1 ]
+else
+    rounds=0
+fi
+cat geany.log >> "$LATENCY_REPORT"
+[ "$status" -eq 0 ]
+cmp -s expected edit.txt
+printf 'P1GEANY %s %s verified\n' "$1" "$rounds" >> "$LATENCY_REPORT"

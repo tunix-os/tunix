@@ -1,6 +1,7 @@
 """Measure PS/2 driver entry to a Wayland keyboard callback on guest clocks."""
 import argparse
 from bisect import bisect_right
+from collections import Counter
 import json
 import math
 from pathlib import Path
@@ -14,7 +15,9 @@ from wayland_w9 import work_rows
 
 ORIGIN = 'irq-handler-entry'
 WARMUP = 64
-BATCH = 16  # Retain every byte and normalized report in Tunix's per-CPU trace.
+BATCH = 12  # Retain every byte and normalized report in Tunix's per-CPU trace.
+DECISIONS = {6: 'selected', 7: 'deferred', 12: 'idle', 13: 'dispatch-protection',
+             14: 'fair-eligibility', 15: 'virtual-deadline', 16: 'realtime'}
 KEYS = {
     # QEMU name: (evdev key, translated scan set 1, raw scan set 2)
     'w': (17, 0x11, 0x1d),
@@ -27,7 +30,7 @@ KEYS = {
 def inject(monitor, samples, pattern, seed=1, *, before=None, after=None, pointer=False):
     rng = random.Random(seed)
     order = [rng.choice(tuple(KEYS)) for _ in range(samples + WARMUP)]
-    batch_size = 12 if pointer else BATCH
+    batch_size = 8 if pointer else BATCH
     for base in range(0, len(order), batch_size):
         if before:
             before()
@@ -82,7 +85,7 @@ def latency_stats(samples):
     return stats
 
 
-def collect(text, output, case, workers, order, raw, stages=None, forwards=None, wakeups=None, decisions=None, receives=()):
+def collect(text, output, case, workers, order, raw, stages=None, forwards=None, wakeups=None, decisions=None, receives=(), placements=(), unsafe_returns=()):
     name = case.removeprefix('keys-')
     edge_rows = [tuple(map(int, row.split())) for row in re.findall(
         rf'^KEYAPP {re.escape(name)} (.*)$', text, re.M)]
@@ -107,7 +110,8 @@ def collect(text, output, case, workers, order, raw, stages=None, forwards=None,
         for row in samples:
             print(json.dumps(row), file=stream)
     if stages or forwards is not None:
-        collect_tunix_stages(output, case, stages, samples, forwards, wakeups, decisions, receives)
+        collect_tunix_stages(output, case, stages, samples, forwards, wakeups, decisions, receives,
+                             placements, unsafe_returns)
     print(f'{case} key-down: {report["press"]}', flush=True)
     return report
 
@@ -124,6 +128,8 @@ def measure_tunix_keys(args, process, affinity, qmp, qtest, case, samples):
     wakeups = {}
     decisions = {}
     receives = []
+    placements = {}
+    unsafe_returns = {}
     ps2_reports = set()
     previous = None
 
@@ -139,7 +145,7 @@ def measure_tunix_keys(args, process, affinity, qmp, qtest, case, samples):
             rows = read_profile_rows(qtest, pages)
             if before_read == key_cursors(qtest, kernel, cpus):
                 batch = []
-                for value, when, wake, dispatch, phase, _ in input_events(previous, input_trace(rows)):
+                for value, when, wake, dispatch, phase, cpu in input_events(previous, input_trace(rows)):
                     if phase == 5:
                         batch.append((when, value - 1))
                     elif phase == 10:
@@ -154,8 +160,12 @@ def measure_tunix_keys(args, process, affinity, qmp, qtest, case, samples):
                         stages.setdefault(value, {})[phase] = when
                     elif phase == 9:
                         receives.append((when, wake, dispatch))
-                    elif phase in (6, 7):
-                        decisions[value] = (when, phase == 6)
+                    elif phase in DECISIONS:
+                        decisions[value] = (when, DECISIONS[phase])
+                    elif phase == 11:
+                        placements[value] = (when, wake, dispatch >> 32, dispatch & 0xffffffff, cpu)
+                    elif phase == 17:
+                        unsafe_returns[value] = when
                 raw.extend(sorted(batch, key=lambda item: item[0]))
                 return
         raise RuntimeError('input trace changed during the quiet interval')
@@ -181,10 +191,13 @@ def measure_tunix_keys(args, process, affinity, qmp, qtest, case, samples):
              wakeups=[wakeups.get(k, {}) for k in sorted(stages)],
              decisions=[decisions.get(k) for k in sorted(stages)],
              receives=sorted(receives),
+             placements=[placements.get(k) for k in sorted(stages)],
+             unsafe_returns=[unsafe_returns.get(k) for k in sorted(stages)],
              seed=args.key_seed, pattern=args.tvvt_key_latency, pointer=args.tvvt_key_pointer)))
 
 
-def collect_tunix_stages(output, case, stages, rows, forwards, wakeups, decisions, receives):
+def collect_tunix_stages(output, case, stages, rows, forwards, wakeups, decisions, receives,
+                         placements, unsafe_returns):
     """Explain the key-down tail using the already captured scheduler trace."""
     if forwards is not None:
         presses = [r for r in rows if r['pressed']]
@@ -221,11 +234,26 @@ def collect_tunix_stages(output, case, stages, rows, forwards, wakeups, decision
                     split.update(forward_to_flush=flushing - forward, flush_to_callback=times[4] - flushing)
         event_index = (row['ordinal'] - 1) * 2
         if decisions and decisions[event_index]:
-            decision, selected = decisions[event_index]
+            decision, reason = decisions[event_index]
+            if isinstance(reason, bool):  # P0 captures recorded only a selected bit.
+                reason = 'selected' if reason else 'deferred'
             wake, dispatch = wakeups[event_index]['1']
             if times[1] <= wake <= decision <= dispatch <= times[2]:
                 split.update(input_wake_to_check=decision - wake,
-                             input_check_to_dispatch=dispatch - decision, input_selected=selected)
+                             input_check_to_dispatch=dispatch - decision,
+                             input_selected=reason in ('selected', 'idle'), input_decision=reason)
+        if placements and placements[event_index]:
+            placed, thread, cpu, destination, fetch_cpu = placements[event_index]
+            wake, dispatch = wakeups[event_index]['1']
+            if times[1] <= wake <= placed <= dispatch <= times[2]:
+                split.update(input_thread=thread, input_fetch_cpu=fetch_cpu,
+                             input_destination_cpu=destination, input_dispatch_cpu=cpu,
+                             input_wake_to_placement=placed - wake,
+                             input_placement_to_dispatch=dispatch - placed)
+                if unsafe_returns and unsafe_returns[event_index]:
+                    unsafe = unsafe_returns[event_index]
+                    if placed <= unsafe <= dispatch:
+                        split['input_unsafe_return_after_placement'] = unsafe - placed
         sent = event.get('8')
         if sent and forwards is not None:
             if not times[3] <= sent <= forward:
@@ -240,7 +268,15 @@ def collect_tunix_stages(output, case, stages, rows, forwards, wakeups, decision
                     _, wake, dispatch = receives[index]
                     split['compositor_runnable'] = max(0, min(received, dispatch) - max(sent, wake))
                 if frame:
-                    frame_start, frame_end = frame
+                    frame_start, frame_end, *dependencies = frame
+                    if dependencies:
+                        frame_cpu, present, exported, retired = dependencies
+                        split['last_frame_cpu'] = frame_cpu
+                        if frame_cpu and frame_end - frame_start >= frame_cpu:
+                            split['last_frame_off_cpu'] = frame_end - frame_start - frame_cpu
+                        if frame_start <= present <= exported <= retired <= frame_end:
+                            split['seat_wait_in_export'] = max(0, min(received, exported) - max(sent, present))
+                            split['seat_wait_in_present'] = max(0, min(received, retired) - max(sent, exported))
                     split['seat_wait_in_last_frame'] = max(0, min(received, frame_end) -
                                                            max(sent, frame_start))
         if wakeups:
@@ -251,15 +287,30 @@ def collect_tunix_stages(output, case, stages, rows, forwards, wakeups, decision
                 if str(phase) in wakes:
                     wake, dispatch = wakes[str(phase)]
                     split[name] = max(0, min(times[phase + 1], dispatch) - max(times[phase], wake))
-        samples.append(dict(ordinal=row['ordinal'], driver_to_report=times[1] - times[0],
+        samples.append(dict(ordinal=row['ordinal'], irq_to_callback=row['latency_ns'],
+                            driver_to_report=times[1] - times[0],
                             report_to_fetch=times[2] - times[1],
                             decode_and_publish=times[3] - times[2],
                             publish_to_client=times[4] - times[3], **split))
     (output / f'{case}-stages.json').write_text(json.dumps(samples))
+    slow = [row for row in samples if row['irq_to_callback'] > 1_000_000]
+    placed = [row for row in samples if 'input_destination_cpu' in row]
+    overlap_fields = ('seat_send_to_receive', 'seat_wait_in_last_frame', 'seat_wait_in_export',
+                      'seat_wait_in_present', 'compositor_runnable', 'input_runnable')
+    report = dict(
+        joined=len(samples), slow_keys=len(slow), decisions=Counter(
+            row['input_decision'] for row in samples if 'input_decision' in row),
+        placement_samples=len(placed), dispatch_cpu_changes=sum(
+            row['input_destination_cpu'] != row['input_dispatch_cpu'] for row in placed),
+        unsafe_returns=sum('input_unsafe_return_after_placement' in row for row in placed),
+        slow_interval_totals_ns={field: sum(row.get(field, 0) for row in slow)
+                                 for field in overlap_fields},
+    )
+    (output / f'{case}-attribution.json').write_text(json.dumps(report, indent=2) + '\n')
 
 
 def collect_tunix(text, output, loads, workers, trace_forwards=False):
-    forwards = [tuple(map(int, row.split())) for row in re.findall(r'^W9KEY (\d+ \d+ \d+(?: \d+ \d+){0,2})$', text, re.M)]
+    forwards = [tuple(map(int, row.split())) for row in re.findall(r'^W9KEY (\d+ \d+ \d+(?: \d+ \d+){0,4})$', text, re.M)]
     if [r[0] for r in forwards] != list(range(1, len(forwards) + 1)):
         raise ValueError('incomplete compositor key trace')
     offset = 0
@@ -271,7 +322,8 @@ def collect_tunix(text, output, loads, workers, trace_forwards=False):
         end = offset + len(trace['order'])
         segment = [r[1:] for r in forwards[offset:end]] if trace_forwards else None
         collect(text, output, case, workers, trace['order'], trace['raw'], trace.get('stages'), segment,
-                trace.get('wakeups'), trace.get('decisions'), trace.get('receives', ()))
+                trace.get('wakeups'), trace.get('decisions'), trace.get('receives', ()),
+                trace.get('placements', ()), trace.get('unsafe_returns', ()))
         offset = end
     if trace_forwards and len(forwards) != offset:
         raise ValueError('wrong number of compositor key forwards')

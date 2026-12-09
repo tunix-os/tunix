@@ -107,7 +107,8 @@ struct FrameProbe {
 };
 
 struct KeyForward {
-    uint64_t ns, received, flushing, frame_start, frame_end;
+    uint64_t ns, received, flushing, frame_start, frame_end, frame_cpu;
+    struct NativeFrameTiming timing;
     uint32_t code;
 };
 
@@ -148,7 +149,8 @@ struct Desktop {
     struct FrameProbe probe;
     struct KeyForward *key_forwards;
     size_t key_count, key_capacity, key_batch_start;
-    uint64_t last_frame_start, last_frame_end;
+    uint64_t last_frame_start, last_frame_end, last_frame_cpu;
+    struct NativeFrameTiming last_frame_timing;
     struct wl_client *key_flush_client;
     bool key_flush, game_frame_delay;
     struct wl_listener frame, mode, committed, output_destroy, toplevel, popup, layer, input;
@@ -156,10 +158,15 @@ struct Desktop {
     int status;
 };
 
-static uint64_t probe_clock(void) {
+static uint64_t clock_sample(clockid_t clock) {
     struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
+    if (clock_gettime(clock, &now))
+        return 0;
     return (uint64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
+static uint64_t probe_clock(void) {
+    return clock_sample(CLOCK_MONOTONIC);
 }
 
 static void flush_key_batch(void *opaque) {
@@ -708,8 +715,9 @@ static void frame(struct wl_listener *listener, void *data) {
     struct FrameProbe *probe = &desktop->probe;
     const bool sample = probe->target && probe->pending.uploaded && probe->count < probe->capacity;
     const uint64_t key_frame_start = desktop->key_forwards ? probe_clock() : 0;
+    const uint64_t key_frame_cpu = key_frame_start ? clock_sample(CLOCK_THREAD_CPUTIME_ID) : 0;
     if (desktop->native)
-        native_begin_frame(desktop->native, sample);
+        native_begin_frame(desktop->native, sample || key_frame_start);
     if (!wlr_scene_output_commit(desktop->scene_output, NULL)) {
         wlr_log(WLR_ERROR, "Desktop frame submission failed");
         return;
@@ -736,6 +744,9 @@ static void frame(struct wl_listener *listener, void *data) {
     if (key_frame_start) {
         desktop->last_frame_start = key_frame_start;
         desktop->last_frame_end = probe_clock();
+        const uint64_t cpu_end = key_frame_cpu ? clock_sample(CLOCK_THREAD_CPUTIME_ID) : 0;
+        desktop->last_frame_cpu = cpu_end >= key_frame_cpu ? cpu_end - key_frame_cpu : 0;
+        desktop->last_frame_timing = native_frame_timing(desktop->native);
     }
 }
 
@@ -1176,13 +1187,15 @@ done:
         FT_Done_Face(desktop.title_font);
     if (desktop.fonts)
         FT_Done_FreeType(desktop.fonts);
-    for (size_t i = 0; i < desktop.key_count; ++i)
-        fprintf(stdout, "W9KEY %zu %u %llu %llu %llu %llu %llu\n", i + 1, desktop.key_forwards[i].code,
-                (unsigned long long)desktop.key_forwards[i].ns,
-                (unsigned long long)desktop.key_forwards[i].received,
-                (unsigned long long)desktop.key_forwards[i].flushing,
-                (unsigned long long)desktop.key_forwards[i].frame_start,
-                (unsigned long long)desktop.key_forwards[i].frame_end);
+    for (size_t i = 0; i < desktop.key_count; ++i) {
+        const struct KeyForward *key = &desktop.key_forwards[i];
+        fprintf(stdout, "W9KEY %zu %u %llu %llu %llu %llu %llu %llu %llu %llu %llu\n",
+                i + 1, key->code, (unsigned long long)key->ns, (unsigned long long)key->received,
+                (unsigned long long)key->flushing, (unsigned long long)key->frame_start,
+                (unsigned long long)key->frame_end, (unsigned long long)key->frame_cpu,
+                (unsigned long long)key->timing.present, (unsigned long long)key->timing.exported,
+                (unsigned long long)key->timing.retired);
+    }
     free(desktop.key_forwards);
     finish_probe(&desktop.probe);
     if (desktop.status)

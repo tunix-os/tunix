@@ -149,6 +149,18 @@ void FairPolicy::trace_wake(FairTask& task) {
     task.wake_decision_ns = 0;
     traced_wake_ = &task;
 }
+
+void FairPolicy::trace_decision(uint64_t now, WakeDecision reason) {
+    if (traced_wake_) {
+        traced_wake_->wake_decision_ns = now;
+        traced_wake_->wake_decision = reason;
+        traced_wake_ = nullptr;
+    }
+}
+
+void FairPolicy::trace_realtime(uint64_t now) {
+    trace_decision(now, WakeDecision::realtime);
+}
 #endif
 
 FairTask* FairPolicy::expedited(uint64_t now) {
@@ -166,6 +178,9 @@ bool FairPolicy::begin(uint64_t now, FairTask*& out, uint64_t protection_ns) {
     else
         t = task(ready_.eligible(account_.virtual_time()));
     if (t) {
+#if TUNIX_KEY_LATENCY_PROFILE
+        trace_decision(now, t == traced_wake_ ? WakeDecision::idle : WakeDecision::deferred);
+#endif
         unindex(*t);
         t->state_ = FairState::running;
         current_ = t;
@@ -334,6 +349,10 @@ bool FairPolicy::observe(uint64_t now, FairDecision& decision) {
             }
         }
     }
+#if TUNIX_KEY_LATENCY_PROFILE
+    const bool protected_wake = traced_wake_ && next.candidate == traced_wake_ &&
+                                current_ && protection_left_ && next.after_ns < protection_left_;
+#endif
     if (current_ && protection_left_ && next.after_ns < protection_left_) {
         // Only defer an otherwise due event. Do not introduce a timer for a
         // sole runner or shorten a later request boundary. Every observation
@@ -354,9 +373,11 @@ bool FairPolicy::observe(uint64_t now, FairDecision& decision) {
     }
 #if TUNIX_KEY_LATENCY_PROFILE
     if (traced_wake_) {
-        traced_wake_->wake_decision_ns = now;
-        traced_wake_->wake_selected = next.candidate == traced_wake_;
-        traced_wake_ = nullptr;
+        using enum WakeDecision;
+        const auto reason = next.candidate == traced_wake_ ? selected
+                            : protected_wake ? protected_dispatch
+                            : !account_.eligible(traced_wake_->account_) ? ineligible : later_deadline;
+        trace_decision(now, reason);
     }
 #endif
     decision = next;

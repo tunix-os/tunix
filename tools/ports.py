@@ -259,6 +259,49 @@ def split_output(payload, destination, spec):
         subprocess.run(['objcopy', '--strip-debug', '--add-gnu-debuglink=' + str(target), source], check=True)
 
 
+def write_cross_frontend(frontend, compiler):
+    # The Tunix driver has pthread in libc. Preserve the preprocessing
+    # convention used by upstream flags without requiring a new compiler.
+    frontend.write_text(
+        f'#!{sys.executable}\n'
+        f'compiler = {compiler!r}\n'
+        '''import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+from contextlib import ExitStack
+from tempfile import NamedTemporaryFile
+
+def translate(arg):
+    if arg == "-pthread":
+        return "-D_REENTRANT"
+    if arg in ("-lpthread", "-ldl"):
+        return "-lc"
+    return arg
+
+args = []
+rewrote = False
+with ExitStack() as files:
+    for arg in sys.argv[1:]:
+        if arg.startswith("@") and Path(arg[1:]).is_file():
+            original = shlex.split(Path(arg[1:]).read_text())
+            translated = list(map(translate, original))
+            if translated != original:
+                response = files.enter_context(NamedTemporaryFile(mode="w"))
+                response.write(shlex.join(translated))
+                response.flush()
+                arg = "@" + response.name
+                rewrote = True
+        args.append(translate(arg))
+    if not rewrote:
+        os.execv(compiler, [compiler, *args])
+    sys.exit(subprocess.call([compiler, *args]))
+''')
+    frontend.chmod(0o755)
+    return str(frontend)
+
+
 class Ports:
     """One serialized build workspace; independent Make builds use distinct roots."""
     def __init__(self, build, sdk=None, recipes=None, cache=None, features=()):
@@ -848,6 +891,14 @@ class Ports:
             # shell umask. Preserve explicitly requested private directory modes.
             subprocess.run(command, cwd=output, env=environment, check=True, close_fds=False, umask=0o022)
         if system in ('configure', 'configure-in-tree'):
+            if recipe.get('cxx'):
+                compiler = tool_inputs['CROSS_CXX']['path']
+                if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != sdk['profile']['target']:
+                    raise ValueError('a Tunix-targeting compiler is required; set TUNIX_CROSS_CXX')
+                # Autoconf can otherwise silently fall back to the host C++ compiler.
+                frontend = write_cross_frontend(output / 'cc-cpp', compiler)
+                environment['CXX'] = shlex.join([frontend, f"--sysroot={view / 'sysroot'}", '-shared-libgcc'])
+                environment['CXXFLAGS'] = environment['CFLAGS']
             host = subprocess.check_output(shlex.split(environment['CC_FOR_BUILD']) + ['-dumpmachine'], text=True).strip()
             run([str((output if system == 'configure-in-tree' else source) / 'configure'), '--build=' + host, '--host=x86_64-unknown-tunix',
                  '--prefix=/usr', '--bindir=/usr/bin', '--sbindir=/usr/sbin', '--libdir=/usr/lib',
@@ -898,44 +949,7 @@ class Ports:
                 compiler = tool_inputs[role]['path']
                 if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != target:
                     raise ValueError('a Tunix-targeting compiler is required; set TUNIX_' + role)
-                # Meson's POSIX threads dependency adds -pthread. Existing
-                # Tunix GCC builds have pthread in libc and lack that driver
-                # option. Preserve the preprocessor convention at the SDK
-                # boundary so already packaged compilers remain usable.
-                frontend = output / ('cc-' + language)
-                frontend.write_text(
-                    f'#!{sys.executable}\n'
-                    f'compiler = {compiler!r}\n'
-                    '''import os
-from pathlib import Path
-import shlex
-import subprocess
-import sys
-from contextlib import ExitStack
-from tempfile import NamedTemporaryFile
-
-def translate(arg):
-    return "-D_REENTRANT" if arg == "-pthread" else arg
-
-args = []
-rewrote = False
-with ExitStack() as files:
-    for arg in sys.argv[1:]:
-        if arg.startswith("@") and Path(arg[1:]).is_file():
-            original = shlex.split(Path(arg[1:]).read_text())
-            if "-pthread" in original:
-                response = files.enter_context(NamedTemporaryFile(mode="w"))
-                response.write(shlex.join(map(translate, original)))
-                response.flush()
-                arg = "@" + response.name
-                rewrote = True
-        args.append(translate(arg))
-    if not rewrote:
-        os.execv(compiler, [compiler, *args])
-    sys.exit(subprocess.call([compiler, *args]))
-''')
-                frontend.chmod(0o755)
-                compilers[language] = str(frontend)
+                compilers[language] = write_cross_frontend(output / ('cc-' + language), compiler)
             flags = [f"--sysroot={view / 'sysroot'}", *shlex.split(environment['CFLAGS'])]
             ldflags = [flags[0], *shlex.split(environment['LDFLAGS'])]
             # The Tunix G++ driver can otherwise choose hidden static libgcc

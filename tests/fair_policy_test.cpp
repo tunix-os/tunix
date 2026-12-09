@@ -215,16 +215,25 @@ void protected_dispatch() {
     FairDecision decision;
     // Do not turn protection into an extra timer when the next event is later.
     assert(policy.observe(0, decision) && decision.after_ns == 1000);
+    policy.trace_wake(b);
     for (uint64_t now = 1; now < 50; ++now) {
         assert(policy.observe(now, decision) && !decision.preempt);
         assert(decision.candidate == &a && decision.after_ns == 50 - now);
         assert(a.account().remaining() == 1000 - now);
     }
+    assert(b.wake_decision_ns == 1 && b.wake_decision == WakeDecision::protected_dispatch);
+    policy.trace_wake(b);
     assert(policy.observe(50, decision) && decision.preempt && decision.candidate == &b);
+    assert(b.wake_decision_ns == 50 && b.wake_decision == WakeDecision::selected);
     assert(policy.stop(50, FairStop::ready));
     // Yield did not erase debt or renew the physical request.
     assert(a.account().remaining() == 950);
+    policy.trace_wake(b);
     assert(policy.begin(50, running, 50) && running == &b);
+    assert(b.wake_decision_ns == 50 && b.wake_decision == WakeDecision::idle);
+    policy.trace_wake(a);
+    policy.trace_realtime(52);
+    assert(a.wake_decision_ns == 52 && a.wake_decision == WakeDecision::realtime);
     assert(policy.stop(60, FairStop::retired));
     assert(policy.begin(60, running, 50) && running == &a);
     assert(policy.observe(61, decision) && decision.after_ns == UINT64_MAX);

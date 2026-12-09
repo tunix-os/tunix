@@ -416,7 +416,12 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
 #if TUNIX_KEY_LATENCY_PROFILE
     const bool trace_latency = t.profile_latency_enqueue;
     t.profile_latency_enqueue = false;
-    (void)trace_latency;
+    const auto record_placement = [&](x86::CpuId cpu) {
+        if (trace_latency) {
+            t.profile_placed = clock::now();
+            t.profile_destination = cpu.value;
+        }
+    };
 #endif
 #if TUNIX_PERF_TESTS
     // Preserve the original timestamp when affinity revalidation requeues a
@@ -428,6 +433,9 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
 #endif
 #if TUNIX_SCHED_SHARED
     (void)destination;
+#if TUNIX_KEY_LATENCY_PROFILE
+    (void)record_placement;
+#endif
     shared_enqueue(t);
 #else
 #if TUNIX_SCHED_EEVDF
@@ -442,6 +450,9 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
                                    : sched::RealtimeEnqueue::tail;
             t.realtime_yield = false;
             fair_check(target.realtime.insert(t.realtime, where));
+#if TUNIX_KEY_LATENCY_PROFILE
+            record_placement(t.cpu);
+#endif
             __atomic_store_n(&t.state, State::ready, __ATOMIC_RELEASE);
             __atomic_add_fetch(&target.load, 1u, __ATOMIC_RELAXED);
         }
@@ -469,6 +480,9 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
                 // Wake, selectable index, ready list and state publication
                 // must be atomic to the destination CPU's selector.
                 t.cpu = target;
+#if TUNIX_KEY_LATENCY_PROFILE
+                record_placement(target);
+#endif
                 __atomic_store_n(&t.state, State::ready, __ATOMIC_RELEASE);
                 fair_link(old, t);
                 if (expedite_until)
@@ -495,6 +509,9 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
     auto& s = scheduler_for(t.cpu.value);
     {
         QueueGuard guard(s);
+#if TUNIX_KEY_LATENCY_PROFILE
+        record_placement(t.cpu);
+#endif
         __atomic_store_n(&t.state, State::ready, __ATOMIC_RELEASE);
 #if TUNIX_SCHED_EEVDF
         if (!t.fair.owner()) {
@@ -773,8 +790,16 @@ bool fair_preempt(bool dispatch = false) {
             } else
                 s.realtime_budget.refresh(now);
             s.realtime_start = now;
-        } else
+        } else {
+            if (!s.realtime.empty()) {
+                s.realtime_budget.refresh(now);
+#if TUNIX_KEY_LATENCY_PROFILE
+                if (!s.realtime_budget.exhausted())
+                    s.fair.trace_realtime(now);
+#endif
+            }
             fair_check(s.fair.observe(now, decision));
+        }
         if (realtime) {
             const auto rt = sched::realtime_decision(s.realtime, &t->realtime, realtime_quantum_ns);
             decision.preempt = rt.preempt;
@@ -784,9 +809,12 @@ bool fair_preempt(bool dispatch = false) {
                 if (exhaust < decision.after_ns)
                     decision.after_ns = exhaust;
                 decision.preempt |= !exhaust;
+#if TUNIX_KEY_LATENCY_PROFILE
+                if (!decision.preempt)
+                    s.fair.trace_realtime(now);
+#endif
             }
         } else if (!s.realtime.empty()) {
-            s.realtime_budget.refresh(now);
             if (s.realtime_budget.exhausted()) {
                 const auto replenish = s.realtime_budget.replenish_after(now);
                 if (replenish < decision.after_ns)
@@ -1462,6 +1490,7 @@ void wake_locked(Thread& t) {
 #endif
 #if TUNIX_KEY_LATENCY_PROFILE
     t.profile_latency_enqueue = t.latency_sensitive_wait;
+    t.profile_placed = 0;
 #endif
     x86::CpuId target = automatic_cpu;
 #if TUNIX_SCHED_WAKE_PROFILE || TUNIX_SCHED_EEVDF
@@ -1648,9 +1677,16 @@ bool run_one() {
         t->cpu = x86::current_cpu().id;
 #if TUNIX_SCHED_WAKE_PROFILE
         interactive::dispatched();
+#if TUNIX_KEY_LATENCY_PROFILE
+        const auto unsafe_return = interactive::take_unsafe_return();
+#endif
         if (t->profile_pending) {
             t->profile_wake = t->profile_pending;
             t->profile_dispatch = clock::now();
+#if TUNIX_KEY_LATENCY_PROFILE
+            t->profile_unsafe_return = unsafe_return;
+            t->profile_dispatch_cpu = t->cpu.value;
+#endif
             t->profile_pending = 0;
             interactive::latency(interactive::wake_dispatch, t->profile_dispatch - t->profile_wake);
         }
@@ -1942,9 +1978,16 @@ uint64_t clamp_time(uint64_t candidate) {
 // interrupted atomic regions must resume before any scheduling handoff.
 void interrupt_return(x86::InterruptFrame& frame) {
     auto& cpu = x86::current_cpu();
-    if (frame.vector == 2 || frame.vector == 8 || frame.vector == 18 ||
-        !(frame.rflags & (1ull << 9)) || cpu.interrupt_depth || cpu.preempt_count ||
-        !preempt::pending())
+    if (frame.vector == 2 || frame.vector == 8 || frame.vector == 18)
+        return;
+    if (!(frame.rflags & (1ull << 9)) || cpu.interrupt_depth || cpu.preempt_count) {
+#if TUNIX_KEY_LATENCY_PROFILE
+        if (preempt::pending())
+            interactive::unsafe_return();
+#endif
+        return;
+    }
+    if (!preempt::pending())
         return;
     auto& s = scheduler();
     if (!s.current)

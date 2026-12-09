@@ -132,6 +132,10 @@ struct Thread {
     uint64_t profile_pending = 0, profile_wake = 0, profile_dispatch = 0;
 #endif
 #if TUNIX_KEY_LATENCY_PROFILE
+    // Placement is captured under publication exclusion. Dispatch CPU is
+    // captured separately because the selected worker can migrate before fetch.
+    uint64_t profile_placed = 0, profile_unsafe_return = 0;
+    unsigned profile_dispatch_cpu = 0, profile_destination = 0;
     bool profile_latency_enqueue = false;
 #endif
     bool latency_sensitive_wait = false;

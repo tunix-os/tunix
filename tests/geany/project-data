@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+# Adjacent viewport pages differ in glyph shape and density.
+{
+    printf 'baseline\n'
+    i=1
+    while [ "$i" -le 8192 ]; do
+        case $((i / 16 % 2)) in
+            0) glyphs=MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM ;;
+            1) glyphs=iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii ;;
+        esac
+        printf '%05d %s %s\n' "$i" "$glyphs" "$glyphs"
+        i=$((i + 1))
+    done
+} > "$1"

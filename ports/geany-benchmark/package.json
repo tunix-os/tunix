@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "name": "geany-benchmark",
+  "package_version": "1.0",
+  "source": {"kind": "local", "path": "tests/geany"},
+  "build_system": "data",
+  "host_tools": ["sh"],
+  "runtime_dependencies": ["geany", "gcc", "make", "diffutils"],
+  "install_files": [
+    {"from": "project-data", "source": true, "to": "usr/libexec/tunix/geany-project-data", "mode": "755"},
+    {"from": "replay", "source": true, "to": "usr/libexec/tunix/geany-replay", "mode": "755"},
+    {"from": "geany.conf", "source": true, "to": "usr/share/tunix/geany-benchmark/geany.conf"},
+    {"from": "p1.conf", "source": true, "to": "usr/share/tunix/geany-benchmark/p1.conf"},
+    {"from": "Makefile", "source": true, "to": "usr/share/tunix/geany-benchmark/Makefile"}
+  ],
+  "install_commands": [
+    ["sh", "{source}/project-data", "{destdir}/usr/share/tunix/geany-benchmark/cold.txt"]
+  ]
+}

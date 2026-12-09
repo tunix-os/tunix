@@ -15,7 +15,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
     def __init__(self, qmp, serial, uefi, work, renderer, panel, measure, *, apps=False,
                  interactive_samples=0, workers=0, loads=(), w9_trace=False,
                  tuning=(), results=None, animation=0, key_latency=False, key_flush=False,
-                 game=None, game_delay=False):
+                 game=None, game_delay=False, geany=None, profile_trace=False):
         super().__init__(qmp, serial, uefi)
         self.work = work
         self.renderer = renderer
@@ -32,6 +32,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.key_flush = key_flush
         self.game = game
         self.game_delay = game_delay
+        self.geany = geany
+        self.profile_trace = profile_trace
         self.damage_uploads = None
         self.apps = apps
         self.htop_cycles = 0
@@ -249,6 +251,10 @@ class NativeDesktopFixture(GraphicalLoginFixture):
 
     def measure_desktop(self):
         self.expect(self.panels['waybar'][1], panel=True, timeout=15)
+        if self.geany:
+            from geany_replay import replay
+            replay(self)
+            return
         if self.game is not None:
             self.keyboard.type_text(
                 '/usr/bin/glfw-interop --redraw >> "$LATENCY_REPORT" & redraw=$!; sleep 1; '
@@ -289,7 +295,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
     def tick(self, text):
         if self.done:
             return
-        if self.loads and self.stage < 5:
+        if self.loads and not self.geany and self.stage < 5:
             # W9 uses a disposable demo account so runtime tuning can run
             # before the session under the usual machine-admin authority.
             if self.stage == 0:
@@ -432,6 +438,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 settings = ''.join(f'sysctl {variable} && ' for variable in self.tuning)
                 trace = (f'TUNIX_W9_TRACE={len(self.loads) * (self.interactive_samples + 64)} '
                          'LATENCY_GUEST_TRACE=1 ' if self.w9_trace else '')
+                if self.profile_trace:
+                    trace = f'TUNIX_KEY_TRACE={len(self.loads) * (self.interactive_samples + 64)} '
                 if self.game is not None:
                     trace = f'TUNIX_KEY_TRACE={self.interactive_samples + 65} '
                     if self.game_delay:
@@ -461,7 +469,10 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             if damage:
                 self.damage_uploads = dict(zip(('uploads', 'copied_bytes', 'whole_buffer_bytes'),
                                                map(int, damage.groups()), strict=True))
-            if self.game is not None:
+            if self.geany:
+                from geany_replay import collect
+                collect(observed, self.results, self.geany)
+            elif self.game is not None:
                 from desktop_game_latency import collect
                 collect(observed, self.results, self.game, self.interactive_samples, self.game_delay)
             elif self.key_latency:

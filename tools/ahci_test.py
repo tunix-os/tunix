@@ -638,7 +638,8 @@ def run(args):
                                                      w9_trace=args.tvvt_w9_trace, tuning=args.sysctl,
                                                      results=args.output, animation=args.tvvt_w9_animation,
                                                      key_latency=args.tvvt_key_latency, key_flush=args.tvvt_key_flush,
-                                                     game=args.tvvt_game, game_delay=args.tvvt_game_delay)
+                                                     game=args.tvvt_game, game_delay=args.tvvt_game_delay,
+                                                     geany=args.tvvt_geany, profile_trace=args.tvvt_profile_trace)
                     elif args.wayland_greeter:
                         login = BootGreeterFixture(qmp, serial, args.uefi, apps=args.tvvt_apps)
                     else:
@@ -848,7 +849,8 @@ def run(args):
                             # covers SCI delivery and clean power transitions.
                             if args.shell:
                                 input_prompt_count = shell_prompt_count(text)
-                                destination = '/home/tester/shellroot' if login and not args.tvvt_w9_load else '/var/shellroot'
+                                authenticated = login and (not args.tvvt_w9_load or args.tvvt_geany)
+                                destination = '/home/tester/shellroot' if authenticated else '/var/shellroot'
                                 keys = ['spc' if c == ' ' else 'shift-dot' if c == '>' else
                                         'slash' if c == '/' else c
                                         for c in 'echo shellroot > ' + destination] + ['ret']
@@ -1313,6 +1315,8 @@ if __name__ == '__main__':
                         action='append', default=[])
     parser.add_argument('--tvvt-w9-trace', action='store_true')
     parser.add_argument('--tvvt-w9-animation', type=int, default=0)
+    parser.add_argument('--tvvt-profile-trace', action='store_true')
+    parser.add_argument('--tvvt-geany', choices=('idle', 'compile'))
     parser.add_argument('--tvvt-game', type=int, choices=(0, 60, 120))
     parser.add_argument('--tvvt-game-delay', action='store_true')
     parser.add_argument('--tvvt-key-pointer', action='store_true')
@@ -1431,6 +1435,12 @@ if __name__ == '__main__':
         parser.error('select distinct W9 load cases with native latency and VirGL for GPU load')
     if args.tvvt_w9_trace and not args.tvvt_w9_load:
         parser.error('W9 trace requires a selected workload')
+    if args.tvvt_profile_trace and (not args.tvvt_w9_load or not args.tvvt_native_latency or
+            args.tvvt_key_latency or args.tvvt_w9_trace or args.tvvt_game is not None or args.tvvt_geany):
+        parser.error('profiling overhead uses the ordinary pixel latency workload')
+    if args.tvvt_geany and (args.tvvt_w9_load != ['idle'] or args.tvvt_native != 'egl' or
+            args.tvvt_game is not None or args.tvvt_key_latency or not args.tvvt_native_latency):
+        parser.error('Geany replay needs its own native EGL latency profile')
     if args.tvvt_game_delay and args.tvvt_game is None:
         parser.error('frame delay requires the game fixture')
     if args.tvvt_game is not None and (args.tvvt_w9_load != ['idle'] or

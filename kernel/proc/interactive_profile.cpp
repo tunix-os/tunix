@@ -21,6 +21,9 @@ static_assert(sizeof(Event) == 40 && sizeof(CpuTrace) == 11072);
 // row once, before AP startup, so heap pages need no physical contiguity.
 struct alignas(memory::page_size) ProfileRow {
     uint64_t next, pages[3];
+#if TUNIX_KEY_LATENCY_PROFILE
+    uint64_t unsafe_return_ns;
+#endif
     alignas(64) WakeSample wakes[2];
     CpuTrace trace;
 };
@@ -54,6 +57,21 @@ WakeSample& wake_sample(bool timed) {
     return rows[x86::current_cpu().id.value].wakes[timed];
 }
 
+#if TUNIX_KEY_LATENCY_PROFILE
+void unsafe_return() {
+    auto& stamp = rows[x86::current_cpu().id.value].unsafe_return_ns;
+    if (!stamp)
+        stamp = clock::now();
+}
+
+uint64_t take_unsafe_return() {
+    auto& stamp = rows[x86::current_cpu().id.value].unsafe_return_ns;
+    const auto seen = stamp;
+    stamp = 0;
+    return seen;
+}
+#endif
+
 void sent_ipi() {
     ++rows[x86::current_cpu().id.value].trace.ipis;
 }
@@ -72,12 +90,25 @@ void event(uint64_t sequence, Phase phase, uint64_t observed_ns) {
 #if TUNIX_SCHED_EEVDF && TUNIX_KEY_LATENCY_PROFILE
     // Associate the first fair-policy decision with the report consumed by
     // this dispatch. A running consumer or idle direct pick may lack a check.
-    if (phase == input_fetch && t && t->fair.wake_decision_ns &&
-        t->profile_wake <= t->fair.wake_decision_ns &&
-        t->fair.wake_decision_ns <= t->profile_dispatch)
+    if (phase == input_fetch && t && t->profile_placed &&
+        t->profile_wake <= t->profile_placed && t->profile_placed <= t->profile_dispatch) {
         trace.recent[trace.written++ % 256] = {
-            sequence, t->fair.wake_decision_ns, t->profile_wake, t->profile_dispatch,
-            t->fair.wake_selected ? input_selected : input_deferred, cpu};
+            sequence, t->profile_placed, t->identity.value,
+            (uint64_t(t->profile_dispatch_cpu) << 32) | t->profile_destination, input_placement, cpu};
+        if (t->profile_unsafe_return >= t->profile_placed &&
+            t->profile_unsafe_return <= t->profile_dispatch)
+            trace.recent[trace.written++ % 256] = {
+                sequence, t->profile_unsafe_return, t->profile_wake,
+                t->profile_dispatch, input_unsafe_return, cpu};
+        const auto decision = t->fair.wake_decision_ns;
+        if (decision >= t->profile_placed && decision <= t->profile_dispatch) {
+            const Phase reasons[] = {input_selected, input_deferred, input_idle, input_protected,
+                                     input_ineligible, input_deadline, input_realtime};
+            trace.recent[trace.written++ % 256] = {
+                sequence, decision, t->profile_wake, t->profile_dispatch,
+                reasons[unsigned(t->fair.wake_decision)], cpu};
+        }
+    }
 #endif
     trace.recent[trace.written++ % 256] = {
         sequence, observed_ns ? observed_ns : clock::now(), t ? t->profile_wake : 0, t ? t->profile_dispatch : 0, phase, cpu};

@@ -33,10 +33,12 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
         probe_key(desktop, key->time_msec);
     if (desktop->key_forwards && pressed && desktop->key_count < desktop->key_capacity) {
         const char *id = desktop->focus ? desktop->focus->toplevel->app_id : NULL;
-        if (id && (!strcmp(id, "org.tunix.KeyLatency") || !strcmp(id, "org.tunix.GameLatency"))) {
+        if (id && (!strcmp(id, "org.tunix.KeyLatency") || !strcmp(id, "org.tunix.GameLatency") ||
+                   !strncmp(id, "org.tunix.W9.gui-", sizeof("org.tunix.W9.gui-") - 1))) {
             desktop->key_forwards[desktop->key_count++] = (struct KeyForward){
                 .ns = probe_clock(), .received = native_input_received(desktop->native), .code = key->keycode,
                 .frame_start = desktop->last_frame_start, .frame_end = desktop->last_frame_end,
+                .frame_cpu = desktop->last_frame_cpu, .timing = desktop->last_frame_timing,
             };
             if (desktop->key_flush)
                 desktop->key_flush_client = wl_resource_get_client(desktop->focus->toplevel->resource);
