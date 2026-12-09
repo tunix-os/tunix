@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "name": "glmark2",
+  "package_name": "glmark2-es2-wayland",
+  "package_version": "2023.01",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/glmark2/glmark2/tar.gz/refs/tags/2023.01",
+    "sha256": "8fece3fc323b643644a525be163dc4931a4189971eda1de8ad4c1712c5db3d67"
+  },
+  "host_tools": ["meson", "ninja", "pkg-config", "wayland-scanner", "gcc", "patch", "install"],
+  "build_system": "meson",
+  "cxx": true,
+  "configure_args": ["--buildtype=release", "-Dflavors=wayland-glesv2"],
+  "build_dependencies": [
+    "libwayland-dev", "wayland-protocols", "mesa-dev", "libjpeg62-turbo-dev",
+    "libpng-dev", "libstdc++-15-dev", "libm-dev"
+  ],
+  "runtime_dependencies": [
+    "libwayland-client0", "libwayland-cursor0", "libwayland-egl1",
+    "libegl-mesa0", "libgles2", "libjpeg62-turbo", "libpng16-16t64", "libstdc++6", "libm"
+  ],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/COPYING", "{destdir}/usr/share/licenses/glmark2-es2-wayland/COPYING"],
+    ["install", "-Dm644", "{source}/COPYING.SGI", "{destdir}/usr/share/licenses/glmark2-es2-wayland/COPYING.SGI"]
+  ]
+}

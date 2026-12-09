@@ -57,22 +57,23 @@ tails and background CPU progress.
 
 ## Physical input wakeups
 
-The signed input owner can enroll the current waiter with
-`TU_INPUT_WAIT_LATENCY_SENSITIVE`. The wait queue ends enrollment on wake,
-timeout or interruption. Physical HID reports and normalized PS/2 reports
-can activate the preference. Device inventory, seat changes, LED completion
-and timer expiry use ordinary wakeups.
+Only the current signed input owner can nominate its calling thread through
+`TU_INPUT_WAIT_LATENCY_SENSITIVE`. A committed physical HID or normalized PS/2
+report snapshots the owner incarnation at publication. The wait queue can
+prefer one enrolled waiter with that exact source and owner. Other waiters
+receive ordinary wakes, as do device inventory, seat changes, LED completion
+and timer expiry.
 
-With `kern.sched.input_wakeup=1`, the input source reserves at most one
-50 µs dispatch every 2 ms across all cores and provider incarnations.
-An unclaimed reservation expires after 1 ms. At a safe preemption point an
-eligible enrolled waiter can outrank other fair work. If ordinary scheduling
-will revisit selection within 50 µs, that handoff can take the reservation
-without forcing an earlier switch. Real-time queues retain precedence. At
-dispatch the reservation is consumed, and CPU execution charges the ordinary
-EEVDF ledger. Blocking or retirement ends execution. Leaving the ready queue consumes
-the preference, including when the scheduler migrates a ready task. The policy is opt-in
-and CPU-local EEVDF supplies the scheduling effect.
+| Scope | Budget and retirement |
+| --- | --- |
+| Physical input source | One grant per 2 ms across all CPUs. An unclaimed grant expires after 1 ms. Owner retirement revokes queued grants and the interval survives restart. |
+| CPU-local EEVDF | One pending preference. Another source cannot replace or extend it. A preferred dispatch spends the CPU's 1 ms cooldown and protects at most 50 µs of fair execution. |
+| Sleeping thread | Enrollment ends on wake, timeout or interruption. A queued preference leaves with its ready entry when the task migrates or retires. |
+
+Real-time queues retain precedence, and preferred dispatch still requires
+EEVDF eligibility. All execution charges the ordinary ledger. An imminent
+ordinary scheduling point can consume the preference without an earlier
+switch. Enable the policy for experiments with `kern.sched.input_wakeup=1`.
 
 The keyboard benchmark joins the first fair decision to the input worker's
 wake and dispatch, then follows seat send, compositor receive and the

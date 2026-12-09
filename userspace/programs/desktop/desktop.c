@@ -101,9 +101,10 @@ struct InputFrame {
 
 struct FrameProbe {
     struct InputFrame *rows;
-    struct InputFrame pending;
+    struct InputFrame pending, submitted;
     struct View *target;
     size_t count, capacity;
+    bool awaiting;
 };
 
 struct KeyForward {
@@ -709,38 +710,54 @@ static bool visible_global(const struct wl_client *client, const struct wl_globa
     return true;
 }
 
+static void finish_frame(void *opaque) {
+    struct Desktop *desktop = opaque;
+    struct FrameProbe *probe = &desktop->probe;
+    if (desktop->native) {
+        const struct NativeFrameTiming timing = native_frame_timing(desktop->native);
+        if (timing.retired)
+            desktop->last_frame_timing = timing;
+        if (probe->awaiting && timing.retired) {
+            probe->submitted.output = timing;
+            probe->rows[probe->count++] = probe->submitted;
+        }
+        probe->awaiting = false;
+    }
+    struct timespec now;
+    if (!clock_gettime(CLOCK_MONOTONIC, &now))
+        wlr_scene_output_send_frame_done(desktop->scene_output, &now);
+}
+
 static void frame(struct wl_listener *listener, void *data) {
     (void)data;
     struct Desktop *desktop = wl_container_of(listener, desktop, frame);
+    if (desktop->native && native_frame_pending(desktop->native))
+        return;
+
     struct FrameProbe *probe = &desktop->probe;
+    // A frame retired while parking has no visible feedback after resume.
+    probe->awaiting = false;
     const bool sample = probe->target && probe->pending.uploaded && probe->count < probe->capacity;
     const uint64_t key_frame_start = desktop->key_forwards ? probe_clock() : 0;
     const uint64_t key_frame_cpu = key_frame_start ? clock_sample(CLOCK_THREAD_CPUTIME_ID) : 0;
+    const bool delay_present = desktop->game_frame_delay && desktop->focus &&
+        !strcmp(desktop->focus->toplevel->app_id ?: "", "org.tunix.GameLatency");
     if (desktop->native)
-        native_begin_frame(desktop->native, sample || key_frame_start);
+        native_begin_frame(desktop->native, sample || key_frame_start, delay_present);
     if (!wlr_scene_output_commit(desktop->scene_output, NULL)) {
         wlr_log(WLR_ERROR, "Desktop frame submission failed");
         return;
     }
-    if (sample) {
-        const struct NativeFrameTiming timing = native_frame_timing(desktop->native);
-        if (timing.retired) {
-            probe->pending.output = timing;
-            probe->rows[probe->count++] = probe->pending;
-            probe->target = NULL;
-        }
+    const bool pending = desktop->native && native_frame_pending(desktop->native);
+    if (sample && desktop->native && (pending || native_frame_timing(desktop->native).retired)) {
+        probe->submitted = probe->pending;
+        probe->awaiting = true;
+        probe->target = NULL;
     }
-    // P0 fixture models a synchronous fence wait on the event loop.
-    if (desktop->game_frame_delay && desktop->focus &&
-        !strcmp(desktop->focus->toplevel->app_id ?: "", "org.tunix.GameLatency")) {
+    if (delay_present && !desktop->native) {
         const struct timespec delay = {.tv_nsec = 8000000};
         nanosleep(&delay, NULL);
     }
-    if (desktop->native && !native_publish(desktop->native))
-        return;
-    struct timespec now;
-    if (!clock_gettime(CLOCK_MONOTONIC, &now))
-        wlr_scene_output_send_frame_done(desktop->scene_output, &now);
     if (key_frame_start) {
         desktop->last_frame_start = key_frame_start;
         desktop->last_frame_end = probe_clock();
@@ -748,6 +765,8 @@ static void frame(struct wl_listener *listener, void *data) {
         desktop->last_frame_cpu = cpu_end >= key_frame_cpu ? cpu_end - key_frame_cpu : 0;
         desktop->last_frame_timing = native_frame_timing(desktop->native);
     }
+    if (!pending && (!desktop->native || native_publish(desktop->native)))
+        finish_frame(desktop);
 }
 
 static void output_mode(struct wl_listener *listener, void *data) {
@@ -1110,6 +1129,8 @@ int main(int argc, char **argv) {
     desktop.scene_output = wlr_scene_output_create(desktop.scene, desktop.output);
     if (!desktop.scene_output)
         goto done;
+    if (direct)
+        native_on_retired(desktop.native, finish_frame, &desktop);
     arrange(&desktop);
     if (direct && !native_publish(desktop.native))
         goto done;

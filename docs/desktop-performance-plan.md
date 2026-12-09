@@ -125,6 +125,94 @@ with the candidate. Both runs completed one measured compile round. Pass the
 same `TVVT_W9_TUNING` options to `benchmark-desktop-geany GEANY_LOAD=compile`
 to reproduce the pair with the disposable root login.
 
+## P4–P5 qualification
+
+`benchmark-wayland-keys TVVT_W9_LOADS=glmark` stages the optional
+`glmark2-es2-wayland` package. It runs the GLES2 `build` scene in a 640×480
+window, looping one-second scenes with a reused context. The runner
+requires a VirGL renderer and checks the scene counters at foreground entry
+and exit. The counts describe glmark2's rendered frames. The output refresh
+and visible pixels are measured separately.
+
+The Ryzen 9 9950X runs used an 8 GiB KVM guest with MWAITX, a 1920×1080 output
+and two vCPUs on host cores 1 and 2. QEMU helpers ran on the other LLC.
+Each row measures 192 key presses after warm-up. IRQ-entry and application
+timestamps are in the same guest clock domain.
+
+| Profile | IRQ-to-callback p50 | p95 | p99 | Presses over 1 ms | Glmark2 frames |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Synchronous presentation, ordinary wakes | 96 µs | 1.49 ms | 2.23 ms | 17 | 9,053 |
+| Synchronous presentation, scoped input wakes | 91 µs | 1.49 ms | 2.11 ms | 11 | 9,051 |
+| Asynchronous presentation, ordinary wakes | 89 µs | 0.24 ms | 1.42 ms | 2 | 9,127 |
+| Asynchronous presentation, keys and mouse motion | 91 µs | 0.28 ms | 1.55 ms | 3 | 10,870 |
+
+The mixed run takes more time to sample because it drains pointer traces
+in shorter batches. Use its key tail to assess the cursor workload and its
+frame count to confirm that rendering continued. The socket, renderer and
+GPU driver contracts allow an independent cursor path in the future.
+Current VirtIO enrollment still has only the control queue.
+
+For the first row, run the command below. Compare with
+`kern.sched.input_wakeup=1` for the scoped source or `TVVT_SYNC_PRESENT=0`
+for the presentation worker. Keep separate result directories. To test
+software cursor motion with the worker, use `TVVT_KEY_POINTER=1`.
+
+```sh
+make -j32 benchmark-wayland-keys IOMMU_TEST_VENDOR=amd \
+    TVVT_W9_LOADS=glmark TVVT_W9_TRACE=1 TVVT_KEY_SEED=271 \
+    TVVT_INTERACTIVE_SAMPLES=192 TVVT_W9_TUNING=kern.sched.input_wakeup=0 \
+    TVVT_SYNC_PRESENT=1 TVVT_NATIVE_RESULTS=build/p45/glmark-control
+```
+
+The scoped wake remains opt-in. The model checks flood pacing, two sources
+competing for one CPU and an owner replacement invalidating a pending
+preference. [Physical input wakeups](scheduler-interactive.md#physical-input-wakeups)
+
+### Delayed two-window replay
+
+Run `benchmark-desktop-game TVVT_GAME_DELAY=1 TVVT_INTERACTIVE_SAMPLES=128`
+with `TVVT_SYNC_PRESENT=1` for the control and `TVVT_SYNC_PRESENT=0` for the
+worker. The same injected 8 ms completion stall applies to the focused
+60 Hz game in both cases. The runner checks that each measured key changes
+the expected pixels and that a second window continues to swap.
+
+| Presentation | IRQ-to-callback p99 | Host key-to-pixel p99 | Background swaps/s | Missed simulation ticks |
+| --- | ---: | ---: | ---: | ---: |
+| Synchronous | 10.31 ms | 56.00 ms | 48.81 | 0 |
+| Asynchronous | 0.069 ms | 57.36 ms | 48.95 | 0 |
+
+The worker removed the input tail from the injected stall. The changed
+pixels still pass through that stall, frame pacing and the host RFB observer.
+Use the IRQ-to-callback figures for input delivery and the host figures for
+visible response.
+
+### Editor replay under GPU load
+
+`benchmark-desktop-geany GEANY_LOAD=glmark` runs Geany's existing edit,
+selection, scroll and save replay while the same glmark2 workload renders
+behind it. The cold-open pass runs before the background load starts. Set
+`TVVT_SYNC_PRESENT=1` to repeat the synchronous control.
+
+| Presentation | Median changed-pixel edit | Slowest of seven edits | Page-down pixels | Glmark2 frames |
+| --- | ---: | ---: | ---: | ---: |
+| Synchronous | 30.01 ms | 57.36 ms | 38.84 ms | 3,137 |
+| Asynchronous | 29.98 ms | 30.00 ms | 39.86 ms | 3,193 |
+
+Both runs verified the persisted edit, pointer-independent selection and
+return to the first page. The small replay measures a concrete editor
+workflow. The 192-key and 128-key runs supply the longer tail samples.
+
+### Recovery checks
+
+The native TVVT suite passed with Pixman and EGL under both virtual IOMMUs.
+It exercised VT suspension and resumption, client fullscreen resize,
+Waybar replacement and compositor death. A separate disposable session
+terminated the GPU driver while a GLFW client continuously redrew. Both
+virtual IOMMUs restored the text VT, enrolled a replacement driver, and
+opened and closed a fresh native EGL session on it. The USB runtime suite
+verified that a replacement signed input owner enrolls and receives mixed
+PS/2 and USB traffic.
+
 ## Timing and comparison
 
 - Stamp IRQ entry, application callback and simulation consumption in the guest.

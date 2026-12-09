@@ -370,6 +370,13 @@ panel restart, VT transitions and compositor death at the physical guest seat.
 The Waybar profile also exercises Appearance's live panel theme, window frames
 and terminal PTY size. Use `TVVT_NATIVE_PANEL=gtk` for the GTK layer-shell probe.
 
+Native desktop presentation runs on a worker after the Wayland thread composes
+and flushes. Keep the buffer and lease through driver retirement, and return
+to the Wayland loop for callbacks and pacing. Run the P4/P5 glmark2, Geany
+and delayed two-window comparisons using `TVVT_SYNC_PRESENT=1` as the
+synchronous control. See [desktop interactivity](docs/desktop-performance-plan.md)
+for commands and endpoints.
+
 ## USB input and storage
 
 Read docs/usb.md for the BOT contract. Storage uses the kernel block ledger,

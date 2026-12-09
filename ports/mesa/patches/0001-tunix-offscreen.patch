@@ -1432,7 +1432,7 @@
 +      const struct gl_config *gl = (const struct gl_config *)dpy->driver_configs[i];
 +      if ((gl->color_format != PIPE_FORMAT_B8G8R8A8_UNORM &&
 +           gl->color_format != PIPE_FORMAT_B8G8R8X8_UNORM) ||
-+          gl->depthBits || gl->stencilBits || gl->samples ||
++          gl->samples ||
 +          !gl->doubleBufferMode)
 +         continue;
 +      const EGLint attributes[] = {EGL_NATIVE_VISUAL_ID, gl->color_format, EGL_NONE};

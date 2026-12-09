@@ -8,7 +8,23 @@ namespace tunix::display::virtio {
  * replaces a lane-local name with a host resource ID. Object-local state
  * uses the renderer's private context namespace. Device-global operations
  * and command-buffer transfers are outside this profile. */
-enum class VirglUse { sample, target, vertex, index, uniform };
+enum class VirglUse { sample, surface, vertex, index, uniform };
+
+// VirGL's wire formats for depth, stencil and packed depth/stencil.
+// These resources are private framebuffer attachments.
+constexpr unsigned virgl_depth_bytes(unsigned format) {
+    switch (format) {
+    case 16: return 2; // Z16_UNORM
+    case 17: // Z32_UNORM
+    case 18: // Z32_FLOAT
+    case 19: // Z24_UNORM_S8_UINT
+    case 20: // S8_UINT_Z24_UNORM
+    case 21: // Z24X8_UNORM
+    case 22: return 4; // X8Z24_UNORM
+    case 23: return 1; // S8_UINT
+    default: return 0;
+    }
+}
 
 template <class Resolve>
 bool translate_virgl(uint32_t* words, size_t count, Resolve resolve, uint32_t* invalid = nullptr) {
@@ -21,8 +37,8 @@ bool translate_virgl(uint32_t* words, size_t count, Resolve resolve, uint32_t* i
         if (length >= count || (opcode != 1 && opcode != 2 && opcode != 3 && object))
             return false;
 
-        auto resource = [&](unsigned offset, VirglUse use, bool nullable = false) {
-            return words[offset] ? resolve(words[offset], use) : nullable;
+        auto resource = [&](unsigned offset, VirglUse use, bool nullable = false, uint32_t format = 0) {
+            return words[offset] ? resolve(words[offset], use, format) : nullable;
         };
 
         bool valid = false;
@@ -58,7 +74,8 @@ bool translate_virgl(uint32_t* words, size_t count, Resolve resolve, uint32_t* i
                 valid = length == 9;
                 break; // Sampler state
             case 8:    // Surface
-                valid = length == 5 && !words[4] && !words[5] && resource(2, VirglUse::target);
+                valid = length == 5 && !words[4] && !words[5] &&
+                        resource(2, VirglUse::surface, false, words[3]);
                 break;
             }
             break;

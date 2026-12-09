@@ -138,8 +138,8 @@ struct Thread {
     unsigned profile_dispatch_cpu = 0, profile_destination = 0;
     bool profile_latency_enqueue = false;
 #endif
-    bool latency_sensitive_wait = false;
-    uint64_t expedite_until = 0;
+    sched::WakeEnrollment wake_enrollment;
+    sched::WakeTicket wake_ticket;
     bool timed_park = false, wait_pin_released = false;
     WaitResult wait_result = WaitResult::invalid;
     bool waiting = false;

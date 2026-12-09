@@ -3,7 +3,12 @@ set -eu
 work=$(mktemp -d "$HOME/.p1-geany.XXXXXXXX")
 cd "$work"
 worker=
+glmark=
 cleanup() {
+    if [ -n "$glmark" ]; then
+        kill -TERM "$glmark" 2>/dev/null || :
+        wait "$glmark" || :
+    fi
     if [ -n "$worker" ]; then
         touch stop
         wait "$worker" || :
@@ -51,8 +56,23 @@ before=0
 if [ -s rounds ]; then
     read -r before < rounds
 fi
+if [ "$1" = glmark ]; then
+    glmark2-es2-wayland --size 640x480 -b build:duration=1 --reuse-context \
+        --run-forever > glmark.log 2>&1 &
+    glmark=$!
+    sleep 3
+    glmark_before=$(grep -c ' Frames:' glmark.log) || :
+fi
 status=0
 geany --config="$work/config" --no-session --no-ctags edit.txt >> geany.log 2>&1 || status=$?
+if [ -n "$glmark" ]; then
+    glmark_after=$(grep -c ' Frames:' glmark.log) || :
+    kill -TERM "$glmark" 2>/dev/null || :
+    wait "$glmark" || :
+    glmark=
+    printf 'GLMARK_WINDOW %s %s\n' "$glmark_before" "$glmark_after" >> "$LATENCY_REPORT"
+    cat glmark.log >> "$LATENCY_REPORT"
+fi
 touch stop
 if [ -n "$worker" ]; then
     wait "$worker" || { cat build.log >> "$LATENCY_REPORT"; exit 1; }

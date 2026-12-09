@@ -1,0 +1,69 @@
+Use the native scanner tool and Tunix libc loader interfaces.
+
+--- a/meson.build
++++ b/meson.build
+@@ -23,7 +23,10 @@
+ endif
+ 
++if host_machine.system() == 'tunix'
++    add_project_arguments('-D_GNU_SOURCE', language : 'cpp')
++endif
+ m_dep = cpp.find_library('m', required : false)
+-dl_dep = cpp.find_library('dl')
++dl_dep = cpp.find_library('dl', required : host_machine.system() != 'tunix')
+ libjpeg_dep = dependency('libjpeg')
+ libpng_dep = dependency('libpng')
+ 
+@@ -67,7 +70,7 @@
+     wayland_cursor_dep = dependency('wayland-cursor')
+     wayland_egl_dep = dependency('wayland-egl')
+     wayland_protocols_dep = dependency('wayland-protocols', version : '>= 1.12')
+-    wayland_scanner_dep = dependency('wayland-scanner', native: true)
++    wayland_scanner_dep = find_program('wayland-scanner', native: true)
+ endif
+ 
+ subdir('src')
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -107,7 +107,7 @@
+ endif
+ 
+ if need_wayland
+-    wayland_scanner = find_program(wayland_scanner_dep.get_pkgconfig_variable('wayland_scanner'))
++    wayland_scanner = wayland_scanner_dep
+     wayland_protocols_dir = wayland_protocols_dep.get_pkgconfig_variable('pkgdatadir')
+ 
+     xdg_shell_xml_path = wayland_protocols_dir + '/stable/xdg-shell/xdg-shell.xml'
+
+--- a/src/native-state-wayland.cpp
++++ b/src/native-state-wayland.cpp
+@@ -23,7 +23,14 @@
+ #include "native-state-wayland.h"
+ #include "log.h"
+ 
++#ifdef __tunix__
++// wl_keyboard delivers evdev keycodes on Tunix as well.
++constexpr uint32_t KEY_ESC = 1;
++constexpr uint32_t KEY_Q = 16;
++constexpr uint32_t BTN_LEFT = 0x110;
++#else
+ #include <linux/input.h>
++#endif
+ #include <cstring>
+ #include <csignal>
+ #include <unistd.h>
+--- a/src/shared-library.cpp
++++ b/src/shared-library.cpp
+@@ -44,7 +44,11 @@
+ #if defined(WIN32)
+     handle_ = LoadLibraryA(libName);
+ #else
+-    handle_ = dlopen(libName, RTLD_NOW | RTLD_NODELETE);
++    int flags = RTLD_NOW;
++#ifdef RTLD_NODELETE
++    flags |= RTLD_NODELETE;
++#endif
++    handle_ = dlopen(libName, flags);
+ #endif
+     return (handle_ != nullptr);
+ }

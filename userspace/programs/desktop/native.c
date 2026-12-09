@@ -3,11 +3,15 @@
 #include "graphics_session.h"
 
 #include <drm_fourcc.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <tunix/display_inventory.h>
+#include <unistd.h>
 #include <wayland-server-core.h>
 #include <wlr/backend/interface.h>
 #include <wlr/interfaces/wlr_buffer.h>
@@ -20,6 +24,17 @@
 #include <wlr/render/pixman.h>
 #include <wlr/types/wlr_damage_ring.h>
 #include <wlr/util/log.h>
+
+// Published by the Wayland thread with present_submitted. The presenter
+// writes the completion fields before publishing present_complete.
+struct PresentJob {
+    struct wlr_buffer *buffer;
+    struct timespec started, retired;
+    struct NativeFrameTiming timing;
+    size_t rectangles;
+    uint32_t commit;
+    bool delay, success;
+};
 
 struct NativeDesktop {
     struct wlr_backend backend;
@@ -36,6 +51,14 @@ struct NativeDesktop {
     uint64_t provider;
     struct tunix_display_damage *rectangles;
     size_t rectangle_capacity;
+    struct PresentJob job;
+    pthread_t presenter;
+    int request[2], completion[2];
+    struct wl_event_source *completion_source;
+    unsigned job_state;
+    void (*retired)(void *);
+    void *retire_context;
+    bool synchronous, presenter_started, park_pending, delay_present;
     struct wlr_buffer *buffer;
     int control, input;
     uint32_t presented;
@@ -46,7 +69,7 @@ struct NativeDesktop {
     void *input_batch_context;
     bool trace_input;
     unsigned width, height;
-    bool failed, ready, enabled, accelerated, profile_frame;
+    bool failed, ready, enabled, accelerated;
 };
 
 static uint64_t as_ns(struct timespec time) {
@@ -102,8 +125,8 @@ static struct wlr_buffer *scanout_allocate(struct wlr_allocator *allocator, int 
         format->format != DRM_FORMAT_XRGB8888)
         return NULL;
 
-    // A successful present releases the source synchronously. The scene's
-    // single render buffer directly aliases that source for its entire lease.
+    // The scene aliases leased pixels. Frame scheduling is held until the
+    // worker returns its buffer reference, so writes cannot overlap scanout.
     struct NativeBuffer *storage = calloc(1, sizeof(*storage));
     if (!storage)
         return NULL;
@@ -144,7 +167,7 @@ static const struct wlr_drm_format_set *output_formats(struct wlr_output *output
 
 static int frame_ready(void *opaque) {
     struct NativeDesktop *native = opaque;
-    if (!native->enabled)
+    if (!native->enabled || native_frame_pending(native))
         return 0;
     if (native->presented) {
         struct wlr_output_event_present event = {.commit_seq = native->presented,
@@ -157,7 +180,7 @@ static int frame_ready(void *opaque) {
     return 0;
 }
 
-static bool present_pixels(struct NativeDesktop *native, const struct wlr_output_state *state) {
+static size_t stage_damage(struct NativeDesktop *native, const struct wlr_output_state *state) {
     int count = 0;
     const pixman_box32_t *boxes = NULL;
     if (state->committed & WLR_OUTPUT_STATE_DAMAGE)
@@ -175,7 +198,108 @@ static bool present_pixels(struct NativeDesktop *native, const struct wlr_output
     for (int i = 0; i < count; ++i)
         native->rectangles[i] = (struct tunix_display_damage){boxes[i].x1, boxes[i].y1,
             boxes[i].x2 - boxes[i].x1, boxes[i].y2 - boxes[i].y1};
-    return tunix_display_present(&native->lease, native->rectangles, count) == 0;
+    return count;
+}
+
+enum { present_idle, present_submitted, present_complete };
+
+static ssize_t present_signal(int fd, char *byte, bool write_signal) {
+    ssize_t result;
+    do {
+        result = write_signal ? write(fd, byte, 1) : read(fd, byte, 1);
+    } while (result < 0 && errno == EINTR);
+    return result;
+}
+
+static void present_job(struct NativeDesktop *native) {
+    struct PresentJob *job = &native->job;
+    if (job->delay) {
+        // Benchmark injection. Models waiting for a completion on this path.
+        struct timespec delay = {.tv_nsec = 8000000};
+        while (nanosleep(&delay, &delay) && errno == EINTR) {}
+    }
+    if (job->timing.paint) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        job->timing.present = job->timing.exported = as_ns(now);
+    }
+    job->success = native->accelerated
+        ? accel_present(native->accel, &native->gpu,
+                        job->timing.paint ? &job->timing.exported : NULL)
+        : tunix_display_present(&native->lease, native->rectangles, job->rectangles) == 0;
+    clock_gettime(CLOCK_MONOTONIC, &job->retired);
+    if (job->timing.paint)
+        job->timing.retired = as_ns(job->retired);
+}
+
+static void *present_worker(void *opaque) {
+    struct NativeDesktop *native = opaque;
+    char request;
+    while (present_signal(native->request[0], &request, false) == 1 && request == 'p') {
+        if (__atomic_load_n(&native->job_state, __ATOMIC_ACQUIRE) != present_submitted)
+            break;
+        present_job(native);
+        __atomic_store_n(&native->job_state, present_complete, __ATOMIC_RELEASE);
+        if (present_signal(native->completion[1], &request, true) != 1)
+            break;
+    }
+    close(native->completion[1]);
+    return NULL;
+}
+
+static bool accept_present(struct NativeDesktop *native) {
+    const struct PresentJob *job = &native->job;
+    native->timing = job->timing;
+    if (!job->success) {
+        fail(native);
+        return false;
+    }
+    native->presented = job->commit;
+    native->presented_at = job->retired;
+    if (!native->enabled)
+        return true;
+
+    int delay_ms = 1;
+    const int32_t refresh = native->output.refresh; // millihertz
+    if (refresh > 0) {
+        const int64_t elapsed_ns = as_ns(job->retired) - as_ns(job->started);
+        const int64_t remaining_ns = 1000000000000ll / refresh - elapsed_ns;
+        if (remaining_ns > 0)
+            delay_ms = (remaining_ns + 999999) / 1000000;
+    }
+    return wl_event_source_timer_update(native->frame_timer, delay_ms) == 0;
+}
+
+static bool park(struct NativeDesktop *native);
+
+static int present_event(int fd, uint32_t mask, void *opaque) {
+    (void)mask;
+    struct NativeDesktop *native = opaque;
+    char completion;
+    if (present_signal(fd, &completion, false) != 1 ||
+        __atomic_load_n(&native->job_state, __ATOMIC_ACQUIRE) != present_complete) {
+        fail(native);
+        return 0;
+    }
+    wlr_buffer_unlock(native->job.buffer);
+    native->job.buffer = NULL;
+    __atomic_store_n(&native->job_state, present_idle, __ATOMIC_RELEASE);
+    if (!accept_present(native)) {
+        fail(native);
+        return 0;
+    }
+    if (native->park_pending) {
+        native->park_pending = false;
+        if (!park(native) || send(native->control, "p", 1, MSG_NOSIGNAL) != 1)
+            fail(native);
+    } else if (native_publish(native) && native->retired) {
+        native->retired(native->retire_context);
+    }
+    return 0;
+}
+
+bool native_frame_pending(const struct NativeDesktop *native) {
+    return __atomic_load_n(&native->job_state, __ATOMIC_ACQUIRE) != present_idle;
 }
 
 static bool output_commit(struct wlr_output *output, const struct wlr_output_state *state) {
@@ -186,43 +310,36 @@ static bool output_commit(struct wlr_output *output, const struct wlr_output_sta
         native->enabled = state->enabled;
     if (!native->enabled)
         return wl_event_source_timer_update(native->frame_timer, 0) == 0;
+    if (!(state->committed & WLR_OUTPUT_STATE_BUFFER))
+        return native_frame_pending(native) ||
+               wl_event_source_timer_update(native->frame_timer, 1) == 0;
+    if (native_frame_pending(native) || (native->accelerated && !accel_flush(native->accel)))
+        return false;
+    if (native->accelerated)
+        wlr_log(WLR_DEBUG, "Native output present (GPU)");
 
-    int delay_ms = 1;
-    if (state->committed & WLR_OUTPUT_STATE_BUFFER) {
-        if (native->accelerated)
-            wlr_log(WLR_DEBUG, "Native output present (GPU)");
-        if (native->profile_frame) {
-            struct timespec now;
-            clock_gettime(CLOCK_MONOTONIC, &now);
-            native->timing.present = native->timing.exported = as_ns(now);
-        }
-        const bool presented = native->accelerated
-            ? accel_present(native->accel, &native->gpu,
-                            native->profile_frame ? &native->timing.exported : NULL)
-            : present_pixels(native, state);
-        if (!presented) {
-            fail(native);
-            return false;
-        }
-        native->presented = output->commit_seq + 1;
-        clock_gettime(CLOCK_MONOTONIC, &native->presented_at);
-        if (native->profile_frame)
-            native->timing.retired = as_ns(native->presented_at);
-        const int32_t refresh = output->refresh; // millihertz
-        if (refresh > 0) {
-            const struct timespec *start = &native->frame_started_at;
-            const int64_t elapsed_ns = (native->presented_at.tv_sec - start->tv_sec) * 1000000000ll +
-                                       native->presented_at.tv_nsec - start->tv_nsec;
-            const int64_t remaining_ns = 1000000000000ll / refresh - elapsed_ns;
-            if (remaining_ns > 0)
-                delay_ms = (remaining_ns + 999999) / 1000000;
-        }
+    native->job = (struct PresentJob){
+        .started = native->frame_started_at, .timing = native->timing,
+        .commit = output->commit_seq + 1, .delay = native->delay_present,
+        .rectangles = native->accelerated ? 0 : stage_damage(native, state),
+    };
+    if (native->synchronous) {
+        present_job(native);
+        return accept_present(native);
     }
 
-    // Present is synchronous. Spend only the unused part of the refresh
-    // interval waiting, then reopen frame scheduling. Keep a one-shot event
-    // loop turn when rendering overruns or a mode commit has no buffer.
-    return wl_event_source_timer_update(native->frame_timer, delay_ms) == 0;
+    // The scene can still process client messages, but frame_pending holds
+    // redraws until retirement. The worker never touches wlroots objects.
+    native->job.buffer = wlr_buffer_lock(state->buffer);
+    __atomic_store_n(&native->job_state, present_submitted, __ATOMIC_RELEASE);
+    char request = 'p';
+    if (present_signal(native->request[1], &request, true) == 1)
+        return true;
+    __atomic_store_n(&native->job_state, present_idle, __ATOMIC_RELEASE);
+    wlr_buffer_unlock(native->job.buffer);
+    native->job.buffer = NULL;
+    fail(native);
+    return false;
 }
 
 static void output_destroy(struct wlr_output *output) {
@@ -376,7 +493,7 @@ static bool attach_input(struct NativeDesktop *native, int input) {
     return native->input_source != NULL;
 }
 
-static bool park(struct NativeDesktop *native) {
+static bool suspend_output(struct NativeDesktop *native) {
     detach_input(native);
     if (native->output.enabled) {
         struct wlr_output_state state;
@@ -387,6 +504,13 @@ static bool park(struct NativeDesktop *native) {
         if (!disabled)
             return false;
     }
+
+    return true;
+}
+
+static bool park(struct NativeDesktop *native) {
+    if (!suspend_output(native) || native_frame_pending(native))
+        return false;
 
     // Destroy every reference to leased pixels before the lease can unmap.
     wlr_swapchain_destroy(native->output.swapchain);
@@ -421,9 +545,16 @@ static int control_event(int fd, uint32_t mask, void *opaque) {
     }
     if (count == sizeof(change) && !change.reserved) {
         if (change.operation == TU_SEAT_SUSPEND_OUTPUT && native->enabled) {
-            if (park(native) && send(fd, "p", 1, MSG_NOSIGNAL) == 1)
-                return 0;
+            if (suspend_output(native)) {
+                if (native_frame_pending(native)) {
+                    native->park_pending = true;
+                    return 0;
+                }
+                if (park(native) && send(fd, "p", 1, MSG_NOSIGNAL) == 1)
+                    return 0;
+            }
         } else if (change.operation == TU_SEAT_RESUME_OUTPUT && !native->enabled &&
+                   !native->park_pending && !native_frame_pending(native) &&
                    change.display_fd >= 0 && change.seat_fd >= 0) {
             native->ready = false;
             if (open_lease(native, change.display_fd) && attach_input(native, change.seat_fd) &&
@@ -459,6 +590,9 @@ struct NativeDesktop *native_create(struct wl_display *display, bool accelerated
         return NULL;
     native->display = display;
     native->control = native->input = native->gpu.fd = -1;
+    native->request[0] = native->request[1] = -1;
+    native->completion[0] = native->completion[1] = -1;
+    native->synchronous = getenv("TUNIX_SYNC_PRESENT") != NULL;
     native->accelerated = accelerated;
     struct wl_event_loop *loop = wl_display_get_event_loop(display);
     wlr_backend_init(&native->backend, &backend_impl);
@@ -483,8 +617,19 @@ struct NativeDesktop *native_create(struct wl_display *display, bool accelerated
         if (scope >= 0 && input >= 0 && open_lease(native, scope) && attach_input(native, input)) {
             native->control_source = wl_event_loop_add_fd(loop, native->control, WL_EVENT_READABLE,
                                                           control_event, native);
-            if (native->control_source)
-                return native;
+            if (native->control_source) {
+                if (native->synchronous)
+                    return native;
+                if (!pipe2(native->request, O_CLOEXEC) && !pipe2(native->completion, O_CLOEXEC)) {
+                    native->completion_source = wl_event_loop_add_fd(
+                        loop, native->completion[0], WL_EVENT_READABLE, present_event, native);
+                    if (native->completion_source && !pthread_create(
+                            &native->presenter, NULL, present_worker, native)) {
+                        native->presenter_started = true;
+                        return native;
+                    }
+                }
+            }
         }
         if (input >= 0 && native->input < 0)
             close(input);
@@ -525,11 +670,10 @@ struct wlr_renderer *native_renderer(struct NativeDesktop *native) {
     return native->accel ? accel_renderer(native->accel) : NULL;
 }
 
-void native_begin_frame(struct NativeDesktop *native, bool profile) {
+void native_begin_frame(struct NativeDesktop *native, bool profile, bool delay_present) {
     clock_gettime(CLOCK_MONOTONIC, &native->frame_started_at);
-    native->profile_frame = profile;
-    if (profile)
-        native->timing = (struct NativeFrameTiming){.paint = as_ns(native->frame_started_at)};
+    native->delay_present = delay_present;
+    native->timing = (struct NativeFrameTiming){.paint = profile ? as_ns(native->frame_started_at) : 0};
 }
 
 struct NativeFrameTiming native_frame_timing(const struct NativeDesktop *native) {
@@ -547,11 +691,40 @@ bool native_publish(struct NativeDesktop *native) {
     return true;
 }
 
+void native_on_retired(struct NativeDesktop *native, void (*callback)(void *), void *context) {
+    native->retired = callback;
+    native->retire_context = context;
+}
+
 bool native_failed(const struct NativeDesktop *native) {
     return native->failed;
 }
 
 void native_stop(struct NativeDesktop *native) {
+    if (native->completion_source)
+        wl_event_source_remove(native->completion_source);
+    if (native->presenter_started) {
+        // Queue stop after any outstanding job. A child may temporarily
+        // inherit the pipe on fork, so its writers cannot govern shutdown.
+        char stop = 's';
+        present_signal(native->request[1], &stop, true);
+    }
+    if (native->request[1] >= 0)
+        close(native->request[1]);
+    // Pending work owns the image, lease and damage until this join. A
+    // one-byte completion cannot fill an empty pipe during shutdown.
+    if (native->presenter_started) {
+        pthread_join(native->presenter, NULL);
+        if (native->job.buffer)
+            wlr_buffer_unlock(native->job.buffer);
+        __atomic_store_n(&native->job_state, present_idle, __ATOMIC_RELEASE);
+    } else if (native->completion[1] >= 0) {
+        close(native->completion[1]);
+    }
+    if (native->request[0] >= 0)
+        close(native->request[0]);
+    if (native->completion[0] >= 0)
+        close(native->completion[0]);
     park(native);
     if (native->control_source)
         wl_event_source_remove(native->control_source);

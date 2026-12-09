@@ -33,11 +33,11 @@ void WaitQueue::remove(Thread& t) {
 
 // The queue lock is already held. Remove membership before taking the
 // thread lock, preserving queue -> thread -> run-queue lock ordering.
-void WaitQueue::wake(Thread& t, WaitResult result, uint64_t expedite_until) {
+void WaitQueue::wake(Thread& t, WaitResult result, sched::WakeTicket ticket) {
     remove(t);
     LockedIrq guard(t.lock);
     t.wait_result = result;
-    t.expedite_until = expedite_until;
+    t.wake_ticket = ticket;
     wake_locked(t);
 }
 
@@ -53,21 +53,18 @@ void WaitQueue::wake_all() {
         wake(*head_, WaitResult::ready);
 }
 
-void WaitQueue::wake_latency_sensitive(uint64_t& next_expedite, bool enabled) {
+void WaitQueue::wake_latency_sensitive(sched::WakeSource& source, uint64_t event_owner) {
     LockedIrq guard(lock_);
     while (head_) {
-        uint64_t expedite_until = 0;
-        if (enabled && head_->latency_sensitive_wait) {
-            enabled = false;
-            const auto now = clock::now();
-            if (now >= next_expedite) {
-                // One 50 us dispatch reservation every 2 ms bounds this source
-                // across CPUs, including after the provider restarts.
-                next_expedite = now + 2000000;
-                expedite_until = now + 1000000;
-            }
+        sched::WakeTicket ticket;
+        const auto& enrolled = head_->wake_enrollment;
+        if (event_owner && enrolled.source == &source && enrolled.owner == event_owner) {
+            const auto expires = source.admit(event_owner, clock::now());
+            event_owner = 0;
+            if (expires)
+                ticket = {enrolled, expires};
         }
-        wake(*head_, WaitResult::ready, expedite_until);
+        wake(*head_, WaitResult::ready, ticket);
     }
 }
 
@@ -84,7 +81,7 @@ void WaitQueue::recheck(Thread& thread) {
 // Checking the predicate and publishing the waiter share one queue lock.
 // This closes the lost-wakeup window between checking and going to sleep.
 WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline,
-                           bool interruptible, bool* parked, bool latency_sensitive) {
+                           bool interruptible, bool* parked, sched::WakeEnrollment enrollment) {
     if (!predicate || !preempt::can_block())
         return WaitResult::invalid;
 
@@ -115,7 +112,7 @@ WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline
         t->wait_queue = this;
         t->waiting = true;
         t->wake_pending = false;
-        t->latency_sensitive_wait = latency_sensitive;
+        t->wake_enrollment = enrollment;
         t->wait_result = WaitResult::invalid;
         __atomic_store_n(&t->state, State::sleeping, __ATOMIC_RELEASE);
         t->wait_next = nullptr;
@@ -133,6 +130,7 @@ WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline
             remove(*t);
             __atomic_store_n(&t->state, State::running, __ATOMIC_RELEASE);
             t->wait_queue = nullptr;
+            t->wake_enrollment = {};
             __atomic_sub_fetch(&t->migration_pins, 1u, __ATOMIC_RELAXED);
             t->lock.unlock();
             lock_.unlock();
@@ -158,7 +156,7 @@ WaitResult WaitQueue::wait(Predicate predicate, void* context, uint64_t deadline
             LockedIrq guard(t->lock);
             result = t->wait_result;
             t->wait_queue = nullptr;
-            t->latency_sensitive_wait = false;
+            t->wake_enrollment = {};
             if (!t->wait_pin_released)
                 __atomic_sub_fetch(&t->migration_pins, 1u, __ATOMIC_RELAXED);
             if (!t->affinity.contains(t->cpu.value))

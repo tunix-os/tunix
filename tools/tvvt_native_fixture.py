@@ -15,7 +15,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
     def __init__(self, qmp, serial, uefi, work, renderer, panel, measure, *, apps=False,
                  interactive_samples=0, workers=0, loads=(), w9_trace=False,
                  tuning=(), results=None, animation=0, key_latency=False, key_flush=False,
-                 game=None, game_delay=False, geany=None, doom=None, profile_trace=False):
+                 game=None, game_delay=False, geany=None, doom=None, profile_trace=False,
+                 sync_present=False):
         super().__init__(qmp, serial, uefi)
         self.work = work
         self.renderer = renderer
@@ -35,6 +36,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.geany = geany
         self.doom = doom
         self.profile_trace = profile_trace
+        self.sync_present = sync_present
         self.damage_uploads = None
         self.doom_error = None
         self.apps = apps
@@ -272,12 +274,20 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             return
         for workload in (('keys',) if self.key_latency else ('gui', 'terminal')):
             for load in self.loads or ('idle', 'loaded'):
-                workers = 0 if load == 'idle' else self.workers if load in ('cpu', 'loaded') else 1
+                workers = self.workers if load in ('cpu', 'loaded') else int(load in ('io', 'gpu'))
                 case = f'{workload}-{load}'
                 kind = ' ' + load if self.loads else ''
-                self.keyboard.type_text(
-                    f'/usr/bin/wayland-latency {workload} {self.interactive_samples} {workers}{kind}'
-                    ' && printf "\\033[48;2;22;77;144m            \\033[0m\\n"\n')
+                command = f'/usr/bin/wayland-latency {workload} {self.interactive_samples} {workers}{kind}'
+                if load == 'glmark':
+                    command = (
+                        'glmark2-es2-wayland --size 640x480 -b build:duration=1 --reuse-context '
+                        '--run-forever > "$HOME/.glmark" 2>&1 & glmark=$!; sleep 3; '
+                        'before=$(grep -c " Frames:" "$HOME/.glmark"); '
+                        f'{command}; code=$?; after=$(grep -c " Frames:" "$HOME/.glmark"); '
+                        'kill -TERM "$glmark"; wait "$glmark"; '
+                        'echo "GLMARK_WINDOW $before $after" >> "$LATENCY_REPORT"; '
+                        'cat "$HOME/.glmark" >> "$LATENCY_REPORT"; [ "$code" -eq 0 ]')
+                self.keyboard.type_text(command + ' && printf "\\033[48;2;22;77;144m            \\033[0m\\n"\n')
                 if self.key_latency:
                     self.expect((64, 32, 128), minimum=512, timeout=15)
                     self.measure(case, self.interactive_samples)
@@ -325,13 +335,14 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         if self.interactive_samples:
             self.tick_interactive(text, observed)
             return
+        sync = 'TUNIX_SYNC_PRESENT=1 ' if self.sync_present else ''
         if self.stage == 5 and has_shell_prompt(observed):
             self.after = len(text)
             gpu = ' --gpu' if self.renderer == 'egl' else ''
             desktop = '' if self.panel == 'waybar' else ' --desktop'
             panel = ' --panel ' + self.panels['gtk'][0] if self.panel == 'gtk' else ''
             self.keyboard.type_text(
-                f'TUNIX_DESKTOP_DEBUG=1 startwayland{desktop}{gpu}{panel}; echo desktop-exit:$?\n')
+                f'{sync}TUNIX_DESKTOP_DEBUG=1 startwayland{desktop}{gpu}{panel}; echo desktop-exit:$?\n')
             self.stage += 1
         elif self.stage == 6 and 'Tunix native desktop ready' in observed:
             # The compositor publishes its socket before the TVVT PTY maps.
@@ -397,7 +408,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                  'echo appearance-shell:$(cat ~/.appearance-shell); '
                  'echo appearance-grid:$(cat ~/.appearance-before):$(cat ~/.appearance-after); '
                  if self.appearance else '') +
-                f'TUNIX_DESKTOP_DEBUG=1 startwayland --desktop{gpu}; echo desktop-exit:$?\n')
+                f'{sync}TUNIX_DESKTOP_DEBUG=1 startwayland --desktop{gpu}; echo desktop-exit:$?\n')
             self.stage += 1
         elif self.stage == 8 and 'Tunix native desktop ready' in observed:
             if self.appearance:
@@ -421,7 +432,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             self.after = len(text)
             if self.measure:
                 self.keyboard.type_text(
-                    'SHELL=/usr/bin/wayland-latency startwayland --desktop --gpu; echo latency-exit:$?\n')
+                    f'{sync}SHELL=/usr/bin/wayland-latency startwayland --desktop --gpu; echo latency-exit:$?\n')
                 self.stage += 1
             else:
                 self.done = True
@@ -439,7 +450,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         if self.stage == 5 and has_shell_prompt(observed):
             self.after = len(text)
             gpu = ' --gpu' if self.renderer == 'egl' else ''
-            command = f'TUNIX_DESKTOP_PROFILE=1 startwayland{gpu}; echo benchmark-desktop:$?'
+            sync = 'TUNIX_SYNC_PRESENT=1 ' if self.sync_present else ''
+            command = f'{sync}TUNIX_DESKTOP_PROFILE=1 startwayland{gpu}; echo benchmark-desktop:$?'
             if self.loads:
                 settings = ''.join(f'sysctl {variable} && ' for variable in self.tuning)
                 trace = (f'TUNIX_W9_TRACE={len(self.loads) * (self.interactive_samples + 64)} '
@@ -454,7 +466,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                     trace = f'TUNIX_KEY_TRACE={len(self.loads) * (self.interactive_samples + 64)} '
                     if self.key_flush:
                         trace += 'TUNIX_KEY_FLUSH=1 '
-                command = (f'{settings}LATENCY_REPORT=$HOME/.w9-report {trace}'
+                command = (f'{settings}LATENCY_REPORT=$HOME/.w9-report {trace}{sync}'
                            f'TUNIX_DESKTOP_PROFILE=1 startwayland{gpu}; '
                            's=$?; cat "$HOME/.w9-report" 2>/dev/null; echo benchmark-desktop:$s')
             self.keyboard.type_text(command + '\n')
@@ -497,6 +509,9 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             elif self.key_latency:
                 from wayland_key_latency import collect_tunix
                 collect_tunix(observed, self.results, self.loads, self.workers, self.w9_trace)
+                if 'glmark' in self.loads:
+                    from glmark_report import collect_glmark
+                    collect_glmark(observed, self.results)
             elif self.loads:
                 from wayland_w9 import collect
                 collect(observed, self.results, self.loads, self.interactive_samples,
@@ -507,9 +522,11 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         if self.interactive_samples:
             return dict(renderer=self.renderer, panel=self.panel, samples_per_case=self.interactive_samples,
                         loaded_workers=self.workers, loads=self.loads, tuning=self.tuning,
-                        damage_uploads=self.damage_uploads, text_restored=True)
+                        synchronous_present=self.sync_present, damage_uploads=self.damage_uploads,
+                        text_restored=True)
         return dict(renderer=self.renderer, authenticated_user='tester', terminal_wayland_launch=True,
                     native_scanout=True, vt_roundtrip=True, text_restored=True,
+                    synchronous_present=self.sync_present,
                     accelerated_client=self.renderer == 'egl', panel=self.panel,
                     taskbar_observed_ms=self.latency, idle_presents_per_second=self.idle_presents,
                     htop_alt_screen_cycles=self.htop_cycles, compositor_crash_recovered=True,

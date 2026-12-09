@@ -26,7 +26,10 @@ struct wlr_renderer *native_renderer(struct NativeDesktop *);
 bool native_enable(struct NativeDesktop *);
 
 /// Start the refresh budget before composing a frame.
-void native_begin_frame(struct NativeDesktop *, bool profile);
+void native_begin_frame(struct NativeDesktop *, bool profile, bool delay_present);
+bool native_frame_pending(const struct NativeDesktop *);
+/// Invoke the callback on the Wayland loop after an asynchronous frame retires.
+void native_on_retired(struct NativeDesktop *, void (*callback)(void *), void *context);
 struct NativeFrameTiming native_frame_timing(const struct NativeDesktop *);
 /// Arm session transitions after the first complete frame is visible.
 bool native_publish(struct NativeDesktop *);

@@ -128,7 +128,11 @@ static void verify_render_names() {
 
 static void verify_virgl_batch() {
     using namespace tunix::display::virtio;
-    auto resolve = [](uint32_t& id, VirglUse use) {
+    auto resolve = [](uint32_t& id, VirglUse use, uint32_t format) {
+        if (id == 8 && use == VirglUse::surface && format == 20) {
+            id = 43;
+            return true;
+        }
         if (id != 7 || use != VirglUse::sample)
             return false;
         id = 42;
@@ -139,6 +143,8 @@ static void verify_virgl_batch() {
     assert(check(sample) && sample[2] == 42);
     uint32_t target[]{(5u << 16) | (8u << 8) | 1u, 1, 7, 1, 0, 0};
     assert(!check(target)); // Sample permission cannot construct a render target.
+    uint32_t depth[]{(5u << 16) | (8u << 8) | 1u, 1, 8, 20, 0, 0};
+    assert(check(depth) && depth[2] == 43);
     uint32_t truncated[]{(6u << 16) | (6u << 8) | 1u, 1, 7};
     assert(!check(truncated));
     uint32_t global_create[]{49};

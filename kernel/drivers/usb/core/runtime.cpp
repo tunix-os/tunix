@@ -13,8 +13,10 @@ constinit thread::WaitQueue changed;
 constinit Registry registry;
 constinit Outputs outputs;
 uint64_t generation = 0;
-uint64_t next_expedite = 0; // Serialized by the report wait queue.
+constinit sched::WakeSource physical_reports;
 }
+
+sched::WakeSource& wake_source() { return physical_reports; }
 
 uint64_t sequence() {
     return __atomic_load_n(&generation, __ATOMIC_ACQUIRE);
@@ -128,9 +130,12 @@ bool report(Handle handle, const uint8_t* bytes, size_t size, bool ps2) {
             __builtin_memcpy(payload->data(), bytes, size);
         }
     }
+    uint64_t event_owner = 0;
     if (!publish_event([&] {
         if (!registry.report(handle, bytes, size, payload))
             return false;
+        if (tuning::get(tuning::scheduler_input_wakeup))
+            event_owner = physical_reports.owner();
 #if TUNIX_SCHED_WAKE_PROFILE
         auto phase = thread::interactive::report;
 #if TUNIX_KEY_LATENCY_PROFILE
@@ -145,7 +150,7 @@ bool report(Handle handle, const uint8_t* bytes, size_t size, bool ps2) {
         return false;
     }
     __atomic_add_fetch(&generation, 1, __ATOMIC_RELEASE);
-    changed.wake_latency_sensitive(next_expedite, tuning::get(tuning::scheduler_input_wakeup));
+    changed.wake_latency_sensitive(physical_reports, event_owner);
     return true;
 }
 

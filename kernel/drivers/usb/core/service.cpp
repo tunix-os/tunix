@@ -25,6 +25,7 @@ void retire(user::Process& process) {
         LockedIrq held(lock);
         if (owner != &process)
             return;
+        runtime::wake_source().bind(0);
         retired = runtime::output_retire(process.incarnation);
         owner = nullptr;
     }
@@ -70,6 +71,7 @@ long control(unsigned operation, uintptr_t pointer) {
             // A new service begins from a fresh inventory. Never replay a prior
             // service's queued keystrokes into a new terminal session.
             discarded = runtime::discard_events();
+            runtime::wake_source().bind(process.incarnation);
         } else if (owner != &process)
             return -TU_EPERM;
     }
@@ -109,8 +111,11 @@ long control(unsigned operation, uintptr_t pointer) {
             return runtime::sequence() != static_cast<tunix_input_wait*>(p)->sequence;
         };
         user::InterruptWait registration(runtime::waiters());
+        const auto enrollment = operation == TU_INPUT_WAIT_LATENCY_SENSITIVE
+            ? sched::WakeEnrollment{&runtime::wake_source(), process.incarnation}
+            : sched::WakeEnrollment{};
         const auto result = runtime::waiters().wait(changed, &observation, observation.deadline_ns,
-                true, nullptr, operation == TU_INPUT_WAIT_LATENCY_SENSITIVE);
+                                                   true, nullptr, enrollment);
         if (result == thread::WaitResult::interrupted)
             return -TU_EINTR;
         return result == thread::WaitResult::invalid ? -TU_EINVAL : 0;

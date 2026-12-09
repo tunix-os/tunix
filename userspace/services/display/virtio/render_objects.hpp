@@ -145,21 +145,24 @@ public:
     int create_private(uint32_t context, uint32_t& issued, const tunix_virgl_resource& layout,
                        uint32_t& name) {
         const bool buffer = layout.target == 0;
-        // VirGL R8 buffers and BGRA8/RGBA8 2D images. Staging and budget
-        // calculations use the checked immutable layout.
+        const unsigned depth_bytes = buffer ? 0 : virgl_depth_bytes(layout.format);
+        // Size and charge the checked immutable layout. VirGL clients may
+        // request a sampler bind on depth images, but only surface use below.
         constexpr unsigned buffer_binds = 16 | 32 | 64 | (1u << 17);
         constexpr unsigned texture_binds = 2 | 8;
-        if (layout.reserved || !layout.width || !layout.height ||
-            (buffer ? layout.height != 1 || !layout.format ||
-                          (layout.bind & ~buffer_binds)
-                    : layout.target != 2 || (layout.format != 1 && layout.format != 2 &&
-                                             layout.format != 67) ||
-                          (layout.bind & ~texture_binds)))
+        constexpr unsigned depth_binds = 1 | 8;
+        const unsigned binds = buffer ? buffer_binds : depth_bytes ? depth_binds : texture_binds;
+        if (layout.reserved || !layout.width || !layout.height || (layout.bind & ~binds))
+            return EINVAL;
+        const bool color = layout.format == 1 || layout.format == 2 || layout.format == 67;
+        if (buffer ? (layout.height != 1 || !layout.format)
+                   : (layout.target != 2 || (depth_bytes ? !(layout.bind & 1) : !color)))
             return EINVAL;
         uint64_t bytes = uint64_t(layout.width) * layout.height;
-        if (bytes >= UINT32_MAX / (buffer ? 1 : 4) || issued == UINT32_MAX)
+        const unsigned pixel_bytes = buffer ? 1 : depth_bytes ? depth_bytes : 4;
+        if (bytes >= UINT32_MAX / pixel_bytes || issued == UINT32_MAX)
             return EOVERFLOW;
-        bytes = bytes * (buffer ? 1 : 4) + sizeof(Private);
+        bytes = bytes * pixel_bytes + sizeof(Private);
         auto* resource = static_cast<Private*>(calloc(1, sizeof(Private)));
         if (!resource) return ENOMEM;
         if (const auto error = budget_.acquire(bytes)) {
@@ -199,7 +202,7 @@ public:
         auto* node = private_.find(key(context, source_name));
         if (!node) return ENOENT;
         const auto& source = *static_cast<const Private*>(node->object);
-        if (source.layout.target != 2) return EINVAL;
+        if (source.layout.target != 2 || virgl_depth_bytes(source.layout.format)) return EINVAL;
         const auto width = source.layout.width, height = source.layout.height;
         tunix_render_layout layout{width, height, TU_RENDER_SAMPLE | TU_RENDER_TARGET, 0};
         const int write_leaf = ioctl(0, TU_RENDER_CREATE, &layout);
@@ -260,6 +263,7 @@ public:
         const auto* node = private_.find(key(context, rect.name));
         if (!node) return ENOENT;
         const auto& r = *static_cast<const Private*>(node->object);
+        if (r.layout.target == 2 && virgl_depth_bytes(r.layout.format)) return EINVAL;
         if (args.offset > span || !contains({r.handle, r.layout.width, r.layout.height},
                                             {rect.name, rect.x, rect.y, rect.width, rect.height}))
             return EINVAL;
@@ -278,7 +282,7 @@ public:
             return EINVAL;
         return driver_.render_virgl(context, state, wire, bytes, [&](uint32_t* words, size_t count) {
             uint32_t invalid;
-            const bool valid = translate_virgl(words, count, [&](uint32_t& id, VirglUse use) {
+            const bool valid = translate_virgl(words, count, [&](uint32_t& id, VirglUse use, uint32_t format) {
                 auto* node = private_.find(key(context, id));
                 if (!node) {
                     auto* shared = names_.find(key(context, id));
@@ -291,8 +295,13 @@ public:
                     return true;
                 }
                 const auto& r = *static_cast<const Private*>(node->object);
-                if (use == VirglUse::target || use == VirglUse::sample) {
-                    const unsigned bind = use == VirglUse::target ? 2 : 8;
+                if (use == VirglUse::surface) {
+                    const unsigned bind = virgl_depth_bytes(r.layout.format) ? 1 : 2;
+                    if (r.layout.target != 2 || !(r.layout.bind & bind) || format != r.layout.format)
+                        return false;
+                } else if (use == VirglUse::sample) {
+                    constexpr unsigned bind = 8;
+                    if (virgl_depth_bytes(r.layout.format)) return false;
                     if (r.layout.target != 2 || !(r.layout.bind & bind)) return false;
                 } else if (r.layout.target != 0) {
                     return false;

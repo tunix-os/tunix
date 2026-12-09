@@ -95,6 +95,9 @@ def collect(text, output, load):
     rounds = int(result[1])
     if (load == 'compile') != (rounds > 0):
         raise RuntimeError('missing parallel compilation progress')
+    if load == 'glmark':
+        from glmark_report import collect_glmark
+        collect_glmark(text, output)
     report = json.loads((output / 'geany-pixels.json').read_text())
     report.update(load=load, verified_file=True, compile_rounds_during_edit=rounds,
                   edit=summarize(report['edit_ns']))

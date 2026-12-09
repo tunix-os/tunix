@@ -420,9 +420,9 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
     if (t.on_cpu)
         debug::panic("scheduler", "publishing active stack");
 #if TUNIX_SCHED_EEVDF
-    const auto expedite_until = t.expedite_until;
+    const auto wake_ticket = t.wake_ticket;
 #endif
-    t.expedite_until = 0;
+    t.wake_ticket = {};
 #if TUNIX_KEY_LATENCY_PROFILE
     const bool trace_latency = t.profile_latency_enqueue;
     t.profile_latency_enqueue = false;
@@ -497,8 +497,8 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
 #endif
                 __atomic_store_n(&t.state, State::ready, __ATOMIC_RELEASE);
                 fair_link(old, t);
-                if (expedite_until)
-                    old.fair.expedite(t.fair, expedite_until);
+                const bool expedited = wake_ticket.enrollment.source &&
+                                       old.fair.expedite(t.fair, wake_ticket);
 #if TUNIX_KEY_LATENCY_PROFILE
                 if (trace_latency)
                     old.fair.trace_wake(t.fair);
@@ -508,7 +508,7 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
                 // fair deadline. Recomputing that deadline also examines the
                 // publication under this lock. Idle, moved and scoped wakes
                 // retain their normal immediate notification.
-                if (waking && !expedite_until && target.value != x86::current_cpu().id.value &&
+                if (waking && !expedited && target.value != x86::current_cpu().id.value &&
                     old.fair.current()) {
                     const auto window = tuning::get(tuning::scheduler_wake_defer);
                     const auto due = old.due();
@@ -551,8 +551,8 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
             t.fair_cpu = t.cpu.value;
         }
         fair_link(s, t);
-        if (expedite_until)
-            s.fair.expedite(t.fair, expedite_until);
+        if (wake_ticket.enrollment.source)
+            s.fair.expedite(t.fair, wake_ticket);
 #if TUNIX_KEY_LATENCY_PROFILE
         if (trace_latency)
             s.fair.trace_wake(t.fair);
@@ -1575,7 +1575,7 @@ void wake_locked(Thread& t) {
     t.profile_pending = clock::now();
 #endif
 #if TUNIX_KEY_LATENCY_PROFILE
-    t.profile_latency_enqueue = t.latency_sensitive_wait;
+    t.profile_latency_enqueue = t.wake_enrollment.source != nullptr;
     t.profile_placed = 0;
 #endif
     x86::CpuId target = automatic_cpu;

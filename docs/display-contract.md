@@ -149,10 +149,15 @@ Transferable allocations still carry individual lifetime references.
 The provider only publishes this endpoint for a VirGL v2 capset with BGRA8
 sample/render support, a nonzero 2D texture limit and the clear-texture feature.
 The wire audit uses virglrenderer 1.2.0's `virgl_hw.h`, `virgl_protocol.h`
-and `vrend_decode.c`. The driver supplies both resource handles in BLIT and
-the sole resource handle in CLEAR_TEXTURE. It also constructs all context,
-attachment and transfer commands. Raw command streams, queries, shaders and
-guest-supplied backing addresses have no application entry point in this ABI.
+and `vrend_decode.c`. The typed endpoint builds all commands itself. The
+optional Mesa endpoint validates the reviewed graphics command subset in a
+private snapshot, replacing client-local names before submission. The
+driver builds context, attachment and transfer commands and owns DMA staging.
+
+Mesa window surfaces can use private depth/stencil attachments. Their
+charge reflects the negotiated format and dimensions. The driver initializes
+them before use and checks that a surface names the matching format and
+bind rights. Native allocation export and CPU transfer remain color paths.
 
 ## Accelerated output lease
 
@@ -178,6 +183,26 @@ reusable mode-sized fronts. The snapshot path retains the active leaf and a
 prepared replacement. Status acknowledges completed GPU and device commands,
 with vblank timing outside the lease contract.
 The Wayland compositor uses the same output lease when presenting EGL windows.
+
+### Native desktop frame retirement
+
+The native desktop composes and flushes on its Wayland thread. A presentation
+worker exports and submits the completed EGL image or sends staged damage for
+the pixel lease. The Wayland thread can receive input and dispatch clients
+while the worker waits for the driver. A private completion descriptor brings
+the result back to the Wayland loop, which owns frame callbacks and pacing.
+
+| Transition | Compositor behavior |
+| --- | --- |
+| Frame submitted | Retain the exact buffer and lease. Further damage accumulates while the one shared composition target is in flight. |
+| Present retired | Release the buffer reference and arm the next frame. Driver retirement is distinct from measured vblank. |
+| VT suspend or output replacement | Detach seat input and disable scheduling. Acknowledge the park request after pending work has retired and the previous backing has been released. Resume repaints for the new lease and geometry. |
+| Driver or compositor loss | Stop presentation on failure. Keep the image and lease until the worker returns. Kernel device retirement retains DMA backing until its existing quiescence checks pass. |
+
+The current VirtIO transport uses the control queue. The wlroots desktop
+composes cursors in software. A future cursor queue can update position without
+primary-surface rendering, provided it has its own completion and cursor-image
+lifetime and respects foreground output admission.
 
 ## Software compositor enrollment
 

@@ -23,6 +23,8 @@ bool output_take(unsigned controller, Output&);
 void output_complete(uint64_t ticket, long result);
 bool output_collect(uint64_t owner, uint64_t ticket, long& result);
 Outputs::Slot* output_retire(uint64_t owner);
+/// The permanent physical report source shared by PS/2 and USB input.
+sched::WakeSource& wake_source();
 /// Observe before scanning. All producers publish their change before notification.
 uint64_t sequence();
 void notify_change();

@@ -576,10 +576,16 @@ struct wlr_renderer *accel_renderer(struct Accel *gpu) {
     return &gpu->renderer;
 }
 
-bool accel_present(struct Accel *gpu, const struct tunix_gpu_output *lease, uint64_t *exported) {
-    glFlush();
-    if (glGetError())
+bool accel_flush(struct Accel *gpu) {
+    if (!gpu->frame)
         return false;
+    glFlush();
+    return glGetError() == GL_NO_ERROR;
+}
+
+bool accel_present(struct Accel *gpu, const struct tunix_gpu_output *lease, uint64_t *exported) {
+    // The event-loop thread flushed this image and will not draw into or
+    // destroy it until completion. Export does not require a current context.
     const int fd = eglExportTunixImageTUNIX(gpu->display, gpu->frame);
     if (fd < 0)
         return false;

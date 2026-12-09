@@ -1,6 +1,7 @@
 #pragma once
 #include <kernel/thread.hpp>
 #include <kernel/spinlock.hpp>
+#include <kernel/wake_source.hpp>
 
 namespace kernel::thread {
 enum class WaitResult { ready, timed_out, invalid, interrupted, clock_unavailable };
@@ -19,7 +20,7 @@ class WaitQueue {
 public:
     using Predicate = bool (*)(void*);
     WaitResult wait(Predicate predicate, void* context, uint64_t deadline = UINT64_MAX,
-                    bool interruptible = false, bool* parked = nullptr, bool latency_sensitive = false);
+                    bool interruptible = false, bool* parked = nullptr, sched::WakeEnrollment enrollment = {});
     /// Wait for an absolute UTC deadline, including changes to the UTC anchor.
     WaitResult wait_realtime(Predicate, void*, uint64_t deadline, bool interruptible = false);
     /// Wake this thread only if its current wait belongs to this queue.
@@ -28,9 +29,8 @@ public:
     void wake_one();
     /// Notify every currently queued waiter; predicates must still be rechecked.
     void wake_all();
-    /// An admitted kernel event may expedite one enrolled waiter. Supply
-    /// source-owned admission state accessed only under this queue's lock.
-    void wake_latency_sensitive(uint64_t& next_expedite, bool enabled);
+    /// A physical event can expedite a waiter enrolled for its owner snapshot.
+    void wake_latency_sensitive(sched::WakeSource&, uint64_t event_owner);
 
 private:
     friend struct Thread;
@@ -38,7 +38,7 @@ private:
     Thread* head_ = nullptr;
     Thread* tail_ = nullptr;
     void remove(Thread& thread);
-    void wake(Thread& thread, WaitResult result, uint64_t expedite_until = 0);
+    void wake(Thread& thread, WaitResult result, sched::WakeTicket ticket = {});
 };
 
 /// Called after publishing a UTC anchor and before admitting another clock step.

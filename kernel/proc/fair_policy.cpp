@@ -155,11 +155,16 @@ bool FairPolicy::wake(FairTask& t, uint64_t now) {
     return true;
 }
 
-void FairPolicy::expedite(FairTask& task, uint64_t expires) {
-    if (task.owner_ == this && task.state_ == FairState::ready && expires > observed_) {
-        expedited_ = &task;
-        expedite_until_ = expires;
-    }
+bool FairPolicy::expedite(FairTask& task, WakeTicket ticket) {
+    if (task.owner_ != this || task.state_ != FairState::ready || !ticket.live(observed_))
+        return false;
+    // Competing sources share one bounded reservation per CPU. A new
+    // notification can neither extend nor replace an admitted dispatch.
+    if (observed_ < next_expedite_ || (expedited_ && expedite_ticket_.live(observed_)))
+        return false;
+    expedited_ = &task;
+    expedite_ticket_ = ticket;
+    return true;
 }
 
 #if TUNIX_KEY_LATENCY_PROFILE
@@ -182,7 +187,7 @@ void FairPolicy::trace_realtime(uint64_t now) {
 #endif
 
 FairTask* FairPolicy::expedited(uint64_t now) {
-    if (expedited_ && now >= expedite_until_)
+    if (expedited_ && !expedite_ticket_.live(now))
         expedited_ = nullptr;
     return expedited_ && account_.eligible(expedited_->account_) ? expedited_ : nullptr;
 }
@@ -191,8 +196,11 @@ bool FairPolicy::begin(uint64_t now, FairTask*& out, uint64_t protection_ns) {
     if (current_ || protection_ns > FairAccount::maximum_request || !advance(now))
         return false;
     auto* t = expedited(now);
-    if (t)
+    if (t) {
         protection_ns = expedited_dispatch_ns;
+        // Spend this CPU's budget only when the preferred task dispatches.
+        next_expedite_ = now > UINT64_MAX - expedited_interval_ns ? UINT64_MAX : now + expedited_interval_ns;
+    }
     else
         t = task(ready_.eligible(account_.virtual_time()));
     if (t) {

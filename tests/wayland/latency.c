@@ -258,7 +258,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(name, "io"))
             kind = LOAD_IO;
         else
-            CHECK(!strcmp(name, "cpu") || (!strcmp(name, "idle") && !workers));
+            CHECK(!strcmp(name, "cpu") ||
+                  (!workers && (!strcmp(name, "idle") || (keys && !strcmp(name, "glmark")))));
         const char *destination = getenv("LATENCY_REPORT");
         FILE *report = destination ? fopen(destination, "a") : stdout;
         CHECK(report);

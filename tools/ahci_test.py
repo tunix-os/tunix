@@ -651,6 +651,7 @@ def run(args):
                                                      key_latency=args.tvvt_key_latency, key_flush=args.tvvt_key_flush,
                                                      game=args.tvvt_game, game_delay=args.tvvt_game_delay,
                                                      geany=args.tvvt_geany, doom=args.tvvt_doom,
+                                                     sync_present=args.tvvt_sync_present,
                                                      profile_trace=args.tvvt_profile_trace)
                     elif args.wayland_greeter:
                         login = BootGreeterFixture(qmp, serial, args.uefi, apps=args.tvvt_apps)
@@ -1324,15 +1325,16 @@ if __name__ == '__main__':
     parser.add_argument('--tvvt-native-latency', action='store_true')
     parser.add_argument('--tvvt-interactive-samples', type=int, default=0,
                         help='run desktop GUI and terminal latency cases with and without CPU load')
-    parser.add_argument('--tvvt-w9-load', choices=('idle', 'cpu', 'io', 'gpu'),
+    parser.add_argument('--tvvt-w9-load', choices=('idle', 'cpu', 'io', 'gpu', 'glmark'),
                         action='append', default=[])
     parser.add_argument('--tvvt-w9-trace', action='store_true')
     parser.add_argument('--tvvt-w9-animation', type=int, default=0)
     parser.add_argument('--tvvt-profile-trace', action='store_true')
-    parser.add_argument('--tvvt-geany', choices=('idle', 'compile'))
+    parser.add_argument('--tvvt-geany', choices=('idle', 'compile', 'glmark'))
     parser.add_argument('--tvvt-doom', choices=('idle', 'cpu'))
     parser.add_argument('--tvvt-game', type=int, choices=(0, 60, 120))
     parser.add_argument('--tvvt-game-delay', action='store_true')
+    parser.add_argument('--tvvt-sync-present', action='store_true')
     parser.add_argument('--tvvt-key-pointer', action='store_true')
     parser.add_argument('--tvvt-key-flush', action='store_true')
     parser.add_argument('--tvvt-key-latency', choices=('paced', 'burst'),
@@ -1445,8 +1447,12 @@ if __name__ == '__main__':
         parser.error('--tvvt-interactive-samples requires a positive count, native latency and Waybar')
     if args.tvvt_w9_load and (not args.tvvt_interactive_samples or
             len(args.tvvt_w9_load) != len(set(args.tvvt_w9_load)) or
-            ('gpu' in args.tvvt_w9_load and args.tvvt_native != 'egl')):
+            (set(args.tvvt_w9_load) & {'gpu', 'glmark'} and args.tvvt_native != 'egl')):
         parser.error('select distinct W9 load cases with native latency and VirGL for GPU load')
+    if 'glmark' in args.tvvt_w9_load and not args.tvvt_key_latency:
+        parser.error('the glmark load requires the key latency profile')
+    if args.tvvt_sync_present and not args.tvvt_native:
+        parser.error('synchronous presentation requires the native desktop')
     if args.tvvt_w9_trace and not args.tvvt_w9_load:
         parser.error('W9 trace requires a selected workload')
     if args.tvvt_profile_trace and (not args.tvvt_w9_load or not args.tvvt_native_latency or

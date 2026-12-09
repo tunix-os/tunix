@@ -2,6 +2,7 @@
 #include <kernel/fair_account.hpp>
 #include <kernel/fair_queue.hpp>
 #include <tunix/scheduling.h>
+#include <kernel/wake_source.hpp>
 
 namespace kernel::sched {
 class FairPolicy;
@@ -82,6 +83,7 @@ class FairPolicy {
 public:
     static constexpr uint32_t short_burst_ns = 1000000;
     static constexpr uint64_t expedited_dispatch_ns = 50000;
+    static constexpr uint64_t expedited_interval_ns = 1000000;
 
     /// Optional lock-free tuning read at expiry. The callback must return a valid request length.
     explicit constexpr FairPolicy(uint64_t (*renewal_length)(bool short_burst, tunix_latency_hint) = nullptr)
@@ -89,7 +91,7 @@ public:
     bool admit(FairTask& task, uint64_t now, int64_t lag = 0);
     bool wake(FairTask& task, uint64_t now);
     /// Called after enqueue. Only a kernel-admitted wait supplies an expiry.
-    void expedite(FairTask& task, uint64_t expires);
+    bool expedite(FairTask& task, WakeTicket ticket);
 #if TUNIX_KEY_LATENCY_PROFILE
     void trace_wake(FairTask& task);
     void trace_realtime(uint64_t now);
@@ -157,7 +159,8 @@ private:
 #if TUNIX_KEY_LATENCY_PROFILE
     FairTask* traced_wake_ = nullptr;
 #endif
-    uint64_t expedite_until_ = 0;
+    WakeTicket expedite_ticket_;
+    uint64_t next_expedite_ = 0;
     size_t owned_ = 0;
     uint64_t observed_ = 0, protection_left_ = 0;
     bool clock_started_ = false;

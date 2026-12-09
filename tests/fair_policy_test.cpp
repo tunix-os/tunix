@@ -252,6 +252,8 @@ void protected_dispatch() {
 }
 
 void expedited_wakeup() {
+    WakeSource source;
+    source.bind(1);
     FairPolicy policy;
     FairTask compute, input;
     FairTask* running;
@@ -262,7 +264,7 @@ void expedited_wakeup() {
     assert(policy.begin(0, running, 50000) && running == &compute);
     assert(policy.admit(input, 1000));
     assert(policy.observe(1000, decision) && !decision.preempt);
-    policy.expedite(input, 1000000);
+    policy.expedite(input, {{&source, 1}, 1000000});
     assert(policy.observe(1000, decision) && decision.preempt && decision.candidate == &input);
     assert(policy.stop(1000, FairStop::ready));
     assert(policy.begin(1000, running) && running == &input);
@@ -273,9 +275,9 @@ void expedited_wakeup() {
     assert(policy.stop(end, FairStop::ready));
 
     // An expired admission must not reorder the ready queue at dispatch.
-    policy.expedite(input, end + 1);
+    policy.expedite(input, {{&source, 1}, end + 1});
     assert(policy.begin(end + 1, running) && running == &compute);
-    policy.expedite(input, end + 1000000);
+    policy.expedite(input, {{&source, 1}, end + 1000000});
     // Even a live reservation cannot run the input worker while it owes service.
     assert(policy.observe(end + 1, decision) && decision.candidate == &compute && !decision.preempt);
     assert(policy.retire(input, end + 1));
@@ -287,11 +289,51 @@ void expedited_wakeup() {
     assert(runner.initialize(3, 1024, 300000) && waiter.initialize(4, 1024, 200000));
     assert(imminent.admit(runner, 0) && imminent.begin(0, running, 50000) && running == &runner);
     assert(imminent.admit(waiter, 1000));
-    imminent.expedite(waiter, 1000000);
+    imminent.expedite(waiter, {{&source, 1}, 1000000});
     assert(imminent.observe(1000, decision) && !decision.preempt && decision.after_ns == 49000);
     assert(imminent.observe(50000, decision) && decision.preempt && decision.candidate == &waiter);
     assert(imminent.stop(50000, FairStop::retired));
     assert(imminent.retire(waiter, 50000));
+}
+
+void wake_admission() {
+    WakeSource input, device;
+    input.bind(1);
+    device.bind(2);
+    const auto expiry = input.admit(1, 1);
+    assert(expiry == 1 + WakeSource::lifetime_ns);
+    for (uint64_t now = 2; now < 2000001; now += 97)
+        assert(!input.admit(1, now));
+    input.bind(0);
+    assert((!WakeTicket{{&input, 1}, expiry}.live(2)));
+    input.bind(3);
+    assert(!input.admit(1, 2000001) && !input.admit(3, 2000000));
+    assert(input.admit(3, 2000001));
+
+    FairPolicy policy;
+    FairTask normal, first, second;
+    FairTask* chosen;
+    assert(normal.initialize(1, 1024, 100000));
+    assert(first.initialize(2, 1024, 200000));
+    assert(second.initialize(3, 1024, 300000));
+    assert(policy.admit(normal, 0) && policy.admit(first, 0) && policy.admit(second, 0));
+    assert(policy.expedite(first, {{&input, 3}, 900000}));
+    assert(!policy.expedite(second, {{&device, 2}, 900000}));
+    assert(policy.begin(1, chosen) && chosen == &first);
+    assert(policy.stop(1, FairStop::retired));
+
+    // Another source cannot spend a second preference in this CPU interval.
+    assert(!policy.expedite(second, {{&device, 2}, 900000}));
+    assert(policy.begin(2, chosen) && chosen == &normal);
+    assert(policy.stop(2, FairStop::ready));
+
+    FairDecision decision;
+    assert(policy.observe(1000001, decision));
+    assert(policy.expedite(second, {{&device, 2}, 2000000}));
+    device.bind(0);
+    assert(policy.begin(1000002, chosen) && chosen == &normal);
+    assert(policy.stop(1000002, FairStop::retired));
+    assert(policy.retire(second, 1000002));
 }
 
 void protected_arrival_storm() {
@@ -564,6 +606,7 @@ int main(int argc, char** argv) {
     weighted_service();
     protected_dispatch();
     expedited_wakeup();
+    wake_admission();
     protected_arrival_storm();
     protected_weighted_service();
     retirement_reclamation();

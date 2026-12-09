@@ -3242,6 +3242,7 @@ TVVT_W9_LOADS ?=
 TVVT_W9_TRACE ?= 0
 TVVT_KEY_FLUSH ?= 0
 TVVT_KEY_POINTER ?= 0
+TVVT_SYNC_PRESENT ?= 0
 TVVT_W9_TUNING ?=
 TVVT_W9_ANIMATION ?= 0
 TVVT_KEY_PATTERN ?=
@@ -3300,7 +3301,12 @@ test-tvvt-native: check-qemu
 	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=$(if $(strip $(TVVT_GEANY)$(TVVT_DOOM)),2048,512) ROOT_LOGIN_POLICY=$(TVVT_NATIVE_LOGIN) ROOT_BOOT_TEST=1 \
 	  BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 MESA_VIRGL=$(if $(filter egl,$(TVVT_NATIVE_RENDERER)),1,0) \
 	  $(if $(strip $(TVVT_KEY_PATTERN)$(TVVT_GAME)$(TVVT_DOOM)$(filter 1,$(TVVT_PROFILE_TRACE))),SCHED_WAKE_PROFILE=1 KEY_LATENCY_PROFILE=1) \
-	  PORTS="tvvt-desktop-probe $(if $(TVVT_GEANY),geany-benchmark) $(if $(TVVT_DOOM),chocolate-doom) $(if $(filter 1,$(TVVT_TEST_APPS)),htop) $(if $(filter egl,$(TVVT_NATIVE_RENDERER)),glfw-interop) $(if $(filter gtk,$(TVVT_NATIVE_PANEL)),tvvt-gtk-probe) $(if $(filter waybar,$(TVVT_NATIVE_PANEL)),waybar tunix-appearance) $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),wayland-scene-test)"
+	  PORTS="tvvt-desktop-probe $(if $(TVVT_GEANY),geany-benchmark) $(if $(TVVT_DOOM),chocolate-doom) \
+	    $(if $(filter glmark,$(TVVT_GEANY) $(TVVT_W9_LOADS)),glmark2) \
+	    $(if $(filter 1,$(TVVT_TEST_APPS)),htop) $(if $(filter egl,$(TVVT_NATIVE_RENDERER)),glfw-interop) \
+	    $(if $(filter gtk,$(TVVT_NATIVE_PANEL)),tvvt-gtk-probe) \
+	    $(if $(filter waybar,$(TVVT_NATIVE_PANEL)),waybar tunix-appearance) \
+	    $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),wayland-scene-test)"
 	$(PYTHON) tools/make_uefi.py --kernel "$(TVVT_NATIVE_DIR)/kernel/tunix.elf" \
 	  --output "$(TVVT_NATIVE_DIR)/images/tvvt-native.img" --virtio-gpu
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture \
@@ -3313,7 +3319,7 @@ test-tvvt-native: check-qemu
 	  $(if $(TVVT_GEANY),--tvvt-geany "$(TVVT_GEANY)") $(if $(filter 1,$(TVVT_PROFILE_TRACE)),--tvvt-profile-trace) \
 	  $(if $(TVVT_DOOM),--tvvt-doom "$(TVVT_DOOM)") \
 	  $(if $(TVVT_GAME),--tvvt-game "$(TVVT_GAME)" $(if $(filter 1,$(TVVT_GAME_DELAY)),--tvvt-game-delay)) \
-	  $(foreach knob,$(TVVT_W9_TUNING),--sysctl "$(knob)") \
+	  $(foreach knob,$(TVVT_W9_TUNING),--sysctl "$(knob)") $(if $(filter 1,$(TVVT_SYNC_PRESENT)),--tvvt-sync-present) \
 	  $(if $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),--tvvt-interactive-samples "$(TVVT_INTERACTIVE_SAMPLES)") \
 	  $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),--tvvt-native-latency) --uefi --vendor "$(IOMMU_TEST_VENDOR)" \
 	  --root-source "$(TVVT_NATIVE_DIR)/root.img" --disk "$(TVVT_NATIVE_DIR)/images/tvvt-native.img" \
