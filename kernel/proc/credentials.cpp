@@ -259,6 +259,22 @@ long login_control(uint64_t operation, uintptr_t address) {
         return -TU_EPERM;
     if (__atomic_load_n(&process.task_count, __ATOMIC_ACQUIRE) != 1)
         return -TU_EBUSY;
+    if (!process.workload_gate.lock())
+        return -TU_EINTR;
+    struct WorkloadGate {
+        thread::Mutex& lock;
+        ~WorkloadGate() { lock.unlock(); }
+    } workload_gate{process.workload_gate};
+    account::Usage used;
+    if (!process::usage_times(*process.kernel_owner, used))
+        return -TU_EAGAIN;
+    auto* group = workload::login(value.uid);
+    if (!group)
+        return -TU_ENOMEM;
+    struct WorkloadPin {
+        Workload* group;
+        ~WorkloadPin() { workload::put(group); }
+    } prepared{group};
     terminal::Transition transition(false);
     const auto error = login_terminal_snapshot(process, value, true);
     if (error)
@@ -268,6 +284,7 @@ long login_control(uint64_t operation, uintptr_t address) {
         LockedIrq guard(process.authority_lock);
         process.login = value;
     }
+    workload::put(workload::replace_workload(process, *group, used));
     return 0; // No usercopy after the one-way identity publication.
 }
 

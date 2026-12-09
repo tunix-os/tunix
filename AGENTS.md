@@ -49,6 +49,9 @@ per-edit durability by default.
   remaining work, accounting gates and pinned benchmarks.
 - For interactive scheduler or terminal-owner changes, read docs/scheduler-interactive.md.
   Use known guest/host topology and sequential benchmark-interactive placements.
+  Workload membership is process-wide and uses existing CPU timelines.
+  Run test-process-info, test-userspace and the Geany compile replay after
+  changing its launch, inheritance or accounting boundaries.
 - Boot through BIOS or x86-64 UEFI GRUB using Multiboot2. BIOS uses raw sectors;
   the EFI image uses a FAT32 ESP read by firmware/GRUB. Tunix still needs no disk
   filesystem for normal boot. Opt-in kernel AHCI and writable FAT32/ext2 data
@@ -213,6 +216,17 @@ authority. SET has no copyout after mutation. Future taskset policy is same-UID
 process management and root access to any process, with confinement/ceiling rules
 and credential-transition semantics still to be specified. Run test-userspace
 and required/AUTO/masked service profiles after scheduler/affinity changes.
+
+## Desktop workload scheduling
+
+Read docs/desktop-performance-plan.md for P-stage experiments.
+`SCHED_WORKLOAD_GROUPS=1` enables CPU-local hierarchical EEVDF.
+The default remains flat. Run test-fair-hierarchy and
+benchmark-workload-fairness; compare Geany against the same 32-object
+build at 1, 8 and 32 jobs. Dependency diagnostics only justify a new
+handoff if they identify the blocked caller, exact runnable worker and
+request retirement together. Keep shared IPC steady paths free of
+per-request kernel bookkeeping.
 
 ## Process observation
 

@@ -162,6 +162,10 @@ long dispatch(x86::InterruptFrame& frame) {
         if (b || c || d || e || frame.r9)
             return -TU_EINVAL;
         return process_query(a);
+    case TU_WORKLOAD:
+        if (a > UINT32_MAX || c || d || e || frame.r9)
+            return -TU_EINVAL;
+        return workload::control(a, b);
     case TU_POWER_CONTROL: {
         if (b || c || d || e || frame.r9 || a > UINT32_MAX)
             return -TU_EINVAL;

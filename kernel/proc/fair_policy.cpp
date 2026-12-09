@@ -11,7 +11,7 @@ void invariant(bool valid) {
 
 bool earlier(const FairNode& a, const FairNode& b) {
     return a.deadline_value() < b.deadline_value() ||
-           (a.deadline_value() == b.deadline_value() && a.identity < b.identity);
+           (a.deadline_value() == b.deadline_value() && a.tie_before(b));
 }
 }
 
@@ -245,13 +245,28 @@ bool FairPolicy::stop(uint64_t now, FairStop disposition) {
     } else if (disposition == FairStop::ready) {
         t.state_ = FairState::ready;
         index(t);
-    } else if (account_.eligible(t.account_)) {
-        invariant(account_.remove(t.account_));
-        t.state_ = FairState::sleeping;
     } else {
-        t.state_ = FairState::delayed;
-        invariant(account_.delay(t.account_));
+        block(t);
     }
+    prune();
+    return true;
+}
+
+void FairPolicy::block(FairTask& task) {
+    if (account_.eligible(task.account_)) {
+        invariant(account_.remove(task.account_));
+        task.state_ = FairState::sleeping;
+    } else {
+        task.state_ = FairState::delayed;
+        invariant(account_.delay(task.account_));
+    }
+}
+
+bool FairPolicy::block_ready(FairTask& task, uint64_t now) {
+    if (task.owner_ != this || task.state_ != FairState::ready || !advance(now))
+        return false;
+    unindex(task);
+    block(task);
     prune();
     return true;
 }

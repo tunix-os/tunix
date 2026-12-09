@@ -14,6 +14,12 @@
 #include <time.h>
 #include <unistd.h>
 #include <tunix/usage.h>
+#include <tunix/workload.h>
+#if TUNIX_WORKLOAD_RUNTIME_TEST
+#include <pty.h>
+#include <sys/ioctl.h>
+#include <tunix/login.h>
+#endif
 #include <tunix/cpu_clock.h>
 #include <string.h>
 
@@ -783,11 +789,269 @@ void hardware_observation_tests() {
     }
     print("userspace: CPU/PCI/block/USB observation queries passed\n");
 }
+
+struct tunix_workload_sample sample_workload(pid_t pid) {
+    struct tunix_workload_sample row{};
+    row.version = TUNIX_WORKLOAD_VERSION;
+    row.size = sizeof(row);
+    row.pid = pid;
+    check(!tunix_workload_sample(&row), "workload observation");
+    return row;
+}
+
+#if TUNIX_WORKLOAD_RUNTIME_TEST
+struct FairRun {
+    uint64_t start_ns, stop_ns;
+    uint32_t go;
+    struct Sample { uint64_t cpu_ns, iterations; } samples[33];
+};
+
+struct FairWorker {
+    FairRun* run;
+    unsigned index;
+    int ready;
+};
+
+uint64_t nanoseconds(clockid_t clock) {
+    timespec now;
+    check(!clock_gettime(clock, &now), "workload benchmark clock");
+    return uint64_t(now.tv_sec) * 1000000000 + uint64_t(now.tv_nsec);
+}
+
+void* fair_worker(void* context) {
+    const auto& worker = *static_cast<FairWorker*>(context);
+    auto& run = *worker.run;
+    check(write(worker.ready, "r", 1) == 1, "fair worker ready");
+    while (!__atomic_load_n(&run.go, __ATOMIC_ACQUIRE))
+        futex(&run.go, TU_FUTEX_WAIT, 0, nullptr);
+    while (nanoseconds(CLOCK_MONOTONIC) < run.start_ns)
+        __asm__ volatile("pause");
+    const auto before = nanoseconds(CLOCK_THREAD_CPUTIME_ID);
+    uint64_t iterations = 0;
+    while (nanoseconds(CLOCK_MONOTONIC) < run.stop_ns) {
+        for (unsigned step = 0; step < 256; ++step) {
+            __asm__ volatile("" : "+r"(iterations));
+            ++iterations;
+        }
+    }
+    run.samples[worker.index] = {nanoseconds(CLOCK_THREAD_CPUTIME_ID) - before, iterations};
+    return nullptr;
+}
+
+void fairness_run(unsigned build_workers, bool distinct_users = false) {
+    const int object = tunix_shm_create(4096, O_CLOEXEC);
+    check(object >= 0, "fair fixture backing");
+    auto* run = static_cast<FairRun*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE,
+                                          MAP_SHARED, object, 0));
+    check(run != MAP_FAILED && !close(object), "fair fixture mapping");
+    int ready[2];
+    check(!pipe(ready), "fair fixture readiness");
+    pid_t children[2]{};
+    const unsigned groups = build_workers ? 2 : 1;
+    for (unsigned group = 0; group < groups; ++group) {
+        children[group] = fork();
+        check(children[group] >= 0, "fair fixture process");
+        if (!children[group]) {
+            int master = -1, slave = -1;
+            if (distinct_users) {
+                check(setsid() == getpid() &&
+                      !openpty(&master, &slave, nullptr, nullptr, nullptr) &&
+                      !ioctl(slave, TU_TIOCSCTTY, 0), "fair fixture login PTY");
+                struct tunix_login_identity identity{};
+                identity.version = TUNIX_LOGIN_VERSION;
+                identity.size = sizeof(identity);
+                identity.uid = 1000 + group;
+                strcpy(identity.name, group ? "build" : "editor");
+                check(!tunix_login_control(TU_LOGIN_SET, &identity) && !setuid(identity.uid),
+                      "fair fixture establish distinct login UIDs");
+            }
+            check(!tunix_workload_enter_app(), "fair fixture application identity");
+            cpu_set_t cpus{};
+            CPU_SET(1, &cpus);
+            check(!pthread_setaffinity_np(pthread_self(), sizeof(cpus), &cpus),
+                  "fair fixture single guest CPU");
+            const unsigned count = group ? build_workers : 1;
+            pthread_t threads[32];
+            FairWorker workers[32];
+            for (unsigned i = 0; i < count; ++i) {
+                workers[i] = {run, group + i, ready[1]};
+                check(!pthread_create(&threads[i], nullptr, fair_worker, &workers[i]),
+                      "fair fixture create worker");
+            }
+            for (unsigned i = 0; i < count; ++i)
+                check(!pthread_join(threads[i], nullptr), "fair fixture join");
+            if (distinct_users)
+                check(!close(slave) && !close(master), "fair fixture close login PTY");
+            _exit(0);
+        }
+    }
+
+    for (unsigned i = 0; i <= build_workers; ++i) {
+        char mark;
+        check(read(ready[0], &mark, 1) == 1 && mark == 'r', "fair fixture ready gate");
+    }
+    run->start_ns = nanoseconds(CLOCK_MONOTONIC) + 150000000;
+    run->stop_ns = run->start_ns + 1000000000;
+    __atomic_store_n(&run->go, 1u, __ATOMIC_RELEASE);
+    check(futex(&run->go, TU_FUTEX_WAKE, 33, nullptr) >= 0, "fair fixture release");
+    for (unsigned group = 0; group < groups; ++group) {
+        int status;
+        check(waitpid(children[group], &status, 0) == children[group] &&
+              WIFEXITED(status) && !WEXITSTATUS(status), "fair fixture collect");
+    }
+    uint64_t build = 0, least = UINT64_MAX;
+    for (unsigned i = 1; i <= build_workers; ++i) {
+        build += run->samples[i].cpu_ns;
+        if (run->samples[i].cpu_ns < least)
+            least = run->samples[i].cpu_ns;
+    }
+    const auto editor = run->samples[0];
+    char report[160];
+    snprintf(report, sizeof(report),
+             "P7LIVE %sworkers=%u editor_ns=%llu build_ns=%llu least_ns=%llu editor_iter=%llu\n",
+             distinct_users ? "cross-uid " : "", build_workers, (unsigned long long)editor.cpu_ns, (unsigned long long)build,
+             (unsigned long long)(build_workers ? least : 0), (unsigned long long)editor.iterations);
+    print(report);
+    check(editor.cpu_ns && (!build_workers || least), "fair fixture forward progress");
+#if TUNIX_WORKLOAD_RUNTIME_TEST == 2
+    if (build_workers) {
+        const auto total = editor.cpu_ns + build;
+        check(editor.cpu_ns * 100 > total * 42 && editor.cpu_ns * 100 < total * 58 &&
+              least * build_workers * 4 > build * 3, "live application shares");
+    }
+#endif
+    check(!close(ready[0]) && !close(ready[1]) && !munmap(run, 4096), "fair fixture cleanup");
+}
+#endif
+
+void workload_tests() {
+    const auto base = sample_workload(0);
+    check(base.kind == TU_WORKLOAD_SYSTEM, "initial system workload");
+    int gate[2], ready[2], start_workers[2];
+    check(!pipe(gate) && !pipe(ready) && !pipe(start_workers), "workload fixture pipes");
+    constexpr unsigned workers = 24; // Exercises more than one observation page.
+    pid_t children[workers]{};
+    for (unsigned i = 0; i < workers; ++i) {
+        children[i] = fork();
+        check(children[i] >= 0, "workload fork");
+        if (!children[i]) {
+            close(gate[1]);
+            close(ready[0]);
+            close(start_workers[1]);
+            char start_byte;
+            check(read(start_workers[0], &start_byte, 1) == 1, "workload start gate");
+            close(start_workers[0]);
+            timespec start{}, now{};
+            check(!clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &start), "workload CPU start");
+            do {
+                check(!clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now), "workload CPU sample");
+            } while (ns(now) - ns(start) < 1000000);
+            check(write(ready[1], "r", 1) == 1, "workload worker ready");
+            char release;
+            check(read(gate[0], &release, 1) == 1, "workload retirement gate");
+            _exit(0);
+        }
+        check(!setpgid(children[i], children[0]), "shell pipeline shares a POSIX job");
+    }
+    close(gate[0]);
+    close(ready[1]);
+    close(start_workers[0]);
+    char signals[workers]{};
+    check(write(start_workers[1], signals, workers) == workers, "start CPU workers");
+    close(start_workers[1]);
+    for (unsigned i = 0; i < workers; ++i) {
+        char mark;
+        check(read(ready[0], &mark, 1) == 1 && mark == 'r', "workload worker prepared");
+    }
+    for (auto child : children) {
+        const auto row = sample_workload(child);
+        check(row.kind == TU_WORKLOAD_JOB && row.identity && row.parent == base.identity &&
+              row.members == workers && row.more, "one accounted workload across pipeline members");
+    }
+    auto first = sample_workload(children[1]);
+    auto tail = first;
+    check(!tunix_workload_sample(&tail) && !tail.more && tail.after > first.after &&
+          first.user_ns + first.kernel_ns + tail.user_ns + tail.kernel_ns > 0,
+          "live CPU time across observation pages");
+    const auto leader = children[0];
+    check(!kill(leader, SIGKILL), "retire the workload's job leader");
+    int status;
+    check(waitpid(leader, &status, 0) == leader && WIFSIGNALED(status), "collect job leader");
+    check(tunix_workload_sample(&first) == -1 && errno == EAGAIN,
+          "membership change invalidates partial CPU totals");
+    auto reduced = sample_workload(children[1]);
+    check(reduced.members == workers - 1 && reduced.identity == tail.identity,
+          "workload survives the job leader's exit");
+    const auto running = first.user_ns + first.kernel_ns + tail.user_ns + tail.kernel_ns;
+    auto cumulative = reduced.user_ns + reduced.kernel_ns;
+    check(!tunix_workload_sample(&reduced) && !reduced.more &&
+          cumulative + reduced.user_ns + reduced.kernel_ns >= running, "departed CPU time retained");
+    check(write(gate[1], signals, workers - 1) == workers - 1,
+          "release entire workload");
+    close(gate[1]);
+    close(ready[0]);
+    for (unsigned i = 1; i < workers; ++i)
+        check(waitpid(children[i], &status, 0) == children[i] && WIFEXITED(status) &&
+              !WEXITSTATUS(status), "release job member");
+
+    const auto application = fork();
+    check(application >= 0, "launch application fork");
+    if (!application) {
+        check(!tunix_workload_enter_app(), "application workload admission");
+        check(tunix_workload_enter_app() == -1 && errno == EALREADY, "one launch per process");
+        const auto app = sample_workload(0);
+        check(app.kind == TU_WORKLOAD_APP && app.identity != tail.identity &&
+              app.parent == base.identity, "distinct application identity");
+        const auto child = fork();
+        check(child >= 0, "application worker fork");
+        if (!child) {
+            check(sample_workload(0).identity == app.identity, "fork retains application workload");
+            char path[] = "/bin/child", mode[] = "workload-identity", identity[24]{};
+            snprintf(identity, sizeof(identity), "%llu", (unsigned long long)app.identity);
+            char* arguments[]{path, mode, identity, nullptr};
+            execve(path, arguments, nullptr);
+            _exit(97);
+        }
+        check(waitpid(child, &status, 0) == child && WIFEXITED(status) &&
+              !WEXITSTATUS(status), "exec retains workload identity");
+        _exit(0);
+    }
+    check(waitpid(application, &status, 0) == application && WIFEXITED(status) &&
+          !WEXITSTATUS(status), "collect application workload");
+    const auto confined = fork();
+    check(confined >= 0, "workload confinement fork");
+    if (!confined) {
+        struct tunix_workload_sample row{};
+        row.version = TUNIX_WORKLOAD_VERSION;
+        row.size = sizeof(row);
+        check(!tunix_syscall6(TU_CAP_ENTER, 0, 0, 0, 0, 0, 0), "enter workload confinement");
+        check(tunix_workload_sample(&row) == -1 && errno == EPERM,
+              "confined readers cannot sample peers through their group");
+        check(tunix_workload_enter_app() == -1 && errno == EPERM, "confined workload launch");
+        _exit(0);
+    }
+    check(waitpid(confined, &status, 0) == confined && WIFEXITED(status) &&
+          !WEXITSTATUS(status), "collect confined workload fixture");
+    print("userspace: scoped workload groups, CPU samples and fork/exec passed\n");
+}
+
 }
 
 extern "C" const unsigned char __executable_start[], etext[];
 
+extern "C" void workload_runtime_tests() {
+    // The distinct-UID case creates two PTYs using the live terminal service.
+#if TUNIX_WORKLOAD_RUNTIME_TEST
+    constexpr unsigned worker_counts[]{0, 1, 8, 32};
+    for (const unsigned workers : worker_counts)
+        fairness_run(workers);
+    fairness_run(32, true);
+    print("P7LIVE workload runtime passed\n");
+#endif
+}
+
 extern "C" void process_accounting_tests() {
+    workload_tests();
     tunix_system_info_v4 machine{};
     machine.version = 4;
     machine.bytes = sizeof(machine);

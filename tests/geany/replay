@@ -3,8 +3,13 @@ set -eu
 work=$(mktemp -d "$HOME/.p1-geany.XXXXXXXX")
 cd "$work"
 worker=
+editor=
 glmark=
 cleanup() {
+    if [ -n "$editor" ]; then
+        kill -TERM "$editor" 2>/dev/null || :
+        wait "$editor" || :
+    fi
     if [ -n "$glmark" ]; then
         kill -TERM "$glmark" 2>/dev/null || :
         wait "$glmark" || :
@@ -27,23 +32,32 @@ cp original edit.txt
     printf 'baselinep1tunix\n'
     tail -n +2 original
 } > expected
-if [ "$1" = compile ]; then
+case "$1" in
+compile) jobs=2; targets=all; functions=800 ;;
+compile-1|compile-8|compile-32)
+    jobs=${1#compile-}
+    targets=parallel
+    functions=48
+    ;;
+*) jobs=; targets= ;;
+esac
+if [ -n "$jobs" ]; then
     {
         i=0
-        while [ "$i" -lt 800 ]; do
+        while [ "$i" -lt "$functions" ]; do
             printf 'unsigned step_%d(unsigned n) { for (unsigned i=0; i<n; ++i) n=(n ^ (i+%du)) + (n >> 5); return n; }\n' "$i" "$i"
             i=$((i + 1))
         done
     } > source.c
-    (
-        rounds=0
+    workload run /bin/sh -ec '
+        jobs=$1 targets=$2 rounds=0
         while [ ! -e stop ]; do
-            make -s -B -j2
+            make -s -B -j"$jobs" "$targets"
             rounds=$((rounds + 1))
-            printf '%s\n' "$rounds" > rounds.new
+            printf "%s\n" "$rounds" > rounds.new
             mv -f rounds.new rounds
         done
-    ) > build.log 2>&1 &
+    ' replay-build "$jobs" "$targets" > build.log 2>&1 &
     worker=$!
 fi
 # The launch marker remains visible around the editor until its first map.
@@ -64,7 +78,29 @@ if [ "$1" = glmark ]; then
     glmark_before=$(grep -c ' Frames:' glmark.log) || :
 fi
 status=0
-geany --config="$work/config" --no-session --no-ctags edit.txt >> geany.log 2>&1 || status=$?
+workload run geany --config="$work/config" --no-session --no-ctags edit.txt >> geany.log 2>&1 &
+editor=$!
+# Give the two launchers time to exec. The editor stays alive for the replay.
+sleep .2
+row=$(workload show "$editor")
+printf 'P6GEANY editor %s\n' "$row" >> "$LATENCY_REPORT"
+if [ -n "$worker" ]; then
+    # The persistent build shell stays while make and the compiler come and go.
+    # Select a sample with an active descendant in the same workload.
+    row=
+    for attempt in 1 2 3 4 5 6 7 8; do
+        if row=$(workload show "$worker"); then
+            case "$row" in
+                *' members=1 '*) ;;
+                *) break ;;
+            esac
+        fi
+        sleep .05
+    done
+    printf 'P6GEANY build %s\n' "$row" >> "$LATENCY_REPORT"
+fi
+wait "$editor" || status=$?
+editor=
 if [ -n "$glmark" ]; then
     glmark_after=$(grep -c ' Frames:' glmark.log) || :
     kill -TERM "$glmark" 2>/dev/null || :
@@ -73,17 +109,34 @@ if [ -n "$glmark" ]; then
     printf 'GLMARK_WINDOW %s %s\n' "$glmark_before" "$glmark_after" >> "$LATENCY_REPORT"
     cat glmark.log >> "$LATENCY_REPORT"
 fi
-touch stop
 if [ -n "$worker" ]; then
+    # Count completed rounds before requesting shutdown. The final build may
+    # finish while we join its parent, after the editor has already closed.
+    rounds=0
+    if [ -s rounds ]; then
+        read -r rounds < rounds
+    fi
+    touch stop
     wait "$worker" || { cat build.log >> "$LATENCY_REPORT"; exit 1; }
     worker=
-    read -r rounds < rounds
-    rounds=$((rounds - before - 1))
-    [ "$rounds" -ge 1 ]
+    rounds=$((rounds - before))
+    case "$1" in
+    compile-*)
+        read -r completed < rounds
+        [ "$completed" -ge 1 ]
+        printf 'P7GEANY build_completed %s\n' "$completed" >> "$LATENCY_REPORT"
+        ;;
+    compile)
+        [ "$rounds" -ge 1 ] || {
+            printf 'Geany compile replay completed %s rounds during editing\n' "$rounds" >> "$LATENCY_REPORT"
+            exit 1
+        }
+        ;;
+    esac
 else
     rounds=0
 fi
 cat geany.log >> "$LATENCY_REPORT"
 [ "$status" -eq 0 ]
-cmp -s expected edit.txt
+cmp -s expected edit.txt || { diff -u expected edit.txt >> "$LATENCY_REPORT"; exit 1; }
 printf 'P1GEANY %s %s verified\n' "$1" "$rounds" >> "$LATENCY_REPORT"

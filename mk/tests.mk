@@ -1743,6 +1743,22 @@ $(BUILD_DIR)/tests/execution_account_test: tests/execution_account_test.cpp kern
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -Ikernel/include "$<" -o "$@"
 
+# Identical application CPU workloads on one guest CPU, with a two-vCPU boot.
+.PHONY: benchmark-workload-fairness
+benchmark-workload-fairness: check-qemu
+	+$(MAKE) disk check-gpr BUILD_DIR="$(BUILD_DIR)/workload-runtime" \
+	  SELF_TESTS=0 SCHED_DEBUG=0 LTO_DEFAULT=1 BUSYBOX=0 BASH=0 PROCESS_INFO_TEST=1 \
+	  WORKLOAD_RUNTIME_TEST="$(if $(filter 1,$(SCHED_WORKLOAD_GROUPS)),2,1)"
+	$(PYTHON) tools/smoke.py --qemu "$(QEMU)" \
+	  --disk "$(BUILD_DIR)/workload-runtime/images/tunix.img" --accel "$(USER_TEST_ACCEL)" \
+	  --cpu "$(USER_TEST_CPU)$(QEMU_WAIT_CPU)" --cpus 2 --memory "$(QEMU_MEMORY)" --timeout 100 \
+	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
+	  --vcpu-cpus "$(SERVICE_BENCH_VCPU_CPUS)" --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)" \
+	  --affinity-report "$(BUILD_DIR)/workload-runtime/affinity.json" \
+	  --pin-checkpoint 'userspace: scoped workload groups, CPU samples and fork/exec passed' \
+	  --pin-measurement-start 'P7LIVE ' \
+	  --expect 'keytest: ready>' --require 'P7LIVE workload runtime passed'
+
 .PHONY: test-process-info test-process-info-uefi
 test-process-info test-process-info-uefi: check-qemu
 	$(MAKE) $(if $(filter test-process-info-uefi,$@),disk-uefi,disk) check-gpr BUILD_DIR="$(BUILD_DIR)/process-info" SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0 BASH=0 PROCESS_INFO_TEST=1
@@ -1750,7 +1766,8 @@ test-process-info test-process-info-uefi: check-qemu
 	  $(if $(filter test-process-info-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --accel kvm --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" --cpus 2 --memory "$(QEMU_MEMORY)" --timeout 90 \
 	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
-	  --expect 'keytest: ready>' --require 'userspace: process observation and production accounting passed'
+	  --expect 'keytest: ready>' --require 'userspace: process observation and production accounting passed' \
+	  --require 'userspace: scoped workload groups, CPU samples and fork/exec passed'
 
 # Oversubscribed guests exercise membership across bit 63. This is a
 # functional check; elapsed time depends heavily on host scheduling.
@@ -3368,3 +3385,15 @@ benchmark-wayland-interactive: check-qemu
 	  --output "$(WAYLAND_LATENCY_RESULTS)"
 	$(PYTHON) tools/wayland_latency_summary.py "$(WAYLAND_LATENCY_RESULTS)/latency.jsonl" \
 	  $(if $(filter 1,$(WAYLAND_LATENCY_TRACE)),--guest-frames "$(WAYLAND_LATENCY_RESULTS)/guest-frames.json")
+
+.PHONY: test-fair-hierarchy
+test: test-fair-hierarchy
+test-fair-hierarchy: $(BUILD_DIR)/tests/fair_hierarchy_test
+	"$<"
+
+FAIR_HIERARCHY_TEST_SRC := tests/fair_hierarchy_test.cpp kernel/proc/fair_hierarchy.cpp \
+  kernel/proc/fair_policy.cpp kernel/proc/fair_account.cpp kernel/proc/fair_ledger.cpp kernel/proc/fair_queue.cpp
+$(BUILD_DIR)/tests/fair_hierarchy_test: $(FAIR_HIERARCHY_TEST_SRC) $(wildcard kernel/include/kernel/fair*.hpp) kernel/include/kernel/workload_path.hpp include/tunix/internal/object_index.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+	  -fno-sanitize-recover=all -Ikernel/include -Iinclude $(FAIR_HIERARCHY_TEST_SRC) -o "$@"

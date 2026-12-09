@@ -4,7 +4,7 @@ namespace kernel::sched {
 namespace {
 bool earlier(const FairNode& a, const FairNode& b) {
     return a.absolute_deadline < b.absolute_deadline ||
-           (a.absolute_deadline == b.absolute_deadline && a.identity < b.identity);
+           (a.absolute_deadline == b.absolute_deadline && a.tie_before(b));
 }
 
 unsigned height(const FairNode* node) {
@@ -186,7 +186,7 @@ bool FairQueue::runtime_before(const FairNode& boundary, int64_t& out, size_t* v
         if (visited)
             ++*visited;
         if (node->absolute_deadline > deadline ||
-            (node->absolute_deadline == deadline && node->identity >= boundary.identity)) {
+            (node->absolute_deadline == deadline && !node->tie_before(boundary))) {
             node = node->left;
             continue;
         }

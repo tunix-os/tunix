@@ -83,6 +83,14 @@ SERVICE_TEST_WAIT_park := 1
 SERVICE_TEST_WAIT_pause := 2
 SERVICE_TEST_WAIT_mwaitx := 3
 SERVICE_TEST_WAIT_waitpkg := 4
+WORKLOAD_RUNTIME_TEST ?= 0
+$(BUILD_DIR)/userspace/workload-runtime-flags: force-user-flags
+	@mkdir -p "$(@D)"
+	@printf '%s\n' '$(WORKLOAD_RUNTIME_TEST)' > "$@.tmp"
+	@cmp -s "$@.tmp" "$@" || cp "$@.tmp" "$@"
+$(BUILD_DIR)/userspace/tests/process_accounting.o: $(BUILD_DIR)/userspace/workload-runtime-flags
+$(BUILD_DIR)/userspace/tests/process_accounting.o: private USER_EXTRA_CPPFLAGS += -DTUNIX_WORKLOAD_RUNTIME_TEST=$(WORKLOAD_RUNTIME_TEST)
+
 $(BUILD_DIR)/userspace/service-test-flags: force-user-flags
 	@mkdir -p "$(@D)"
 	@printf '%s\n' '$(SERVICE_TEST_WAIT)' > "$@.tmp"
@@ -385,7 +393,7 @@ $(BUILD_DIR)/userspace/power.elf: $(BUILD_DIR)/userspace/tools/power.o $(USER_CO
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/power.d
 
-$(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/displayctl.o $(BUILD_DIR)/userspace/tools/user_admin.o $(BUILD_DIR)/userspace/services/user/client.o $(BUILD_DIR)/userspace/services/user/prompt.o
+$(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/displayctl.o $(BUILD_DIR)/userspace/tools/workload.o $(BUILD_DIR)/userspace/tools/user_admin.o $(BUILD_DIR)/userspace/services/user/client.o $(BUILD_DIR)/userspace/services/user/prompt.o
 $(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/mount.o $(BUILD_DIR)/userspace/tools/ptyrun.o $(BUILD_DIR)/userspace/tools/sysctl.o $(BUILD_DIR)/userspace/tools/fsbench.o $(BUILD_DIR)/userspace/tools/httpget.o $(BUILD_DIR)/userspace/tools/netcat.o $(BUILD_DIR)/userspace/tools/network_admin.o $(BUILD_DIR)/userspace/tools/network_dns.o $(BUILD_DIR)/userspace/tools/network_config.o $(BUILD_DIR)/userspace/tools/hardware.o $(BUILD_DIR)/userspace/tools/pci.o $(BUILD_DIR)/userspace/tools/kernel_log.o $(BUILD_DIR)/userspace/tools/sntp.o $(BUILD_DIR)/userspace/tools/ps.o $(BUILD_DIR)/userspace/tools/process.o $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/hardware.d $(BUILD_DIR)/userspace/tools/kernel_log.d $(BUILD_DIR)/userspace/tools/process.d $(BUILD_DIR)/userspace/tools/ps.d
@@ -572,7 +580,7 @@ $(BUILD_DIR)/userspace/tests/network_dhcp6.o: tests/network_dhcp6_test.cpp $(wil
 
 -include $(BUILD_DIR)/userspace/tests/libc_itimer.d
 
--include $(BUILD_DIR)/userspace/tools/displayctl.d
+-include $(BUILD_DIR)/userspace/tools/displayctl.d $(BUILD_DIR)/userspace/tools/workload.d
 -include $(BUILD_DIR)/userspace/tools/mount.d
 
 -include $(BUILD_DIR)/userspace/tests/mount_control.d

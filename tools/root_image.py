@@ -419,7 +419,7 @@ def update_tools(path, programs):
         commands = []
         binaries = {name: 'process.elf' for name in
                     ('ps', 'top', 'lscpu', 'lspci', 'lsblk', 'lsusb', 'dmesg', 'sntp', 'ifquery', 'ip',
-                     'ifup', 'ifdown', 'httpget', 'netcat', 'fsbench', 'sysctl', 'resolve', 'displayctl', 'clear')}
+                     'ifup', 'ifdown', 'httpget', 'netcat', 'fsbench', 'sysctl', 'resolve', 'displayctl', 'clear', 'workload')}
         binaries.update(reboot='power.elf', shutdown='power.elf')
         for name, source in binaries.items():
             staged = temp / name

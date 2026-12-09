@@ -2,6 +2,7 @@
 #include <tunix/display_inventory.h>
 #include <tunix/seat.h>
 #include <tunix/scheduling.h>
+#include <tunix/workload.h>
 #include <unistd.h>
 #include <net/if.h>
 #include <signal.h>
@@ -1923,6 +1924,14 @@ extern "C" int tunix_power(uint32_t operation) {
 
 extern "C" int tunix_process_query(struct tunix_process_query* query) {
     return call(TU_PROCESS_QUERY, (long)query);
+}
+
+extern "C" int tunix_workload_sample(struct tunix_workload_sample* query) {
+    return call(TU_WORKLOAD, TU_WORKLOAD_SAMPLE, pointer(query));
+}
+
+extern "C" int tunix_workload_enter_app() {
+    return call(TU_WORKLOAD, TU_WORKLOAD_ENTER_APP, 0);
 }
 
 extern "C" int tunix_system_query(struct tunix_system_info* info) {

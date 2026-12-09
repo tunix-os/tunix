@@ -136,12 +136,15 @@ def exercise(qmp, serial, forward, key, raw_port=None):
                 '-o', 'ConnectTimeout=10', '-o', 'StrictHostKeyChecking=accept-new',
                 '-o', 'UserKnownHostsFile=' + tmp + '/hosts', '-p', str(forward)]
         result = subprocess.run([*peer, '-o', 'IdentityFile=none', '-o', 'PreferredAuthentications=password',
-            '-o', 'NumberOfPasswordPrompts=1', 'sshuser@127.0.0.1', 'pwd; ps -p $$ -o uid='],
+            '-o', 'NumberOfPasswordPrompts=1', 'sshuser@127.0.0.1', 'pwd; ps -p $$ -o uid=; workload show $$'],
             env=dict(os.environ, SSH_ASKPASS=str(ask), SSH_ASKPASS_REQUIRE='force', DISPLAY='fixture'),
             stdout=subprocess.PIPE, timeout=30)
-        if result.returncode or result.stdout.split() != [b'/home/sshuser', b'1000']:
+        lines = result.stdout.splitlines()
+        if result.returncode or len(lines) != 3 or [line.strip() for line in lines[:2]] != [
+                b'/home/sshuser', b'1000'] or b' kind=login uid=1000 ' not in lines[2]:
             report = guest_command(qmp, serial, 'sh /tmp/ssh-diagnostics')
             raise RuntimeError('inbound SSH failed: ' + report)
+        print('PASS: authenticated SSH runs in its account login workload', flush=True)
         if raw_port:
             return output + benchmark(peer, key, raw_port, qmp, serial)
         result = subprocess.run([*peer, '-i', key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
@@ -175,7 +178,8 @@ def main():
                     'BASH=0', 'SELF_TESTS=0', 'SCHED_DEBUG=0'], check=True, close_fds=False)
     # Root-image assembly, package interpreter and libc must share the exact
     # guest profile, including the code that enrolls direct network mappings.
-    subprocess.run([sys.executable, 'tools/ports.py', 'stage', '--port', 'openssh',
+    # The transfer oracle runs the openssl executable in the guest as well.
+    subprocess.run([sys.executable, 'tools/ports.py', 'stage', '--port', 'openssh', '--port', 'openssl',
                     '--build-dir', vm, '--sdk', vm / 'sdk'], check=True, close_fds=False)
     with tempfile.TemporaryDirectory(prefix='ssh-peer-', dir=vm) as temp:
         work = Path(temp)

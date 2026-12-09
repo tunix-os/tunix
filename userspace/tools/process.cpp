@@ -190,6 +190,8 @@ int fsbench_main(int, char**);
 int sysctl_main(int, char**);
 int hardware_main(int, char**, unsigned);
 
+int workload_main(int, char**);
+
 extern "C" int main(int argc, char** argv) {
     const char* name = strrchr(argv[0], '/');
     name = name ? name + 1 : argv[0];
@@ -225,6 +227,8 @@ extern "C" int main(int argc, char** argv) {
         return hardware_main(argc, argv, TU_HARDWARE_BLOCK);
     if (!strcmp(name, "sntp"))
         return sntp_main(argc, argv);
+    if (!strcmp(name, "workload"))
+        return workload_main(argc, argv);
     if (!strcmp(name, "displayctl"))
         return displayctl_main(argc, argv);
     if (!strcmp(name, "dmesg"))

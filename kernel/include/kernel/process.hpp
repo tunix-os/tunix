@@ -4,6 +4,9 @@
 #include <stddef.h>
 #include <kernel/task_resources.hpp>
 #include <kernel/posix_timer.hpp>
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+#include <kernel/workload_path.hpp>
+#endif
 
 namespace kernel::thread {
 struct Thread;
@@ -37,6 +40,11 @@ Process* create_kernel(
 bool allocation_self_test();
 #endif
 Id id(const Process& process);
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+/// The caller serializes publication and masks local interrupts.
+void set_workload_path(Process&, const sched::WorkloadPath&);
+sched::WorkloadPath workload_path(const Process&);
+#endif
 task_resource::Origin origin(const Process& process);
 const char* name(const Process& process); // Valid while holding a reference.
 const AddressSpace& address_space(const Process& process);

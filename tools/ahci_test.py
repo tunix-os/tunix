@@ -634,6 +634,13 @@ def run(args):
                                 kernel = args.disk.parent.parent / 'kernel/tunix.elf'
                                 return dict(affinity=verified, counts=kick_counts(
                                     qtest, profile_pages(qtest, kernel, args.build_cpus)))
+                        elif args.tvvt_geany:
+                            def measure(stage):
+                                if stage == 'measurement_start':
+                                    affinity['moved_helpers'] = pin_helpers(process, affinity)
+                                affinity[stage] = verify_affinity(process, affinity)
+                                (args.output / (label + '.affinity.json')).write_text(
+                                    json.dumps(affinity, indent=2) + '\n')
                         elif args.tvvt_key_latency:
                             from wayland_key_latency import measure_tunix_keys
                             def measure(case, samples):
@@ -1330,7 +1337,7 @@ if __name__ == '__main__':
     parser.add_argument('--tvvt-w9-trace', action='store_true')
     parser.add_argument('--tvvt-w9-animation', type=int, default=0)
     parser.add_argument('--tvvt-profile-trace', action='store_true')
-    parser.add_argument('--tvvt-geany', choices=('idle', 'compile', 'glmark'))
+    parser.add_argument('--tvvt-geany', choices=('idle', 'compile', 'compile-1', 'compile-8', 'compile-32', 'glmark'))
     parser.add_argument('--tvvt-doom', choices=('idle', 'cpu'))
     parser.add_argument('--tvvt-game', type=int, choices=(0, 60, 120))
     parser.add_argument('--tvvt-game-delay', action='store_true')

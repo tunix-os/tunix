@@ -213,6 +213,31 @@ opened and closed a fresh native EGL session on it. The USB runtime suite
 verified that a replacement signed input owner enrolls and receives mixed
 PS/2 and USB traffic.
 
+## P6 qualification
+
+`workload show PID` reports launch identity, parent, direct member count and
+CPU time. `workload run` launches an application in a fresh workload.
+P6 assigns and accounts for the identities. P7 uses them to select CPU shares.
+[Workload identity and boundaries](scheduler-interactive.md#workload-identity)
+
+`benchmark-desktop-geany GEANY_LOAD=compile` checks three independent
+workloads under the same live login. It also checks the saved edit and
+requires build progress while the editor is open.
+
+| Workload in the Ryzen KVM replay | Kind | Members at sample | Accounted CPU time |
+| --- | --- | ---: | ---: |
+| BusyBox `sleep` pipeline | Job | 2 | 1.49 ms |
+| Geany editor | Application | 1 | 109 ms |
+| Build shell, make and compiler workers | Application | 6 | 2.68 s |
+
+The production process-observation suite uses a 24-member job to cross the
+observation-page boundary. It checks revision invalidation, time retained
+after the leader exits, and application identity through fork and exec.
+The userspace suite checks concurrent logins, UID isolation, and reclamation
+of the full hierarchy. The USB runtime suite checks fresh workload identities
+when the signed input service is replaced. The OpenSSH fixture checks that
+an authenticated remote command runs in the account's login workload.
+
 ## Timing and comparison
 
 - Stamp IRQ entry, application callback and simulation consumption in the guest.
@@ -466,3 +491,102 @@ reached 2.23 ms at p95. Across the 102 presses over 1 ms, 188.42 ms of the
 191.54 ms seat interval overlapped compositor runnable time, while 3.91 ms
 overlapped a frame callback. This deliberate test setting reproduced a
 scheduler delay on the same input path.
+
+## P7 qualification
+
+`test-fair-hierarchy` drives the real hierarchical policy and ledger with a
+deterministic clock. It checks same-user application siblings and separate UID
+branches, including 32 competing workers, least-worker progress, dormant
+branches, migration, reassignment and reclamation. The shares are CPU-local.
+[Workload scheduling contract](scheduler-interactive.md#cpu-local-workload-fairness)
+
+`benchmark-workload-fairness` compares two real application workloads on
+one guest CPU with an independently pinned two-vCPU KVM guest. Its zero-worker
+run measures uncontended progress. `benchmark-desktop-geany` accepts
+`GEANY_LOAD=compile-1`, `compile-8` and `compile-32` to edit the same project
+under the same 32-object build. Run each profile with and without
+`SCHED_WORKLOAD_GROUPS=1`, keeping the port packages, VM topology, renderer
+and hardware wait backend constant.
+
+### CPU shares on Ryzen 9950X KVM
+
+Two vCPUs used host CPUs 1 and 2. The workers competed on one guest CPU
+for one second. Both images used full LTO and hardware MWAITX.
+
+| Build workers | Editor share, flat | Editor share, grouped | Least-served build worker, grouped |
+| --- | ---: | ---: | ---: |
+| 1 | 50.09% | 49.96% | 499.05 ms |
+| 8 | 11.01% | 50.12% | 59.76 ms |
+| 32 | 3.00% | 50.01% | 14.44 ms |
+
+The build workload received about half the CPU in each grouped run.
+Across two further same-LLC runs and a split-LLC run on host CPUs 1 and 9,
+the grouped editor's 32-worker share stayed between 49.96% and 50.02%.
+The migration model separately checks moving an admitted thread between
+two live CPU ledgers. The independent live UID fixture with 32 workers
+measured 3.00% flat and 50.12% grouped. Its least-served grouped build
+worker received 13.60 ms.
+
+The uncontended thread received 998–999 ms of CPU time in each one-second
+window. Solo loop throughput varied between boots. Same-LLC paired
+grouped results ranged from 9% lower to 14% higher than flat; the
+split-LLC pair differed by less than 0.2%.
+
+### Geany during a fixed 32-object build
+
+The same-LLC tests verified host affinity before and after each replay.
+Both policies saved the expected text and the build completed all 32
+objects. The table describes seven visible edits per boot. Frame pacing
+and RFB sampling contribute to these times.
+
+| Make jobs | Flat median / slowest edit | Grouped median / slowest edit | Build rounds during edit, flat / grouped |
+| --- | ---: | ---: | ---: |
+| 1 | 30.0 / 59.0 ms | 30.0 / 30.1 ms | 1 / 1 |
+| 8 | 59.8 / 149.5 ms | 30.0 / 59.3 ms | 2 / 1 |
+| 32 | 30.0 / 929.2 ms | 30.0 / 59.5 ms | 3 / 1 |
+
+The grouped 32-job run improved the slowest edit. Fewer background
+rounds finished during that replay, which also had a shorter editing
+window. Use the fixed-duration CPU test to compare sustained shares.
+
+## P8 dependency qualification
+
+A scheduler handoff needs a blocked caller, an exact runnable worker and a
+request lifetime that revokes the remaining allowance on reply, cancellation
+and peer loss. The measurement must distinguish the worker waiting for CPU time from
+a blocked worker, an unclaimed request, and a synchronous API waiting for the
+device. The existing desktop key profile now summarizes those overlapping
+intervals and their observation coverage per run.
+
+| Path | What the trace can establish |
+| --- | --- |
+| Physical USB/PS/2 input and desktop seat | The traced driver, input service and compositor can be runnable while a report or packet is pending. They are asynchronous producers/consumers and have no blocked calling app to lend time. |
+| Compositor export/present | Frame timing reveals overlap with a synchronous call. That interval alone cannot identify runnable provider work. A GPU fence can still be outstanding. The production presentation path also retires displayed frames asynchronously. |
+| Direct terminal and Internet socket I/O | An enrolled peer publishes requests and completion predicates in shared memory. Poll/wait activity does not bind one outstanding call to an exact runnable thread. Adding kernel bookkeeping to each request would change the steady-state fast path. |
+| Copied stream fixture | The provider is known at publication and a worker can be observed after it claims the request. A pre-claim wait does not identify that worker. The fixture is separate from desktop production traffic. |
+| Reference service chain | The warmed runs join admission, claim and worker wake. They show delay among equal-weight peers. [Dependency timing](service-dependencies.md#scheduler-wake-attribution) |
+
+The 256-key CPU-plus-pointer production replay joined all samples with
+hardware MWAITX enabled. The p50/p95/p99 IRQ-to-callback times were
+0.122/1.582/4.623 ms. Nine keys overlapped more than 1 ms of runnable
+`input-srv` time (maximum 4.65 ms). The compositor's maximum attributed
+runnable time was 0.423 ms. None of these asynchronous events had a
+blocked requester. The run captured no complete synchronous export or
+presentation spans, so it supplies no worker attribution for those calls.
+
+The 192-key synchronous glmark2 control captured complete export and
+present spans. Of the 16 keys above 1 ms, about 20.7 ms of aggregate
+pending-seat time overlapped synchronous presentation, compared with
+0.23 ms attributed to the compositor being runnable. Present overlap
+peaked at 1.52 ms. That overlap locates the operation; it does not
+identify a runnable driver thread on which the compositor was blocked.
+
+The warmed six-competitor reference chain recorded 320 worker claims,
+105.0 ms of aggregate claim-queue residence and 72.2 ms overlapping the
+recorded worker wake intervals. No request arrived with both workers
+already busy. Equal-weight peers competed for the CPUs. The reference chain did
+not reproduce a priority inversion.
+
+Keep dependency handoff disabled until a production trace identifies a
+bounded, request-scoped priority inversion. The P4 physical input preference
+remains a separate source-scoped policy.

@@ -80,6 +80,27 @@ wake and dispatch, then follows seat send, compositor receive and the
 application callback.
 [Keyboard delivery benchmark](graphics-render-plan.md#wayland-key-latency)
 
+## Workload identity
+
+Every userspace process carries one accounted workload. Threads share it.
+Fork and process-creating clone inherit it, and exec retains it. Run
+`workload show PID` to inspect a group or `workload run PROGRAM ARG ...`
+to start an application in its own group.
+
+| Boundary | Workload placement |
+| --- | --- |
+| Boot and ordinary unattended processes | The system group until a launch boundary assigns a group. |
+| Authenticated login | A new group under the authenticated UID, including an admitted SSH session. Concurrent logins share the UID parent and have distinct login groups. Credential changes preserve the launch identity. |
+| Signed service or driver launch | A fresh group for the exact launch, including a restart of the same role. Ordinary descendants inherit it. |
+| POSIX job control | A new process group can carry a job workload under its launch group. Pipeline members join only from the same enclosing launch group. A POSIX group change across workload boundaries preserves the launch identity and its normal job-control semantics. |
+| Explicit application launch | `workload run` places its own single-threaded launcher in a fresh application workload and execs the command in place. Application descendants inherit it. Launching another application under the same login creates a sibling application group. |
+
+Usage tracks direct members and the time previously charged to the group.
+The parent ID describes the topology for later hierarchical scheduling.
+Group identity has no effect on priority, placement, credentials or resource
+limits in P6. The authenticated UID parent is independent of the creation UID
+used by task admission. See the [observation API](process-observation.md#workload-observation).
+
 ## Reproducing measurements
 
 Run `make -j32 benchmark-interactive IOMMU_TEST_VENDOR=amd USER_TEST_CPU_PM=1
@@ -285,3 +306,28 @@ Detailed events are available in the profiling image and optional desktop
 trace. The key runner drains the existing per-CPU diagnostic ring in small
 batches. These batches set the capture cadence.
 [Benchmark commands and baselines](desktop-performance-plan.md)
+
+## CPU-local workload fairness
+
+Build with `SCHED_WORKLOAD_GROUPS=1` to compare hierarchical EEVDF with
+the flat default. Each CPU schedules the runnable branches at its root,
+then applies EEVDF again within the selected workload until it reaches a
+thread. A sibling workload has one equal-weight scheduling entity at
+its parent regardless of how many workers it starts. A thread's nice
+value continues to set its weight among direct peers. Realtime policies
+and bandwidth control remain CPU-local and separate.
+
+| Event | Accounting |
+| --- | --- |
+| Run and preemption | The selected thread and each ancestor charge the same elapsed CPU service. The earliest policy event on that path sets the next deadline. |
+| Last runnable thread blocks | Remove that branch from selection. Retain delayed debt until it settles, and lend the CPU to other runnable work. |
+| Ready thread changes group | Resolve the current membership before dispatch. A thread already executing completes its current dispatch in the old ledger. Under concurrent edits, dispatch repairs one membership and makes progress. |
+| Migration | Carry the thread's existing lag. Source and destination workload ledgers are local. A new destination branch starts with its local admission lag, while an existing branch keeps its local history. Affinity determines which CPUs each branch can compete on. |
+| Last attached thread leaves a local branch | Reclaim its ledger. Sleeping attached threads keep their local ownership until retirement or migration. |
+| Scoped input wake | One preference budget per CPU. Selection can reorder eligible threads inside the chosen leaf and still owes the usual CPU service. |
+
+Lane backing is charged at thread admission in proportion to the maximum
+depth of the workload ABI. It is independent of machine CPU count and
+the number of jobs or users. Queue transitions use those preallocated
+records. Dispatch never acquires the pool lock; newly attached and
+retiring lanes briefly exchange records with the pool.

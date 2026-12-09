@@ -1,4 +1,8 @@
 #include "internal.hpp"
+#include "workload.hpp"
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+#include <kernel/fair_hierarchy.hpp>
+#endif
 #include <kernel/interactive_profile.hpp>
 #include <kernel/boot_cpu_array.hpp>
 #include <kernel/tuning.hpp>
@@ -29,6 +33,90 @@ bool interruption_pending() {
 }
 
 namespace {
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+// A thread funds at most one lane per level, regardless of CPU count. A
+// lane can exist only while at least one attached descendant funds it.
+// Move credits under IRQ exclusion, but allocate/free only in thread context.
+SpinLock lane_pool_lock;
+sched::FairLane* spare_lanes = nullptr;
+
+sched::FairLane* take_lane() {
+    LockedIrq guard(lane_pool_lock);
+    auto* lane = spare_lanes;
+    if (lane)
+        spare_lanes = lane->spare;
+    return lane;
+}
+
+void return_lane(sched::FairLane* lane) {
+    LockedIrq guard(lane_pool_lock);
+    lane->spare = spare_lanes;
+    spare_lanes = lane;
+}
+
+constexpr sched::FairHierarchy::Pool lane_pool{take_lane, return_lane};
+
+void drop_lane_credits(unsigned count) {
+    sched::FairLane* removed = nullptr;
+    {
+        LockedIrq guard(lane_pool_lock);
+        while (count--) {
+            auto* lane = spare_lanes;
+            if (!lane)
+                debug::panic("scheduler", "missing workload lane credit");
+            spare_lanes = lane->spare;
+            lane->spare = removed;
+            removed = lane;
+        }
+    }
+    while (removed) {
+        auto* lane = removed;
+        removed = lane->spare;
+        lane->~FairLane();
+        if (!memory::deallocate(lane))
+            debug::panic("scheduler", "workload lane reclamation failed");
+    }
+}
+
+bool fund_lanes() {
+    // Prepare privately. A failed thread admission publishes no credits.
+    sched::FairLane* first = nullptr;
+    sched::FairLane* last = nullptr;
+    for (unsigned level = 0; level < sched::WorkloadPath::levels; ++level) {
+        auto* storage = memory::allocate(sizeof(sched::FairLane), alignof(sched::FairLane));
+        if (!storage) {
+            while (first) {
+                auto* lane = first;
+                first = lane->spare;
+                lane->~FairLane();
+                if (!memory::deallocate(lane))
+                    debug::panic("scheduler", "workload lane rollback failed");
+            }
+            return false;
+        }
+        auto* lane = new (storage) sched::FairLane;
+        lane->spare = first;
+        if (!first)
+            last = lane;
+        first = lane;
+    }
+    LockedIrq guard(lane_pool_lock);
+    last->spare = spare_lanes;
+    spare_lanes = first;
+    return true;
+}
+#endif
+
+#if TUNIX_SCHED_EEVDF
+uint64_t fair_request(bool short_burst, tunix_latency_hint hint) {
+    const auto request = tuning::get(tuning::scheduler_request);
+    constexpr uint64_t cap = sched::FairPolicy::short_burst_ns;
+    const bool shorten = short_burst && (hint == TU_LATENCY_INTERACTIVE ||
+        (hint == TU_LATENCY_AUTO && tuning::get(tuning::scheduler_adaptive)));
+    return shorten && request > cap ? cap : request;
+}
+#endif
+
 // Each CPU owns its current thread and idle continuation. Queue/load fields
 // are shared with remote enqueue/steal operations under the queue protocol.
 struct Scheduler {
@@ -42,13 +130,11 @@ struct Scheduler {
     sched::RealtimeQueue realtime;
     sched::RealtimeBudget realtime_budget;
     uint64_t realtime_start = 0; // Local execution cursor, under the queue lock.
-    sched::FairPolicy fair{[](bool short_burst, tunix_latency_hint hint) {
-        const auto request = tuning::get(tuning::scheduler_request);
-        constexpr uint64_t cap = sched::FairPolicy::short_burst_ns;
-        const bool shorten = short_burst && (hint == TU_LATENCY_INTERACTIVE ||
-            (hint == TU_LATENCY_AUTO && tuning::get(tuning::scheduler_adaptive)));
-        return shorten && request > cap ? cap : request;
-    }};
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+    sched::FairHierarchy fair{fair_request, lane_pool};
+#else
+    sched::FairPolicy fair{fair_request};
+#endif
     Thread *ready_head = nullptr, *ready_tail = nullptr;
     uint64_t fair_clock = 0;
 #if TUNIX_SCHED_LLC_ASSIST
@@ -90,6 +176,24 @@ struct Scheduler {
     SchedulerStatistics statistics;
 #endif
 };
+
+#if TUNIX_SCHED_EEVDF
+bool fair_admit(Scheduler& queue, Thread& task, uint64_t now) {
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+    return queue.fair.admit(task.fair, now, task.fair_lag, process::workload_path(*task.process));
+#else
+    return queue.fair.admit(task.fair, now, task.fair_lag);
+#endif
+}
+
+bool fair_owns(const Scheduler& queue, const Thread& task) {
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+    return queue.fair.owns(task.fair);
+#else
+    return task.fair.owner() == &queue.fair;
+#endif
+}
+#endif
 
 constinit Scheduler boot_scheduler{};
 OwnedArray<Scheduler> secondary_schedulers;
@@ -489,6 +593,9 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
             if (target.value != t.fair_cpu)
                 fair_check(old.fair.extract(t.fair, now, t.fair_lag));
             else {
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+                fair_check(old.fair.relocate(t.fair, now, process::workload_path(*t.process)));
+#endif
                 // Wake, selectable index, ready list and state publication
                 // must be atomic to the destination CPU's selector.
                 t.cpu = target;
@@ -546,7 +653,7 @@ void enqueue(Thread& t, x86::CpuId destination = automatic_cpu) {
                 retain(t);
                 t.fair_lease = true;
             }
-            fair_check(s.fair.admit(t.fair, fair_time(s), t.fair_lag));
+            fair_check(fair_admit(s, t, fair_time(s)));
             t.fair_lag = 0;
             t.fair_cpu = t.cpu.value;
         }
@@ -777,7 +884,23 @@ Thread* take(unsigned cpu, bool steal, unsigned* scan_budget = nullptr) {
                 fair_check(s.fair.extract(t->fair, fair_time(s), t->fair_lag));
         } else {
             sched::FairTask* selected;
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+            const auto now = fair_time(s);
+            const auto protection = tuning::get(tuning::scheduler_protection);
+            fair_check(s.fair.begin(now, selected, protection));
+            if (selected) {
+                const auto path = process::workload_path(*fair_thread(selected)->process);
+                if (!s.fair.matches(*selected, path)) {
+                    // Repair a pending edit without charging phantom execution.
+                    // Let dispatch progress if another edit races this repair.
+                    fair_check(s.fair.stop(now, sched::FairStop::ready));
+                    fair_check(s.fair.relocate(*selected, now, path));
+                    fair_check(s.fair.begin(now, selected, protection));
+                }
+            }
+#else
             fair_check(s.fair.begin(fair_time(s), selected, tuning::get(tuning::scheduler_protection)));
+#endif
             t = fair_thread(selected);
         }
         if (t) {
@@ -1051,6 +1174,17 @@ size_t admission_cost() {
     return sizeof(Thread) + affinity_bytes + (24 + state_pages + 3) * 4096;
 }
 
+size_t admission_cost(const process::Process& process) {
+    auto cost = admission_cost();
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+    if (process::origin(process) == task_resource::Origin::user)
+        cost += sched::WorkloadPath::levels * sizeof(sched::FairLane);
+#else
+    (void)process;
+#endif
+    return cost;
+}
+
 // Reserve admission before preparing object storage, stacks and state.
 // Publish it to a run queue only after all execution state and ownership exist.
 static Thread* prepare(process::Process& owner, Function function, void* context, x86::CpuId cpu,
@@ -1072,7 +1206,7 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     task_resource::Ticket charge;
     auto failure =
         task_resource::reserve(charge, task_resource::Kind::thread, process::origin(owner),
-                               admission_cost());
+                               admission_cost(owner));
     if (error)
         *error = failure;
     if (failure != task_resource::Error::none)
@@ -1093,6 +1227,11 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     t.shared.thread = &t;
     scheduling_ready = t.shared.initialize(t.identity.value, 1024, 5000000, largest_shared_domain);
 #endif
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+    const bool needs_credits = process::origin(owner) == task_resource::Origin::user;
+    const bool funded = needs_credits && fund_lanes();
+    scheduling_ready &= !needs_credits || funded;
+#endif
     if (scheduling_ready && t.affinity.configure(secondary_schedulers.size + 1) &&
         t.affinity_restore.configure(secondary_schedulers.size + 1) && !fail(2))
         t.allocation = memory::allocate_pages(16, true);
@@ -1101,6 +1240,10 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     if (!t.extended_state.base) {
         if (t.allocation.base && !memory::free_pages(t.allocation))
             debug::panic("thread", "stack rollback failed");
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+        if (funded)
+            drop_lane_credits(sched::WorkloadPath::levels);
+#endif
         t.~Thread();
         if (!memory::deallocate(&t))
             debug::panic("thread", "construction rollback failed");
@@ -1123,6 +1266,10 @@ static Thread* prepare(process::Process& owner, Function function, void* context
     if (!t.shadow.base) {
         if (!memory::free_pages(t.extended_state) || !memory::free_pages(t.allocation))
             debug::panic("thread", "state rollback failed");
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+        if (funded)
+            drop_lane_credits(sched::WorkloadPath::levels);
+#endif
         t.~Thread();
         if (!memory::deallocate(&t))
             debug::panic("thread", "construction rollback failed");
@@ -1216,7 +1363,7 @@ static bool apply_current_priority(Thread& task, Scheduling requested) {
             retain(task);
             task.fair_lease = true;
             task.fair_cpu = task.cpu.value;
-            fair_check(s.fair.admit(task.fair, now, task.fair_lag));
+            fair_check(fair_admit(s, task, now));
             task.fair_lag = 0;
             sched::FairTask* selected = nullptr;
             fair_check(s.fair.begin(now, selected, tuning::get(tuning::scheduler_protection)) &&
@@ -1267,7 +1414,7 @@ static void request_schedule_locked(Thread& task, sched::RealtimeChange order) {
                     task.schedule_pending = false;
                 } else
                     removed = source.realtime.remove(task.realtime);
-            } else if (task.fair.owner() == &source.fair &&
+            } else if (fair_owns(source, task) &&
                        task.fair.state() == sched::FairState::ready) {
                 fair_unlink(source, task);
                 fair_check(source.fair.extract(task.fair, fair_time(source), task.fair_lag));
@@ -1301,7 +1448,7 @@ void set_fair_weight(Thread& task, uint32_t weight) {
         if (task.fair.account().weight() == weight)
             return;
         if (task.fair.owner()) {
-            fair_check(task.fair.owner() == &queue.fair);
+            fair_check(fair_owns(queue, task));
             fair_check(queue.fair.reweight(task.fair, fair_time(queue), weight));
             reconsider = task.fair.state() == sched::FairState::ready ||
                          task.fair.state() == sched::FairState::running;
@@ -1753,7 +1900,7 @@ bool run_one() {
             t->cpu = x86::current_cpu().id;
             t->fair_cpu = t->cpu.value;
             QueueGuard queue(s);
-            fair_check(s.fair.admit(t->fair, fair_time(s), t->fair_lag));
+            fair_check(fair_admit(s, *t, fair_time(s)));
             t->fair_lag = 0;
             fair_link(s, *t);
             __atomic_add_fetch(&s.load, 1u, __ATOMIC_RELAXED);
@@ -2182,6 +2329,10 @@ bool reap(Thread& t) {
         debug::panic("cet", "thread shadow retirement failed");
     if (!memory::free_pages(t.extended_state))
         debug::panic("thread", "extended-state reclamation failed");
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+    if (t.charge.origin() == task_resource::Origin::user)
+        drop_lane_credits(sched::WorkloadPath::levels);
+#endif
     process::detach(*t.process, t);
     auto charge = static_cast<task_resource::Ticket&&>(t.charge);
     t.~Thread();
@@ -2925,7 +3076,7 @@ bool realtime_affinity_self_test() {
 
 bool self_test() {
 #if TUNIX_SELF_TESTS
-    if (!allocation_self_test() || !user::id_index_self_test())
+    if (!allocation_self_test() || !user::id_index_self_test() || !user::workload::allocation_self_test())
         return false;
 #endif
     irq_probe_ok = true;

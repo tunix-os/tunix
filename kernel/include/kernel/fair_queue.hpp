@@ -16,6 +16,11 @@ struct FairNode {
 
     int64_t deadline = 0, runtime = 0;
     uint64_t identity = 0;
+    bool group = false; // Workload and thread IDs are issued by distinct registries.
+
+    bool tie_before(const FairNode& other) const {
+        return identity == other.identity ? group < other.group : identity < other.identity;
+    }
     FairNode* left = nullptr;
     FairNode* right = nullptr;
     unsigned height = 1;

@@ -1,3 +1,4 @@
+#include <tunix/workload.h>
 #include <tunix/login.h>
 #include <tunix/mount_namespace.h>
 #include <stdlib.h>
@@ -70,6 +71,13 @@ extern "C" int main(int argc, char** argv, char** envp) {
         const auto* value = getenv("EXECVPE_TEST");
         const auto* path = getenv("PATH");
         return value && equal(value, "child") && path && equal(path, "/no-such-directory") ? 0 : 98;
+    }
+    if (argc == 3 && equal(argv[1], "workload-identity")) {
+        struct tunix_workload_sample row{};
+        row.version = TUNIX_WORKLOAD_VERSION;
+        row.size = sizeof(row);
+        return tunix_workload_sample(&row) ||
+               row.kind != TU_WORKLOAD_APP || row.identity != strtoull(argv[2], nullptr, 10) ? 98 : 0;
     }
     if (argc == 2 && !strcmp(argv[1], "login-identity")) {
         tunix_login_identity identity{};

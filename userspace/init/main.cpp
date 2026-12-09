@@ -1,5 +1,6 @@
 extern "C" void device_tests();
 extern "C" void process_accounting_tests();
+extern "C" void workload_runtime_tests();
 extern "C" void nic_tests();
 extern "C" void nic_native_tests();
 extern "C" void network_native_tests();
@@ -22,6 +23,7 @@ extern "C" void user_service_tests();
 #include <tunix/display_inventory.h>
 #include <tunix/power.h>
 #include <tunix/process_info.h>
+#include <tunix/workload.h>
 #include <tunix/sync.h>
 #include <tunix/terminal_service.h>
 #include <stdio.h>
@@ -1852,6 +1854,9 @@ extern "C" int main(int argc, char** argv, char**) {
     // use line buffering; test/service diagnostics must not wait for exit.
     check(!setvbuf(stdout, nullptr, _IOLBF, BUFSIZ), "init console buffering");
     print("init: signed terminal service ready\n");
+#if TUNIX_PROCESS_INFO_TEST
+    workload_runtime_tests();
+#endif
 #if TUNIX_GPU_CONSOLE_TEST
     check(tunix_rebind_display_terminal(gpu_scope) < 0 && errno == EBUSY, "GPU live session retained");
     check(paint_restart_signature(), "GPU retained text");
@@ -1902,6 +1907,12 @@ extern "C" int main(int argc, char** argv, char**) {
     }
 #endif
 #if TUNIX_USB_RUNTIME_TEST
+    struct tunix_workload_sample old_input{};
+    old_input.version = TUNIX_WORKLOAD_VERSION;
+    old_input.size = sizeof(old_input);
+    old_input.pid = input_pid;
+    check(!tunix_workload_sample(&old_input) && old_input.kind == TU_WORKLOAD_SERVICE &&
+          old_input.service_role == TU_ROLE_INPUT, "input launch workload identity");
     check(kill(input_pid, SIGKILL) == 0, "input service retirement");
     int input_status;
     check(waitpid(input_pid, &input_status, 0) == input_pid && WIFSIGNALED(input_status),
@@ -1919,6 +1930,13 @@ extern "C" int main(int argc, char** argv, char**) {
     }
     check(input_pid > 0, "input service replacement");
     input_ready();
+    struct tunix_workload_sample new_input{};
+    new_input.version = TUNIX_WORKLOAD_VERSION;
+    new_input.size = sizeof(new_input);
+    new_input.pid = input_pid;
+    check(!tunix_workload_sample(&new_input) && new_input.kind == TU_WORKLOAD_SERVICE &&
+          new_input.service_role == TU_ROLE_INPUT && new_input.identity != old_input.identity &&
+          new_input.parent == old_input.parent, "input replacement workload identity");
     print("input-test: peer retirement and fresh service enrollment passed\n");
 #endif
 #if TUNIX_ROOT_DISK

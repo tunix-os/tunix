@@ -7,6 +7,7 @@
 #include <kernel/execution_account.hpp>
 #include <kernel/clock.hpp>
 #include <kernel/smp.hpp>
+#include <kernel/x86_io.hpp>
 #include <new>
 
 namespace kernel::process {
@@ -33,6 +34,10 @@ struct Process {
     user::CpuTimerWatch cpu_timer_clock;
     unsigned references = 1;
     SpinLock lock;
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+    uint64_t workload_sequence = 0;
+    sched::WorkloadPath workload;
+#endif
     thread::Thread* threads = nullptr;
     size_t count = 0;
 #if TUNIX_SCHED_GROUP_LLC
@@ -83,6 +88,29 @@ void initialize_kernel_space(uint64_t root) {
 task_resource::Origin origin(const Process& p) {
     return p.charge.origin();
 }
+
+#if TUNIX_SCHED_WORKLOAD_GROUPS
+void set_workload_path(Process& process, const sched::WorkloadPath& path) {
+    __atomic_add_fetch(&process.workload_sequence, 1, __ATOMIC_SEQ_CST);
+    for (unsigned i = 0; i < sched::WorkloadPath::levels; ++i)
+        __atomic_store_n(&process.workload.ids[i], path.ids[i], __ATOMIC_RELAXED);
+    __atomic_add_fetch(&process.workload_sequence, 1, __ATOMIC_RELEASE);
+}
+
+sched::WorkloadPath workload_path(const Process& process) {
+    sched::WorkloadPath path;
+    for (;;) {
+        const auto version = __atomic_load_n(&process.workload_sequence, __ATOMIC_ACQUIRE);
+        for (unsigned i = 0; i < sched::WorkloadPath::levels; ++i)
+            path.ids[i] = __atomic_load_n(&process.workload.ids[i], __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (!(version & 1) &&
+            version == __atomic_load_n(&process.workload_sequence, __ATOMIC_RELAXED))
+            return path;
+        x86::pause();
+    }
+}
+#endif
 
 Id id(const Process& p) {
     return p.identity;

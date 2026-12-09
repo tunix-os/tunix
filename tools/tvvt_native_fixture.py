@@ -38,7 +38,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.profile_trace = profile_trace
         self.sync_present = sync_present
         self.damage_uploads = None
-        self.doom_error = None
+        self.replay_error = None
         self.apps = apps
         self.htop_cycles = 0
         self.capture_path = serial.with_suffix('.desktop-failed.ppm')
@@ -261,7 +261,9 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             return
         if self.geany:
             from geany_replay import replay
+            self.measure('measurement_start')
             replay(self)
+            self.measure('measurement_end')
             return
         if self.game is not None:
             self.keyboard.type_text(
@@ -475,13 +477,13 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             for variable in self.tuning:
                 if variable.replace('=', ' = ') not in observed.splitlines():
                     raise RuntimeError(f'startup did not confirm {variable}')
-            if self.doom:
+            if self.doom or self.geany:
                 try:
                     self.measure_desktop()
                 except (RuntimeError, OSError) as error:
                     # End the graphical session so the shell can print the
-                    # game's redirected diagnostic output on COM1.
-                    self.doom_error = error
+                    # application's redirected diagnostic output on COM1.
+                    self.replay_error = error
             else:
                 self.measure_desktop()
             self.keyboard.key('ctrl-alt-backspace')
@@ -495,9 +497,9 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             if damage:
                 self.damage_uploads = dict(zip(('uploads', 'copied_bytes', 'whole_buffer_bytes'),
                                                map(int, damage.groups()), strict=True))
+            if self.replay_error:
+                raise RuntimeError(observed) from self.replay_error
             if self.doom:
-                if self.doom_error:
-                    raise RuntimeError(observed) from self.doom_error
                 from doom_replay import collect
                 collect(observed, self)
             elif self.geany:

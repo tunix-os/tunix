@@ -20,6 +20,7 @@ struct Group {
     unsigned references = 1; // Membership collective plus enumeration cursors.
     ObjectIndex members;
     Session* session = nullptr;
+    Workload* job = nullptr; // Owning identity of a POSIX job, if enrolled.
     bool orphan = true, orphan_queued = false;
     uint64_t checked_epoch = 0;
     Group* orphan_next = nullptr;
@@ -74,6 +75,7 @@ Session* new_session() {
 void put_group(Group* group) {
     if (group && !__atomic_sub_fetch(&group->references, 1u, __ATOMIC_ACQ_REL)) {
         put_session(group->session);
+        workload::put(group->job);
         group->~Group();
         IndexMemory::deallocate(group);
     }
@@ -207,7 +209,8 @@ void close_process_admission() {
     process_admission_closed = true;
 }
 
-bool register_process(Process& process, Process* parent, task_resource::Error* error) {
+bool register_process(Process& process, Process* parent, task_resource::Error* error,
+                      Workload* initial_workload) {
     auto result = identities.reserve();
     if (result.error != IdentityIndex::Error::none) {
         if (error)
@@ -247,6 +250,9 @@ bool register_process(Process& process, Process* parent, task_resource::Error* e
             }
             process.group = int32_t(process.group_owner->identity.number);
             process.session = int32_t(process.group_owner->session->identity.number);
+            process.workload_group = initial_workload ? initial_workload
+                                     : parent ? parent->workload_group : &workload::system();
+            workload::retain(*process.workload_group);
             require(process.group_owner->members.insert(process.group_node, process.incarnation,
                                                         &process));
             require(processes.insert(process.global_node, process.incarnation, &process));
@@ -393,12 +399,31 @@ bool child_ready(Process& parent, ChildSelector selector, unsigned options) {
 }
 
 long change_group(Process& caller, Process& process, int32_t number) {
-    terminal::Transition transition(false);
-    terminal::direct::withdraw_process(process);
+    if (!process.workload_gate.lock())
+        return -TU_EINTR;
+    struct Gate {
+        thread::Mutex& mutex;
+        ~Gate() { mutex.unlock(); }
+    } gate{process.workload_gate};
+    account::Usage used;
+    const bool move = process.workload_attached && workload::creates_job(*process.workload_group) &&
+                      number != __atomic_load_n(&process.group, __ATOMIC_ACQUIRE);
+    if (move && !process::usage_times(*process.kernel_owner, used))
+        return -TU_EAGAIN;
     auto* candidate = number == process.pid ? new_group() : nullptr;
     if (number == process.pid && !candidate)
         return -TU_ENOMEM;
+    if (candidate && move) {
+        candidate->job = workload::create_job(*process.workload_group);
+        if (!candidate->job) {
+            put_group(candidate);
+            return -TU_ENOMEM;
+        }
+    }
+    terminal::Transition transition(false);
+    terminal::direct::withdraw_process(process);
     Group* retired = nullptr;
+    Workload* displaced = nullptr;
     long result = -TU_EPERM;
     {
         LockedIrq guard(relationships);
@@ -429,6 +454,9 @@ long change_group(Process& caller, Process& process, int32_t number) {
                 retired = leave_group(process);
                 process.group_owner = group;
                 require(group->members.insert(process.group_node, process.incarnation, &process));
+                if (move && group->job &&
+                    workload::admits_job(*process.workload_group, *group->job))
+                    displaced = workload::attach(process, *group->job, used);
                 __atomic_store_n(&process.group, number, __ATOMIC_RELEASE);
                 refresh_job_groups(process, previous);
             }
@@ -439,7 +467,13 @@ long change_group(Process& caller, Process& process, int32_t number) {
     drain_orphan_events();
     put_group(retired);
     put_group(candidate);
+    workload::put(displaced);
     return result;
+}
+
+Workload* workload::replace_workload(Process& process, Workload& group, account::Usage used) {
+    LockedIrq guard(relationships);
+    return attach(process, group, used);
 }
 
 long create_session(Process& process) {

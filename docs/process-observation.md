@@ -536,3 +536,28 @@ reports aggregate child CPU time for five refreshes each of top and htop.
 The guest serial and CPU placement report are under `build/ports-vm/sdk-results`.
 In a four-vCPU demo guest, a single busy thread with a touched 32 MiB array
 showed 99.9–100.0% CPU and 33,072 KiB resident in htop.
+## Workload observation
+
+`<tunix/workload.h>` exposes launch-group identity and CPU time. It uses
+the existing process CPU timelines and keeps scheduler dispatch and mode
+transitions free of new accounting writes.
+
+| Operation | Contract |
+| --- | --- |
+| `tunix_workload_sample` | Select by PID, or zero for the caller. Returns the group ID, parent ID, type, owner UID, signed service role, direct member count and a page of user/kernel time. The owner UID is the launch account. A system or service workload is root-observable. |
+| Continuation | Initialize a request with version, size and PID. While `more` is set, preserve the returned cursor, process incarnation, group ID and revision. Sum CPU time across successful pages. The first page includes CPU time already charged by departed members. |
+| Membership changes | `EAGAIN` invalidates the sample. Restart at the first page after an in-progress edit or revision change. A vanished selector returns `ESRCH`, and a different incarnation or workload returns `ESTALE`. A page samples its members independently. |
+| Authority | The launch UID and root can observe a workload. Capability mode refuses group queries and application entry. Use the ordinary self CPU clock to measure a confined process. |
+| Application entry | `tunix_workload_enter_app` enters a new group once per process with a single kernel-visible thread. A failed enrollment leaves the previous group in place. `workload run` calls the API before exec. |
+
+An observation holds only a group pin and the current bounded page of process
+pins. The group lock protects the list, accounting baselines and revision.
+CPU reads and copyout run after unlocking. Fork publication takes an owning
+reference to the selected workload. The last-thread reaper removes the member
+and transfers its remaining CPU time before zombie publication.
+
+Group records charge the task metadata budget. A selector, zombie, POSIX job
+or child workload can retain a group. An empty group releases its charge and
+parent reference when these pins retire. IDs are unique during the boot and
+never derive from a PID or process-group number. The direct CPU counters
+exclude IRQ time and separate each membership period at its sampled boundary.

@@ -1,4 +1,5 @@
 #include <tunix/login.h>
+#include <tunix/workload.h>
 #include <tunix.h>
 #include <pty.h>
 #include <unistd.h>
@@ -23,6 +24,73 @@ tunix_login_identity request() {
     value.version = TUNIX_LOGIN_VERSION;
     value.size = sizeof(value);
     return value;
+}
+
+struct tunix_workload_sample workload_row(pid_t pid) {
+    struct tunix_workload_sample result{};
+    result.version = TUNIX_WORKLOAD_VERSION;
+    result.size = sizeof(result);
+    result.pid = pid;
+    return result;
+}
+
+void login_workloads() {
+    int prepared[2], release[2];
+    check(!pipe(prepared) && !pipe(release), "login workload fixtures");
+    pid_t children[3]{};
+    for (unsigned i = 0; i < 3; ++i) {
+        children[i] = fork();
+        check(children[i] >= 0, "start concurrent login");
+        if (!children[i]) {
+            close(prepared[0]);
+            close(release[1]);
+            int master, slave;
+            check(setsid() == getpid() && !openpty(&master, &slave, nullptr, nullptr, nullptr) &&
+                  !ioctl(slave, TU_TIOCSCTTY, 0), "distinct login PTY");
+            auto record = request();
+            record.uid = i == 2 ? 1001 : 1000;
+            strcpy(record.name, i == 2 ? "bob" : "alice");
+            check(!tunix_login_control(TU_LOGIN_SET, &record) && !setuid(record.uid),
+                  "workload follows authenticated account");
+            auto row = workload_row(0);
+            check(!tunix_workload_sample(&row) && row.kind == TU_WORKLOAD_LOGIN &&
+                  row.uid == record.uid && row.members == 1, "unprivileged own workload query");
+            if (i == 2) {
+                row = workload_row(children[0]);
+                check(tunix_workload_sample(&row) == -1 && errno == EPERM,
+                      "other UID cannot read workload usage");
+            }
+            char byte;
+            check(write(prepared[1], "r", 1) == 1 && read(release[0], &byte, 1) == 1,
+                  "keep login workload visible");
+            close(slave);
+            close(master);
+            _exit(0);
+        }
+    }
+    close(prepared[1]);
+    close(release[0]);
+    for (unsigned i = 0; i < 3; ++i) {
+        char byte;
+        check(read(prepared[0], &byte, 1) == 1, "concurrent login readiness");
+    }
+    struct tunix_workload_sample rows[3]{};
+    for (unsigned i = 0; i < 3; ++i) {
+        rows[i] = workload_row(children[i]);
+        check(!tunix_workload_sample(&rows[i]) && rows[i].kind == TU_WORKLOAD_LOGIN,
+              "administrator can inspect login workload");
+    }
+    check(rows[0].identity != rows[1].identity && rows[0].parent == rows[1].parent &&
+          rows[0].parent != rows[2].parent, "independent logins share only their account parent");
+    check(write(release[1], "rrr", 3) == 3, "release concurrent logins");
+    close(release[1]);
+    close(prepared[0]);
+    for (auto child : children) {
+        int status;
+        check(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status),
+              "collect concurrent login");
+    }
+    puts("userspace: independent login workloads and observation authority passed");
 }
 }
 #endif
@@ -167,6 +235,7 @@ extern "C" void login_identity_tests() {
               (metadata.st_mode & 0777) == 0600,
           "logout restores root-owned physical node");
     close(retained);
+    login_workloads();
     puts("userspace: stable login identity, credential separation and fork/exec passed");
 #endif
 }

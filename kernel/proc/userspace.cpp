@@ -209,6 +209,7 @@ void destroy_process_storage(Process* process) {
     }
     auto charge = static_cast<task_resource::Ticket&&>(process->charge);
     auto* account = process->resource_owner;
+    workload::release(*process);
     release_fs_context(process->filesystem);
     process->credentials.clear_groups();
     process->clocks.clear();
@@ -430,7 +431,17 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         put(*p);
         return nullptr;
     }
-    if (!register_process(*p, parent, error)) {
+    auto* initial_workload = controlled_service
+        ? workload::create(TU_WORKLOAD_SERVICE, workload::system(), UINT32_MAX,
+                           unsigned(controlled_service->role))
+        : nullptr;
+    if (controlled_service && !initial_workload) {
+        put(*p);
+        return nullptr;
+    }
+    const bool registered = register_process(*p, parent, error, initial_workload);
+    workload::put(initial_workload);
+    if (!registered) {
         put(*p);
         return nullptr;
     }
@@ -1483,6 +1494,10 @@ void finalize_process(Process& p) {
     if (!process::usage_times(*p.kernel_owner, final))
         debug::panic("account", "cannot freeze retired process usage");
     p.final_usage = final;
+    if (!p.workload_gate.lock())
+        debug::panic("workload", "cannot lock retiring membership");
+    workload::finish(p, final);
+    p.workload_gate.unlock();
     auto* parent = lookup_parent(p);
     if (parent && no_zombie(*parent))
         remove_process(p);
@@ -1671,6 +1686,37 @@ void put(Process& process) {
     }
 }
 
+long workload::enter_workload_app(Process& process) {
+    ImageGuard image(process);
+    if (!image)
+        return -TU_EINTR;
+    if (__atomic_load_n(&process.task_count, __ATOMIC_ACQUIRE) != 1)
+        return -TU_EBUSY;
+    if (capability_mode(process) || active_service_role(process) != service_image::Role::none)
+        return -TU_EPERM;
+    if (!process.workload_gate.lock())
+        return -TU_EINTR;
+    struct Gate {
+        thread::Mutex& lock;
+        ~Gate() { lock.unlock(); }
+    } gate{process.workload_gate};
+    if (!creates_job(*process.workload_group))
+        return -TU_EPERM;
+    if (process.workload_app_entered)
+        return -TU_EALREADY;
+    account::Usage used;
+    if (!process::usage_times(*process.kernel_owner, used))
+        return -TU_EAGAIN;
+    auto* application = create_app(*process.workload_group, credentials(process).user.effective);
+    if (!application)
+        return -TU_ENOMEM;
+    auto* old = replace_workload(process, *application, used);
+    process.workload_app_entered = true;
+    workload::put(old);
+    workload::put(application);
+    return 0;
+}
+
 // Preparation owns the new context; the image gate excludes clone/exec and
 // the actual task count includes off-stack retirement and libc helper threads.
 long enter_fs_context(FsContext& replacement) {
@@ -1816,6 +1862,18 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
             parent.image_lock.unlock();
             return error;
         }
+        if (handoff == TU_CAP_FORK_SESSION) {
+            // The approved identity belongs to this unpublished session
+            // child. Preserve rollback until the handoff is consumed.
+            auto* login = workload::login(child->login.uid);
+            if (!login) {
+                remove_process(*child);
+                parent.image_lock.unlock();
+                return -TU_ENOMEM;
+            }
+            workload::put(child->workload_group);
+            child->workload_group = login;
+        }
     }
     auto initial = frame;
     initial.rax = 0;
@@ -1867,9 +1925,12 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
             return error;
         }
     }
-    __atomic_store_n(&child->state, State::live, __ATOMIC_RELEASE);
-    if (!same_process)
+    if (same_process) {
+        __atomic_store_n(&child->state, State::live, __ATOMIC_RELEASE);
+    } else {
+        workload::start(*child);
         job_lifecycle(*child);
+    }
     __atomic_store_n(&task->visible, true, __ATOMIC_RELEASE);
     thread::start(*task->thread);
     parent.image_lock.unlock();
@@ -3085,7 +3146,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     }
     task->thread->machine.fs_base = tls;
     const auto pid = child->pid;
-    __atomic_store_n(&child->state, State::live, __ATOMIC_RELEASE);
+    workload::start(*child);
     job_lifecycle(*child);
     __atomic_store_n(&task->visible, true, __ATOMIC_RELEASE);
     thread::start(*task->thread);
@@ -3184,7 +3245,7 @@ bool start() {
                        }
                    }
                    console::write("service-launch: init role active\n");
-                   __atomic_store_n(&p->state, State::live, __ATOMIC_RELEASE);
+                   workload::start(*p);
                    __atomic_store_n(&task->visible, true, __ATOMIC_RELEASE);
                    // Finish BSP-only setup before releasing the init creator's
                    // CPU restriction. Its retirement worker owns an explicit queue.

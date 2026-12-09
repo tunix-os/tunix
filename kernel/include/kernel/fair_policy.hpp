@@ -6,6 +6,8 @@
 
 namespace kernel::sched {
 class FairPolicy;
+class FairHierarchy;
+struct FairLane;
 
 enum class FairState : uint8_t { detached, ready, running, delayed, sleeping };
 enum class FairStop : uint8_t { ready, blocked, retired };
@@ -49,6 +51,8 @@ public:
 
 private:
     friend class FairPolicy;
+    friend class FairHierarchy;
+    FairLane* lane_ = nullptr;
 
     struct Node : FairNode {
         FairTask* task;
@@ -137,6 +141,14 @@ public:
     }
 
 private:
+    friend class FairHierarchy;
+    friend struct FairLane;
+    /// Withdraw a runnable proxy whose subtree lost its last runnable member.
+    bool block_ready(FairTask&, uint64_t now);
+    void block(FairTask&);
+    FairLane* lane_ = nullptr;
+    FairHierarchy* hierarchy_ = nullptr;
+
     static FairTask* task(FairNode* node);
     static void sync(FairTask& task);
     bool advance(uint64_t now);

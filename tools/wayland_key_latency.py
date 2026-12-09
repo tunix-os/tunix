@@ -311,6 +311,20 @@ def collect_tunix_stages(output, case, stages, rows, forwards, wakeups, decision
         slow_interval_totals_ns={field: sum(row.get(field, 0) for row in slow)
                                  for field in overlap_fields},
     )
+    if forwards is not None:
+        # A pending seat packet is asynchronous. Its overlap with the last
+        # frame's synchronous operations is distinct from a known runnable
+        # worker's delay. Neither span identifies a blocked client/worker
+        # pair and neither is evidence of priority inversion on its own.
+        intervals = ('input_runnable', 'compositor_runnable',
+                     'seat_wait_in_export', 'seat_wait_in_present')
+        report['dependency_screen'] = {
+            field: dict(observed=sum(field in row for row in samples),
+                        overlaps=sum(row.get(field, 0) > 0 for row in samples),
+                        over_1ms=sum(row.get(field, 0) > 1_000_000 for row in samples),
+                        max_ns=max((row.get(field, 0) for row in samples), default=0))
+            for field in intervals
+        }
     (output / f'{case}-attribution.json').write_text(json.dumps(report, indent=2) + '\n')
 
 

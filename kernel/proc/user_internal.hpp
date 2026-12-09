@@ -14,6 +14,7 @@
 #include <kernel/task_index.hpp>
 #include <kernel/object_index.hpp>
 #include "user_resources.hpp"
+#include "workload.hpp"
 #include <kernel/terminal_control.hpp>
 #include <kernel/clock_references.hpp>
 #include <kernel/timer.hpp>
@@ -189,6 +190,11 @@ struct Process {
     thread::Mutex fair_controls; ///< Serializes priority updates and task-list lifetime.
     int fair_nice = 0; ///< Writes hold fair_controls and authority_lock.
     unsigned default_latency = 0; ///< Protected by authority_lock.
+    thread::Mutex workload_gate; ///< Serializes CPU baselines, group changes and exit.
+    Workload* workload_group = nullptr; ///< Owning reference through zombie collection.
+    ObjectNode workload_node; ///< Direct membership under the workload's lock.
+    account::Usage workload_start; ///< Lifetime CPU baseline at entry, under workload lock.
+    bool workload_attached = false, workload_app_entered = false;
     thread::Mutex cpu_limit_gate;
     CpuTimerClock* cpu_limit_clock = nullptr; ///< Owning reference under cpu_limit_gate.
     unsigned references = 1; // Registry plus tasks and temporary lookup pins.
@@ -339,7 +345,7 @@ private:
 
 void close_process_admission();
 long drain_for_shutdown(bool include_services, int signal);
-bool register_process(Process&, Process*, task_resource::Error*);
+bool register_process(Process&, Process*, task_resource::Error*, Workload* initial_workload);
 bool remove_process(Process&, Process* collector = nullptr);
 account::Usage collected_usage(Process&);
 Process* lookup_parent(Process&);
