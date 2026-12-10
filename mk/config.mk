@@ -262,6 +262,11 @@ USB_BOOT ?= 0
 CPPFLAGS += -DTUNIX_USB_BOOT=$(USB_BOOT)
 USB_START_TEST ?= 0
 CPPFLAGS += -DTUNIX_USB_START_TEST=$(USB_START_TEST)
+INTEL_DISPLAY_RECOVERY_TEST ?= 0
+ifneq ($(filter $(INTEL_DISPLAY_RECOVERY_TEST),0 1 2 3),$(INTEL_DISPLAY_RECOVERY_TEST))
+$(error INTEL_DISPLAY_RECOVERY_TEST must be 0 off, 1 pending flip loss, 2 fatal scanout or 3 paired timing)
+endif
+CPPFLAGS += -DTUNIX_INTEL_DISPLAY_RECOVERY_TEST=$(INTEL_DISPLAY_RECOVERY_TEST)
 N100_HANDOFF ?= 0
 N100_NIC ?= 0
 # Compatibility alias for existing deployment scripts. Hardware matching is runtime.

@@ -37,20 +37,39 @@ struct Binding {
 /** Userspace-owned staging and damage state for one scanout generation.
  * Only its two private BIND surfaces can be installed in the Intel plane. */
 class Frame {
+    struct WriteSpan {
+        uint64_t end{}, begin{};
+
+        void include(uint64_t first, uint64_t last) {
+            if (!end || first < begin)
+                begin = first;
+            if (last > end)
+                end = last;
+        }
+    };
+
     Binding staging_, scanout_[2];
     uint64_t command_{}, bytes_{}, epoch_{};
     size_t capacity_{};
     Damage* scratch_{};
     unsigned front_{};
+    WriteSpan dirty_[2]{};
 
-    void copy(unsigned index, const PresentationSnapshot& snap) const {
+    void copy(unsigned index, const PresentationSnapshot& snap) {
         const LinearPixels pixels{reinterpret_cast<const uint8_t*>(staging_.surface.address),
             reinterpret_cast<uint8_t*>(scanout_[index].surface.address), timing.pitch, timing.pitch, command_, command_};
-        if (snap.full)
-            pixels.copy({0, 0, timing.width, timing.height});
-        else
+        const auto update = [&](Damage damage) {
+            pixels.copy(damage);
+            const auto first = uint64_t(damage.y) * timing.pitch + uint64_t(damage.x) * 4;
+            const auto end = first + uint64_t(damage.height - 1) * timing.pitch + uint64_t(damage.width) * 4;
+            dirty_[index].include(first, end);
+        };
+        if (snap.full) {
+            update({0, 0, timing.width, timing.height});
+        } else {
             for (size_t i = 0; i < snap.count; ++i)
-                pixels.copy(scratch_[i]);
+                update(scratch_[i]);
+        }
     }
 
 public:
@@ -65,6 +84,7 @@ public:
         scratch_ = nullptr;
         transfer = 0;
         front_ = 0;
+        dirty_[0] = dirty_[1] = {};
     }
 
     ~Frame() { reset(); }
@@ -131,11 +151,14 @@ public:
                 return true;
             }
         } else {
-            auto flip = request(TU_INTEL_DISPLAY_ARM);
+            auto flip = request(TU_INTEL_DISPLAY_ARM_DIRTY);
             flip.identity = identity;
+            flip.offset = dirty_[back].begin;
+            flip.bytes = dirty_[back].end - dirty_[back].begin;
             if (ioctl(0, TUNIX_INTEL_DISPLAY_IOCTL, &flip))
                 _exit(1);
         }
+        dirty_[back] = {};
         // Keep the displaced buffer current before returning staging to the
         // producer. Neither the submit page nor the pixel loan is scanout DMA.
         copy(front_, snapshot);

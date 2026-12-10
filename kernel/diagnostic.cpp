@@ -1,26 +1,32 @@
 #include <kernel/diagnostic.hpp>
-#include <kernel/diagnostic_log.hpp>
-#include <kernel/console.hpp>
 #include <kernel/display.hpp>
 #include <kernel/serial.hpp>
+#if TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY
+#include <kernel/console.hpp>
+#include <kernel/diagnostic_log.hpp>
 #include <kernel/format.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/log_ring.hpp>
 #include <kernel/memory.hpp>
+#endif
 
 namespace kernel::diagnostic {
-// Boot-owned storage remains readable in a stopped VM, including after panic.
-// A later report worker will consume the same bounded window/read interface.
-constinit BootLog transcript;
 namespace {
-const char* phase = "00 kernel entry";
-bool failed, message_ready;
+bool failed;
 char failure[512];
 
 void append_text(char*& target, const char* text, const char* end) {
     while (target < end && *text)
         *target++ = *text++;
 }
+}
+
+#if TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY
+// Boot-owned storage remains available for a post-mortem in a stopped VM.
+constinit BootLog transcript;
+namespace {
+const char* phase = "00 kernel entry";
+bool message_ready;
 }
 
 void capture(const char* text) {
@@ -135,15 +141,20 @@ void display_ready() {
         offset += count;
     }
 }
+#endif
 
 bool fatal(const char* component, const char* message) {
     if (__atomic_exchange_n(&failed, true, __ATOMIC_ACQ_REL))
         return true;
     auto* cursor = failure;
     const auto* end = failure + sizeof(failure) - 2;
+#if TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY
     append_text(cursor, "\n[panic] phase=", end);
     append_text(cursor, last_phase(), end);
     append_text(cursor, "\n", end);
+#else
+    append_text(cursor, "[panic] ", end);
+#endif
     append_text(cursor, component, end);
     append_text(cursor, ": ", end);
     append_text(cursor, message, end);
@@ -155,12 +166,17 @@ bool fatal(const char* component, const char* message) {
 #endif
     *cursor++ = '\n';
     *cursor = 0;
-    __atomic_store_n(&message_ready, true, __ATOMIC_RELEASE);
-
     // Publish retained evidence before touching either hardware sink. A busy
     // capture buffer can drop this span; the separate failure record survives.
+#if TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY
+    __atomic_store_n(&message_ready, true, __ATOMIC_RELEASE);
     capture(failure);
     display::freeze_with_message(failure);
+#else
+    if (!display::paint_emergency_scanout(failure))
+        return false;
+    display::freeze_with_message(failure);
+#endif
     serial::write(failure, console::Color::light_red);
     return true;
 }

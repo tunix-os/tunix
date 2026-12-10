@@ -75,7 +75,12 @@ unsigned InheritedPlane::tmds_ddi(const volatile uint32_t* regs) const {
     return port - 1;
 }
 
-bool InheritedPlane::arm(volatile uint32_t* regs, uint32_t current, uint32_t next) const {
+uint32_t InheritedPlane::frame_number(const volatile uint32_t* regs) const {
+    return regs[(frame_count + pipe * 0x1000 - register_begin) / 4];
+}
+
+bool InheritedPlane::arm(volatile uint32_t* regs, uint32_t current, uint32_t next,
+                         void (*pending)(void*), void* context, uint32_t* latch_frames) const {
     if (!width || (next & ~address_mask))
         return false;
     const auto read = [regs, this](unsigned reg) -> volatile uint32_t& {
@@ -86,13 +91,26 @@ bool InheritedPlane::arm(volatile uint32_t* regs, uint32_t current, uint32_t nex
         return false;
     // Ordinary flips change only the address. The active timing, stride
     // and control registers stay the same. PLANE_SURF arms at vblank.
+    const auto submitted = latch_frames ? read(frame_count) : 0;
     read(intel_display::surface) = next;
     const uint32_t posted = read(intel_display::surface);
     (void)posted;
+    if (pending && (read(live) & address_mask) != next) {
+        pending(context);
+#if TUNIX_INTEL_DISPLAY_RECOVERY_TEST == 1
+        // Sample before logging. Serial output can take longer than the
+        // remaining interval to vblank.
+        const bool still_pending = (read(live) & address_mask) != next;
+        KLOG(info, "intel-display", "fixture: SIGKILL posted, flip still pending=%u",
+             uint64_t(still_pending));
+#endif
+    }
     const auto deadline = clock::now() + 250000000;
     while (clock::now() < deadline) {
         if ((read(live) & address_mask) == next) {
             const auto latched = read(frame_count);
+            if (latch_frames)
+                *latch_frames = latched - submitted;
             while (clock::now() < deadline) {
                 if (read(frame_count) != latched)
                     return (read(live) & address_mask) == next;

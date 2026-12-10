@@ -212,3 +212,104 @@ loss and return handling. A physical HDMI cable cycle on the N100 produced
 DDC loss and recovery events 10.06 seconds apart. Linkr captured the same
 1280×800 console after reconnect, and the live session then switched to
 1600×1200 and back to 1280×800.
+
+## IG5 recovery and presentation cost
+
+The private Intel display contract revision 4 adds `ARM_DIRTY`. Each binding
+carries its own CPU write span. The driver includes the damage copied into
+the displaced buffer after the last flip and the new damage copied before
+this flip. The kernel checks the range against the live mode and writes back
+only its cache lines. First use and timing changes still write back the
+whole active image. Scanout memory and the IOMMU retirement checks remain
+the same for both operations.
+
+| Boundary | Recovery behavior |
+| --- | --- |
+| Driver exits while a flip is posted | The operation retains the lease through latch verification. Last close restores the firmware timing and surface before the old mappings are released. PID 1 can start a replacement and rebind the terminal. |
+| Hardware cannot confirm retirement | Keep the possible scanout bindings and their DMA backing. Withdraw their writable CPU aliases. |
+| Kernel stops on native scanout | Publish both possible fronts before changing hardware. Fatal output pins a complete descriptor without waiting for the display owner, stops peer CPUs, and writes a five-line banner into the possible live buffers and the firmware framebuffer. |
+| Sink becomes unreadable | Withdraw the connection while retaining timing and ownership. Re-read EDID and republish when the sink returns. |
+
+Temporary native fixtures are opt-in. Build the embedded shell with
+`make -j32 usb-hardware-uefi INTEL_DISPLAY_RECOVERY_TEST=1` to send one SIGKILL
+after a posted flip while the previous surface is still live. Value `2`
+stops the kernel immediately after a non-firmware timing latches. Use a
+disposable embedded shell for that fixture. Value `3` alternates whole-image
+and dirty-span writeback on the same timing. It records completed flips,
+cache-line bytes targeted by writeback, time in writeback, total arm time,
+and frame-counter intervals. A latch more than one frame counter increment
+after submission is recorded as late. These are driver observations rather
+than panel or application-to-photon measurements.
+
+On the N100, a kill from the 1280×800 USB shell restored the 1920×1080 firmware
+timing and replacement driver. A separate warm boot with the pending-flip
+fixture logged the kill at 6.293991 s, firmware restoration at 6.387967 s,
+and the replacement latch at 6.604619 s. Linkr keyboard input still reached
+the shell. Both virtio 2D/VirGL production and self-test boots passed with
+VT-d and AMD-Vi.
+
+### Native desktop and paired writeback measurement
+
+The N100 booted the UUID-selected writable NVMe ext2 root with the Intel
+scanout driver, TVVT, Waybar and the graphical login. USB keyboard input
+opened the shell and launched the GTK Appearance window. The Realtek driver
+acquired its address by DHCP. A 1 MiB HTTP transfer from the wired host
+matched its source SHA-256.
+
+A single-character terminal update alternated every 80 ms with Waybar and the
+rest of the desktop running. The two samples below use increments between
+128 completed flips per treatment, alternating on the same 1920×1080 output.
+The arm interval includes writeback and verified displacement of the previous
+surface.
+
+To reproduce the comparison on the instrumented NVMe build, start the Waybar
+desktop and record the current `intel-display: fixture:` counters from
+`dmesg`. Repeatedly overwrite the same terminal cell with two alternating
+characters, 80 ms apart. Measure the change between counter reports for each
+treatment after the desktop has settled. Divide the byte and time deltas by
+the corresponding flip-count delta. Keep the same mode throughout the sample.
+
+| Per treatment | Full-image | Dirty span |
+| --- | ---: | ---: |
+| Mean bytes targeted by cache writeback per flip | 8,294,400 | 152,583 |
+| Mean writeback interval per flip | 506.8 µs | 11.9 µs |
+| Mean total arm interval per flip | 27.55 ms | 27.14 ms |
+| Late latches in the 128-flip sample | 0 | 0 |
+| Display kernel entries per submitted flip | 1 | 1 |
+| Pixel copies per damaged pixel | 2 | 2 |
+
+Each treatment uses eight copied bytes per pixel in the submitted damage
+regions, including the maintenance copy into the displaced surface. For a
+1920×1080 full repaint that is 16,588,800 bytes copied. Cache writeback covers
+the back buffer's merged span across consecutive updates, so its byte count
+differs from bytes copied. The extra frame counter advance for confirmed
+retirement still dominates the arm interval.
+
+In a separate ten-second idle desktop interval with both treatments enabled,
+`intel-gpu-drv` used 0.38 ms of user CPU and 25.08 ms of kernel CPU, about
+0.255% of one N100 core. TVVT and Waybar used about 1.7 ms each. This
+measurement includes cursor and panel activity.
+
+A warm reboot returned to Linux. Offline e2fsck passed and Linux verified the
+transfer's checksum from the Tunix partition. The disposable fatal fixture
+then selected 1600×1200 at 60 Hz. Linkr captured the 1600×1200 signal and read
+`[panic] intel-display: fixture: fatal banner on native scanout` in the last
+five lines. This exercised physical output without a serial link or a return
+to the 1920×1080 firmware mode.
+
+The first physical restart reached the writable NVMe root and accepted a
+USB login. The on-disk driver records came from a different development
+signing domain than the installed EFI image. Tunix refused those drivers and
+left the firmware console available. Linux then installed the EFI image,
+driver binaries, and signed records from one build and verified their hashes.
+An S5 shutdown followed by an RTC wake showed the firmware POST and booted
+that installation to graphical login. The USB keyboard opened TVVT with
+Waybar at 1920×1080. The NVMe root retained the previous transfer's checksum,
+and the Realtek interface obtained its DHCP lease and transferred the same
+1 MiB file again. The boot log confirmed admission of both disk drivers and
+the Intel plane latch at the active timing.
+
+A ten-second idle sample on the production dirty-span path used 1.22 ms of
+user CPU and 21.64 ms of kernel CPU in `intel-gpu-drv`, or 0.229% of one core.
+The earlier 0.255% sample alternates full and dirty-span writeback and serves
+as context for this sample.

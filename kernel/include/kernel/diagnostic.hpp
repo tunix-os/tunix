@@ -28,9 +28,6 @@ void seal(); // Stop collection before signed survey init streams the transcript
 // Phase names must have static lifetime. Checkpoints precede the operation.
 void checkpoint(const char* phase);
 void capture(const char* text);
-// First fatal owns the stable message; never acquire ordinary console locks.
-bool fatal(const char* component, const char* message);
-void fatal_exception(uint64_t vector, uint64_t error, uint64_t rip, uint64_t cr2);
 const char* last_phase();
 const char* fatal_message();
 #else
@@ -39,7 +36,8 @@ inline void prepare_transcript(size_t) {}
 inline void display_ready() {}
 inline void checkpoint(const char*) {}
 inline void capture(const char*) {}
-inline bool fatal(const char*, const char*) { return false; }
-inline void fatal_exception(uint64_t, uint64_t, uint64_t, uint64_t) {}
 #endif
+// First fatal owns the stable message; never acquire ordinary console locks.
+bool fatal(const char* component, const char* message);
+void fatal_exception(uint64_t vector, uint64_t error, uint64_t rip, uint64_t cr2);
 } // namespace kernel::diagnostic

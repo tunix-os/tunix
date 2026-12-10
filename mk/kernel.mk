@@ -11,9 +11,7 @@ endif
 ifneq ($(DIAGNOSTIC_BOOT),1)
 KERNEL_CPP := $(filter-out kernel/diagnostic_replay.cpp,$(KERNEL_CPP))
 endif
-ifeq ($(filter 1,$(DIAGNOSTIC_BOOT) $(HARDWARE_SURVEY)),)
-KERNEL_CPP := $(filter-out kernel/diagnostic.cpp,$(KERNEL_CPP))
-else
+ifneq ($(filter 1,$(DIAGNOSTIC_BOOT) $(HARDWARE_SURVEY)),)
 CPPFLAGS += -DTUNIX_DIAGNOSTIC_BUILD='"$(shell git describe --always --dirty 2>/dev/null || printf unknown)"'
 endif
 ifeq ($(PCI_INTX_TEST),0)

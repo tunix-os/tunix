@@ -16,6 +16,7 @@ enum {
     TU_INTEL_DISPLAY_ARM,
     TU_INTEL_DISPLAY_RESTORE,
     TU_INTEL_DISPLAY_STAGING,
+    TU_INTEL_DISPLAY_ARM_DIRTY,
 };
 
 /** STAGING is a CPU-only allocation with the BIND result layout. The driver
@@ -28,6 +29,11 @@ enum {
  * and the size of the GGTT address space in offset. BIND takes page-aligned
  * bytes, then returns a binding identity, CPU address and GGTT offset.
  * RELEASE takes an identity. It requires the binding to be idle.
+ * ARM flushes the entire active image. ARM_DIRTY takes the binding identity
+ * and a bounding byte range (offset, bytes) of all CPU writes since that
+ * binding was last flushed. A zero-length range must have zero offset.
+ * A driver that understates damage can display stale pixels in its own
+ * surface. Neither operation changes the binding or its DMA authority.
  */
 struct tunix_intel_display {
     uint32_t version, size, operation, reserved;

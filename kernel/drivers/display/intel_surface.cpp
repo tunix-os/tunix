@@ -5,6 +5,7 @@
 #include <kernel/display_surface.hpp>
 #include <kernel/intel_display_policy.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/display.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/irq_state.hpp>
 #include <kernel/dmar_handoff.hpp>
@@ -26,10 +27,17 @@ struct Surface {
     uint64_t identity{}, offset{}, address{};
     bool uncertain{};
     bool staging{};
+    bool flushed{};
     display_surface::Offer* offers{};
 };
 
 struct Lease;
+
+#if TUNIX_INTEL_DISPLAY_RECOVERY_TEST == 3
+struct FlipMetrics {
+    uint64_t count{}, writeback_bytes{}, writeback_ns{}, total_ns{}, late{}, frame_intervals{};
+};
+#endif
 
 struct Adapter {
     iommu::Engine* engine{};
@@ -44,10 +52,17 @@ struct Adapter {
     Surface* front{};
     uint64_t bytes{}, iova{}, first_firmware_page{}, after_firmware_page{};
     uint64_t framebuffer_bytes{}, active_bytes{};
+    uint32_t active_width{}, active_height{}, active_pitch{};
     uint32_t refresh_mhz{};
     uint64_t generation{}, owner{};
     bool failed{}, edid_seen{}, edid_present{};
     Lease* retained{}; ///< Uncertain bindings retain storage and quota through reboot.
+#if TUNIX_INTEL_DISPLAY_RECOVERY_TEST == 1
+    bool injected{};
+#elif TUNIX_INTEL_DISPLAY_RECOVERY_TEST == 3
+    FlipMetrics metrics[2];
+    uint64_t flip_index{};
+#endif
 };
 
 struct Lease {
@@ -154,6 +169,12 @@ void quarantine(Lease& lease, Surface& s) {
          lease.adapter->device.record);
 }
 
+display::EmergencyScanout emergency_view(const Adapter& a, const Surface* surface) {
+    if (!surface)
+        return {};
+    return {surface->frames.data, a.active_width, a.active_height, a.active_pitch};
+}
+
 bool restore(Lease& lease) {
     auto& adapter = *lease.adapter;
     auto* front = adapter.front;
@@ -165,16 +186,25 @@ bool restore(Lease& lease) {
         quarantine(lease, *front);
         return false;
     }
+    display::emergency_scanout({});
     adapter.front = nullptr;
     adapter.active_bytes = adapter.framebuffer_bytes;
+    adapter.active_width = adapter.plane.width;
+    adapter.active_height = adapter.plane.height;
+    adapter.active_pitch = adapter.plane.pitch;
     KLOG(info, "intel-display", "retired scanout and restored firmware plane");
     return true;
 }
 
-void flush_surface(const Surface& surface, uint64_t bytes) {
+uint64_t flush_surface(Surface& surface, uint64_t offset, uint64_t bytes) {
     // Display may read independently of the CPU caches. Write back the new
     // buffer before arming it, then leave the old mapping pinned until latch.
-    for (size_t i = 0; i < (bytes + page - 1) / page; ++i) {
+    const auto end = offset + bytes;
+    uint64_t written = 0;
+    while (offset < end) {
+        const auto i = offset / page;
+        const auto start = offset % page;
+        const auto limit = end - i * page < page ? end - i * page : page;
         auto* data = static_cast<char*>(memory::physical_pointer({surface.frames[i]}));
         // A page bounds the interrupt exclusion. Keep the capability read,
         // instructions and completion fence on the same CPU.
@@ -182,34 +212,89 @@ void flush_surface(const Surface& surface, uint64_t bytes) {
         const auto& caps = x86::current_cpu().capabilities;
         const unsigned reported = caps.clflush_line_bytes;
         const unsigned line = reported && page % reported == 0 ? reported : sizeof(uint64_t);
+        const auto first = start - start % line;
+#if TUNIX_INTEL_DISPLAY_RECOVERY_TEST == 3
+        written += ((limit - first + line - 1) / line) * line;
+#endif
         if (caps.clflushopt) {
-            for (size_t offset = 0; offset < page; offset += line)
-                asm volatile("clflushopt (%0)" : : "r"(data + offset) : "memory");
+            for (auto cursor = first; cursor < limit; cursor += line)
+                asm volatile("clflushopt (%0)" : : "r"(data + cursor) : "memory");
             asm volatile("sfence" ::: "memory");
         } else {
-            for (size_t offset = 0; offset < page; offset += line)
-                asm volatile("clflush (%0)" : : "r"(data + offset) : "memory");
+            for (auto cursor = first; cursor < limit; cursor += line)
+                asm volatile("clflush (%0)" : : "r"(data + cursor) : "memory");
             asm volatile("mfence" ::: "memory");
         }
+        offset = (i + 1) * page;
     }
+    surface.flushed = true;
+    return written;
 }
 
-long arm(Lease& lease, Surface& surface) {
+long arm(Lease& lease, Surface& surface, uint64_t offset, uint64_t bytes) {
     auto& a = *lease.adapter;
     if (!a.plane.width || surface.uncertain || surface.staging || a.front == &surface ||
         surface.frames.size * page < a.active_bytes)
         return -TU_EINVAL;
-    flush_surface(surface, a.active_bytes);
+    if (!surface.flushed) {
+        offset = 0;
+        bytes = a.active_bytes;
+    }
+#if TUNIX_INTEL_DISPLAY_RECOVERY_TEST == 3
+    const bool measure = surface.flushed;
+    const bool full = measure && (a.flip_index++ & 1);
+    if (full) {
+        offset = 0;
+        bytes = a.active_bytes;
+    }
+    uint32_t frames = 0;
+    auto* latch_frames = measure ? &frames : nullptr;
+    const auto start = clock::now();
+    const auto frame = a.plane.frame_number(a.registers);
+    const auto written = flush_surface(surface, offset, bytes);
+    const auto flushed = clock::now();
+#else
+    uint32_t* latch_frames = nullptr;
+    flush_surface(surface, offset, bytes);
+#endif
     auto* previous = a.front;
     const auto current = previous ? previous->offset : a.plane.surface;
+    display::emergency_scanout(emergency_view(a, previous), emergency_view(a, &surface));
     a.front = &surface;
-    if (!a.plane.arm(a.registers, current, surface.offset)) {
+    void (*pending)(void*) = nullptr;
+#if TUNIX_INTEL_DISPLAY_RECOVERY_TEST == 1
+    if (previous && !a.injected)
+        pending = [](void* context) {
+            auto& lease = *static_cast<Lease*>(context);
+            lease.adapter->injected = true;
+            user::post_signal(*lease.process, TU_SIGKILL, {TU_SIGKILL, TU_SI_KERNEL, 0, 0, 0});
+        };
+#endif
+    if (!a.plane.arm(a.registers, current, surface.offset, pending, &lease, latch_frames)) {
         // Either surface could still be referenced. Keep both even when a
         // subsequent close tries to retire another allocation.
         quarantine(lease, surface);
         if (previous) quarantine(lease, *previous);
         return -TU_EIO;
     }
+    display::emergency_scanout(emergency_view(a, &surface));
+#if TUNIX_INTEL_DISPLAY_RECOVERY_TEST == 3
+    if (measure) {
+        auto& stats = a.metrics[full];
+        ++stats.count;
+        stats.writeback_bytes += written;
+        stats.writeback_ns += flushed - start;
+        stats.total_ns += clock::now() - start;
+        stats.late += frames > 1;
+        stats.frame_intervals += uint32_t(a.plane.frame_number(a.registers) - frame);
+        constexpr auto period = 64;
+        if (stats.count % period == 0)
+            KLOG(info, "intel-display", "fixture: %s %ux%u flips=%u flush_bytes=%u flush_ns=%u total_ns=%u late=%u frame_intervals=%u",
+                 full ? "full" : "dirty", uint64_t(a.active_width), uint64_t(a.active_height),
+                 stats.count, stats.writeback_bytes, stats.writeback_ns, stats.total_ns,
+                 stats.late, stats.frame_intervals);
+    }
+#endif
     if (!previous)
         KLOG(info, "intel-display", "latched pipe=%u surface=%x width=%u height=%u",
          uint64_t(a.plane.pipe), surface.offset, uint64_t(a.plane.width), uint64_t(a.plane.height));
@@ -262,13 +347,18 @@ long modeset(Lease& lease, vfs::Transfer& transfer) {
     if (surface == a.front || surface->uncertain || surface->staging || surface->frames.size * page < bytes)
         return -TU_EINVAL;
 
-    flush_surface(*surface, bytes);
+    flush_surface(*surface, 0, bytes);
     auto* previous = a.front;
     const auto old_offset = previous ? previous->offset : a.plane.surface;
+    const auto width = firmware ? a.plane.width : request.width;
+    const auto height = firmware ? a.plane.height : request.height;
+    const auto pitch = firmware ? a.plane.pitch : request.pitch;
+    display::emergency_scanout(emergency_view(a, previous), {surface->frames.data, width, height, pitch});
     const auto result = firmware ? a.tmds.activate_firmware(old_offset, surface->offset)
                                  : a.tmds.activate(request, old_offset, surface->offset);
     switch (result) {
     case ComboTmds::Switch::refused:
+        display::emergency_scanout(emergency_view(a, previous));
         return -TU_EINVAL;
     case ComboTmds::Switch::uncertain:
         quarantine(lease, *surface);
@@ -277,7 +367,18 @@ long modeset(Lease& lease, vfs::Transfer& transfer) {
         return -TU_EIO;
     case ComboTmds::Switch::confirmed:
         a.active_bytes = bytes;
+        a.active_width = width;
+        a.active_height = height;
+        a.active_pitch = pitch;
         a.front = surface;
+        display::emergency_scanout(emergency_view(a, surface));
+#if TUNIX_INTEL_DISPLAY_RECOVERY_TEST == 2
+        if (!firmware)
+            debug::panic("intel-display", "fixture: fatal banner on native scanout");
+#elif TUNIX_INTEL_DISPLAY_RECOVERY_TEST == 3
+        a.metrics[0] = a.metrics[1] = {};
+        a.flip_index = 0;
+#endif
         if (firmware)
             a.tmds.firmware_timing(request);
         KLOG(info, "intel-display", "modeset pipe=%u %ux%u clock=%u stride=%u",
@@ -471,7 +572,9 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
         return -TU_EINVAL;
     if (r.operation == TU_INTEL_DISPLAY_BIND || r.operation == TU_INTEL_DISPLAY_STAGING)
         return bind(lease, r, transfer);
-    if (r.address || r.bytes || r.offset)
+    const bool dirty = r.operation == TU_INTEL_DISPLAY_ARM_DIRTY;
+    if (r.address || (dirty ? (r.offset > a.active_bytes || r.bytes > a.active_bytes - r.offset ||
+                                (!r.bytes && r.offset)) : (r.bytes || r.offset)))
         return -TU_EINVAL;
     if (r.operation == TU_INTEL_DISPLAY_INFO && !r.identity) {
         r.bytes = a.framebuffer_bytes;
@@ -484,7 +587,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
     }
     if (r.operation == TU_INTEL_DISPLAY_RESTORE && !r.identity)
         return restore(lease) ? 0 : -TU_EIO;
-    if ((r.operation != TU_INTEL_DISPLAY_RELEASE && r.operation != TU_INTEL_DISPLAY_ARM) ||
+    if ((r.operation != TU_INTEL_DISPLAY_RELEASE && r.operation != TU_INTEL_DISPLAY_ARM && !dirty) ||
         !r.identity)
         return -TU_EINVAL;
     auto** entry = &lease.surfaces;
@@ -493,8 +596,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
     if (!*entry)
         return -TU_ENOENT;
     auto* s = *entry;
-    if (r.operation == TU_INTEL_DISPLAY_ARM)
-        return arm(lease, *s);
+    if (r.operation == TU_INTEL_DISPLAY_ARM || dirty)
+        return arm(lease, *s, r.offset, dirty ? r.bytes : a.active_bytes);
     if (!retire(lease, *s))
         return -TU_EIO;
     *entry = s->next;
@@ -572,6 +675,9 @@ static bool enroll_requester(iommu::Engine& engine, const iommu::Scope& scope, s
         if (!a.plane.discover(a.registers, frame, resources.aperture))
             KLOG(warning, "intel-plane", "no supported inherited primary plane");
         else {
+            a.active_width = a.plane.width;
+            a.active_height = a.plane.height;
+            a.active_pitch = a.plane.pitch;
             constexpr unsigned asls = 0xfc; // PCI OpRegion address, i915_reg.h.
             const auto ddi = a.plane.tmds_ddi(a.registers);
             uint32_t opregion;

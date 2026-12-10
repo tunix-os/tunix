@@ -14,6 +14,13 @@ from qemu_affinity import Qmp, host_topology, plan, pin_vcpus, pin_helpers, veri
 from qemu_platform import GUEST_MEMORY_MIB, iommu_flags, native_wait_args, native_wait_profile
 
 
+def serial_field(log, marker):
+    """Return the value from a complete serial record."""
+    _, found, rest = log.partition(marker)
+    value, newline, _ = rest.partition(b'\n')
+    return value.strip() if found and newline else None
+
+
 def qualify(args, work, console_check=None, remote_socket=None, diagnostics=None):
     variables = work / 'vars.fd'
     shutil.copyfile(args.vars, variables)
@@ -143,8 +150,8 @@ def qualify(args, work, console_check=None, remote_socket=None, diagnostics=None
         small_trace_end = 0
         while time.monotonic() < deadline and process.poll() is None:
             log = serial.read_bytes()
-            if not live_pixels and b'advertised GPU mode visible ' in log:
-                geometry = log.split(b'advertised GPU mode visible ')[1].splitlines()[0].strip()
+            geometry = serial_field(log, b'advertised GPU mode visible ')
+            if not live_pixels and geometry is not None:
                 width, height = map(int, geometry.split(b'x'))
                 ppm = work / 'advertised.ppm'
                 capture(ppm)
@@ -171,8 +178,8 @@ def qualify(args, work, console_check=None, remote_socket=None, diagnostics=None
                 accelerated = True
                 checkpoint()
                 small_trace_end = len(trace.read_text().splitlines())
-            if gl and not resized and b'accelerated GPU resized ' in log:
-                timing = log.split(b'accelerated GPU resized ', 1)[1].splitlines()[0].strip()
+            timing = serial_field(log, b'accelerated GPU resized ') if gl else None
+            if not resized and timing is not None:
                 dimensions = timing.split(b':', 1)[0]
                 width, height = map(int, dimensions.split(b'x'))
                 ppm = work / 'accelerated-resized.ppm'

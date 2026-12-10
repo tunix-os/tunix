@@ -11,6 +11,10 @@ struct InheritedPlane {
 
     bool discover(volatile uint32_t* registers, const memory::Framebuffer&, uint64_t aperture);
     unsigned tmds_ddi(const volatile uint32_t* registers) const;
-    bool arm(volatile uint32_t* registers, uint32_t current, uint32_t next) const;
+    /// Read the hardware frame counter from this admitted pipe.
+    uint32_t frame_number(const volatile uint32_t* registers) const;
+    bool arm(volatile uint32_t* registers, uint32_t current, uint32_t next,
+             void (*pending)(void*) = nullptr, void* context = nullptr,
+             uint32_t* latch_frames = nullptr) const;
 };
 }

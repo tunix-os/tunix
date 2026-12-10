@@ -4,6 +4,8 @@
 #include <kernel/vga.hpp>
 #include <kernel/irq_state.hpp>
 #include <kernel/diagnostic.hpp>
+#include <kernel/apic.hpp>
+#include <kernel/spinlock.hpp>
 #include <tunix/font8x8.h>
 #include <kernel/virtual_memory.hpp>
 
@@ -22,6 +24,13 @@ bool frozen;
 memory::Framebuffer fb;
 volatile uint8_t* pixels;
 uint32_t palette[16];
+struct EmergencyTargets {
+    EmergencyScanout current, pending;
+};
+EmergencyTargets emergency[2];
+SpinLock emergency_writers;
+unsigned emergency_state;
+constexpr unsigned emergency_index = 1, emergency_reader = 2;
 
 void pixel(unsigned x, unsigned y, uint32_t color) {
     auto* target = pixels + size_t(y) * fb.pitch + size_t(x) * (fb.bpp / 8);
@@ -116,10 +125,8 @@ void newline(bool carriage_return = true, bool boot_output = false) {
 void render(const char* text, console::Color color, bool kernel_newlines) {
     if (!ready)
         return; // Early diagnostics still reach COM1.
-    if constexpr (TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY) {
-        if (__atomic_load_n(&frozen, __ATOMIC_ACQUIRE))
-            return;
-    }
+    if (__atomic_load_n(&frozen, __ATOMIC_ACQUIRE))
+        return;
     if (!graphics) {
         if (kernel_newlines)
             vga::write(text, color);
@@ -130,11 +137,9 @@ void render(const char* text, console::Color color, bool kernel_newlines) {
     x86::IrqGuard guard;
     if (__atomic_exchange_n(&writing, true, __ATOMIC_ACQUIRE))
         return; // Fatal/NMI output never waits on an interrupted writer.
-    if constexpr (TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY) {
-        if (__atomic_load_n(&frozen, __ATOMIC_ACQUIRE)) {
-            __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
-            return;
-        }
+    if (__atomic_load_n(&frozen, __ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&writing, false, __ATOMIC_RELEASE);
+        return;
     }
     const auto attribute = uint8_t(console::normalize_color(color));
     for (; *text; ++text) {
@@ -264,31 +269,111 @@ void write_terminal(const char* text) {
     render(text, console::Color::light_gray, false);
 }
 
+void emergency_scanout(EmergencyScanout current, EmergencyScanout pending) {
+    LockedIrq writer(emergency_writers);
+    auto state = __atomic_load_n(&emergency_state, __ATOMIC_ACQUIRE);
+    const auto next = (state & emergency_index) ^ emergency_index;
+    emergency[next] = {current, pending};
+    // A fatal reader pins the published slot and its frame lists. A writer
+    // racing the reader cannot withdraw the views until painting finishes.
+    while (!__atomic_compare_exchange_n(&emergency_state, &state, next, false,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        while (state & emergency_reader) {
+            asm volatile("pause");
+            state = __atomic_load_n(&emergency_state, __ATOMIC_ACQUIRE);
+        }
+    }
+}
+
+static void paint_emergency(const EmergencyScanout& view, const char* text) {
+    constexpr auto page = memory::page_size;
+    const auto columns = view.width / 8;
+    const auto rows = view.height / 16;
+    if (!view.frames || !columns || !rows)
+        return;
+    const auto count = rows < 5 ? rows : 5;
+    // Iterate by scanline so each page is translated once per row segment.
+    // Paint behind the ordinary cursor and always clear unused banner cells.
+    for (unsigned line = 0; line < count; ++line) {
+        const auto* first = text;
+        while (*text && *text != '\n' && unsigned(text - first) < columns)
+            ++text;
+        const auto length = unsigned(text - first);
+        if (*text == '\n')
+            ++text;
+        for (unsigned y = 0; y < 16; ++y) {
+            auto offset = (uint64_t(rows - count + line) * 16 + y) * view.pitch;
+            auto* pixels = static_cast<uint32_t*>(memory::physical_pointer({view.frames[offset / page]}));
+            uint32_t* start = pixels + offset % page / 4;
+            for (unsigned x = 0; x < columns * 8; ++x) {
+                if (x && !(offset % page)) {
+                    pixels = static_cast<uint32_t*>(memory::physical_pointer({view.frames[offset / page]}));
+                    start = pixels;
+                }
+                const auto column = x / 8;
+                const auto ch = column < length ? uint8_t(first[column]) : ' ';
+                const auto bits = font8x8_basic[ch < 128 ? ch : '?'][y / 2];
+                pixels[offset % page / 4] = (bits & (1u << (x % 8))) ? 0x00ff6969 : 0x001c0808;
+                auto* const last = pixels + offset % page / 4;
+                offset += 4;
+                if (!(offset % page) || x + 1 == columns * 8) {
+                    // CLFLUSH works on every admitted CPU. CPUID supplies its
+                    // line size. A final fence covers both candidate targets.
+                    const auto reported = x86::current_cpu().capabilities.clflush_line_bytes;
+                    const auto step = reported >= 4 && page % reported == 0 ? reported / 4 : 1u;
+                    for (size_t pos = 0; pos <= size_t(last - start); pos += step)
+                        asm volatile("clflush (%0)" :: "r"(start + pos) : "memory");
+                    asm volatile("clflush (%0)" :: "r"(last) : "memory");
+                }
+            }
+        }
+    }
+}
+
+bool paint_emergency_scanout(const char* text) {
+    // An NMI may interrupt the publisher. The selected slot contains either
+    // the last complete publication or the new one, never a partial view.
+    const auto state = __atomic_fetch_or(&emergency_state, emergency_reader, __ATOMIC_ACQUIRE);
+    if (state & emergency_reader)
+        return false;
+    const auto& targets = emergency[state & emergency_index];
+    const bool active = targets.current.frames || targets.pending.frames;
+    if (active) {
+        // A live provider implies initialized APICs. Stop other CPUs so
+        // userspace cannot overwrite the fatal banner or arm another flip.
+        (void)apic::send({0}, (3u << 18) | (4u << 8));
+        paint_emergency(targets.current, text);
+        paint_emergency(targets.pending, text);
+        asm volatile("mfence" ::: "memory");
+    }
+    __atomic_fetch_and(&emergency_state, ~emergency_reader, __ATOMIC_RELEASE);
+    return active;
+}
+
 void freeze_with_message(const char* text) {
-    if constexpr (TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY) {
-        __atomic_store_n(&frozen, true, __ATOMIC_RELEASE);
-        if (!ready)
-            return;
-        if (!graphics) {
-            vga::write_fatal(text);
-            return;
-        }
-        // Only the first fatal owner enters here. These pixels share neither
-        // cursor state nor cells with normal output, so no writer lock or
-        // interrupted-context handshake is needed.
-        const unsigned first = rows * columns, end = (rows + 5) * columns;
-        const auto foreground = palette[uint8_t(console::Color::light_red)];
-        for (unsigned cell = first; cell < end; ++cell)
-            paint_glyph(cell, ' ', foreground, TU_CURSOR_NONE);
-        unsigned cell = first;
-        for (; *text && cell < end; ++text) {
-            if (*text == '\n')
-                cell = (cell / columns + 1) * columns;
-            else if (*text == '\r')
-                cell -= cell % columns;
-            else
-                paint_glyph(cell++, uint8_t(*text) < 128 ? uint8_t(*text) : '?', foreground, TU_CURSOR_NONE);
-        }
+    __atomic_store_n(&frozen, true, __ATOMIC_RELEASE);
+    if (!ready)
+        return;
+    if (!graphics) {
+        vga::write_fatal(text);
+        return;
+    }
+    // Only the first fatal owner enters here. Its pixel writes bypass the
+    // cursor and cell state. Diagnostic profiles reserve this band at boot.
+    constexpr bool reserved = TUNIX_DIAGNOSTIC_BOOT || TUNIX_HARDWARE_SURVEY;
+    const unsigned first = (reserved ? rows : rows - 5) * columns;
+    const unsigned end = first + 5 * columns;
+    const auto foreground = palette[uint8_t(console::Color::light_red)];
+    for (unsigned cell = first; cell < end; ++cell)
+        paint_glyph(cell, ' ', foreground, TU_CURSOR_NONE);
+    unsigned cell = first;
+    for (; *text && cell < end; ++text) {
+        if (*text == '\n')
+            cell = (cell / columns + 1) * columns;
+        else if (*text == '\r')
+            cell -= cell % columns;
+        else
+            paint_glyph(cell++, uint8_t(*text) < 128 ? uint8_t(*text) : '?', foreground, TU_CURSOR_NONE);
     }
 }
 }
