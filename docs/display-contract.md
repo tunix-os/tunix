@@ -1,6 +1,11 @@
 # Native display contract v1
 
-This is the backend-neutral G1 contract for the G2 driver and G3 console.
+Display drivers publish connected outputs, revisioned timing identities, pixel
+layouts and the render providers whose allocations they can import. Libc can
+use a legacy reusable surface or enroll a pool of independently released
+sources. The [portability qualification](display-portability-audit.md) covers
+both lifetimes, multi-device selection and driver replacement.
+
 The transport uses authenticated control endpoints for discovery and setup,
 shared ordinary pixel pages for rendering and one producer per presentation
 lane. The provider consumes a private snapshot of each command. No command
@@ -40,7 +45,9 @@ front's range occupied until the device retires it. See the
 
 ## Enrollment and owner ordering
 
-Signed init authorizes the physical console at launch and explicitly delegates each replacement GPU incarnation. Multi-client display-srv policy is a future extension. The kernel attests the process, executable image
+Signed init authorizes the bootstrap console and delegates its replacement
+GPU scope. For graphical logins, display-srv redeems the foreground session's
+image-bound handoff and coordinates VT transitions. The kernel attests the process, executable image
 and provider incarnation, enforces mapping ceilings, and owns final device
 retirement. Bind each lane to its exact output, rights and admitted surfaces.
 
@@ -221,3 +228,77 @@ after its completion. PID 1 does not relay pixel data.
 
 The boot fixture holds the output before terminal launch, then waits for
 compositor retirement and opens the regular text VT. For a logged-in session, display-srv redeems the compositor invitation, parks the text VT and restores text at logout. See [local graphical sessions](graphics-render-plan.md#starting-and-ending-a-local-session).
+
+## Negotiating the output at enrollment
+
+The first packet describes the scoped provider and its connectors. Libc resolves
+the connected-output selector inside that inventory. During bootstrap, init chooses a working text output. When the driver advertises
+`TU_DISPLAY_POLICY_SELECT`, init gives the signed display-srv independently
+delegated candidate scopes, with the bootstrap output first. Display-srv can
+nominate a connected output and rebind the terminal before opening a graphical
+session. Older drivers receive the original single-scope handoff. A supporting driver binds
+that choice to its incarnation and rejects other connectors on delegated VT
+and compositor sessions. Restart requires a fresh selection. The terminal also checks
+that its font and grid fit. Optional metadata queries use the setup connection
+authority and run outside the presentation loop.
+
+| Wire value | Meaning |
+| --- | --- |
+| Provider and revision | Identify the inventory snapshot. A checked open compares the revision, output identity, timing and dimensions while claiming the output. A changed snapshot returns `ESTALE`. |
+| Connector and mode ordinals | Enumerate records within that snapshot. Applications keep opaque output and timing identities for checked operations. |
+| Refresh and physical dimensions | Zero denotes unknown. Virtio reports the active pixel size and base-block EDID dimensions when both physical axes are present. A compositor may pace repaint with its own timer. |
+| Software layout | Version 1 grants packed XRGB8888. A pitched session supplies byte stride. A linear session also names the fourcc and pixel offset within the mapping. Both terminal and libc validate that the padded rows fit before the command page. |
+| Render-import support | The output advertises its accepted render incarnation and allocation layouts. EGL connects to that exact renderer. Virtio currently accepts immutable packed BGRA8 images from its own incarnation. The Wayland client receives that route during setup. |
+
+Software renderers may call `tunix_display_submit` and later
+`tunix_display_reclaim` with its ticket. The compositor can handle client
+events between those calls. Every alias to the submitted surface must remain
+unmodified until reclaim succeeds. A second submit returns `EBUSY`, and a
+ticket from a different submission returns `ESTALE`. The synchronous
+`tunix_display_present` wrapper performs both operations. On the current
+virtio path, release confirms that the device finished reading the source.
+Scanout presentation time is a separate measurement.
+
+### Multiple writable sources on one output
+
+| Operation | Ownership and synchronization |
+| --- | --- |
+| Open | A supporting provider advertises `TU_DISPLAY_POOL_AVAILABLE`. The existing checked open binds the session to one output, timing and inventory revision. Enrollment exchanges two directional event pages. |
+| Grow | The allocator requests another source when all reusable ones are busy. Each offer has a process-bound pixel grant, byte pitch, pixel offset, command range and independent release event. Allocation failure consumes no index. |
+| Submit | Publish damage and the selected source on the shared lane. One command can await acceptance at a time. No per-frame FD transfer is needed. |
+| Accept | The provider has consumed the command. The compositor can schedule another frame using a different writable source. |
+| Reuse | The source's own release sequence must match its last submission. A copying provider can release after upload. A provider still scanning the source holds it through a confirmed switch or disable. |
+| Close | The driver fences scanout retirement and withdraws grants before acknowledging orderly close. Device uncertainty retains backing for reset. |
+
+The native Pixman compositor uses wlroots buffer locks for busy sources and
+accumulates damage separately for each backing. The text console on a pool-only
+provider compares its retained cells with the selected source’s own cell cache.
+For callers requiring one permanent drawing address, libc supplies a private
+staging image on a pool-only provider. This compatibility path copies damage
+into an available source and refreshes its full contents when switching sources.
+
+`displayctl modes` walks the selected physical VT's timings under one
+inventory revision. `displayctl set-mode INDEX` queries that record and
+submits its identity for an administrative modeset. Existing scripts can
+still request custom dimensions with `displayctl set WIDTHxHEIGHT`.
+
+The kernel and compositors use `<tunix/render_allocation.h>` for scoped
+allocation descriptors. Kernel reply sizing uses `<tunix/render_completion.h>`.
+The SDK fingerprints both independently of the optional VirGL command wire.
+Revision 7 virtio packages retain their original combined fingerprint.
+
+The driver SDK ships the same provider-local `Output`, `Lease`, and `Surface`
+state machines used by the virtio driver in `<tunix/driver/display_state.hpp>`.
+The SDK also publishes checked damage snapshots and stride-aware staging in
+`<tunix/driver/display_pixels.hpp>`. Direct backends can use `ScanoutReader`
+to release the displaced surface on a confirmed hardware switch.
+Serialize calls per output. Keep each lease at a stable address while surfaces
+refer to it. Submit records the source content generation and returns a token.
+Only the backend observing the corresponding release fence may retire it.
+A modeset transfers the displaced backing to the backend for retirement.
+These C++ helpers keep private state inside the driver process.
+
+When the physical driver exits, init first attempts a fresh incarnation for
+that device. After a repeated exit it can nominate another enrolled GPU.
+Terminal-srv reserves replacement cell grids for all physical VTs and repaints
+the selected one before notifying foreground applications of the new size.

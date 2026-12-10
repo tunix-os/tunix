@@ -1,15 +1,14 @@
 #include <kernel/dmar_handoff.hpp>
-#include <kernel/drivers/intel_stolen.hpp>
+#include <kernel/pci_controller_survey.hpp>
+#include <kernel/iommu_survey.hpp>
 #include <kernel/iommu_scope.hpp>
 #include <kernel/acpi.hpp>
 #include <kernel/pci_transport.hpp>
 #include <kernel/device_ownership.hpp>
-#include <kernel/clock.hpp>
 #include <kernel/debug.hpp>
 
 #if TUNIX_DIAGNOSTIC_BOOT
 namespace kernel::iommu::dmar {
-using namespace device::intel_gop;
 
 // Firmware identifies this page as a DRHD register aperture. Reject aliases of
 // known interrupt/timer/ECAM/display apertures before even a read-only mapping.
@@ -72,72 +71,6 @@ void report_intel_registers(uint64_t base) {
          snapshot.interrupts, uint64_t(snapshot.firmware_active()));
 }
 
-// Reviewed N100 layout only. Retain firmware ownership; borrow an RO/UC alias
-// of the GGTT window, never the adjacent command/engine register block.
-void report_graphics_translations(const GraphicsSnapshot& gpu, const GraphicsHostSnapshot& host,
-                                  ReservedMemory reservation) {
-    const auto& boot = memory::boot_information();
-    if (!n100_graphics_reserved_layout(gpu, host, reservation.begin, reservation.end) ||
-        !boot.reserved_dma_memory({reservation.begin, reservation.end}) ||
-        ((gpu.control >> 6) & 3) != 3 || !(gpu.command & 2) || (gpu.bars[0] & 15) != 4 ||
-        (gpu.bars[2] & 15) != 12) {
-        KLOG(warning, "iommu-survey",
-             "graphics GGTT skipped: layout/ownership prerequisites absent");
-        return;
-    }
-    const uint64_t registers = (uint64_t(gpu.bars[1]) << 32) | (gpu.bars[0] & ~15u);
-    const uint64_t aperture = (uint64_t(gpu.bars[3]) << 32) | (gpu.bars[2] & ~15u);
-    constexpr uint64_t register_bytes = 16u << 20, table_bytes = 8u << 20;
-    const auto& frame = boot.framebuffer();
-    if (!registers || (registers & (register_bytes - 1)) ||
-        registers > UINT64_MAX - register_bytes || !aperture || !frame.bytes ||
-        frame.address < aperture || frame.address - aperture > UINT64_MAX - frame.bytes ||
-        boot.overlaps_framebuffer({registers, registers + register_bytes}))
-        return;
-    const auto table = registers + table_bytes;
-    if (!device::reserve_ownership({device::SpaceKind::memory, 0},
-                                   {registers, registers + register_bytes}, 0))
-        return;
-    const auto mapping = memory::map_device({table}, table_bytes / 4096, memory::Access::read_only);
-    if (!mapping.base) {
-        KLOG(warning, "iommu-survey", "graphics GGTT read-only mapping refused");
-        return;
-    }
-
-    struct Context {
-        uintptr_t base;
-        uint64_t deadline;
-    } context{reinterpret_cast<uintptr_t>(mapping.base), clock::now() + 10000000000ull};
-
-    const RegisterReader reader{&context,
-                                [](void* opaque, unsigned offset, unsigned width, uint64_t& value) {
-                                    const auto& c = *static_cast<Context*>(opaque);
-                                    if (width != 8 || (offset & 7) || offset >= (8u << 20) ||
-                                        (!(offset & 4095) && clock::now() >= c.deadline))
-                                        return false;
-                                    value = *reinterpret_cast<volatile uint64_t*>(c.base + offset);
-                                    return true;
-                                }};
-    KLOG(info, "iommu-survey", "graphics layout agrees; surveying GGTT read-only (10s bound)");
-    GraphicsTranslationSnapshot result;
-    const bool valid =
-        survey_n100_graphics_translations(reader, table_bytes, reservation.begin, reservation.end,
-                                          frame.address - aperture, frame.bytes, result);
-    if (!memory::unmap_device(mapping))
-        debug::panic("iommu-survey", "graphics alias retirement failed");
-    if (!valid) {
-        KLOG(warning, "iommu-survey", "graphics GGTT incomplete/unstable; no preservation proof");
-        return;
-    }
-    KLOG(info, "iommu-survey",
-         "graphics GGTT present=%u outside=%u unsupported=%u framebuffer-missing=%u",
-         result.present, result.outside, result.unsupported, result.framebuffer_missing);
-    if (result.outside)
-        KLOG(warning, "iommu-survey", "graphics GGTT first outside index=%x entry=%x",
-             result.first_outside_index, result.first_outside_entry);
-    KLOG(info, "iommu-survey", "graphics GGTT observation grants no ownership or DMA authority");
-}
-
 // Survey validated firmware, PCI state and read-only DRHD/qualified GGTT views.
 // No BAR sizing, BME changes, graphics writes or hardware takeover.
 void report_handoff_obligations(const acpi::IoFirmware& io) {
@@ -171,63 +104,8 @@ void report_handoff_obligations(const acpi::IoFirmware& io) {
     pci::EcamTransport ecam{io.ecam, io.ecam_count};
     const pci::Config config{&ecam, pci::EcamTransport::read, 4096};
     const auto& inventory = discovery.inventory;
-    GraphicsSnapshot saved_gpu;
-    GraphicsHostSnapshot saved_host;
-    ReservedMemory saved_reservation{};
-    unsigned gpu_count = 0, host_count = 0, reservation_count = 0;
-    uint16_t gpu_segment = 0, host_segment = 0;
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& function = inventory.functions[i];
-        device::survey_controller_configuration(function, config);
-        if (matches_gpu(function) || matches_host(function)) {
-            struct Context {
-                pci::Config config;
-                pci::Address address;
-            } context{config, function.address};
-
-            GraphicsSnapshot graphics;
-            const RegisterReader reader{
-                &context, [](void* opaque, unsigned offset, unsigned width, uint64_t& value) {
-                    auto& c = *static_cast<Context*>(opaque);
-                    uint32_t raw;
-                    if (!c.config.read(c.config.context, c.address, offset, width, raw))
-                        return false;
-                    value = raw;
-                    return true;
-                }};
-            GraphicsHostSnapshot host;
-            if (matches_host(function)) {
-                if (survey_n100_graphics_host(reader, host)) {
-                    ++host_count;
-                    saved_host = host;
-                    host_segment = function.address.segment;
-                    KLOG(info, "iommu-survey", "graphics host GGC=%x BDSM=%x BGSM=%x",
-                         uint64_t(host.control), uint64_t(host.data), uint64_t(host.gtt));
-                    KLOG(info, "iommu-survey", "graphics host TSEGMB=%x TOLUD=%x (raw evidence)",
-                         uint64_t(host.tseg), uint64_t(host.low_top));
-                } else {
-                    KLOG(warning, "iommu-survey",
-                         "graphics host configuration unavailable or unstable");
-                }
-            } else if (survey_n100_graphics(reader, graphics)) {
-                ++gpu_count;
-                saved_gpu = graphics;
-                gpu_segment = function.address.segment;
-                KLOG(info, "iommu-survey", "graphics command=%x GGC=%x BDSM=%x:%x",
-                     uint64_t(graphics.command), uint64_t(graphics.control),
-                     uint64_t(graphics.base_high), uint64_t(graphics.base_low));
-                KLOG(info, "iommu-survey", "graphics BAR0=%x:%x BAR2=%x:%x (no sizing)",
-                     uint64_t(graphics.bars[1]), uint64_t(graphics.bars[0]),
-                     uint64_t(graphics.bars[3]), uint64_t(graphics.bars[2]));
-                KLOG(info, "iommu-survey", "graphics DSM=[%x,%x) reserved-map=%u (no authority)",
-                     graphics.data_begin, graphics.data_end,
-                     uint64_t(memory::boot_information().reserved_dma_memory(
-                         {graphics.data_begin, graphics.data_end})));
-            } else {
-                KLOG(warning, "iommu-survey",
-                     "graphics configuration absent, unsupported or unstable");
-            }
-        }
         Scope scope{};
         const auto result = resolve(io, inventory, config, i, scope);
         const char* reason = "unknown";
@@ -264,10 +142,6 @@ void report_handoff_obligations(const acpi::IoFirmware& io) {
                 inspect_intel_route(io, inventory, config, i, observed, reservations,
                                     io.dmar.count, obligations);
             if (inspected == ScopeError::none) {
-                if (matches_gpu(function) && obligations == 1) {
-                    ++reservation_count;
-                    saved_reservation = reservations[0];
-                }
                 KLOG(info, "iommu-survey",
                      "observed unit=%x requester=%x reserved-ranges=%u (no authority)",
                      observed.registers, uint64_t(observed.requester), uint64_t(obligations));
@@ -284,7 +158,11 @@ void report_handoff_obligations(const acpi::IoFirmware& io) {
                 KLOG(warning, "iommu-survey", "observational routing refused error=%u",
                      uint64_t(inspected));
             }
+            device::survey_controller_configuration(inventory, i, config, reservations,
+                inspected == ScopeError::none ? obligations : 0);
             memory::deallocate(reservations);
+        } else {
+            device::survey_controller_configuration(inventory, i, config, nullptr, 0);
         }
         const auto a = function.address;
         KLOG(info, "iommu-survey", "%u:%u:%u.%u BME=%u route=%s unit=%x", uint64_t(a.segment),
@@ -292,8 +170,6 @@ void report_handoff_obligations(const acpi::IoFirmware& io) {
              uint64_t((function.command >> 2) & 1), reason,
              result == ScopeError::none ? scope.registers : 0ull);
     }
-    if (gpu_count == 1 && host_count == 1 && reservation_count == 1 && gpu_segment == host_segment)
-        report_graphics_translations(saved_gpu, saved_host, saved_reservation);
     KLOG(info, "iommu-survey", "BME snapshot is not DMA drain, IRQ quiescence or firmware release");
 }
 }

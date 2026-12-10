@@ -23,11 +23,21 @@ INTERFACES = {
     'nic': [INCLUDE / 'nic_queue.h'] +
            [DATA / 'include/tunix/driver/nic_contract.hpp',
             DATA / 'include/tunix/driver/protocol.hpp'],
+    'regions': [INCLUDE / 'device_regions.h'],
+    'display': [INCLUDE / f for f in ('service_peer.h', 'display_console.h', 'display_inventory.h',
+                'display_surface.h', 'display_layout.h', 'display_pool.h', 'display_metadata.h', 'display_presentation.hpp')] +
+               [DATA / 'include/tunix/driver/directional_event.hpp'],
+    'render': [INCLUDE / 'render_allocation.h', INCLUDE / 'render_completion.h'],
+    'virgl': [INCLUDE / 'render.h'],
+    'virtio-gpu': [INCLUDE / 'virtio_gpu_layout.hpp', INCLUDE / 'virtio_ring_layout.hpp'],
+    # Immutable descriptor for existing revision 7 virtio GPU packages.
     'gpu': [INCLUDE / f for f in ('display_console.h', 'display_inventory.h',
             'display_surface.h', 'render.h', 'virtio_gpu_layout.hpp', 'virtio_ring_layout.hpp')],
 }
 CLASSES = {'edu': ['launch'], 'nic': ['launch', 'nic'], 'gpu': ['launch', 'gpu']}
 
+CLASSES['display'] = ['launch', 'display', 'regions']
+CLASSES['virtio-gpu'] = [*CLASSES['display'], 'render', 'virtio-gpu', 'virgl']
 
 for provider in ('e1000e', 'virtio-net', 'rtl8169'):
     CLASSES[provider] = ['launch', 'nic', provider]
@@ -40,8 +50,15 @@ def fingerprints():
         for path in paths:
             # The preprocessor handles quotes, comments, line continuations and
             # operators. -fpreprocessed leaves includes and macros unexpanded.
+            contents = path.read_bytes()
+            if name == 'gpu' and path.name == 'render.h':
+                # Revision 7 fingerprints the original combined header. Replay
+                # its ordering from the live definitions so drift still fails.
+                for header in INTERFACES['render']:
+                    declaration = header.read_bytes().split(b'#include <stdint.h>\n', 1)[1]
+                    contents = contents.replace(f'#include <tunix/{header.name}>'.encode(), declaration.strip())
             source = subprocess.check_output(['cpp', '-w', '-P', '-dD', '-fpreprocessed',
-                                              '-x', 'c++', '-'], input=path.read_bytes())
+                                              '-x', 'c++', '-'], input=contents)
             digest.update(path.name.encode() + b'\0' + source + b'\0')
         result[name] = digest.hexdigest()
     return result
@@ -57,7 +74,7 @@ def generate(output, release):
     constants = []
     for name, interfaces in CLASSES.items():
         contract = dict(format=1, target='x86_64-unknown-tunix', api=release,
-                        driver_class=('nic' if 'nic' in interfaces else name), interfaces={i: revisions[i] for i in interfaces})
+                        driver_class=('nic' if 'nic' in interfaces else 'gpu' if 'display' in interfaces else name), interfaces={i: revisions[i] for i in interfaces})
         descriptor = json.dumps(contract, separators=(',', ':'), sort_keys=True).encode()
         write_if_changed(output / (name + '.json'), descriptor + b'\n')
         identifier = name.replace('-', '_')
@@ -71,6 +88,11 @@ def generate(output, release):
                     ','.join(map(str, descriptor)) +
                     '\n.balign 4\n.section .note.GNU-stack,"",@progbits\n')
         write_if_changed(output / (name + '.S'), assembly.encode())
+    constants.append('constexpr struct { const char *name, *bytes; size_t size; } contracts[] = {')
+    for name in CLASSES:
+        ident = name.replace('-', '_')
+        constants.append(f'{{"{name}", {ident}, sizeof({ident}) - 1}},')
+    constants.append('};')
     write_if_changed(output / 'catalog.inc', ('\n'.join(constants) + '\n').encode())
 
 
@@ -87,6 +109,15 @@ def install(root, contracts):
     bindir.mkdir(parents=True, exist_ok=True)
     shutil.copy2(DATA / 'driverctl', bindir / 'driverctl')
     shutil.copytree(DATA / 'include', dest / 'include', dirs_exist_ok=True)
+    # Ship the exact public interface headers used to compute the installed
+    # notes. Native builds put this include directory ahead of the system SDK.
+    public_headers = {p for files in INTERFACES.values() for p in files if p.is_relative_to(INCLUDE)}
+    # Convenience client APIs are versioned by libc independently of the driver wire.
+    public_headers.update(INCLUDE / name for name in ('display_selection.h', 'display_frame.h'))
+    for source in sorted(public_headers):
+        target = dest / 'include/tunix' / source.relative_to(INCLUDE)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
 
 
 def package(directory, contracts, api):

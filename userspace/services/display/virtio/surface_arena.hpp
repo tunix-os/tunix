@@ -37,13 +37,16 @@ public:
         auto& serial = resource_owner_->last_resource_;
         return serial == UINT32_MAX ? 0 : ++serial;
     }
-    bool reserve(uint32_t width, uint32_t height, size_t command_pages, Extent& reservation) {
+    bool reserve(uint32_t width, uint32_t height, size_t command_pages, Extent& reservation,
+                 uint64_t extra_pixel_bytes = 0) {
         const uint64_t stride = uint64_t(width) * 4;
         if (!end_ || reservation.owner || !stride || !height || height > UINT32_MAX / stride ||
             resource_owner_->last_resource_ == UINT32_MAX || !command_pages || command_pages > end_ / 4096)
             return false;
         const auto pixels = stride * height;
-        const auto aligned = (pixels + 4095) & ~uint64_t(4095);
+        if (extra_pixel_bytes > UINT64_MAX - pixels - 4095)
+            return false;
+        const auto aligned = (pixels + extra_pixel_bytes + 4095) & ~uint64_t(4095);
         const uint64_t commands = command_pages * uint64_t(4096);
         if (aligned > end_ - commands)
             return false;

@@ -1,4 +1,6 @@
 #include <kernel/device_provider.hpp>
+#include <kernel/nic_info.hpp>
+#include <new>
 #include <kernel/debug.hpp>
 #include <kernel/nic_policy.hpp>
 #include <kernel/virtio_pci.hpp>
@@ -70,6 +72,11 @@ constexpr size_t command_offset = control_ring.bytes;
 constexpr size_t response_offset = command_offset + 4;
 static_assert(response_offset < wire::control_bytes);
 
+struct QueuePairs {
+    unsigned pairs, rx_depth, tx_depth;
+    size_t pair_bytes;
+};
+
 bool discover_queues(volatile uint32_t* r, QueueGeometry& geometry) {
     constexpr unsigned override = TUNIX_NIC_QUEUE_PAIRS;
     static_assert(override <= wire::maximum_pairs);
@@ -106,7 +113,10 @@ bool discover_queues(volatile uint32_t* r, QueueGeometry& geometry) {
     // This provider gives all pairs one stride. Use the smallest advertised
     // limit in each direction so heterogeneous queue maxima remain valid.
     const auto layout = wire::PairLayout::for_depths(depths[0], depths[1]);
-    geometry = {features.pairs, depths[0], depths[1], layout.bytes};
+    if (!layout.bytes || __builtin_mul_overflow(size_t(features.pairs), size_t(layout.bytes),
+                                                &geometry.queue_bytes))
+        return false;
+    new (geometry.transport) QueuePairs{features.pairs, depths[0], depths[1], layout.bytes};
     return drain(r);
 }
 
@@ -133,9 +143,10 @@ bool configure_queue(volatile uint32_t* r, unsigned q, unsigned depth, uint64_t 
 bool sanitize(volatile uint32_t* r, uint64_t control_frame, const QueueGeometry& geometry) {
     if (!drain(r)) return false;
     if (!control_frame) return true; // Firmware handoff: reset only, no grant yet.
-    const unsigned count = geometry.pairs;
-    const auto layout = wire::PairLayout::for_depths(geometry.rx_depth, geometry.tx_depth);
-    if (!layout.bytes || layout.bytes != geometry.pair_bytes)
+    const auto& queues = *static_cast<const QueuePairs*>(geometry.transport);
+    const unsigned count = queues.pairs;
+    const auto layout = wire::PairLayout::for_depths(queues.rx_depth, queues.tx_depth);
+    if (!layout.bytes || layout.bytes != queues.pair_bytes)
         return false;
 
     virtio::Features features;
@@ -146,9 +157,9 @@ bool sanitize(volatile uint32_t* r, uint64_t control_frame, const QueueGeometry&
     half(r, 16) = 0xffff; // No configuration-change vector in this bounded profile.
     for (unsigned pair = 0; pair < count; ++pair) {
         const auto base = 0x1000 + pair * layout.bytes;
-        if (!configure_queue(r, 2 * pair, geometry.rx_depth, base,
+        if (!configure_queue(r, 2 * pair, queues.rx_depth, base,
                              layout.receive.available, layout.receive.used, true) ||
-            !configure_queue(r, 2 * pair + 1, geometry.tx_depth, base + layout.tx_ring,
+            !configure_queue(r, 2 * pair + 1, queues.tx_depth, base + layout.tx_ring,
                              layout.transmit.available, layout.transmit.used, true))
             return false;
     }
@@ -167,7 +178,8 @@ void ack(volatile uint32_t* r) { const uint8_t value = byte(r, 0x1000); (void)va
 bool pending(volatile uint32_t* r) { return (byte(r, 0x1000) & 3) != 0; }
 
 bool start(volatile uint32_t* r, uint64_t control_frame, const QueueGeometry& geometry) {
-    const unsigned count = geometry.pairs;
+    const auto& queues = *static_cast<const QueuePairs*>(geometry.transport);
+    const unsigned count = queues.pairs;
     if (byte(r, 20) == 15) return true;
     if (byte(r, 20) != 11 || !count || count > tunix::virtio_net::maximum_pairs) return false;
     r[2] = 0;
@@ -181,7 +193,7 @@ bool start(volatile uint32_t* r, uint64_t control_frame, const QueueGeometry& ge
     byte(r, 20) = 15;
     if (byte(r, 20) != 15) return false;
     if (count > 1) {
-        const auto offset = count * geometry.pair_bytes;
+        const auto offset = count * queues.pair_bytes;
         auto* page = static_cast<volatile uint8_t*>(memory::physical_pointer({control_frame}));
         auto* words = reinterpret_cast<volatile uint16_t*>(page);
         struct Descriptor { uint64_t address; uint32_t length; uint16_t flags, next; };
@@ -224,9 +236,42 @@ uint64_t identity(volatile uint32_t* r) {
     return mac;
 }
 
-const Provider provider{&nic::virtio_policy, 16384, 4, quiescent, readback, drain, sanitize,
-                        noop, noop, ack, pending, ack, start, identity, 4, true, true, true, 1,
-                        discover_queues};
+bool validate_transport(const uint8_t (&config)[256], const virtio::Bar (&bars)[6],
+                        unsigned msix_cap, const DevicePolicy& policy, void*) {
+    virtio::Layout layout{};
+    return virtio::parse(config, bars, layout, virtio::Function::network) &&
+           virtio::reviewed_net_layout(layout) && virtio::delegated_notify(layout, msix_cap, policy);
+}
+bool describe_nic(volatile uint32_t* registers, const QueueGeometry& geometry, tunix_device_request& info) {
+    const auto& queues = *static_cast<const QueuePairs*>(geometry.transport);
+    return nic::describe(identity(registers), queues.pairs, queues.rx_depth, queues.tx_depth, info);
+}
+
+bool emulator_bars(void*, const pci::Function& f, pci::Bar* bars, size_t& count) {
+    // Modern-only QEMU layout: MSI-X BAR1 and 64-bit prefetchable BAR4/5.
+    // Size probing below must agree with these complete acquired extents.
+    if (f.bars[0] || f.bars[2] || f.bars[3] || !f.bars[1] ||
+        (f.bars[1] & 15) || (f.bars[4] & 15) != 12)
+        return false;
+    const auto base = (uint64_t(f.bars[5]) << 32) | (f.bars[4] & ~15ull);
+    if (!base || base > UINT64_MAX - 16384) return false;
+    bars[0] = {{f.bars[1], uint64_t(f.bars[1]) + 4096}, 1, false, false, false};
+    bars[1] = {{base, base + 16384}, 4, false, true, true};
+    count = 2;
+    return true;
+}
+
+const Provider provider{
+    .driver_class = DriverClass::ethernet, .driver_path = "/usr/libexec/drivers/virtio-net-drv",
+    .policy = &nic::virtio_policy, .register_bytes = 16384, .kernel_pages = 4,
+    .quiescent = quiescent, .readback = readback, .drain = drain, .sanitize = sanitize,
+    .mask = noop, .arm = noop, .ack = ack, .pending = pending, .clear = ack,
+    .start_io = start, .nic_info = describe_nic, .register_bar = 4, .register_wide = true,
+    .register_prefetch = true, .message_msix = true, .private_dma_pages = 1,
+    .discover_queues = discover_queues, .validate_transport = validate_transport,
+    .transport_bytes = sizeof(QueuePairs), .transport_align = alignof(QueuePairs),
+    .emulator_bars = emulator_bars
+};
 }
 
 const Provider& virtio_net_provider() { return provider; }

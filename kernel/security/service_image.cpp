@@ -6,6 +6,10 @@ extern "C" const uint8_t tunix_virtio_net_elf_start[], tunix_virtio_net_elf_end[
 #include <kernel/console.hpp>
 #include <kernel/driver_contract.hpp>
 #include <kernel/service_policy.hpp>
+#include <kernel/edu_policy.hpp>
+#include <kernel/nic_policy.hpp>
+#include <kernel/rtl8169_policy.hpp>
+#include <kernel/virtio_gpu_policy.hpp>
 
 extern "C" {
 extern const uint8_t tunix_display_policy_start[], tunix_display_policy_end[];
@@ -40,15 +44,18 @@ namespace {
 struct Entry {
     const uint8_t *image, *end, *record, *record_end;
     Role role;
+    const device::DevicePolicy* device_policy = nullptr;
 };
 
 const Entry entries[] = {
     {tunix_display_policy_start, tunix_display_policy_end, tunix_service_display_policy_record_start,
      tunix_service_display_policy_record_end, Role::display_policy},
+#if !TUNIX_DISPLAY_DISK_ONLY_TEST
     {tunix_gpu_start, tunix_gpu_end, tunix_service_gpu_record_start,
-     tunix_service_gpu_record_end, Role::gpu_driver},
-    {tunix_virtio_net_elf_start, tunix_virtio_net_elf_end, tunix_virtio_net_record_start, tunix_virtio_net_record_end, Role::nic_driver},
-    {tunix_rtl8169_elf_start, tunix_rtl8169_elf_end, tunix_rtl8169_record_start, tunix_rtl8169_record_end, Role::nic_driver},
+     tunix_service_gpu_record_end, Role::gpu_driver, &device::gpu::virtio_policy},
+#endif
+    {tunix_virtio_net_elf_start, tunix_virtio_net_elf_end, tunix_virtio_net_record_start, tunix_virtio_net_record_end, Role::nic_driver, &device::nic::virtio_policy},
+    {tunix_rtl8169_elf_start, tunix_rtl8169_elf_end, tunix_rtl8169_record_start, tunix_rtl8169_record_end, Role::nic_driver, &device::nic::rtl8169_policy},
     {tunix_storage_start, tunix_storage_end, tunix_service_storage_record_start,
      tunix_service_storage_record_end, Role::storage},
     {tunix_user_start, tunix_user_end, tunix_service_user_record_start,
@@ -66,25 +73,18 @@ const Entry entries[] = {
     {tunix_init_start, tunix_init_end, tunix_service_init_record_start,
      tunix_service_init_record_end, Role::init},
     {tunix_edu_driver_start, tunix_edu_driver_end, tunix_service_edu_record_start,
-     tunix_service_edu_record_end, Role::edu_driver},
+     tunix_service_edu_record_end, Role::edu_driver, &device::edu::policy},
     {tunix_nic_driver_start, tunix_nic_driver_end, tunix_service_nic_record_start,
-     tunix_service_nic_record_end, Role::nic_driver},
+     tunix_service_nic_record_end, Role::nic_driver, &device::nic::policy},
 };
 #include "catalog.inc"
 
 bool compatible(const Entry& entry) {
-    const size_t bytes = entry.end - entry.image;
-    switch (entry.role) {
-    case Role::edu_driver: return matches_contract(entry.image, bytes, edu, sizeof(edu) - 1);
-    case Role::nic_driver:
-        if (entry.image == tunix_rtl8169_elf_start)
-            return matches_contract(entry.image, bytes, rtl8169, sizeof(rtl8169) - 1);
-        if (entry.image == tunix_virtio_net_elf_start)
-            return matches_contract(entry.image, bytes, virtio_net, sizeof(virtio_net) - 1);
-        return matches_contract(entry.image, bytes, e1000e, sizeof(e1000e) - 1);
-    case Role::gpu_driver: return matches_contract(entry.image, bytes, gpu, sizeof(gpu) - 1);
-    default: return true;
-    }
+    if (!entry.device_policy) return true;
+    for (const auto& contract : contracts)
+        if (contract_named(contract.name, entry.device_policy->sdk))
+            return matches_contract(entry.image, entry.end - entry.image, contract.bytes, contract.size);
+    return false;
 }
 
 bool ready = false;
@@ -153,11 +153,7 @@ bool backing(Role role, const uint8_t*& image, size_t& bytes, uint64_t policy) {
         return false;
     }
     for (const auto& entry : entries) {
-        if (entry.role == role) {
-            if (role == Role::nic_driver &&
-                entry.image != (policy == 4 ? tunix_rtl8169_elf_start :
-                                policy == 3 ? tunix_virtio_net_elf_start :
-                                policy == 2 ? tunix_nic_driver_start : nullptr)) continue;
+        if (entry.role == role && (entry.device_policy ? entry.device_policy->id : 0) == policy) {
             image = entry.image;
             bytes = entry.end - entry.image;
             return true;

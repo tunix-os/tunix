@@ -2,6 +2,9 @@
 
 namespace kernel::pci {
 namespace {
+OwnedArray<const DeviceAcquisition*> retained;
+size_t retained_count;
+
 bool same(const Bar& a, const Bar& b) {
     return a.index == b.index && a.range.begin == b.range.begin && a.range.end == b.range.end &&
            a.io == b.io && a.wide == b.wide && a.prefetch == b.prefetch;
@@ -104,4 +107,28 @@ bool acquire_device(const Catalog& catalog, const Inventory& inventory, uint64_t
     result.state = AcquisitionState::acquired;
     return true;
 }
+bool retain_acquisition(const Catalog& catalog, const DeviceAcquisition& owned) {
+    if (owned.state != AcquisitionState::acquired || !owned.owner ||
+        !owned.epoch || owned.epoch != catalog.epoch ||
+        !owned.record || owned.record > catalog.count ||
+        (retained_count && retained[retained_count - 1]->record >= owned.record) ||
+        !retained.ensure(retained_count + 1))
+        return false;
+    retained[retained_count++] = &owned;
+    return true;
+}
+
+const DeviceAcquisition* retained_acquisition(uint64_t epoch, uint64_t record) {
+    size_t first = 0, end = retained_count;
+    while (first < end) {
+        const size_t mid = first + (end - first) / 2;
+        const auto* entry = retained[mid];
+        if (entry->record == record)
+            return entry->epoch == epoch ? entry : nullptr;
+        if (entry->record < record) first = mid + 1;
+        else end = mid;
+    }
+    return nullptr;
+}
+
 }

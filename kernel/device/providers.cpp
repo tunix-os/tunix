@@ -68,13 +68,9 @@ bool unsupported(volatile uint32_t*, uint64_t, const QueueGeometry&) {
     return false;
 }
 
-uint64_t no_identity(volatile uint32_t*) {
-    return 0;
-}
-
-const Provider edu_provider{&edu::policy, 1u << 20,     1,           edu_quiescent, edu_readback,
+const Provider edu_provider{DriverClass::diagnostic, "/usr/libexec/drivers/edu-drv", &edu::policy, 1u << 20,     1,           edu_quiescent, edu_readback,
                             edu_drain,    edu_sanitize, noop,        noop,          noop,
-                            edu_pending,  edu_ack,      unsupported, no_identity};
+                            edu_pending,  edu_ack,      unsupported, nullptr};
 }
 
 const Provider* reviewed_provider(const pci::Function& function) {

@@ -33,6 +33,8 @@ struct DevicePolicy {
     size_t region_count = 0;
     const char* effects = nullptr; ///< Review description, not an executable filter.
     DeviceLimits limits{};
+    const char* sdk = nullptr; ///< Exact SDK descriptor for this reviewed device.
+    const char* legacy_sdk = nullptr; ///< Optional compatible installed driver contract.
 };
 
 bool valid_policy(const DevicePolicy&);

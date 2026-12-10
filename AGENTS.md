@@ -24,6 +24,15 @@ project's overarching priority. Ordinary ext2 data/metadata writes use Linux-sty
 buffering and explicit synchronization; preserve these documented semantics rather than restoring
 per-edit durability by default.
 
+- **Never assume a particular device, firmware or machine layout in core Tunix
+  code.** Trace every hardware-dependent value from discovery through the
+  kernel, SDK, services and applications. Keep specification constants in the
+  backend that implements them. A quirk needs evidence of the deviation and
+  the narrowest applicable match. If discovery cannot prove an assignment,
+  preserve the current owner and report the missing evidence. For new shared
+  interfaces, exercise a second, materially different layout or provider.
+  QEMU defaults, one board's boot log and enumeration order establish no ABI.
+  See the [display portability audit](docs/display-portability-audit.md).
 - Design for many cores, processes, devices and bursts. Avoid arbitrary workload
   caps. Distinguish hardware/ABI constraints, accountable resource budgets,
   tunable defaults and scheduling quanta. Prefer demand-funded owner-local state,
@@ -312,10 +321,21 @@ first boot, USB login, persistence and clean power-off with no internal disk.
 ## Display drivers
 
 Read docs/display-contract.md and docs/display-driver-plan.md before changing
-scanout ownership. Run test-virtio-gpu-production and test-virtio-gpu-guest
+scanout ownership. Run test-display-portability for the independent SDK wire fixture
+(nonzero pixel offset, padded rows, sparse outputs, equal-size timings and delayed
+source consumption). Run test-display-multiple-uefi with QEMU_VIRGL=1 under
+both IOMMUs for reversed PCI order, scoped render lookup and VT failover to a
+different GPU and screen size. Use `test-wayland-login DISPLAY_TEST_SECOND_GPU=1`
+for display policy candidate delegation and graphical login. Qualify buffer reuse
+with `test-tvvt-native DISPLAY_TEST_RETAIN_FRONT=1 TVVT_NATIVE_RENDERER=pixman
+TVVT_NATIVE_PANEL=waybar`. This fixture uses padded rows and releases each
+source only after displacement. Run with both virtual IOMMU vendors.
+Run test-virtio-gpu-production and test-virtio-gpu-guest
 sequentially with each virtual IOMMU vendor. The production-driver test checks
 the advertised mode on screen. The self-test adds resize and restart coverage.
 Keep firmware output visible through discovery and resource preparation.
+For two simultaneous renderers, see the optional VT-d VFIO-user fixture in
+`tests/display/README.md`.
 For application rendering, read the offscreen section in docs/display-contract.md.
 Use QEMU_VIRGL=1 for both GPU test targets and both IOMMU vendors.
 Run test-mesa-egl for packaged Mesa, internal VirGL command validation,

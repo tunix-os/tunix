@@ -1,7 +1,7 @@
 #include <kernel/render_allocation.hpp>
 #include <kernel/poll.hpp>
 #include "../proc/user_internal.hpp"
-#include <tunix/render.h>
+#include <tunix/render_allocation.h>
 #include <new>
 
 namespace kernel::device::render_allocation {

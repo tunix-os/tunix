@@ -1,5 +1,6 @@
 #include <tunix/login.h>
 #include <tunix/display_console.h>
+#include <tunix/display_metadata.h>
 #include "../proc/user_internal.hpp"
 #include <kernel/heap.hpp>
 #include <new>
@@ -379,6 +380,29 @@ long ioctl(Instance& target, uint64_t command, vfs::Transfer& transfer, uint64_t
             message.terminal = wire(target);
         return physical ? service::call(message) : pty::call(target, message);
     };
+    if (command == TU_DISPLAY_TIMING_IOCTL) {
+        if (!physical || master)
+            return -TU_ENOTTY;
+        tunix_display_timing_control timing{};
+        if (!transfer.in(transfer.context, 0, &timing, sizeof(timing)))
+            return -TU_EFAULT;
+        const bool setting = timing.operation == TU_DISPLAY_TIMING_SET;
+        if (!setting && timing.operation != TU_DISPLAY_TIMING_QUERY)
+            return -TU_EINVAL;
+        if (setting && !user::may_administer_machine(*user::current_task()->process))
+            return -TU_EPERM;
+        Admission admission(target);
+        if (!live()) return -TU_EIO;
+        tunix_terminal_message message{};
+        static_assert(sizeof(timing) <= sizeof(message.data));
+        message.operation = TU_TERMINAL_MODE;
+        message.size = sizeof(timing);
+        __builtin_memcpy(message.data, &timing, sizeof(timing));
+        const auto result = call(message);
+        if (result < 0 || setting) return result;
+        if (message.size != sizeof(timing)) return -TU_EIO;
+        return transfer.out(transfer.context, 0, message.data, sizeof(timing)) ? 0 : -TU_EFAULT;
+    }
     if (command == TU_DISPLAY_CONSOLE_IOCTL) {
         if (!physical || master)
             return -TU_ENOTTY;

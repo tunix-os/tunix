@@ -20,7 +20,6 @@
 
 namespace kernel::iommu::dmar {
 namespace {
-using namespace device::intel_gop;
 
 struct Work {
     pci::Config config{};
@@ -28,10 +27,8 @@ struct Work {
     uint64_t epoch = 0;
     bool claimed = false, stopped = false, attempted = false, published = false;
     bool verified = false;
-    GraphicsSnapshot gpu{};
-    GraphicsHostSnapshot host{};
-    ReservedMemory graphics{};
     struct Controller {
+        OwnedArray<ReservedMemory> preserved;
         device::ControllerStop stop{};
         device::ResourceToken registers{};
         uint64_t base = 0;
@@ -215,10 +212,20 @@ bool review(void*, const pci::Function& f, const Scope& scope, const ReservedMem
     uint32_t command;
     if (!read(f, 4, 2, command))
         return false;
-    if (d->kind == Kind::graphics)
-        return count == 1 && memory::boot_information().reserved_dma_memory({ranges[0].begin, ranges[0].end}) &&
-               (!work.claimed || (ranges[0].begin == work.graphics.begin && ranges[0].end == work.graphics.end)) &&
-               (command & 7) == 7;
+    if (d->kind == Kind::graphics) {
+        if (!device::intel_gop::supports_preservation(f, count, command))
+            return false;
+        const auto* prior = work.claimed ?
+            &work.controllers[&f - work.inventory->functions.data].preserved : nullptr;
+        if (prior && prior->size != count) return false;
+        for (size_t n = 0; n < count; ++n) {
+            const auto& range = ranges[n];
+            if (!memory::boot_information().reserved_dma_memory({range.begin, range.end}) ||
+                (prior && ((*prior)[n].begin != range.begin || (*prior)[n].end != range.end)))
+                return false;
+        }
+        return true;
+    }
     if (count)
         return false;
     if (d->kind == Kind::host)
@@ -497,14 +504,27 @@ bool retire_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
             return false;
         }
     }
-    for (size_t u = 0; u < plan.count(); ++u)
-        if (plan.preserved(u) && !qualify_graphics(config, inventory, work.gpu, work.host, work.graphics))
-            return false;
-    for (size_t i = 0; i < work.extent_count; ++i) {
-        const auto& e = work.extents[i];
-        if (e.kind == device::SpaceKind::memory && e.begin < work.graphics.end &&
-            work.graphics.begin < e.end)
-            return false;
+    for (size_t u = 0; u < plan.count(); ++u) {
+        for (size_t n = 0; const auto* retained = plan.preserved(u, n); ++n) {
+            size_t i = 0;
+            while (i < inventory.count && (inventory.functions[i].address.segment != plan.unit(u)->scope.segment ||
+                                           requester(inventory.functions[i]) != retained->requester))
+                ++i;
+            if (i == inventory.count || !device::intel_gop::qualify_graphics(
+                    config, inventory, i, retained->ranges.data, retained->count))
+                return false;
+            auto& saved = work.controllers[i].preserved;
+            if (saved.size || !saved.allocate(retained->count)) return false;
+            for (size_t r = 0; r < retained->count; ++r) {
+                const auto range = retained->ranges[r];
+                for (size_t j = 0; j < work.extent_count; ++j) {
+                    const auto& e = work.extents[j];
+                    if (e.kind == device::SpaceKind::memory && e.begin < range.end && range.begin < e.end)
+                        return false;
+                }
+                saved[r] = range;
+            }
+        }
     }
     work.claimed = true;
     KLOG(warning, "dmar-handoff",

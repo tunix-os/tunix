@@ -109,22 +109,16 @@ bool TakeoverPlan::prepare_impl(const acpi::IoFirmware& firmware, const pci::Dis
             platform_only_[i] = true;
         }
         if (ranges_count) {
-            auto& dma = preserved_[unit];
-            // No aliases or multiple preserved devices in this first provider.
-            if (dma.count)
-                return false;
-            for (size_t j = 0; j < i; ++j)
-                if (membership_[j] == unit && sources_[j].requester == source.requester)
-                    return false;
+            auto& reservations = preserved_[unit];
+            if (!reservations.requesters.ensure(reservations.count + 1)) return false;
+            auto& dma = reservations.requesters[reservations.count];
             if (!dma.ranges.allocate(ranges_count))
                 return false;
             dma.requester = source.requester;
             dma.count = ranges_count;
             for (size_t n = 0; n < ranges_count; ++n)
                 dma.ranges[n] = ranges[n];
-            retained_dma_[i] = true;
-        } else if (preserved_[unit].count && preserved_[unit].requester == source.requester) {
-            return false;
+            retained_dma_[i] = ++reservations.count;
         }
         auto& selected = units_[unit];
         ++selected.members;
@@ -135,7 +129,10 @@ bool TakeoverPlan::prepare_impl(const acpi::IoFirmware& firmware, const pci::Dis
                 error_ = ScopeError::ambiguous;
                 return false; // One actual requester cannot belong to two engines.
             }
-            alias |= membership_[j] == unit && sources_[j].requester == source.requester;
+            if (membership_[j] == unit && sources_[j].requester == source.requester) {
+                if (retained_dma_[i] || retained_dma_[j]) return false;
+                alias = true;
+            }
         }
         if (!alias)
             ++selected.requesters;
@@ -191,10 +188,11 @@ bool TakeoverPlan::inspect(size_t i, bool stopped) const {
     const auto* record = catalog_->lookup(epoch_, i + 1);
     uint32_t identity, command;
     if (physical_.review) {
-        const auto& dma = preserved_[membership_[i]];
+        const auto* dma = retained_dma_[i]
+            ? &preserved_[membership_[i]].requesters[retained_dma_[i] - 1] : nullptr;
         if (!physical_.review(physical_.context, f, sources_[i],
-                              retained_dma_[i] ? dma.ranges.data : nullptr,
-                              retained_dma_[i] ? dma.count : 0))
+                              dma ? dma->ranges.data : nullptr,
+                              dma ? dma->count : 0))
             return false;
     }
     return record && record->address == f.address &&
@@ -264,9 +262,9 @@ bool TakeoverPlan::covers(size_t index, uint16_t requester) const {
     return found;
 }
 
-const PreservedDma* TakeoverPlan::preserved(size_t index) const {
-    return ready_ && current() && index < count_ && preserved_[index].count
-        ? &preserved_[index] : nullptr;
+const PreservedDma* TakeoverPlan::preserved(size_t index, size_t ordinal) const {
+    return ready_ && current() && index < count_ && ordinal < preserved_[index].count
+        ? &preserved_[index].requesters[ordinal] : nullptr;
 }
 
 bool TakeoverPlan::consume(size_t index, Scope& output) {

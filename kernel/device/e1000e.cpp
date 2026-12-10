@@ -1,4 +1,5 @@
 #include <kernel/device_provider.hpp>
+#include <kernel/nic_info.hpp>
 #include <kernel/nic_policy.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/clock.hpp>
@@ -98,8 +99,31 @@ uint64_t identity(volatile uint32_t* r) {
     return uint64_t(r[0x5400 / 4]) | (uint64_t(r[0x5404 / 4] & 0xffff) << 32);
 }
 
-const Provider provider{&nic::policy, 128u * 1024, 32,  quiescent, readback, drain,    sanitize,
-                        mask,         arm,         ack, pending,   ack,      start_io, identity};
+bool emulator_bars(void*, const pci::Function& f, pci::Bar* bars, size_t& count) {
+    // Complete e1000e model extents, not a physical-firmware handoff claim.
+    constexpr uint64_t sizes[]{128 * 1024, 128 * 1024, 32, 16 * 1024};
+    for (unsigned i = 0; i < 4; ++i) {
+        const bool port = i == 2;
+        const auto base = uint64_t(f.bars[i] & (port ? ~3u : ~15u));
+        if (!base || bool(f.bars[i] & 1) != port || (!port && (f.bars[i] & 15))) {
+            return false;
+        }
+        bars[i] = {{base, base + sizes[i]}, uint8_t(i), port, false, false};
+    }
+    if (f.bars[4] || f.bars[5]) {
+        return false;
+    }
+    count = 4;
+    return true;
+}
+
+const Provider provider{
+    .driver_class = DriverClass::ethernet, .driver_path = "/usr/libexec/drivers/e1000e-drv",
+    .policy = &nic::policy, .register_bytes = 128u * 1024, .kernel_pages = 32,
+    .quiescent = quiescent, .readback = readback, .drain = drain, .sanitize = sanitize,
+    .mask = mask, .arm = arm, .ack = ack, .pending = pending, .clear = ack,
+    .start_io = start_io, .nic_info = nic::single_queue<identity>, .emulator_bars = emulator_bars
+};
 }
 
 const Provider& e1000e_provider() {

@@ -19,6 +19,7 @@ struct frame_probe probe;
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <tunix/seat.h>
+#include <tunix/display_selection.h>
 #include <unistd.h>
 
 static int stop(int signal, void *display) {
@@ -144,7 +145,8 @@ int main(int argc, char **argv) {
     bool accelerated = false;
     bool managed_seat = false, local_session = false;
     char **client_argv = NULL;
-    int bootstrap = -1, scope = -1, seat_fd = -1, connector = 0;
+    int bootstrap = -1, scope = -1, seat_fd = -1;
+    unsigned connector = TU_DISPLAY_CONNECTED_OUTPUT;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--") && i + 1 < argc) {
             client_argv = &argv[i + 1];
@@ -177,8 +179,10 @@ int main(int argc, char **argv) {
             if ((seat_fd = descriptor(argv[++i])) < 0)
                 return 2;
         } else if (!strcmp(argv[i], "--connector") && i + 1 < argc) {
-            if ((connector = descriptor(argv[++i])) < 0)
+            const int selected = descriptor(argv[++i]);
+            if (selected < 0)
                 return 2;
+            connector = (unsigned)selected;
         } else {
             fprintf(stderr, "usage: tunix-compositor [--socket NAME] [--size WIDTHxHEIGHT] "
                     "[--display-fd FD | --supervisor-fd FD] [--seat-fd FD | --managed-seat | --local-session] "
@@ -226,6 +230,8 @@ int main(int argc, char **argv) {
     if (!display)
         return 1;
     struct Scene scene = {0};
+    output.synthetic = scope < 0 && !accelerated;
+    if (!output.synthetic) output.refresh_mhz = 0;
     const bool opened = accelerated ? graphics_start(&output, scope, connector)
                                     : output_start(&output, &backend, scope, connector);
     if (!opened || !scene_start(&scene, display, &output)) {

@@ -22,7 +22,11 @@ int main() {
     assert(!lookup(Role::none) && !lookup(Role(0xffffffff)));
     const auto& gpu = *lookup(Role::gpu_driver);
     const auto& gpu_policy = device::gpu::virtio_policy;
-    assert(valid_launch(gpu, *launch(Role::gpu_driver)));
+    auto display = *launch(Role::gpu_driver);
+    assert(!display.executable[0] && !display.device_policy && !valid_launch(gpu, display));
+    strcpy(display.executable, "/usr/libexec/drivers/test-display-drv");
+    display.device_policy = gpu_policy.id;
+    assert(valid_launch(gpu, display));
     assert(may_launch(*lookup(Role::init), gpu.role));
     assert(eligible_device(gpu, gpu_policy.id, gpu_policy.limits));
     assert(!eligible_device(*lookup(Role::nic_driver), gpu_policy.id, gpu_policy.limits));

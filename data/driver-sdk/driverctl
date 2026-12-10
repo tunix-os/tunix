@@ -33,6 +33,7 @@ message() {
     # Verify the note against the selected SDK before endorsing the ELF.
     profiles=$3
     [ "$3" != nic ] || profiles="nic e1000e virtio-net rtl8169"
+    [ "$3" != gpu ] || profiles="gpu display virtio-gpu"
     matched=false
     for profile in $profiles; do
         if cmp -s "$tmp/contract" "${TUNIX_DRIVER_SDK:-/usr/share/tunix/driver-sdk}/$profile.note"; then

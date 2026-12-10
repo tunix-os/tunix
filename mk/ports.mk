@@ -353,7 +353,7 @@ test-driver-sdk: driver-sdk-package
 .PHONY: test-driver-contract
 test-driver-contract: driver-sign
 	$(HOST_CXX) -std=c++20 -Iinclude -Ikernel/include tests/driver-sdk/contract.cpp -o "$(DRIVER_SIGN_DIR)/contract-test"
-	@set -e; for spec in 'edu-drv edu' 'virtio-net-drv virtio-net' 'e1000e-drv e1000e' 'rtl8169-drv rtl8169' 'virtio-gpu-drv gpu'; do \
+	@set -e; for spec in 'edu-drv edu' 'virtio-net-drv virtio-net' 'e1000e-drv e1000e' 'rtl8169-drv rtl8169' 'virtio-gpu-drv virtio-gpu'; do \
 	  set -- $$spec; "$(DRIVER_SIGN_DIR)/contract-test" "$(BUILD_DIR)/userspace/$$1.elf" "$(DRIVER_CONTRACT_DIR)/$$2.json"; \
 	done
 root-programs: driver-sign

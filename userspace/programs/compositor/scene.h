@@ -3,12 +3,15 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <pixman.h>
+#include <tunix/display_metadata.h>
 #include <wayland-server-core.h>
 
 /* The output owns its rendering storage and presentation lease. Successful
  * presentation leaves the scene free to update its local render target. */
 struct Output {
     unsigned width, height, refresh_mhz;
+    bool synthetic;
+    struct tunix_display_metadata metadata;
     pixman_image_t *pixels;
     struct Graphics *gpu;
     int (*present)(struct Output *, const pixman_region32_t *);

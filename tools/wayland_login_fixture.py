@@ -79,6 +79,9 @@ class GraphicalLoginFixture(LoginFixture):
             if ('Tunix Wayland compositor ready' not in observed or 'cede foreground:' in observed or
                     not {'revoked:0', 'revoked:1'}.intersection(observed.splitlines())):
                 raise RuntimeError('foreground revocation failed: ' + observed)
+            # Forced foreground withdrawal can return the serial shell prompt
+            # before display-srv has restored the physical text seat.
+            self.expect_output(False)
             command('passwd root')
             self.stage = 8
         elif self.stage == 8:
@@ -109,14 +112,15 @@ class GraphicalLoginFixture(LoginFixture):
         elif self.stage == 16 and prompt:
             if 'wl-exit:0' not in observed.splitlines():
                 raise RuntimeError('graphical logout failed: ' + observed)
-            command('startwayland -- /usr/bin/wayland-scene-test --output 1920x1080 && '
+            command('displayctl modes && displayctl set-mode 0 && '
+                    'startwayland -- /usr/bin/wayland-scene-test --output 1920x1080 && '
                     'displayctl set 1280x720 && '
                     'startwayland -- /usr/bin/wayland-scene-test --output 1280x720 && '
                     'displayctl set 1920x1080; echo output-status:$?')
             self.stage = 27
         elif self.stage == 27 and prompt:
-            required = {'Wayland output TUNIX-1 1920x1080 scale=1 passed',
-                        'Wayland output TUNIX-1 1280x720 scale=1 passed', 'output-status:0'}
+            required = {'0: 1920x1080 current', 'Wayland output 1920x1080 scale=1 passed',
+                        'Wayland output 1280x720 scale=1 passed', 'output-status:0'}
             if not required <= set(observed.splitlines()):
                 raise RuntimeError('native Wayland output mode qualification failed: ' + observed)
             command('startwayland -- /usr/bin/wayland-session-test kill-compositor; echo crash:$?')

@@ -55,11 +55,30 @@ static void qemu_gpu_layout() {
     assert(parse(config, bars, gpu, Function::gpu));
     assert(gpu.notify.bar == 2 && gpu.notify.offset == 0x3000 && gpu.vectors == 3);
     assert(reviewed_gpu_layout(gpu) && !reviewed_net_layout(gpu));
+    gpu.notify_multiplier = 8;
+    uint32_t doorbell;
+    assert(reviewed_gpu_layout(gpu) && notify_offset(gpu, 3, doorbell) && doorbell == 24);
     gpu.common.offset = 0; // VGA registers at the start of BAR2 must remain private.
     assert(!reviewed_gpu_layout(gpu));
 }
 
 int main() {
+    // Standard MSI-X on a device without any virtio capabilities. The table
+    // crosses a page boundary and the pending bits live in a different BAR.
+    uint8_t config[256]{};
+    config[0x60] = 0x11;
+    put(config + 0x62, 127, 2);
+    put(config + 0x64, 0xff8 | 3, 4);
+    put(config + 0x68, 1, 4);
+    Bar owned[6]{};
+    owned[3] = {8192, true};
+    owned[1] = {4096, true};
+    uint16_t vectors;
+    Region table, pending;
+    assert(kernel::pci::message_table::decode(config, 0x60, owned, vectors, table, pending));
+    assert(vectors == 128 && table.offset == 0xff8 && table.bytes == 2048 && pending.bar == 1);
+    owned[3].bytes = 4096;
+    assert(!kernel::pci::message_table::decode(config, 0x60, owned, vectors, table, pending));
     qemu_gpu_layout();
     uint8_t c[256];
     Bar bars[6]{};

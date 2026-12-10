@@ -9,6 +9,12 @@ data through shared memory. IOMMUs isolate device DMA. Qualified WAITPKG or
 MWAITX instructions let cooperating threads wait briefly before parking.
 UINTR and FRED remain research directions.
 
+Hardware-independent code consumes discovered capabilities, resources and
+ownership records. Device protocols belong in the drivers that implement
+them. A firmware fixup needs an observed deviation and a narrowly matched
+owner. Carry this distinction through the SDK, services and applications.
+The [display audit](display-portability-audit.md) gives a worked example.
+
 Three priorities guide implementation decisions:
 
 - **Scale with demand.** Size device tables from discovery and grow queues

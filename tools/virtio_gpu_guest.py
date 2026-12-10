@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -13,13 +14,14 @@ from qemu_affinity import Qmp, host_topology, plan, pin_vcpus, pin_helpers, veri
 from qemu_platform import GUEST_MEMORY_MIB, iommu_flags, native_wait_args, native_wait_profile
 
 
-def qualify(args, work, console_check=None):
+def qualify(args, work, console_check=None, remote_socket=None, diagnostics=None):
     variables = work / 'vars.fd'
     shutil.copyfile(args.vars, variables)
     serial, control, qtest = (work / name for name in ('serial', 'qmp', 'qtest'))
     gl = getattr(args, 'virgl', False)
     model = 'virtio-vga-gl' if gl else 'virtio-vga'
     display = getattr(args, 'display', None) or ('egl-headless' if gl else 'none')
+    primary_slot, secondary_slot = (4, 2) if getattr(args, 'reverse_ports', False) else (2, 4)
     gpu = f'{model},bus=gpurp,iommu_platform=on,max_outputs=1'
     if getattr(args, 'boot_size', None):
         width, height = args.boot_size
@@ -28,18 +30,34 @@ def qualify(args, work, console_check=None):
         # Exhaust backend resources on a 4K candidate while overlapping 720p
         # and 1080p fronts can still be admitted.
         gpu += ',max_hostmem=32M'
-    command = [args.qemu, '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
+    iommu = iommu_flags(args.vendor)
+    machine = 'q35,kernel-irqchip=split'
+    memory = []
+    if remote_socket:
+        machine += ',memory-backend=guest'
+        memory = ['-object', f'memory-backend-memfd,id=guest,share=on,size={GUEST_MEMORY_MIB}M']
+        iommu = [arg + ',caching-mode=on' if arg.startswith('intel-iommu,') else arg
+                 for arg in iommu]
+    command = [args.qemu, *memory, '-machine', machine, '-accel', 'kvm',
                '-m', str(GUEST_MEMORY_MIB), '-smp', '2',
                *native_wait_args('host,migratable=off', native_wait_profile()),
                '-drive', f'file={args.image},format=raw,if=ide,index=0', '-snapshot',
                '-drive', f'if=pflash,format=raw,unit=0,readonly=on,file={args.code}',
                '-drive', f'if=pflash,format=raw,unit=1,file={variables}',
                '-vga', 'none', '-display', display, '-nic', 'none', '-monitor', 'none',
-               '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
+               '-device', f'pcie-root-port,id=gpurp,bus=pcie.0,addr={primary_slot},chassis=1',
                '-device', gpu,
-               *iommu_flags(args.vendor), '-serial', f'file:{serial}',
+               *iommu, '-serial', f'file:{serial}',
                '-qmp', f'unix:{control},server=on,wait=off',
                '-qtest', f'unix:{qtest},server=on,wait=off', '-qtest-log', '/dev/null', '-S']
+    two = getattr(args, 'two_gpus', False)
+    if two:
+        secondary = 'virtio-vga,bus=secondary,iommu_platform=on,max_outputs=1,xres=1024,yres=768'
+        if remote_socket:
+            secondary = json.dumps({'driver': 'vfio-user-pci', 'bus': 'secondary', 'rombar': 0,
+                                    'socket': {'type': 'unix', 'path': str(remote_socket)}})
+        command += ['-device', f'pcie-root-port,id=secondary,bus=pcie.0,addr={secondary_slot},chassis=4',
+                    '-device', secondary]
     if gl:
         command += ['-vnc', f'unix:{work}/display.sock']
 
@@ -71,9 +89,14 @@ def qualify(args, work, console_check=None):
     placement = plan(host_topology(), 2, 1) if getattr(args, 'affinity_report', None) else None
     if placement:
         command = ['taskset', '-c', ','.join(map(str, placement['helper_cpus'])), *command]
-    process = subprocess.Popen(command)
+    process = subprocess.Popen(command, stderr=diagnostics)
     try:
-        configure(qtest, True, ports=(2, 3, 5) if getattr(args, "root", None) else (2,))
+        ports = [primary_slot]
+        if two:
+            ports.append(secondary_slot)
+        if getattr(args, 'root', None):
+            ports.extend((3, 5))
+        configure(qtest, True, ports=ports)
         record = None
         if placement:
             monitor = Qmp(control, process)
@@ -100,6 +123,18 @@ def qualify(args, work, console_check=None):
                 record['after'] = verify_affinity(process, record)
                 args.affinity_report.write_text(json.dumps(record, indent=2) + '\n')
             return
+        if two:
+            deadline = time.monotonic() + 45
+            while process.poll() is None and time.monotonic() < deadline:
+                log = serial.read_bytes()
+                scoped = f'console-test: scoped display providers=2 renderers={int(gl) + int(bool(remote_socket))}'.encode()
+                if (scoped in log and b'console-test: terminal rebound to surviving GPU' in log and
+                        b'console-test: replacement GPU repainted terminal' in log):
+                    print('Two GPU drivers enrolled; the selected display restarted and repainted the VT')
+                    return
+                if b'[panic]' in log: break
+                time.sleep(.1)
+            raise RuntimeError(log[-4000:])
         checkpoint()
         deadline = time.monotonic() + 120
         live_pixels = False
@@ -210,11 +245,32 @@ if __name__ == '__main__':
     for option in ('qemu', 'image', 'code', 'vars'):
         parser.add_argument('--' + option, required=True)
     parser.add_argument('--virgl', action='store_true', help='use the accelerated model and qualify 3D transport in self-test guests')
+    parser.add_argument('--two-gpus', action='store_true', help='check two independently discovered GPU scopes')
     parser.add_argument('--production', action='store_true',
                         help='verify the ordinary driver with only the supervisor client instrumented')
     parser.add_argument('--vendor', choices=('amd', 'intel'), required=True)
     parser.add_argument('--boot-size', nargs=2, type=int, metavar=('WIDTH', 'HEIGHT'))
     parser.add_argument('--affinity-report', type=Path)
-    with tempfile.TemporaryDirectory() as path:
-        qualify(parser.parse_args(), Path(path))
+    parser.add_argument('--remote-gpu-server', help='VFIO-user server QEMU for a second accelerated GPU')
+    args = parser.parse_args()
+    if args.remote_gpu_server and not (args.two_gpus and args.virgl and args.vendor == 'intel'):
+        parser.error('remote GPU requires --two-gpus --virgl --vendor intel')
+    for args.reverse_ports in ((False, True) if args.two_gpus else (False,)):
+        with tempfile.TemporaryDirectory() as path:
+            work = Path(path)
+            if args.remote_gpu_server:
+                from display_remote_gpu import remote_gpu
+                with remote_gpu(args.remote_gpu_server, work) as socket, tempfile.TemporaryFile() as diagnostics:
+                    try:
+                        qualify(args, work, remote_socket=socket, diagnostics=diagnostics)
+                    finally:
+                        diagnostics.seek(0)
+                        for line in diagnostics:
+                            if b'vfio_container_dma_map(' in line or b'vfio_container_dma_unmap(' in line:
+                                raise RuntimeError(line.decode(errors='replace').strip())
+                            # Preserve other host diagnostics. QEMU also reports byte reads
+                            # on reserved VGA offsets while firmware probes the remote BAR.
+                            sys.stderr.buffer.write(line)
+            else:
+                qualify(args, work)
     print('Signed GPU driver scanout passed')

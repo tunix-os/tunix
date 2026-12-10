@@ -1,11 +1,80 @@
 #pragma once
+#include "../services/control_packet.hpp"
 #include <fcntl.h>
 #include <pty.h>
+#include <tunix/render.h>
+#include <tunix/display_metadata.h>
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/wait.h>
 
 namespace {
+// Open through the same exact-incarnation lookup as an unprivileged renderer.
+int open_render_peer(uint64_t target) {
+    char name[48];
+    snprintf(name, sizeof(name), "render.%llu", (unsigned long long)target);
+    return tunix_service_connect(TU_RENDER_SCOPE, name, SOCK_NONBLOCK);
+}
+
+bool await_render_context(int fd, uint64_t target) {
+    tunix_render_opened opened{};
+    pollfd ready{fd, POLLIN, 0};
+    return fd >= 0 && poll(&ready, 1, 3000) == 1 &&
+           recv(fd, &opened, sizeof(opened), MSG_TRUNC) == sizeof(opened) &&
+           opened.provider == target && opened.context;
+}
+
+// Both endpoints and the allocation remain live throughout the negative import.
+bool rejects_foreign_texture(int owner, int other) {
+    tunix_render_request request{1, TU_RENDER_NEW_TEXTURE, 0, {}};
+    request.arguments.layout = {8, 8, TU_RENDER_SAMPLE | TU_RENDER_TARGET, 0};
+    tunix_render_completion done{};
+    service::control::Received texture;
+    pollfd ready{owner, POLLIN, 0};
+    if (service::control::send(owner, &request, sizeof(request)) != sizeof(request) ||
+        poll(&ready, 1, 3000) != 1 ||
+        service::control::receive(owner, &done, sizeof(done), texture) != sizeof(done) ||
+        done.sequence != 1 || done.error || texture.count != 1)
+        return false;
+
+    request = {1, TU_RENDER_BIND_TEXTURE, 0, {}};
+    ready = {other, POLLIN, 0};
+    service::control::Received reply;
+    return service::control::send(other, &request, sizeof(request), texture.descriptors[0]) == sizeof(request) &&
+           poll(&ready, 1, 3000) == 1 &&
+           service::control::receive(other, &done, sizeof(done), reply) == sizeof(done) &&
+           done.sequence == 1 && done.error == ESTALE && !reply.count;
+}
+
+bool verify_gpu_peer(int scope, uint64_t previous, uint64_t& renderer) {
+    tunix_service_endpoint peer{};
+    if (tunix_service_query(scope, &peer)) return false;
+    tunix_display_query query{TU_DISPLAY_QUERY_METADATA, 0, 0, 0, peer.instance, 0};
+    tunix_display_metadata output{};
+    do {
+        if (tunix_display_query_output(scope, &query, &output)) return false;
+        if (output.flags & TU_DISPLAY_CONNECTED) break;
+        query.revision = output.revision;
+        ++query.connector;
+    } while (query.connector);
+    renderer = output.flags & TU_DISPLAY_RENDER_IMPORT ? output.render_provider : 0;
+    const auto target = renderer ? renderer : peer.instance;
+    const auto pid = fork();
+    if (!pid) {
+        if (setgid(65534) || setuid(65534)) _exit(1);
+        const int fd = open_render_peer(target);
+        if (fd < 0) _exit(!renderer && errno == ENODEV ? 0 : 2);
+        if (!renderer || !await_render_context(fd, target)) _exit(3);
+        if (previous && previous != target) {
+            const int other = open_render_peer(previous);
+            if (!await_render_context(other, previous) || !rejects_foreign_texture(fd, other)) _exit(4);
+        }
+        _exit(0);
+    }
+    int status;
+    return pid > 0 && waitpid(pid, &status, 0) == pid && !status;
+}
+
 bool console_cpu_ns(int pid, uint64_t& ns) {
     struct tunix_process_query_v2 query{};
     query.version = 2;
@@ -66,6 +135,34 @@ bool qualify_console_scroll(int terminal_pid) {
     if (!child) _exit(scroll_as_client(terminal_pid) ? 0 : 1);
     int status = -1;
     return child > 0 && waitpid(child, &status, 0) == child && !status;
+}
+
+bool qualify_console_timings() {
+    const int fd = open("/dev/tty0", O_RDONLY | O_NOCTTY);
+    if (fd < 0) return false;
+    auto exercise = [&] {
+        tunix_display_timing_control first{TU_DISPLAY_TIMING_QUERY, 0, {}};
+        tunix_display_timing_control second{TU_DISPLAY_TIMING_QUERY, 1, {}};
+        if (ioctl(fd, TU_DISPLAY_TIMING_IOCTL, &first) || ioctl(fd, TU_DISPLAY_TIMING_IOCTL, &second))
+            return false;
+        if (first.record.width != second.record.width || first.record.height != second.record.height ||
+            first.record.timing == second.record.timing || first.record.refresh_mhz == second.record.refresh_mhz ||
+            !(first.record.flags & TU_DISPLAY_CURRENT_MODE)) return false;
+        second.operation = TU_DISPLAY_TIMING_SET;
+        if (ioctl(fd, TU_DISPLAY_TIMING_IOCTL, &second)) return false;
+        first.operation = TU_DISPLAY_TIMING_SET;
+        if (ioctl(fd, TU_DISPLAY_TIMING_IOCTL, &first) != -1 || errno != ESTALE) return false;
+        second = {TU_DISPLAY_TIMING_QUERY, 1, {}};
+        first = {TU_DISPLAY_TIMING_QUERY, 0, {}};
+        if (ioctl(fd, TU_DISPLAY_TIMING_IOCTL, &second) || !(second.record.flags & TU_DISPLAY_CURRENT_MODE) ||
+            ioctl(fd, TU_DISPLAY_TIMING_IOCTL, &first) || (first.record.flags & TU_DISPLAY_CURRENT_MODE))
+            return false;
+        first.operation = TU_DISPLAY_TIMING_SET;
+        return ioctl(fd, TU_DISPLAY_TIMING_IOCTL, &first) == 0;
+    };
+    const bool success = exercise();
+    close(fd);
+    return success;
 }
 
 volatile sig_atomic_t window_changes;

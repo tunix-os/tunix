@@ -80,7 +80,11 @@ static void paint_idle(void *opaque) {
 static void schedule(struct Scene *scene) {
     if (scene->suspended || scene->repaint_pending)
         return;
-    const uint64_t interval = UINT64_C(1000000000000) / scene->output->refresh_mhz;
+    // The fallback paces software repaint only. Wayland reports zero when the
+    // provider has supplied no measured or configured refresh rate.
+    const unsigned reported = scene->output->synthetic ? scene->output->refresh_mhz : scene->output->metadata.refresh_mhz;
+    const unsigned refresh = reported ? reported : 60000;
+    const uint64_t interval = UINT64_C(1000000000000) / refresh;
     const uint64_t now = monotonic_ns();
     const uint64_t elapsed = now ? now - scene->last_frame_ns : 0;
     scene->repaint_pending = true;
@@ -823,14 +827,19 @@ static void bind_output(struct wl_client *client, void *opaque, uint32_t version
     }
     wl_list_insert(&scene->outputs, wl_resource_get_link(resource));
     wl_resource_set_implementation(resource, &output_api, scene, output_destroyed);
-    wl_output_send_geometry(resource, 0, 0, 0, 0, WL_OUTPUT_SUBPIXEL_UNKNOWN, "Tunix", "Virtual output",
+    wl_output_send_geometry(resource, 0, 0, output->metadata.physical_width_mm, output->metadata.physical_height_mm, WL_OUTPUT_SUBPIXEL_UNKNOWN, "Tunix",
+                            output->synthetic ? "Virtual output" : "Foreground display",
                             WL_OUTPUT_TRANSFORM_NORMAL);
-    wl_output_send_mode(resource, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, output->width,
-                        output->height, output->refresh_mhz);
+    wl_output_send_mode(resource, WL_OUTPUT_MODE_CURRENT | ((output->synthetic || (output->metadata.flags & TU_DISPLAY_PREFERRED_MODE)) ? WL_OUTPUT_MODE_PREFERRED : 0), output->width,
+                        output->height, output->synthetic ? output->refresh_mhz : output->metadata.refresh_mhz);
     if (version >= WL_OUTPUT_SCALE_SINCE_VERSION)
         wl_output_send_scale(resource, 1);
-    if (version >= WL_OUTPUT_NAME_SINCE_VERSION)
-        wl_output_send_name(resource, "TUNIX-1");
+    if (version >= WL_OUTPUT_NAME_SINCE_VERSION) {
+        char name[48];
+        snprintf(name, sizeof(name), "TUNIX-%llu-%llu", (unsigned long long)output->metadata.provider,
+                 (unsigned long long)output->metadata.output);
+        wl_output_send_name(resource, output->synthetic ? "TUNIX-VIRTUAL-1" : name);
+    }
     if (version >= WL_OUTPUT_DESCRIPTION_SINCE_VERSION)
         wl_output_send_description(resource, "Tunix session output");
     if (version >= WL_OUTPUT_DONE_SINCE_VERSION)
@@ -1259,8 +1268,8 @@ void scene_output_changed(struct Scene *scene) {
     const struct Output *output = scene->output;
     struct wl_resource *resource;
     wl_resource_for_each(resource, &scene->outputs) {
-        wl_output_send_mode(resource, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED,
-                            output->width, output->height, output->refresh_mhz);
+        wl_output_send_mode(resource, WL_OUTPUT_MODE_CURRENT | ((output->synthetic || (output->metadata.flags & TU_DISPLAY_PREFERRED_MODE)) ? WL_OUTPUT_MODE_PREFERRED : 0),
+                            output->width, output->height, output->synthetic ? output->refresh_mhz : output->metadata.refresh_mhz);
         if (wl_resource_get_version(resource) >= WL_OUTPUT_DONE_SINCE_VERSION)
             wl_output_send_done(resource);
     }

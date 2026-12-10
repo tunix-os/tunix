@@ -117,6 +117,9 @@ void policies() {
 
     RegisterRegion regions[2]{{0, 4096, 0, true}, {4096, 4096, 0, true}};
     auto policy = edu::policy;
+    policy.regions = nullptr;
+    policy.region_count = 0;
+    assert(valid_policy(policy));
     policy.regions = regions;
     policy.region_count = 2;
     assert(valid_policy(policy));

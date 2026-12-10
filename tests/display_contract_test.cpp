@@ -1,10 +1,47 @@
-#include "userspace/services/display/presentation.hpp"
+#include "data/driver-sdk/include/tunix/driver/display_pixels.hpp"
+#include "userspace/libc/display_selection.hpp"
+#include <tunix/display_layout.h>
 #include <cassert>
 
 using namespace tunix::display;
 using enum Result;
 
 int main() {
+    const tunix_display_connector connectors[]{{}, {1, 0, 1080, 0}, {1, 1920, 1080, 0}};
+    unsigned connector = TU_DISPLAY_CONNECTED_OUTPUT;
+    assert(!choose_connector(connectors, 2, connector));
+    assert(choose_connector(connectors, 3, connector) && connector == 2);
+    connector = 0;
+    assert(!choose_connector(connectors, 3, connector) && connector == 0);
+
+    tunix_display_layout_offer pitched{{TU_DISPLAY_PITCH_SESSION, 0, 1, 4096, 8192}, 64, 0};
+    uint32_t stride = 0;
+    assert(tunix_display_decode_pitch(&pitched, sizeof(pitched), TU_DISPLAY_PITCH_SESSION, 8, 64, &stride));
+    assert(stride == 64);
+    assert(!tunix_display_decode_pitch(&pitched, sizeof(pitched), TU_DISPLAY_PITCH_SESSION, 8, 65, &stride));
+    assert(!tunix_display_decode_pitch(&pitched, sizeof(pitched.surface), TU_DISPLAY_PITCH_SESSION, 8, 64, &stride));
+    pitched.surface.version = 1;
+    assert(tunix_display_decode_pitch(&pitched, sizeof(pitched.surface), 1, 8, 64, &stride));
+    assert(stride == 32);
+
+    tunix_display_linear_offer linear{{{TU_DISPLAY_LINEAR_SESSION, 0, 1, 4096, 8192}, 32, 0},
+                                      TU_DISPLAY_XRGB8888, 0, 4000};
+    uint64_t offset;
+    const auto valid_linear = [&] {
+        return tunix_display_decode_linear(&linear, sizeof(linear), TU_DISPLAY_LINEAR_SESSION,
+                                           5, 3, &stride, &offset);
+    };
+    assert(valid_linear() && offset == 4000 && stride == 32);
+    linear.pixel_offset += 4;
+    assert(!valid_linear()); // Last padded row crosses into the command page.
+    linear.pixel_offset = UINT64_MAX - 3;
+    assert(!valid_linear());
+    linear.pixel_offset = 1;
+    assert(!valid_linear());
+    linear.pixel_offset = 0;
+    linear.format = 0;
+    assert(!valid_linear());
+
     Mode mode{1, 1920, 1080};
     assert(fits(mode, 7680, 8294400) && !fits(mode, 7680, 8294399));
     assert(!fits(mode, UINT64_MAX - 3, UINT64_MAX));
@@ -77,6 +114,9 @@ int main() {
     assert(front.submit(lane, true, nullptr, 0, 1, a) == ok);
     assert(stalled.submit(slow, true, nullptr, 0, 1, c) == ok && stalled.retired(c));
     assert(back.submit(lane, true, nullptr, 0, 2, b) == ok);
+    Output elsewhere;
+    ScanoutReader other_plane(elsewhere);
+    assert(!other_plane.switched(back, b) && back.in_use());
     assert(front.acquire(renderer, content) == busy && front.retired(a));
     assert(!front.collect(slow, a) && front.collect(lane, a));
     assert(front.acquire(renderer, content) == ok && content == 1);

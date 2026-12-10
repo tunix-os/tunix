@@ -511,6 +511,11 @@ def run(args):
             resolution = 'xres=1920,yres=1080' if args.wayland_login else 'xres=1280,yres=800'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', 'virtio-vga,bus=gpurp,iommu_platform=on,' + resolution]
+        if args.wayland_second_gpu:
+            if not args.wayland_login:
+                raise ValueError('second display GPU requires graphical login')
+            command += ['-device', 'pcie-root-port,id=secondgpu,bus=pcie.0,addr=4,chassis=4',
+                        '-device', 'virtio-vga,bus=secondgpu,iommu_platform=on,xres=1024,yres=768']
         if args.wayland_seat or args.wayland_greeter or args.tvvt_native:
             command += ['-device', 'pcie-root-port,id=usbrp,bus=pcie.0,addr=6,chassis=6',
                         '-device', 'qemu-xhci,id=usb,bus=usbrp,addr=0,msi=on,msix=off',
@@ -597,7 +602,7 @@ def run(args):
                 storage_ports = (5, 6) if args.multi_controller else (5,)
                 usb_port = (6,) if args.wayland_seat or args.wayland_greeter or args.tvvt_native else ()
                 evidence = pci_group_fixture.configure(qtest, args.profile != 'group-denied',
-                                                       ports=gpu_port + nic_port + storage_ports + usb_port)
+                                                       ports=gpu_port + ((4,) if args.wayland_second_gpu else ()) + nic_port + storage_ports + usb_port)
                 (args.output / (label + '.acs.json')).write_text(json.dumps(evidence, indent=2))
                 affinity = None
                 if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
@@ -1168,6 +1173,10 @@ def run(args):
                                 shutil.copyfile(path, args.output / (label + '.data.img'))
                             if login:
                                 assert login.done
+                                if args.wayland_disk_driver:
+                                    assert "authenticated disk image /usr/libexec/drivers/virtio-gpu-drv" in text
+                                if args.wayland_second_gpu:
+                                    assert "signed GPU service ready; drivers=2" in text, "second display driver never enrolled"
                                 (args.output / (label + '.login.json')).write_text(json.dumps(login.report(), indent=2))
                             result = subprocess.run(['e2fsck','-fn',str(raw)],capture_output=True)
                             (args.output / (label + '.fsck.txt')).write_bytes(result.stdout + result.stderr)
@@ -1328,6 +1337,8 @@ if __name__ == '__main__':
     parser.add_argument('--wayland-greeter', action='store_true')
     parser.add_argument('--tvvt-apps', action='store_true')
     parser.add_argument('--wayland-login', action='store_true')
+    parser.add_argument('--wayland-second-gpu', action='store_true')
+    parser.add_argument('--wayland-disk-driver', action='store_true')
     parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
     parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar'), default='none')
     parser.add_argument('--tvvt-native-latency', action='store_true')

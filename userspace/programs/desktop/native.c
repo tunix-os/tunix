@@ -8,9 +8,12 @@
 #include <limits.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <sys/socket.h>
 #include <time.h>
-#include <tunix/display_inventory.h>
+#include <tunix/display_frame.h>
+#include <tunix/display_metadata.h>
+#include <tunix/display_selection.h>
 #include <unistd.h>
 #include <wayland-server-core.h>
 #include <wlr/backend/interface.h>
@@ -33,6 +36,7 @@ struct PresentJob {
     struct NativeFrameTiming timing;
     size_t rectangles;
     uint32_t commit;
+    uint64_t source_ticket;
     bool delay, success;
 };
 
@@ -46,7 +50,10 @@ struct NativeDesktop {
     struct wl_display *display;
     struct wl_event_source *control_source, *input_source, *frame_timer;
     struct tunix_pixel_output lease;
+    struct tunix_display_pool *pool;
+    struct NativeSource *sources;
     struct tunix_gpu_output gpu;
+    struct tunix_display_metadata metadata;
     struct Accel *accel;
     uint64_t provider;
     struct tunix_display_damage *rectangles;
@@ -81,9 +88,22 @@ static void fail(struct NativeDesktop *native) {
     wl_display_terminate(native->display);
 }
 
+// The swapchain may drop a wrapper when it is reconfigured. The provider
+// source stays enrolled and can back a later wrapper until this output parks.
+struct NativeSource {
+    struct NativeSource *next;
+    struct tunix_display_source *handle;
+    struct wlr_buffer *wrapper;
+    uint32_t *pixels;
+    uint32_t stride;
+    pixman_region32_t damage;
+    bool held, full;
+};
+
 struct NativeBuffer {
     struct wlr_buffer buffer;
     struct NativeDesktop *owner;
+    struct NativeSource *source;
     uint32_t *pixels;
     uint32_t stride;
 };
@@ -91,7 +111,10 @@ struct NativeBuffer {
 static void scanout_buffer_destroy(struct wlr_buffer *buffer) {
     struct NativeBuffer *storage = wl_container_of(buffer, storage, buffer);
     wlr_buffer_finish(buffer);
-    storage->owner->buffer = NULL;
+    if (storage->source)
+        storage->source->wrapper = NULL;
+    else
+        storage->owner->buffer = NULL;
     free(storage);
 }
 
@@ -99,7 +122,7 @@ static bool scanout_pixels(struct wlr_buffer *buffer, uint32_t flags, void **dat
                            uint32_t *format, size_t *stride) {
     (void)flags;
     struct NativeBuffer *storage = wl_container_of(buffer, storage, buffer);
-    if (!storage->pixels)
+    if (!storage->pixels || (storage->source && storage->source->held))
         return false;
     *data = storage->pixels;
     *stride = storage->stride;
@@ -120,7 +143,7 @@ static const struct wlr_buffer_impl scanout_buffer = {
 static struct wlr_buffer *scanout_allocate(struct wlr_allocator *allocator, int width, int height,
                                          const struct wlr_drm_format *format) {
     struct NativeDesktop *native = wl_container_of(allocator, native, allocator);
-    if ((!native->lease.lease && native->gpu.fd < 0) || native->buffer ||
+    if ((!native->pool && !native->lease.lease && native->gpu.fd < 0) || native->buffer ||
         (unsigned)width != native->width || (unsigned)height != native->height ||
         format->format != DRM_FORMAT_XRGB8888)
         return NULL;
@@ -132,9 +155,33 @@ static struct wlr_buffer *scanout_allocate(struct wlr_allocator *allocator, int 
         return NULL;
     storage->pixels = native->lease.pixels;
     storage->stride = native->lease.stride;
+    if (native->pool) {
+        struct NativeSource *source = native->sources;
+        while (source && source->wrapper)
+            source = source->next;
+        if (!source) {
+            source = calloc(1, sizeof(*source));
+            if (!source || tunix_display_pool_grow(native->pool, &source->handle,
+                                                   &source->pixels, &source->stride)) {
+                free(source);
+                free(storage);
+                return NULL;
+            }
+            pixman_region32_init(&source->damage);
+            source->full = true;
+            source->next = native->sources;
+            native->sources = source;
+        }
+        storage->source = source;
+        storage->pixels = source->pixels;
+        storage->stride = source->stride;
+        source->wrapper = &storage->buffer;
+    }
     storage->owner = native;
     wlr_buffer_init(&storage->buffer, &scanout_buffer, width, height);
-    return native->buffer = &storage->buffer;
+    if (!native->pool)
+        native->buffer = &storage->buffer;
+    return &storage->buffer;
 }
 
 static void allocator_destroy(struct wlr_allocator *allocator) {
@@ -156,6 +203,12 @@ static bool output_test(struct wlr_output *output, const struct wlr_output_state
          (unsigned)state->custom_mode.width != native->width ||
          (unsigned)state->custom_mode.height != native->height))
         return false;
+    if (native->pool && (state->committed & WLR_OUTPUT_STATE_BUFFER)) {
+        for (struct NativeSource *source = native->sources; source; source = source->next)
+            if (source->wrapper && state->buffer == source->wrapper)
+                return !source->held;
+        return false;
+    }
     return !(state->committed & WLR_OUTPUT_STATE_BUFFER) ||
            ((native->lease.lease || native->gpu.fd >= 0) && state->buffer == native->buffer);
 }
@@ -180,11 +233,11 @@ static int frame_ready(void *opaque) {
     return 0;
 }
 
-static size_t stage_damage(struct NativeDesktop *native, const struct wlr_output_state *state) {
+static size_t stage_damage(struct NativeDesktop *native, const pixman_region32_t *damage) {
     int count = 0;
     const pixman_box32_t *boxes = NULL;
-    if (state->committed & WLR_OUTPUT_STATE_DAMAGE)
-        boxes = pixman_region32_rectangles(&state->damage, &count);
+    if (damage)
+        boxes = pixman_region32_rectangles(damage, &count);
     wlr_log(WLR_DEBUG, "Native output present (%d damage boxes)", count);
     if ((size_t)count > native->rectangle_capacity) {
         void *next = realloc(native->rectangles, (size_t)count * sizeof(*native->rectangles));
@@ -226,7 +279,8 @@ static void present_job(struct NativeDesktop *native) {
     job->success = native->accelerated
         ? accel_present(native->accel, &native->gpu,
                         job->timing.paint ? &job->timing.exported : NULL)
-        : tunix_display_present(&native->lease, native->rectangles, job->rectangles) == 0;
+        : native->pool ? tunix_display_pool_accept(native->pool) == 0
+        : tunix_display_reclaim(&native->lease, job->source_ticket) == 0;
     clock_gettime(CLOCK_MONOTONIC, &job->retired);
     if (job->timing.paint)
         job->timing.retired = as_ns(job->retired);
@@ -254,19 +308,28 @@ static bool accept_present(struct NativeDesktop *native) {
         fail(native);
         return false;
     }
+    for (struct NativeSource *source = native->sources; source; source = source->next) {
+        if (!source->held)
+            continue;
+        int ready = tunix_display_source_ready(source->handle);
+        if (ready < 0) { fail(native); return false; }
+        if (ready) {
+            source->held = false;
+            wlr_buffer_unlock(source->wrapper);
+        }
+    }
     native->presented = job->commit;
     native->presented_at = job->retired;
     if (!native->enabled)
         return true;
 
     int delay_ms = 1;
-    const int32_t refresh = native->output.refresh; // millihertz
-    if (refresh > 0) {
-        const int64_t elapsed_ns = as_ns(job->retired) - as_ns(job->started);
-        const int64_t remaining_ns = 1000000000000ll / refresh - elapsed_ns;
-        if (remaining_ns > 0)
-            delay_ms = (remaining_ns + 999999) / 1000000;
-    }
+    // An output without vblank feedback still needs a software frame clock.
+    const int32_t refresh = native->output.refresh > 0 ? native->output.refresh : 60000;
+    const int64_t elapsed_ns = as_ns(job->retired) - as_ns(job->started);
+    const int64_t remaining_ns = 1000000000000ll / refresh - elapsed_ns;
+    if (remaining_ns > 0)
+        delay_ms = (remaining_ns + 999999) / 1000000;
     return wl_event_source_timer_update(native->frame_timer, delay_ms) == 0;
 }
 
@@ -318,11 +381,41 @@ static bool output_commit(struct wlr_output *output, const struct wlr_output_sta
     if (native->accelerated)
         wlr_log(WLR_DEBUG, "Native output present (GPU)");
 
+    const pixman_region32_t *damage = state->committed & WLR_OUTPUT_STATE_DAMAGE ? &state->damage : NULL;
     native->job = (struct PresentJob){
         .started = native->frame_started_at, .timing = native->timing,
         .commit = output->commit_seq + 1, .delay = native->delay_present,
-        .rectangles = native->accelerated ? 0 : stage_damage(native, state),
+        .rectangles = (native->accelerated || native->pool) ? 0 : stage_damage(native, damage),
     };
+    // Submit while the damage snapshot and scene buffer are still owned by
+    // this thread. A successful commit leaves the pixels busy until reclaim.
+    if (native->pool) {
+        struct NativeBuffer *buffer = wl_container_of(state->buffer, buffer, buffer);
+        struct NativeSource *source = buffer->source;
+        // Damage is relative to the preceding display frame. Each backing
+        // accumulates changes since its own last upload, including frames
+        // shown from other sources. Lost region storage requests a full upload.
+        for (struct NativeSource *s = native->sources; s; s = s->next) {
+            if (!s->full && (!damage || !pixman_region32_union(&s->damage, &s->damage, damage))) {
+                pixman_region32_clear(&s->damage);
+                s->full = true;
+            }
+        }
+        native->job.rectangles = stage_damage(native, source->full ? NULL : &source->damage);
+        if (tunix_display_source_submit(source->handle, native->rectangles, native->job.rectangles)) {
+            fail(native);
+            return false;
+        }
+        pixman_region32_clear(&source->damage);
+        source->full = false;
+        source->held = true;
+        wlr_buffer_lock(state->buffer);
+    } else if (!native->accelerated &&
+        tunix_display_submit(&native->lease, native->rectangles, native->job.rectangles,
+                             &native->job.source_ticket)) {
+        fail(native);
+        return false;
+    }
     if (native->synchronous) {
         present_job(native);
         return accept_present(native);
@@ -466,18 +559,20 @@ static int input_event(int fd, uint32_t mask, void *opaque) {
 }
 
 static bool open_lease(struct NativeDesktop *native, int scope) {
-    const int error = native->accelerated ? tunix_display_begin_gpu(scope, 0, &native->gpu) :
-        tunix_display_begin(scope, 0, &native->lease);
+    int error = native->accelerated ? tunix_display_begin_gpu_output(scope, TU_DISPLAY_CONNECTED_OUTPUT, &native->gpu, &native->metadata) :
+        tunix_display_pool_begin(scope, TU_DISPLAY_CONNECTED_OUTPUT, &native->metadata, &native->pool);
+    if (!native->accelerated && error && errno == ENOTSUP)
+        error = tunix_display_begin_output(scope, TU_DISPLAY_CONNECTED_OUTPUT, &native->lease, &native->metadata);
     close(scope);
     if (error)
         return false;
-    native->width = native->accelerated ? native->gpu.width : native->lease.width;
-    native->height = native->accelerated ? native->gpu.height : native->lease.height;
+    native->width = native->accelerated ? native->gpu.width : native->pool ? native->metadata.width : native->lease.width;
+    native->height = native->accelerated ? native->gpu.height : native->pool ? native->metadata.height : native->lease.height;
     if (native->accelerated && native->accel && native->provider != native->gpu.provider) {
         errno = ESTALE;
         return false;
     }
-    native->provider = native->gpu.provider;
+    native->provider = native->accelerated ? native->gpu.provider : 0;
     if (!native->width || !native->height || native->width > INT_MAX / 4 ||
         native->height > INT_MAX || native->lease.stride > INT_MAX) {
         errno = EOVERFLOW;
@@ -512,10 +607,31 @@ static bool park(struct NativeDesktop *native) {
     if (!suspend_output(native) || native_frame_pending(native))
         return false;
 
+    bool retired = true;
+    if (native->pool) {
+        // Stop device reads, including those of the last displayed front.
+        // The output is disabled and the presenter has joined this epoch.
+        retired = tunix_display_pool_end(native->pool) == 0;
+        native->pool = NULL;
+        for (struct NativeSource *s = native->sources; s; s = s->next) {
+            if (s->held) {
+                s->held = false;
+                wlr_buffer_unlock(s->wrapper);
+            }
+        }
+    }
     // Destroy every reference to leased pixels before the lease can unmap.
     wlr_swapchain_destroy(native->output.swapchain);
     native->output.swapchain = NULL;
-    if (native->buffer)
+    while (native->sources) {
+        struct NativeSource *s = native->sources;
+        if (s->wrapper)
+            return false;
+        native->sources = s->next;
+        pixman_region32_fini(&s->damage);
+        free(s);
+    }
+    if (!retired || native->buffer)
         return false;
     native->presented = 0;
     if (native->gpu.fd >= 0)
@@ -527,7 +643,9 @@ bool native_enable(struct NativeDesktop *native) {
     struct wlr_output_state state;
     wlr_output_state_init(&state);
     wlr_output_state_set_enabled(&state, true);
-    wlr_output_state_set_custom_mode(&state, native->width, native->height, 60000);
+    native->output.phys_width = native->metadata.physical_width_mm;
+    native->output.phys_height = native->metadata.physical_height_mm;
+    wlr_output_state_set_custom_mode(&state, native->width, native->height, native->metadata.refresh_mhz);
     const bool enabled = wlr_output_commit_state(&native->output, &state);
     wlr_output_state_finish(&state);
     return enabled;
@@ -604,7 +722,6 @@ struct NativeDesktop *native_create(struct wl_display *display, bool accelerated
     wlr_output_state_init(&initial);
     wlr_output_init(&native->output, &native->backend, &output_impl, loop, &initial);
     wlr_output_state_finish(&initial);
-    wlr_output_set_name(&native->output, "TUNIX-1");
     wlr_output_set_description(&native->output, "Tunix foreground display");
     native->frame_timer = wl_event_loop_add_timer(loop, frame_ready, native);
 
@@ -615,6 +732,10 @@ struct NativeDesktop *native_create(struct wl_display *display, bool accelerated
         int input = -1;
         int scope = negotiate(native->control, &input, false);
         if (scope >= 0 && input >= 0 && open_lease(native, scope) && attach_input(native, input)) {
+            char name[48];
+            snprintf(name, sizeof(name), "TUNIX-%llu-%llu", (unsigned long long)native->metadata.provider,
+                     (unsigned long long)native->metadata.output);
+            wlr_output_set_name(&native->output, name);
             native->control_source = wl_event_loop_add_fd(loop, native->control, WL_EVENT_READABLE,
                                                           control_event, native);
             if (native->control_source) {

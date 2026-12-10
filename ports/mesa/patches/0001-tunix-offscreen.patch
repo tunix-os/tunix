@@ -754,7 +754,7 @@
      * accesses in device memory mapped to user space. Blocking the signal hinders
 --- /dev/null
 +++ b/src/gallium/winsys/virgl/vtest/virgl_tunix_wire.c
-@@ -0,0 +1,282 @@
+@@ -0,0 +1,288 @@
 +/*
 + * SPDX-License-Identifier: MIT
 + *
@@ -773,6 +773,7 @@
 +#include <sys/mman.h>
 +#include <sys/socket.h>
 +#include <tunix/ipc.h>
++#include <tunix/render_selection.h>
 +#include <tunix/render.h>
 +#include <unistd.h>
 +
@@ -880,10 +881,15 @@
 +virgl_vtest_connect(struct virgl_vtest_winsys *ws)
 +{
 +   if (mtx_init(&ws->wire_mutex, mtx_plain) != thrd_success) return -ENOMEM;
-+   ws->sock_fd = tunix_service_connect(TU_RENDER_SCOPE, "render", SOCK_NONBLOCK | SOCK_CLOEXEC);
++   const uint64_t selected = tunix_render_selected();
++   char endpoint[sizeof("render.18446744073709551615")] = "render";
++   if (selected)
++      snprintf(endpoint, sizeof(endpoint), "render.%llu", (unsigned long long)selected);
++   ws->sock_fd = tunix_service_connect(TU_RENDER_SCOPE, endpoint, SOCK_NONBLOCK | SOCK_CLOEXEC);
 +   struct tunix_render_opened opened;
 +   if (ws->sock_fd < 0 || !ready(ws->sock_fd, POLLIN) ||
-+       recv(ws->sock_fd, &opened, sizeof(opened), MSG_TRUNC) != sizeof(opened))
++       recv(ws->sock_fd, &opened, sizeof(opened), MSG_TRUNC) != sizeof(opened) ||
++       !opened.provider || (selected && opened.provider != selected))
 +      goto failed;
 +   // Mesa's advertised command-buffer size initially determines the lane.
 +   // It can also carry tiled transfers of larger textures.
@@ -1116,7 +1122,7 @@
      files_egl += files('drivers/dri2/platform_wayland.c')
 --- /dev/null
 +++ b/src/egl/drivers/dri2/platform_tunix_wayland.c
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,356 @@
 +/* SPDX-License-Identifier: MIT */
 +#include <stdlib.h>
 +#include <string.h>
@@ -1129,6 +1135,7 @@
 +#include "dri_util.h"
 +#include "egl_dri2.h"
 +#include "pipe/p_screen.h"
++#include <tunix/render_selection.h>
 +#include "tunix-buffer-v1-client.h"
 +
 +struct tunix_window {
@@ -1375,12 +1382,25 @@
 +};
 +
 +static void
++device(void *opaque, struct tunix_buffer_manager_v1 *manager, uint32_t hi, uint32_t lo, uint32_t formats)
++{
++   struct dri2_egl_display *dpy = opaque;
++   if (formats & 1)
++      dpy->tunix_provider = ((uint64_t)hi << 32) | lo;
++}
++
++static const struct tunix_buffer_manager_v1_listener feedback = {device};
++
++static void
 +global(void *opaque, struct wl_registry *registry, uint32_t name, const char *interface,
 +       uint32_t version)
 +{
 +   struct dri2_egl_display *dpy = opaque;
-+   if (!dpy->tunix_buffer_manager && !strcmp(interface, tunix_buffer_manager_v1_interface.name))
-+      dpy->tunix_buffer_manager = wl_registry_bind(registry, name, &tunix_buffer_manager_v1_interface, 1);
++   if (version >= 2 && !dpy->tunix_buffer_manager && !strcmp(interface, tunix_buffer_manager_v1_interface.name)) {
++      dpy->tunix_buffer_manager = wl_registry_bind(registry, name, &tunix_buffer_manager_v1_interface, 2);
++      if (dpy->tunix_buffer_manager)
++         tunix_buffer_manager_v1_add_listener(dpy->tunix_buffer_manager, &feedback, dpy);
++   }
 +}
 +
 +static void
@@ -1413,13 +1433,17 @@
 +   wl_registry_add_listener(registry, &registry_listener, dpy);
 +   const int result = wl_display_roundtrip_queue(dpy->wl_dpy, dpy->wl_queue);
 +   wl_registry_destroy(registry);
-+   if (result < 0 || !dpy->tunix_buffer_manager)
++   if (result < 0 || !dpy->tunix_buffer_manager ||
++       wl_display_roundtrip_queue(dpy->wl_dpy, dpy->wl_queue) < 0 || !dpy->tunix_provider)
 +      return _eglError(EGL_NOT_INITIALIZED, "Tunix allocation protocol required");
 +
 +   dpy->loader_funcs = &loader;
 +   dpy->swrast_not_kms = true;
 +   dpy->multibuffers_available = true;
-+   if (disp->Options.ForceSoftware || !dri2_create_screen(disp) ||
++   uint64_t previous = tunix_render_select(dpy->tunix_provider);
++   bool ready = !disp->Options.ForceSoftware && dri2_create_screen(disp);
++   tunix_render_select(previous);
++   if (!ready ||
 +       !dpy->dri_screen_render_gpu->base.screen->caps.tunix_render)
 +      return _eglError(EGL_NOT_INITIALIZED, "Tunix render provider required");
 +   dri2_setup_screen(disp);
@@ -1476,7 +1500,7 @@
  struct dri2_wl_formats {
     unsigned int num_formats;
  
-@@ -260,7 +262,11 @@
+@@ -260,7 +262,12 @@
  #endif
  #endif
  
@@ -1485,11 +1509,12 @@
 +   struct wl_display *wl_dpy;
 +   struct wl_event_queue *wl_queue;
 +   struct tunix_buffer_manager_v1 *tunix_buffer_manager;
++   uint64_t tunix_provider;
 +#elif defined(HAVE_WAYLAND_PLATFORM)
     struct wl_display *wl_dpy;
     struct wl_display *wl_dpy_wrapper;
     struct wl_registry *wl_registry;
-@@ -312,7 +318,9 @@
+@@ -312,7 +319,9 @@
     xcb_gcontext_t swapgc;
  #endif
  
@@ -1500,7 +1525,7 @@
     struct wl_egl_window *wl_win;
     int dx;
     int dy;
-@@ -335,7 +343,7 @@
+@@ -335,7 +344,7 @@
     unsigned excess_bo_frames;
  #endif
  

@@ -41,11 +41,11 @@ def collect_animation(text, output, count):
             raise RuntimeError(f'incomplete EGL animation evidence for {shape}')
         width, height, refresh, wall, cpu = map(int, header.groups())
         swaps = [elapsed for _, elapsed in rows]
-        if not (width and height and refresh and wall == sum(swaps) and 0 < cpu <= wall):
+        if not (width and height and wall == sum(swaps) and 0 < cpu <= wall):
             raise RuntimeError(f'inconsistent EGL animation evidence for {shape}')
-        cases[shape] = dict(width=width, height=height, refresh=refresh, count=count,
+        cases[shape] = dict(width=width, height=height, refresh=refresh or None, count=count,
                             frames_per_second=count * 1e9 / wall, cpu_ns_per_frame=cpu / count,
-                            slow_swaps=sum(elapsed * refresh > 1.5e9 for elapsed in swaps),
+                            slow_swaps=sum(elapsed * refresh > 1.5e9 for elapsed in swaps) if refresh else None,
                             intervals_ns=swaps, swap_interval=summarize(swaps))
     (output / 'w9-animation.json').write_text(json.dumps(cases, indent=2) + '\n')
 

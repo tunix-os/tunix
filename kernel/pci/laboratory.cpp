@@ -1,8 +1,5 @@
 #include <kernel/pci_laboratory.hpp>
 #include <kernel/device_provider.hpp>
-#include <kernel/nic_policy.hpp>
-#include <kernel/virtio_gpu_policy.hpp>
-#include <kernel/virtio_pci.hpp>
 #include <kernel/pci_acquisition.hpp>
 #include <kernel/pci_resource_plan.hpp>
 #include <kernel/device_ownership.hpp>
@@ -70,41 +67,7 @@ bool quiesce_edu(void*, ConfigWriter io, const Function& f) {
     return idle && msi && read(io, f, msi + 2, 2, control) && !(control & 1);
 }
 
-bool describe_nic(void*, const Function& f, Bar* bars, size_t& count) {
-    if (!(TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) || !device::nic::reviewed(f)) {
-        return false;
-    }
-    if (device::matches(device::nic::virtio_policy, f)) {
-        // Modern-only QEMU layout: MSI-X BAR1 and 64-bit prefetchable BAR4/5.
-        // Size probing below must agree with these complete acquired extents.
-        if (f.bars[0] || f.bars[2] || f.bars[3] || !f.bars[1] ||
-            (f.bars[1] & 15) || (f.bars[4] & 15) != 12)
-            return false;
-        const auto base = (uint64_t(f.bars[5]) << 32) | (f.bars[4] & ~15ull);
-        if (!base || base > UINT64_MAX - 16384) return false;
-        bars[0] = {{f.bars[1], uint64_t(f.bars[1]) + 4096}, 1, false, false, false};
-        bars[1] = {{base, base + 16384}, 4, false, true, true};
-        count = 2;
-        return true;
-    }
-    // Complete e1000e model extents, not a physical-firmware handoff claim.
-    constexpr uint64_t sizes[]{128 * 1024, 128 * 1024, 32, 16 * 1024};
-    for (unsigned i = 0; i < 4; ++i) {
-        const bool port = i == 2;
-        const auto base = uint64_t(f.bars[i] & (port ? ~3u : ~15u));
-        if (!base || bool(f.bars[i] & 1) != port || (!port && (f.bars[i] & 15))) {
-            return false;
-        }
-        bars[i] = {{base, base + sizes[i]}, uint8_t(i), port, false, false};
-    }
-    if (f.bars[4] || f.bars[5]) {
-        return false;
-    }
-    count = 4;
-    return true;
-}
-
-bool quiesce_nic(void*, ConfigWriter io, const Function& f) {
+bool quiesce_endpoint(void*, ConfigWriter io, const Function& f) {
     const auto* provider = device::reviewed_provider(f);
     uint32_t command, msi_control, msix_control;
     if (!provider || !read(io, f, 4, 2, command) || !(command & 2) || (!provider->message_msix && !f.capabilities[msi]) ||
@@ -113,7 +76,7 @@ bool quiesce_nic(void*, ConfigWriter io, const Function& f) {
         (msix_control & 0x8000)) {
         return false;
     }
-    if (provider->message_msix) {
+    if (provider->validate_transport) {
         // Validate capability offsets before even issuing the reset write.
         uint8_t snapshot[256];
         for (unsigned i = 0; i < sizeof(snapshot); i += 4) {
@@ -121,11 +84,18 @@ bool quiesce_nic(void*, ConfigWriter io, const Function& f) {
             if (!read(io, f, i, 4, word)) return false;
             for (unsigned j = 0; j < 4; ++j) snapshot[i + j] = uint8_t(word >> (8 * j));
         }
-        device::virtio::Bar bars[6]{};
-        bars[1] = {4096, true}; bars[4] = {16384, true};
-        device::virtio::Layout layout;
-        if (!device::virtio::parse(snapshot, bars, layout) ||
-            !device::virtio::reviewed_net_layout(layout)) return false;
+        Bar extents[6]{};
+        size_t count = 0;
+        if (!provider->emulator_bars || !provider->emulator_bars(nullptr, f, extents, count) || count > 6)
+            return false;
+        pci::message_table::Bar bars[6]{};
+        for (size_t i = 0; i < count; ++i) {
+            const auto& extent = extents[i];
+            if (extent.index >= 6 || extent.range.end <= extent.range.begin) return false;
+            if (!extent.io) bars[extent.index] = {extent.range.end - extent.range.begin, true};
+        }
+        if (!provider->validate_transport(snapshot, bars, f.capabilities[msix], *provider->policy, nullptr))
+            return false;
     }
     uint64_t physical;
     if (!provider->register_address(f, physical)) return false;
@@ -135,79 +105,18 @@ bool quiesce_nic(void*, ConfigWriter io, const Function& f) {
     }
     const bool okay = provider->sanitize(static_cast<volatile uint32_t*>(mapping.base), 0, {});
     if (!memory::unmap_device(mapping)) {
-        debug::panic("pci-resource", "NIC register mapping retirement failed");
+        debug::panic("pci-resource", "endpoint register mapping retirement failed");
     }
     return okay;
 }
 
-// The Q35 software VGA model has separate register and MSI-X BARs. Do not
-// size-probe BAR0 or disable memory decoding while the GOP console is live.
-// Retain only the two complete register extents for the driver grant.
-bool acquire_gpu(ConfigWriter io, const Inventory& inventory, size_t index, DeviceAcquisition& out) {
-    const auto& f = inventory.functions[index];
-    const auto& fb = memory::boot_information().framebuffer();
-    const auto* provider = reviewed_provider(f);
-    uint64_t registers, table, vga;
-    if (!provider || !provider->register_address(f, registers) ||
-        !assigned_memory_bar(f, 4, table) || !assigned_memory_bar(f, 0, vga) ||
-        f.bars[1] || f.bars[5] || (f.bars[4] & 15) || vga != fb.address ||
-        !firmware_display_aperture(inventory, index, vga, fb.bytes) ||
-        !exclusive_bar_start(inventory, index, 2, registers, provider->register_bytes) ||
-        !exclusive_bar_start(inventory, index, 4, table, 4096))
-        return false;
-    uint8_t snapshot[256];
-    for (unsigned i = 0; i < sizeof(snapshot); i += 4) {
-        uint32_t word;
-        if (!read(io, f, i, 4, word))
-            return false;
-        for (unsigned j = 0; j < 4; ++j)
-            snapshot[i+j] = uint8_t(word >> (8*j));
-    }
-    virtio::Bar bars[6]{};
-    bars[2] = {provider->register_bytes, true};
-    bars[4] = {4096, true};
-    virtio::Layout layout;
-    if (!virtio::parse(snapshot, bars, layout, virtio::Function::gpu) ||
-        !virtio::reviewed_gpu_layout(layout) || f.capabilities[msix] != layout.msix_capability ||
-        (virtio::little(snapshot + layout.msix_capability + 2, 2) & 0x8000) ||
-        f.ambiguous_capabilities || !verify_catalog_path(platform_catalog(), inventory, io.config,
-                                                          platform_catalog().epoch, index + 1))
-        return false;
-    out.epoch = platform_catalog().epoch;
-    out.record = index + 1;
-    out.owner = index + 2;
-    out.state = AcquisitionState::retained;
-    out.extents[0] = {{registers, registers + provider->register_bytes}, 2, false, true, true};
-    out.extents[1] = {{table, table + 4096}, 4, false, false, false};
-    out.count = 2;
-    if (!configuration_claim(nullptr, index, out.owner))
-        return false;
-    for (size_t i = 0; i < out.count; ++i)
-        if (!resource_claim(nullptr, index, out.extents[i], out.owner, out.claims[i]))
-            return false;
-    auto map = memory::map_device({registers}, provider->kernel_pages);
-    if (!map.base)
-        return false;
-    // Firmware must be using VGA scanout. An active virtio resource would
-    // disappear on reset and requires a different seamless handoff.
-    const bool idle = provider->quiescent(static_cast<volatile uint32_t*>(map.base));
-    if (!memory::unmap_device(map) || !idle)
-        return false;
-    uint32_t command, observed;
-    if (!read(io, f, 4, 2, command) || !(command & 2) ||
-        ((command & 4) && !io.write(io.config.context, f.address, 4, 2, command & ~4u)) ||
-        !read(io, f, 4, 2, observed) || observed != (command & ~4u))
-        return false;
-    out.state = AcquisitionState::acquired;
-    return true;
-}
-
 bool acquire_fixture(ConfigWriter io, const Function& f, size_t index, Acquisition& acquisition) {
-    if (f.vendor == 0x1234 ||
-        ((TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) && device::nic::reviewed(f))) {
+    const auto* emulator = device::emulated_endpoint(f);
+    const bool edu = f.vendor == 0x1234 && f.device_id == 0x11e8;
+    if (edu || emulator) {
         const AcquisitionProvider provider =
-            f.vendor == 0x1234 ? AcquisitionProvider{nullptr, describe_edu, quiesce_edu}
-                               : AcquisitionProvider{nullptr, describe_nic, quiesce_nic};
+            edu ? AcquisitionProvider{nullptr, describe_edu, quiesce_edu}
+                               : AcquisitionProvider{nullptr, emulator->emulator_bars, quiesce_endpoint};
         if (!acquire_device(platform_catalog(), platform_inventory(), platform_catalog().epoch,
                             index + 1, index + 2, io, provider,
                             {nullptr, configuration_claim, resource_claim}, acquisition.device)) {
@@ -243,25 +152,6 @@ bool acquire_fixture(ConfigWriter io, const Function& f, size_t index, Acquisiti
 
 }
 
-bool gpu_handoff_requested(const Function& f) {
-    if (!matches(device::gpu::virtio_policy, f))
-        return false;
-    memory::ByteView setting;
-    return memory::boot_information().argument("virtio_gpu", setting) &&
-           setting.size == 1 && setting.data[0] == '1';
-}
-
-const DeviceAcquisition* fixture_acquisition(uint64_t epoch, uint64_t record) {
-    for (size_t i = 0; i < probe_count; ++i) {
-        const auto& acquired = acquisitions[i].device;
-        if (acquired.state == AcquisitionState::acquired && acquired.epoch == epoch &&
-            acquired.record == record) {
-            return &acquired;
-        }
-    }
-    return nullptr;
-}
-
 bool acquire_fixture_resources(ConfigWriter io, const Inventory& inventory, const acpi::Ecam& ecam,
                                bool laboratory) {
     if (!platform_resources().ready() || probe_count) {
@@ -282,20 +172,19 @@ bool acquire_fixture_resources(ConfigWriter io, const Inventory& inventory, cons
     }
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
-        if (gpu_handoff_requested(f)) {
+        if (const auto* boot = device::requested_boot_provider(f)) {
             if (!acquisitions.ensure(probe_count + 1) ||
-                !acquire_gpu(io, inventory, i, acquisitions[probe_count++].device))
+                !boot->boot_acquire || !boot->boot_acquire(io, inventory, i, {nullptr, configuration_claim, resource_claim},
+                                              acquisitions[probe_count++].device))
                 return false;
             continue;
         }
         // Only explicitly reviewed emulator handoff providers may quiesce/probe.
         // All other devices remain firmware/kernel-owned and read-only.
-        if ((!laboratory && !device::nic::reviewed(f)) ||
-            !((f.vendor == 0x1234 && f.device_id == 0x11e8) ||
-              (f.vendor == 0x1b36 && f.device_id == 5) ||
-              ((TUNIX_IOMMU_BOOT || TUNIX_NIC_LAB) && device::nic::reviewed(f)))) {
+        const bool test_device = (f.vendor == 0x1234 && f.device_id == 0x11e8) ||
+                                 (f.vendor == 0x1b36 && f.device_id == 5);
+        if (!(laboratory && test_device) && !device::emulated_endpoint(f))
             continue;
-        }
         if (!acquisitions.ensure(probe_count + 1)) {
             return false;
         }
@@ -345,6 +234,13 @@ bool acquire_fixture_resources(ConfigWriter io, const Inventory& inventory, cons
     }
     if (!probe_count && laboratory) {
         return false;
+    }
+    // Array growth is finished. Published acquisition addresses are stable.
+    for (size_t i = 0; i < probe_count; ++i) {
+        const auto& record = acquisitions[i].device;
+        if (record.state == AcquisitionState::acquired &&
+            !retain_acquisition(platform_catalog(), record))
+            return false;
     }
     if (laboratory) {
         console::write("pci: fixture quiescence verified; no DMA or IRQ activation\n");

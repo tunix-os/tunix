@@ -62,6 +62,12 @@ struct Inventory {
 /// enclosing resource window and global firmware reservations are checked separately.
 bool exclusive_bar_start(const Inventory&, size_t index, unsigned bar, uint64_t base, uint64_t bytes);
 
+/** Match a GOP subrange when an owning adapter has established the complete
+ * BAR extent without disrupting active scanout. Aperture alignment alone
+ * cannot prove that the firmware address belongs to this device. */
+bool firmware_display_in_bar(const Inventory&, size_t index, unsigned bar, uint64_t extent,
+                             uint64_t address, uint64_t bytes);
+
 /// Match the boot framebuffer to the start of a decoded, prefetchable display BAR.
 /// This identifies a CPU aperture only. It grants no GPU DMA mappings.
 bool firmware_display_aperture(const Inventory&, size_t index, uint64_t address, uint64_t bytes);

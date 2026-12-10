@@ -14,4 +14,12 @@ driverctl sign signer/private.pem sample-drv sample-drv nic 10ec:8168 sample.rec
 driverctl verify signer/public.pem sample-drv sample-drv nic 10ec:8168 sample.record
 printf '!' >> sample-drv
 if driverctl verify signer/public.pem sample-drv sample-drv nic 10ec:8168 sample.record; then exit 1; fi
+printf '%s\n' 'DRIVER = pitched-display-drv' 'DRIVER_CLASS = gpu' 'DRIVER_PROFILE = display' \
+    'CXXFLAGS += -std=c++20 -fno-exceptions' 'DRIVER_OBJECTS = pitched-display.o' 'include /usr/share/tunix/driver-sdk/driver.mk' > Makefile
+make CC=gcc CXX=g++
+strip pitched-display-drv
+driverctl sign signer/private.pem pitched-display-drv pitched-display-drv gpu 1234:1111 display.record
+driverctl verify signer/public.pem pitched-display-drv pitched-display-drv gpu 1234:1111 display.record
+g++ -std=c++20 -I/usr/share/tunix/driver-sdk/include -I/tmp -o display-client display-client.cpp
+./display-client ./pitched-display-drv
 echo 'Native driver SDK qualification passed'

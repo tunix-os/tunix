@@ -1,5 +1,7 @@
 #include <tunix/display_surface.h>
 #include <tunix/display_inventory.h>
+#include <tunix/device_launch.h>
+#include <tunix/display_selection.h>
 #include <tunix/seat.h>
 #include <tunix/scheduling.h>
 #include <tunix/workload.h>
@@ -1881,6 +1883,11 @@ extern "C" int tunix_park_display_terminal(void) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_PARK_DISPLAY_TERMINAL));
 }
 
+extern "C" int tunix_start_display_candidates(const int32_t* scopes, uint32_t count) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_DISPLAY_CANDIDATES, TU_ROLE_DISPLAY_POLICY,
+                    count, uintptr_t(scopes)));
+}
+
 extern "C" int tunix_start_display_policy(int gpu_scope) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_DISPLAY_POLICY, TU_ROLE_DISPLAY_POLICY, 0, gpu_scope));
 }
@@ -1891,6 +1898,10 @@ extern "C" int tunix_start_display_terminal(int scope) {
 
 extern "C" int tunix_service_device_count(uint32_t role) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_DEVICE_COUNT, role, 0, 0));
+}
+
+extern "C" int tunix_service_start_device_at(uint32_t role, unsigned index, tunix_service_launch* result) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_START_DEVICE_AT, role, pointer(result), index));
 }
 
 extern "C" int tunix_service_start_device(uint32_t role, struct tunix_service_launch* result) {

@@ -1,4 +1,5 @@
 #pragma once
+#include "pci_msix.hpp"
 #include <stddef.h>
 #include <stdint.h>
 #include <tunix/virtio_net_layout.hpp>
@@ -7,15 +8,10 @@ namespace kernel::device::virtio {
 /** Read-only modern virtio PCI capability parser. Inputs are one stable config
  * snapshot and already claimed BAR extents. Success describes register layout;
  * it never grants mappings or establishes firmware/IOMMU ownership. */
-struct Bar {
-    uint64_t bytes{};
-    bool memory{};
-};
-
-struct Region {
-    uint32_t offset{}, bytes{};
-    uint8_t bar{};
-};
+using pci::message_table::Bar;
+using pci::message_table::Region;
+using pci::message_table::little;
+using pci::message_table::overlap;
 
 struct Layout {
     Region common, notify, isr, device, msix_table, msix_pending;
@@ -23,18 +19,6 @@ struct Layout {
     uint8_t msix_capability{};
     uint32_t notify_multiplier{};
 };
-
-inline uint32_t little(const uint8_t* p, unsigned count) {
-    uint32_t value = 0;
-    for (unsigned i = 0; i < count; ++i)
-        value |= uint32_t(p[i]) << (8 * i);
-    return value;
-}
-
-inline bool overlap(Region a, Region b) {
-    return a.bar == b.bar && uint64_t(a.offset) < uint64_t(b.offset) + b.bytes &&
-           uint64_t(b.offset) < uint64_t(a.offset) + a.bytes;
-}
 
 enum class Function : uint16_t { network = 0x1041, gpu = 0x1050 };
 
@@ -63,18 +47,8 @@ inline bool parse(const uint8_t (&config)[256], const Bar (&bars)[6], Layout& ou
                 covered |= bit;
             }
             result.msix_capability = uint8_t(cursor);
-            result.vectors = (little(c + 2, 2) & 0x7ff) + 1;
-            const auto table = little(c + 4, 4), pending = little(c + 8, 4);
-            result.msix_table = {table & ~7u, unsigned(result.vectors) * 16, uint8_t(table & 7)};
-            result.msix_pending = {pending & ~7u, unsigned((result.vectors + 63) / 64) * 8,
-                                   uint8_t(pending & 7)};
-            const Region regions[]{result.msix_table, result.msix_pending};
-            for (const auto region : regions)
-                if (region.bar >= 6 || !bars[region.bar].memory ||
-                    region.offset >= bars[region.bar].bytes ||
-                    region.bytes > bars[region.bar].bytes - region.offset)
-                    return false;
-            if (overlap(result.msix_table, result.msix_pending))
+            if (!pci::message_table::decode(config, cursor, bars, result.vectors,
+                                            result.msix_table, result.msix_pending))
                 return false;
         }
         if (c[0] == 9) {
@@ -158,6 +132,16 @@ inline bool reviewed_net_layout(const Layout& layout) {
         uint64_t(layout.msix_pending.offset) + layout.msix_pending.bytes <= 4096;
 }
 
+/** A userspace virtqueue doorbell must occupy precisely the reviewed mapping.
+ * The PCI message table has already been independently decoded by its owner. */
+template<class Policy>
+inline bool delegated_notify(const Layout& layout, unsigned msix_cap, const Policy& policy) {
+    if (layout.msix_capability != msix_cap || policy.region_count != 1) return false;
+    const auto& region = policy.regions[0];
+    return region.writable && layout.notify.bar == region.bar &&
+           layout.notify.offset == region.offset && layout.notify.bytes == region.bytes;
+}
+
 /** QEMU virtio-vga, default software 2D profile. Its VGA registers occupy
  * the start of BAR2. Only the aligned notify page may reach the driver. */
 inline bool reviewed_gpu_layout(const Layout& l) {
@@ -165,7 +149,7 @@ inline bool reviewed_gpu_layout(const Layout& l) {
            l.isr.bar == 2 && l.isr.offset == 0x1800 && l.isr.bytes <= 0x800 &&
            l.device.bar == 2 && l.device.offset == 0x2000 && l.device.bytes <= 4096 &&
            l.notify.bar == 2 && l.notify.offset == 0x3000 && l.notify.bytes == 4096 &&
-           l.notify_multiplier == 4 && l.msix_table.bar == 4 && !l.msix_table.offset &&
+           l.msix_table.bar == 4 && !l.msix_table.offset &&
            l.msix_table.bytes <= 4096 && l.msix_pending.bar == 4 &&
            uint64_t(l.msix_pending.offset) + l.msix_pending.bytes <= 4096;
 }

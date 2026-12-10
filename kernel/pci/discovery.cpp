@@ -46,6 +46,19 @@ bool exclusive_bar_start(const Inventory& inventory, size_t index, unsigned bar,
     return true;
 }
 
+bool firmware_display_in_bar(const Inventory& inventory, size_t index, unsigned bar, uint64_t extent,
+                             uint64_t address, uint64_t bytes) {
+    if (index >= inventory.count || inventory.count > inventory.functions.size || bar >= 6 ||
+        !extent || (extent & (extent - 1)) || !bytes)
+        return false;
+    const auto& f = inventory.functions[index];
+    uint64_t base;
+    return (f.class_revision >> 16) == 0x0300 && !(f.header & 0x7f) && (f.command & 2) &&
+           (f.bars[bar] & 8) && assigned_memory_bar(f, bar, base) &&
+           address >= base && address - base < extent && bytes <= extent - (address - base) &&
+           exclusive_bar_start(inventory, index, bar, base, extent);
+}
+
 bool firmware_display_aperture(const Inventory& inventory, size_t index, uint64_t address,
                                uint64_t bytes) {
     if (inventory.count > inventory.functions.size || index >= inventory.count || !address || !bytes)

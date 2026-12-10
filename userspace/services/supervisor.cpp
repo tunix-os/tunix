@@ -1,4 +1,5 @@
 #include <tunix/storage_service.h>
+#include <tunix/device_launch.h>
 #include "supervisor.hpp"
 #include <errno.h>
 #include <poll.h>
@@ -100,7 +101,7 @@ int Supervisor::stop(unsigned grace_ms) {
     return 0;
 }
 
-int Supervisor::start(unsigned timeout_ms, int user_scope) {
+int Supervisor::start(unsigned timeout_ms, int user_scope, int device_index) {
     if (launch_.pid >= 0) {
         return fail(EBUSY);
     }
@@ -112,6 +113,7 @@ int Supervisor::start(unsigned timeout_ms, int user_scope) {
             : (role_ == TU_ROLE_COMPATIBILITY || role_ == TU_ROLE_STREAM || role_ == TU_ROLE_USER)
             ? (launch_.scope < 0 ? tunix_service_start_provider(role_, &next)
                                 : tunix_service_restart_provider(role_, launch_.scope, &next))
+            : (device_index >= 0 && launch_.scope < 0) ? tunix_service_start_device_at(role_, device_index, &next)
             : (launch_.scope < 0 ? tunix_service_start_device(role_, &next)
                                 : tunix_service_restart_device(role_, launch_.scope, &next));
         if (!result) {

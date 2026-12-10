@@ -72,10 +72,10 @@ long Candidate::select(const vfs::Path& root, vfs::MountNamespace* space,
             config.data()[config.size() - 1] != '\n' ||
             !identifier(config.data(), config.size() - 1))
             return -TU_EINVAL;
+        __builtin_memset(launch.executable, 0, sizeof(launch.executable));
         __builtin_memcpy(launch.executable, directory, sizeof(directory) - 1);
         __builtin_memcpy(launch.executable + sizeof(directory) - 1, config.data(),
                          config.size() - 1);
-        launch.executable[sizeof(directory) + config.size() - 2] = 0;
     } else if (error != -TU_ENOENT)
         return error;
     char path[sizeof(launch.executable) + 8]{};
@@ -144,16 +144,14 @@ long Candidate::select(const vfs::Path& root, vfs::MountNamespace* space,
     hex(encoded, digest, 64);
     if (!equal(encoded, p, 128))
         return -TU_EACCES;
-    const auto matches = [&](const auto& descriptor) {
-        return service_image::matches_contract(elf.data(), elf.size(), descriptor,
-                                               sizeof(descriptor) - 1);
-    };
-    bool compatible = launch.role == Role::edu_driver ? matches(edu)
-                      : launch.role == Role::gpu_driver
-                          ? matches(gpu)
-                          : matches(nic) || (policy.id == 2 && matches(e1000e)) ||
-                                (policy.id == 3 && matches(virtio_net)) ||
-                                (policy.id == 4 && matches(rtl8169));
+    bool compatible = false;
+    for (const auto& contract : contracts) {
+        if (service_image::contract_named(contract.name, policy.sdk) ||
+            service_image::contract_named(contract.name, policy.legacy_sdk)) {
+            compatible = service_image::matches_contract(elf.data(), elf.size(), contract.bytes, contract.size);
+            if (compatible) break;
+        }
+    }
     if (!compatible)
         return -TU_ENOEXEC;
     image_ = static_cast<vfs::Image&&>(elf);

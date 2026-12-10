@@ -21,6 +21,17 @@ int main() {
     f.bars[4] = 0x20000c;
     f.bars[5] = 1;
     assert(p.register_address(f, address) && address == 0x100200000ull);
+    kernel::pci::DeviceAcquisition acquired{};
+    acquired.count = 1;
+    auto& extent = acquired.extents[0];
+    extent = {{address, address + 65536}, 4, false, true, true};
+    assert(p.accepts_register_extent(acquired, address));
+    extent.range.end = address + 4096;
+    assert(!p.accepts_register_extent(acquired, address));
+    extent.range.end = address + p.register_bytes;
+    acquired.extents[1] = extent;
+    ++acquired.count;
+    assert(!p.accepts_register_extent(acquired, address));
     f.bars[4] = 0x20080c;
     assert(!p.register_address(f, address));
     f.bars[4] = 0x20000d;

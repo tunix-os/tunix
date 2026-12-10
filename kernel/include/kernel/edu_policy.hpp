@@ -19,5 +19,5 @@ inline constexpr DevicePolicy policy{
     regions,
     1,
     "EDU computation, device-buffer DMA, interrupt generation and acknowledgment",
-    {8192, {0x1000, 0x3000}, 1, 1, device_read | device_write}};
+    {8192, {0x1000, 0x3000}, 1, 1, device_read | device_write}, "edu"};
 }

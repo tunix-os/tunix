@@ -21,6 +21,8 @@ extern "C" void user_service_tests();
 #include <tunix/input_service.h>
 #include <tunix/seat.h>
 #include <tunix/display_inventory.h>
+#include <tunix/display_metadata.h>
+#include <tunix/display_selection.h>
 #include <tunix/power.h>
 #include <tunix/process_info.h>
 #include <tunix/workload.h>
@@ -1522,7 +1524,9 @@ class DriverSupervision {
     service::Supervisor* drivers_ = nullptr;
     int32_t* scopes_ = nullptr;
     unsigned count_ = 0;
+    int primary_ = -1;
     bool primary_restarted_ = false;
+    uint32_t primary_features_ = 0;
 
 public:
     DriverSupervision(unsigned role, const char* name) : role_(role), name_(name) {}
@@ -1546,44 +1550,105 @@ public:
             dprintf(1, "init: %s supervisor allocation failed\n", name_);
             return;
         }
-        for (; count_ < unsigned(available); ++count_) {
+        for (int index = 0; index < available; ++index) {
             auto* driver = new (&drivers_[count_]) service::Supervisor(role_);
-            if (driver->start(5000)) {
+            if (driver->start(5000, -1, index)) {
                 const int error = errno;
                 driver->~Supervisor();
-                dprintf(1, "init: %s startup stopped after %u of %d drivers errno=%d\n",
-                       name_, count_, available, error);
-                break;
+                dprintf(1, "init: %s driver %d of %d failed to start errno=%d\n",
+                       name_, index + 1, available, error);
+                continue;
             }
 #if TUNIX_SELF_TESTS || TUNIX_GPU_SESSION_TEST
             if (role_ == TU_ROLE_GPU)
                 qualify_gpu_driver(*driver);
 #endif
             scopes_[count_] = driver->scope();
+            if (primary_ < 0 && (role_ != TU_ROLE_GPU || !tunix_display_bind_seat_features(driver->scope(), &primary_features_)))
+                primary_ = count_;
+            ++count_;
         }
         if (count_)
             dprintf(1, "init: signed %s service ready; drivers=%u\n", name_, count_);
     }
 
     bool recover_primary_display() {
-        if (role_ != TU_ROLE_GPU || !count_ || primary_restarted_) return false;
-        primary_restarted_ = true; // One supervised recovery; repeated crashes require intervention.
-        if (drivers_[0].start(5000))
-            return false;
-        scopes_[0] = drivers_[0].scope();
-        return !tunix_rebind_display_terminal(scopes_[0]);
+        if (role_ != TU_ROLE_GPU || primary_ < 0) return false;
+        if (!primary_restarted_) {
+            primary_restarted_ = true;
+            if (!drivers_[primary_].start(5000)) {
+                scopes_[primary_] = drivers_[primary_].scope();
+                uint32_t features;
+                if (!tunix_display_bind_seat_features(scopes_[primary_], &features) &&
+                    !tunix_rebind_display_terminal(scopes_[primary_])) {
+                    primary_features_ = features;
+                    return true;
+                }
+            }
+        }
+        // A replacement can start successfully with its connector unplugged.
+        // Try a surviving device when either restart or text enrollment fails.
+        const int previous = primary_;
+        primary_ = -1;
+        for (unsigned i = 0; i < count_; ++i) {
+            if (int(i) == previous || drivers_[i].pid() <= 0) continue;
+            uint32_t features;
+            if (tunix_display_bind_seat_features(scopes_[i], &features) || tunix_rebind_display_terminal(scopes_[i]))
+                continue;
+            primary_ = i;
+            primary_features_ = features;
+            primary_restarted_ = false;
+            return true;
+        }
+        return false;
     }
 
 #if TUNIX_GPU_CONSOLE_TEST
+    void qualify_display_peers() {
+        if (count_ < 2) return;
+        unsigned renderers = 0;
+        uint64_t previous = 0;
+        for (unsigned i = 0; i < count_; ++i) {
+            uint64_t renderer;
+            check(verify_gpu_peer(scopes_[i], previous, renderer), "exact render scope and allocation ownership");
+            if (renderer) {
+                ++renderers;
+                previous = renderer;
+            }
+        }
+        dprintf(1, "console-test: scoped display providers=%u renderers=%u\n", count_, renderers);
+    }
     bool qualify_display_restart() {
-        if (!count_ || drivers_[0].stop() || !recover_primary_display()) return false;
+        if (primary_ < 0 || drivers_[primary_].stop() || !recover_primary_display()) return false;
+        if (count_ > 1) {
+            const int original = primary_;
+            if (drivers_[primary_].stop() || !recover_primary_display() || primary_ == original)
+                return false;
+            print("console-test: terminal rebound to surviving GPU\n");
+        }
         primary_restarted_ = false;
         return true;
     }
 #endif
 
     int primary_scope() const {
-        return count_ ? scopes_[0] : -1;
+        return primary_ >= 0 ? scopes_[primary_] : -1;
+    }
+
+    int start_display_policy() const {
+        if (primary_ < 0) { errno = ENODEV; return -1; }
+        if (!(primary_features_ & TU_DISPLAY_POLICY_SELECT))
+            return tunix_start_display_policy(primary_scope());
+        auto* live = static_cast<int32_t*>(calloc(count_, sizeof(int32_t)));
+        if (!live) return -1;
+        unsigned count = 0;
+        live[count++] = primary_scope();
+        for (unsigned i = 0; i < count_; ++i)
+            if (int(i) != primary_ && drivers_[i].pid() > 0)
+                live[count++] = scopes_[i];
+        const auto pid = tunix_start_display_candidates(live, count);
+        free(live);
+        return pid;
     }
 
     tunix_network_launch_vector launch_input() const {
@@ -1591,7 +1656,7 @@ public:
                 count_, 0, count_ ? uintptr_t(scopes_) : 0, 0};
     }
 
-    bool primary_exited(int pid) const { return count_ && drivers_[0].pid() == pid; }
+    bool primary_exited(int pid) const { return primary_ >= 0 && drivers_[primary_].pid() == pid; }
 
     bool collected(int pid, int status) {
         for (unsigned i = 0; i < count_; ++i)
@@ -1859,11 +1924,13 @@ extern "C" int main(int argc, char** argv, char**) {
 #endif
 #if TUNIX_GPU_CONSOLE_TEST
     check(tunix_rebind_display_terminal(gpu_scope) < 0 && errno == EBUSY, "GPU live session retained");
+    graphics.qualify_display_peers();
     check(paint_restart_signature(), "GPU retained text");
     check(graphics.qualify_display_restart(), "GPU terminal restart and repaint");
     print("console-test: replacement GPU repainted terminal\n");
     delay(2000000000); // Qualification host captures the retained pixels through QMP.
     check(qualify_console_scroll(terminal_pid), "GPU scroll CPU sample");
+    check(qualify_console_timings(), "equal-size timing selection and stale rejection");
     check(qualify_console_resize(), "GPU VT resize and PTY independence");
     print("console-test: VT resize, foreground SIGWINCH and independent PTY passed\n");
 #endif
@@ -1901,7 +1968,7 @@ extern "C" int main(int argc, char** argv, char**) {
     }
 #elif TUNIX_ROOT_DISK && TUNIX_WAYLAND_OUTPUT_TEST == 0
     if (gpu_scope >= 0 && !access("/usr/bin/startwayland", X_OK)) {
-        display_policy = tunix_start_display_policy(gpu_scope);
+        display_policy = graphics.start_display_policy();
         if (display_policy < 0)
             perror("init: start display-srv");
     }
@@ -2441,7 +2508,7 @@ extern "C" int main(int argc, char** argv, char**) {
                         !tunix_seat_control(TU_SEAT_TEXT, 0)) {
                         recover_display = false;
                         if (!access("/usr/bin/startwayland", X_OK)) {
-                            display_policy = tunix_start_display_policy(current_scope);
+                            display_policy = graphics.start_display_policy();
                             if (display_policy > 0)
                                 print("init: display policy restarted; text VT restored\n");
                             else

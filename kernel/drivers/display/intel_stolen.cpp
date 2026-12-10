@@ -1,7 +1,7 @@
 #include <kernel/drivers/intel_stolen.hpp>
 
 namespace kernel::device::intel_gop {
-bool survey_n100_graphics(RegisterReader reader, GraphicsSnapshot& output) {
+bool survey_adln_graphics(RegisterReader reader, GraphicsSnapshot& output) {
     if (!reader.read)
         return false;
     // Register offsets/encoding cross-checked against Linux v6.12's Intel
@@ -46,7 +46,7 @@ bool survey_n100_graphics(RegisterReader reader, GraphicsSnapshot& output) {
     return true;
 }
 
-bool survey_n100_graphics_host(RegisterReader reader, GraphicsHostSnapshot& output) {
+bool survey_adln_graphics_host(RegisterReader reader, GraphicsHostSnapshot& output) {
     if (!reader.read)
         return false;
     // Alder Lake host-bridge GGC/BDSM/BGSM/TSEGMB/TOLUD. Reading these
@@ -73,7 +73,7 @@ bool survey_n100_graphics_host(RegisterReader reader, GraphicsHostSnapshot& outp
     return true;
 }
 
-bool n100_graphics_reserved_layout(const GraphicsSnapshot& gpu, const GraphicsHostSnapshot& host,
+bool adln_graphics_reserved_layout(const GraphicsSnapshot& gpu, const GraphicsHostSnapshot& host,
                                    uint64_t begin, uint64_t end) {
     // Preserve only the reviewed, locked, below-4-GiB arrangement. Reconcile
     // both register views with the exact firmware obligation, never expand it.
@@ -98,7 +98,7 @@ bool n100_graphics_reserved_layout(const GraphicsSnapshot& gpu, const GraphicsHo
            gpu.data_begin == data && gpu.data_end == top;
 }
 
-bool survey_n100_graphics_translations(RegisterReader reader, unsigned bytes, uint64_t begin,
+bool survey_adln_graphics_translations(RegisterReader reader, unsigned bytes, uint64_t begin,
                                        uint64_t end, uint64_t framebuffer_offset,
                                        uint64_t framebuffer_bytes,
                                        GraphicsTranslationSnapshot& output) {

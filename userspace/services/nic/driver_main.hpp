@@ -567,6 +567,18 @@ bool handle_peer(Pending& p, Driver& driver) {
     if (okay) {
         auto& w = *driver.workers[group];
         okay = __atomic_load_n(&w.client, __ATOMIC_ACQUIRE) < 0;
+        if (!okay && h.operation == info) {
+            // The persistent network owner may already hold this queue. MAC
+            // and frame size are immutable and need no queue or DMA access.
+            uint8_t response[header_size + 8]{};
+            h.operation |= reply;
+            h.bytes = 8;
+            encode(response, h);
+            put(response + header_size, driver.mac, 6);
+            put(response + header_size + 6, max_frame, 2);
+            (void)send(p.fd, response, sizeof(response), MSG_DONTWAIT | MSG_NOSIGNAL);
+            return true;
+        }
         if (okay) {
             w.first = h; w.delegated = p.delegated;
             __atomic_store_n(&w.client, p.fd, __ATOMIC_RELEASE);

@@ -1,11 +1,13 @@
 #include "../../build_version.hpp"
 #include "queue.hpp"
+#include <tunix/device_regions.h>
+#include <tunix/display_metadata.h>
 #if TUNIX_SELF_TESTS
 #include "render_fixture.hpp"
 #endif
 #include "render_server.hpp"
 #include "resource.hpp"
-#include "session.hpp"
+#include "pool.hpp"
 #include <new>
 #include "surface_arena.hpp"
 #include "presentation.hpp"
@@ -19,7 +21,8 @@
 #include <tunix/display_inventory.h>
 #include <tunix/display_surface.h>
 #include <tunix/ipc.h>
-#include <tunix/network_service.h>
+#include <tunix/service.h>
+#include <tunix/service_peer.h>
 #include <tunix/capability.h>
 #include <sys/ioctl.h>
 #include <time.h>
@@ -130,6 +133,10 @@ class Driver {
         tunix_display_inventory header;
         tunix_display_connector connectors[sizeof(DisplayInfo::outputs) / sizeof(Scanout)];
     } inventory_{};
+    uint64_t inventory_revision_ = 1;
+    unsigned seat_output_ = UINT32_MAX;
+    struct PhysicalSize { uint32_t width, height; };
+    PhysicalSize physical_size_[sizeof(DisplayInfo::outputs) / sizeof(Scanout)]{};
 
     static uint64_t command_fence(const Header& cmd) { return cmd.fence; }
     template<class Command>
@@ -488,12 +495,17 @@ public:
         if (!operation(0, TUNIX_DEVICE_PREPARE, grant) ||
             !operation(0, TUNIX_DEVICE_ACTIVATE, r) || !operation(0, TUNIX_DEVICE_GPU_INFO, r))
             return false;
-        if (r.argument > UINT16_MAX || r.sequence > 4094 || (r.sequence & 1) ||
+        tunix_device_request notify{};
+        if (!operation(0, TUNIX_DEVICE_REGION_INFO, notify) || !notify.sequence ||
+            !notify.mapping[0] || !(notify.flags & 1) || r.sequence > notify.bytes ||
+            notify.bytes - r.sequence < sizeof(uint16_t))
+            return false;
+        if (r.argument > UINT16_MAX || (r.sequence & 1) ||
             !r.bytes || r.bytes > 16 || (r.flags & ~1u))
             return false;
         iova_ = grant.argument;
         irq_ = grant.descriptors[0];
-        doorbell_ = reinterpret_cast<volatile uint16_t*>(grant.mapping[0] + r.sequence);
+        doorbell_ = reinterpret_cast<volatile uint16_t*>(notify.mapping[0] + r.sequence);
         const unsigned depth = r.argument;
         const unsigned outputs = r.bytes;
         const bool edid = r.flags & 1;
@@ -599,8 +611,15 @@ public:
                 if (!query(get_edid(i, ++fence_), 0x1104, data))
                     return false;
                 length = edid_bytes(data, sizeof(data), fence_);
+                // A zero component can encode aspect ratio alone. Only a pair
+                // of nonzero EDID base-block lengths describes physical size.
+                if (length && data.data[21] && data.data[22])
+                    physical_size_[i] = {unsigned(data.data[21]) * 10, unsigned(data.data[22]) * 10};
             }
-            inventory_.connectors[i] = {1, info.outputs[i].width, info.outputs[i].height,
+            const unsigned software = TUNIX_TEST_RETAIN_FRONT ? 0u :
+                TU_DISPLAY_LINEAR_AVAILABLE | TU_DISPLAY_PITCH_AVAILABLE | TU_DISPLAY_CUSTOM_SIZE;
+            inventory_.connectors[i] = {1u | TU_DISPLAY_POLICY_SELECT | TU_DISPLAY_POOL_AVAILABLE |
+                                        software | TU_DISPLAY_HAS_METADATA, info.outputs[i].width, info.outputs[i].height,
                                         static_cast<uint32_t>(length)};
             dprintf(2, "virtio-gpu: scanout=%u size=%ux%u EDID=%zu bytes\n",
                     i, info.outputs[i].width, info.outputs[i].height, length);
@@ -934,24 +953,154 @@ public:
 #endif
         if (open.version == TU_DISPLAY_GPU_SESSION)
             driver.accelerated_session(fd, open, may_modeset);
-        else
+        else if (open.version == TU_DISPLAY_POOL_SESSION) {
+            {
+                SourcePool pool(driver, open, driver.arena_, driver.queue_lock_, fd, driver.iova_);
+                pool.run();
+            }
+            QueueLock lock(driver.queue_lock_);
+            driver.occupied_[open.connector] = false;
+        } else
             run_session(driver, fd, open, driver.arena_, driver.queue_lock_,
-                        driver.occupied_[open.connector], driver.inventory_.connectors[open.connector],
+                        driver.occupied_[open.connector], driver.inventory_.connectors[open.connector], driver.inventory_revision_,
                         driver.iova_, may_modeset);
         close(fd);
         return nullptr;
+    }
+
+    // GET_DISPLAY_INFO gives one current mode per scanout. Only the
+    // qualification profile supplies two independently selectable timings.
+#if TUNIX_TEST_DISPLAY_TIMINGS
+    unsigned timing_ordinals_[sizeof(DisplayInfo::outputs) / sizeof(Scanout)]{};
+    static constexpr uint64_t timing_ids[] = {117, 605};
+    static constexpr unsigned simulated_refresh[] = {50000, 75000};
+#else
+    static constexpr uint64_t timing_ids[] = {1};
+#endif
+    uint64_t current_timing(unsigned connector) const {
+#if TUNIX_TEST_DISPLAY_TIMINGS
+        return timing_ids[timing_ordinals_[connector]];
+#else
+        (void)connector;
+        return timing_ids[0];
+#endif
+    }
+    bool has_timing(uint64_t id) const {
+        for (auto timing : timing_ids)
+            if (id == timing) return true;
+        return false;
+    }
+    void committed_timing(unsigned connector, uint64_t id) {
+#if TUNIX_TEST_DISPLAY_TIMINGS
+        for (unsigned i = 0; i < sizeof(timing_ids) / sizeof(*timing_ids); ++i)
+            if (timing_ids[i] == id) timing_ordinals_[connector] = i;
+#else
+        (void)connector;
+        (void)id;
+#endif
+    }
+
+    tunix_display_metadata metadata(const tunix_display_query& query) const {
+        tunix_display_metadata m{};
+        m.version = TU_DISPLAY_QUERY_METADATA;
+        m.provider = inventory_.header.provider;
+        m.revision = inventory_revision_;
+        if (query.reserved || query.provider != m.provider || query.connector >= inventory_.header.count)
+            m.error = EINVAL;
+        else if (query.revision && query.revision != m.revision)
+            m.error = ESTALE;
+        else if (query.mode >= sizeof(timing_ids) / sizeof(*timing_ids))
+            m.error = ENOENT;
+        else {
+            const auto& c = inventory_.connectors[query.connector];
+            m.output = uint64_t(query.connector) + 1;
+            if (c.enabled & 1) {
+                // GET_DISPLAY_INFO describes the current size. Virtio cannot
+                // program an EDID refresh rate or measure physical vblank.
+                m.timing = timing_ids[query.mode];
+                m.modes = sizeof(timing_ids) / sizeof(*timing_ids);
+#if TUNIX_TEST_DISPLAY_TIMINGS
+                m.refresh_mhz = simulated_refresh[query.mode];
+#endif
+                m.width = c.width;
+                m.height = c.height;
+                m.flags = TU_DISPLAY_CONNECTED;
+                if (m.timing == current_timing(query.connector)) m.flags |= TU_DISPLAY_CURRENT_MODE;
+                if (c.enabled & TU_DISPLAY_CUSTOM_SIZE) m.flags |= TU_DISPLAY_CUSTOM_MODE;
+                if (render_scratch_) {
+                    m.flags |= TU_DISPLAY_RENDER_IMPORT;
+                    m.render_provider = inventory_.header.provider;
+                    m.import_layouts = TU_DISPLAY_IMPORT_BGRA8_V1;
+                }
+                m.physical_width_mm = physical_size_[query.connector].width;
+                m.physical_height_mm = physical_size_[query.connector].height;
+            }
+        }
+        return m;
     }
 
     // Only admitted modesets get a worker. An inventory reader may hold its
     // socket open without consuming a thread or the output reservation.
     bool dispatch_session(int fd) {
         tunix_display_open open{};
-        if (recv(fd, &open, sizeof(open), MSG_TRUNC) != sizeof(open))
+        uint32_t version;
+        const auto length_on_wire = recv(fd, &version, sizeof(version), MSG_PEEK | MSG_TRUNC);
+        if (length_on_wire < ssize_t(sizeof(version))) return false;
+        if (version == TU_DISPLAY_QUERY_METADATA) {
+            tunix_display_query query{};
+            if (recv(fd, &query, sizeof(query), MSG_TRUNC) == sizeof(query)) {
+                const auto reply = [&] { QueueLock lock(queue_lock_); return metadata(query); }();
+                ::service::control::send(fd, &reply, sizeof(reply));
+            }
+            return false; // A query connection never reserves an output.
+        }
+        if (version == TU_DISPLAY_BIND_SEAT) {
+            tunix_display_seat_selection seat{};
+            tunix_service_peer peer{};
+            socklen_t bytes = sizeof(peer);
+            if (recv(fd, &seat, sizeof(seat), MSG_TRUNC) != sizeof(seat) ||
+                getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &peer, &bytes) ||
+                bytes != sizeof(peer)) return false;
+            uint32_t status = 0;
+            {
+                QueueLock lock(queue_lock_);
+                if (!((peer.role == TU_ROLE_INIT && peer.flags == TUNIX_SERVICE_PEER_SUPERVISOR) ||
+                      (peer.role == TU_ROLE_DISPLAY_POLICY && peer.flags == TUNIX_SERVICE_PEER_DELEGATED)))
+                    status = EACCES;
+                else if (seat.provider != inventory_.header.provider || seat.revision != inventory_revision_ ||
+                         seat.connector >= inventory_.header.count || seat.output != uint64_t(seat.connector) + 1 ||
+                         !(inventory_.connectors[seat.connector].enabled & 1))
+                    status = ESTALE;
+                else if (seat_output_ != UINT32_MAX && seat_output_ != seat.connector &&
+                         (occupied_[seat_output_] || (inventory_.connectors[seat_output_].enabled & 1)))
+                    status = EBUSY;
+                else if (seat_output_ != seat.connector) {
+                    if (inventory_revision_ == UINT64_MAX) return false;
+                    if (seat_output_ != UINT32_MAX)
+                        inventory_.connectors[seat_output_].enabled &= ~TU_DISPLAY_SEAT_OUTPUT;
+                    seat_output_ = seat.connector;
+                    inventory_.connectors[seat.connector].enabled |= TU_DISPLAY_SEAT_OUTPUT;
+                    ++inventory_revision_;
+                }
+            }
+            ::service::control::send(fd, &status, sizeof(status));
+            return false;
+        }
+        tunix_display_checked_open checked{};
+        if (version == TU_DISPLAY_CHECKED_OPEN) {
+            if (recv(fd, &checked, sizeof(checked), MSG_TRUNC) != sizeof(checked) ||
+                checked.reserved || !checked.revision || !checked.output || !checked.timing)
+                return false;
+            open = checked.session;
+        } else if (recv(fd, &open, sizeof(open), MSG_TRUNC) != sizeof(open))
             return false;
         tunix_service_peer peer{};
         socklen_t length = sizeof(peer);
         if (getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &peer, &length) || length != sizeof(peer))
             return false;
+        // Policy can inspect inventory and nominate a seat. Its connection
+        // never receives a drawable surface or a producer lane.
+        if (peer.role == TU_ROLE_DISPLAY_POLICY) return false;
         const bool may_modeset = peer.role == TU_ROLE_TERMINAL && peer.flags == TUNIX_SERVICE_PEER_DELEGATED;
 #if TUNIX_SELF_TESTS
         const bool fixture = !open.version && peer.role == TU_ROLE_INIT &&
@@ -963,14 +1112,26 @@ public:
         const bool supervisor = peer.role == TU_ROLE_INIT && peer.flags == TUNIX_SERVICE_PEER_SUPERVISOR;
         const bool accelerated = open.version == TU_DISPLAY_GPU_SESSION && render_scratch_ &&
                                  (supervisor || compositor) && !open.command_pages;
-        if ((!fixture && !accelerated && (open.version != 1 || !open.command_pages)) ||
+        const auto reject = [&](int error) {
+            if (open.version == TU_DISPLAY_GPU_SESSION) {
+                const uint32_t status = error;
+                ::service::control::send(fd, &status, sizeof(status));
+            } else {
+                refuse_open(fd, error);
+            }
+        };
+        const bool linear = open.version == 1 || open.version == TU_DISPLAY_PITCH_SESSION ||
+                            open.version == TU_DISPLAY_LINEAR_SESSION;
+        const bool software = open.command_pages && (open.version == TU_DISPLAY_POOL_SESSION ||
+                                                      (!TUNIX_TEST_RETAIN_FRONT && linear));
+        if ((!fixture && !accelerated && !software) ||
             open.provider != inventory_.header.provider || open.connector >= inventory_.header.count) {
-            refuse_open(fd, EINVAL);
+            reject(EINVAL);
             return false;
         }
         auto* connection = static_cast<Connection*>(malloc(sizeof(Connection)));
         if (!connection) {
-            refuse_open(fd, ENOMEM);
+            reject(ENOMEM);
             return false;
         }
         *connection = {this, fd, open, may_modeset || (accelerated && supervisor)};
@@ -981,7 +1142,12 @@ public:
         {
             QueueLock lock(queue_lock_);
             const auto& c = inventory_.connectors[open.connector];
-            if (!fixture && (!c.enabled || c.width != open.width || c.height != open.height))
+            if (checked.version && (checked.revision != inventory_revision_ ||
+                checked.output != uint64_t(open.connector) + 1 || checked.timing != current_timing(open.connector)))
+                refusal = ESTALE;
+            else if ((may_modeset || compositor) && seat_output_ != UINT32_MAX && open.connector != seat_output_)
+                refusal = EACCES;
+            else if (!fixture && (!(c.enabled & 1) || c.width != open.width || c.height != open.height))
                 refusal = EINVAL;
             else if (occupied_[open.connector])
                 refusal = EBUSY;
@@ -990,7 +1156,7 @@ public:
         }
         if (refusal) {
             free(connection);
-            refuse_open(fd, refusal);
+            reject(refusal);
             return false;
         }
         pthread_t worker{};
@@ -999,7 +1165,7 @@ public:
             QueueLock lock(queue_lock_);
             occupied_[open.connector] = false;
             free(connection);
-            refuse_open(fd, error);
+            reject(error);
             return false;
         }
         pthread_detach(worker);
@@ -1064,6 +1230,7 @@ public:
             if (!getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &peer, &length) &&
                 length == sizeof(peer) && peer.incarnation && peer.image &&
                 ((peer.role == TU_ROLE_INIT && peer.flags == TUNIX_SERVICE_PEER_SUPERVISOR) ||
+                 (peer.role == TU_ROLE_DISPLAY_POLICY && peer.flags == TUNIX_SERVICE_PEER_DELEGATED) ||
                  (peer.role == TU_ROLE_TERMINAL && peer.flags == TUNIX_SERVICE_PEER_DELEGATED) ||
                  (peer.role == TU_ROLE_NONE && peer.flags == TUNIX_SERVICE_PEER_DISPLAY)) &&
                 peer.provider == inventory_.header.provider && sockets.reserve(count + 1) &&

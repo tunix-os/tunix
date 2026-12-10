@@ -3,7 +3,8 @@
 #include "surface_arena.hpp"
 #include "../lane_event.hpp"
 #include "../../control_packet.hpp"
-#include <tunix/display_inventory.h>
+#include <tunix/display_layout.h>
+#include <tunix/display_metadata.h>
 #include <tunix/display_surface.h>
 #include <tunix/ipc.h>
 #include <tunix/capability.h>
@@ -53,6 +54,8 @@ struct SessionFront {
     Resource2D resource;
     Mode mode{};
     tunix_display_surface surface{};
+    uint32_t pitch{};
+    uint64_t pixel_offset{};
     Damage* scratch{};
     size_t capacity{};
     bool attached{};
@@ -61,8 +64,12 @@ struct SessionFront {
         return reinterpret_cast<const PresentationSlot*>(surface.address + extent.command_offset);
     }
 
-    tunix_display_offer offer() const {
-        return {1, 0, surface.identity, extent.command_offset, extent.bytes};
+    bool send_offer(int fd, unsigned version, int event_fd = -1) const {
+        tunix_display_linear_offer offer{{{version, 0, surface.identity, extent.command_offset,
+                                          extent.bytes}, pitch, 0}, TU_DISPLAY_XRGB8888, 0, pixel_offset};
+        const auto bytes = version == TU_DISPLAY_LINEAR_SESSION ? sizeof(offer) :
+                           version == TU_DISPLAY_PITCH_SESSION ? sizeof(offer.layout) : sizeof(offer.layout.surface);
+        return ::service::control::send(fd, &offer, bytes, event_fd) == ssize_t(bytes);
     }
 
     template<class Driver>
@@ -90,11 +97,20 @@ struct SessionFront {
 
     template<class Driver>
     int prepare(Driver& driver, int fd, SurfaceArena& arena, pthread_mutex_t& queue,
-                uint64_t iova, Mode requested, uint64_t command_pages) {
+                uint64_t iova, Mode requested, uint64_t command_pages, bool padded_source = false) {
         mode = requested;
+        const uint64_t packed = uint64_t(mode.width) * 4;
+        const uint64_t row_bytes = packed + (padded_source ? 64u : 0u);
+        if (row_bytes > UINT32_MAX || !mode.height || row_bytes > UINT32_MAX / mode.height)
+            return EOVERFLOW;
+        pitch = row_bytes;
+        // A qualification source has a different origin and pitch from the
+        // packed host resource. Both areas contain pixels owned by this client.
+        pixel_offset = padded_source ? packed * mode.height + 64 : 0;
+        const uint64_t extra = padded_source ? row_bytes * mode.height + 64 : 0;
         {
             QueueLock lock(queue);
-            if (!arena.reserve(mode.width, mode.height, command_pages, extent))
+            if (!arena.reserve(mode.width, mode.height, command_pages, extent, extra))
                 return ENOSPC;
         }
         capacity = (extent.bytes - extent.command_offset - sizeof(PresentationSlot)) / sizeof(Damage);
@@ -116,20 +132,21 @@ struct SessionFront {
     LinearPixels pixels() const {
         const auto* base = reinterpret_cast<const uint8_t*>(surface.address);
         const auto pitch = uint64_t(mode.width) * 4;
-        return {base, reinterpret_cast<uint8_t*>(surface.address), pitch, pitch,
-                extent.pixel_bytes, extent.pixel_bytes};
+        return {base + pixel_offset, reinterpret_cast<uint8_t*>(surface.address), this->pitch, pitch,
+                extent.command_offset - pixel_offset, extent.pixel_bytes};
     }
 };
 
 template<class Driver>
 void run_session(Driver& driver, int fd, const tunix_display_open& open, SurfaceArena& arena,
-                 pthread_mutex_t& queue, bool& occupied, tunix_display_connector& connector,
+                 pthread_mutex_t& queue, bool& occupied, tunix_display_connector& connector, uint64_t& inventory_revision,
                  uint64_t iova, bool may_modeset) {
     SessionFront fronts[2];
     auto* front = &fronts[0];
     auto* candidate = &fronts[1];
     EventPage submits, completions;
     bool visible = false;
+    uint64_t prepared_revision = 0, prepared_timing = 0;
     int error = ENOMEM;
     if (submits.create(false) && completions.create(true))
         error = front->prepare(driver, fd, arena, queue, iova,
@@ -137,7 +154,7 @@ void run_session(Driver& driver, int fd, const tunix_display_open& open, Surface
     if (error) {
         refuse_open(fd, error);
     } else {
-        const auto offer = front->offer();
+        const auto identity = front->surface.identity;
         LaneEvent event;
         event.bind(static_cast<service::DirectionalState*>(completions.mapping),
                    static_cast<const service::DirectionalState*>(submits.mapping));
@@ -147,17 +164,20 @@ void run_session(Driver& driver, int fd, const tunix_display_open& open, Surface
         alignas(PresentationLane) unsigned char lane_storage[sizeof(PresentationLane)];
         auto* lane = new (lane_storage) PresentationLane(
             present_lease, render_lease, front->mode, front->resource, front->pixels());
-        if (::service::control::send(fd, &offer, sizeof(offer), submits.fd) == sizeof(offer) &&
-            ::service::control::send(fd, &offer.identity, sizeof(offer.identity), completions.fd) ==
-                sizeof(offer.identity)) {
+        if (front->send_offer(fd, open.version, submits.fd) &&
+            ::service::control::send(fd, &identity, sizeof(identity), completions.fd) ==
+                sizeof(identity)) {
             for (uint64_t seq = 1; seq;) {
                 bool control = false;
                 if (!event.await(seq, fd, UINT64_MAX, &control)) {
                     if (!control)
                         break;
-                    tunix_display_mode_request request{};
-                    if (recv(fd, &request, sizeof(request), MSG_TRUNC) != sizeof(request) ||
-                        request.version != 1)
+                    tunix_display_timing_request wire{};
+                    const auto length = recv(fd, &wire, sizeof(wire), MSG_TRUNC);
+                    const auto& request = wire.mode;
+                    if (!((length == sizeof(request) && request.version == 1) ||
+                          (length == sizeof(wire) && request.version == 2 &&
+                           request.operation == TU_DISPLAY_MODE_PREPARE)))
                         break;
                     if (!may_modeset)
                         break;
@@ -175,14 +195,27 @@ void run_session(Driver& driver, int fd, const tunix_display_open& open, Surface
                         refuse_open(fd, EINVAL);
                         continue;
                     }
+                    if (request.version == 2) {
+                        const bool current = [&] {
+                            QueueLock lock(queue);
+                            return wire.revision == inventory_revision &&
+                                   wire.output == uint64_t(open.connector) + 1 && driver.has_timing(wire.timing) &&
+                                   request.width == connector.width && request.height == connector.height;
+                        }();
+                        if (!current) {
+                            refuse_open(fd, ESTALE);
+                            continue;
+                        }
+                    }
                     const auto result = candidate->prepare(driver, fd, arena, queue, iova,
                         {seq, request.width, request.height}, request.command_pages);
                     if (result) {
                         candidate->retire(driver, arena, queue);
                         refuse_open(fd, result);
                     } else {
-                        const auto prepared = candidate->offer();
-                        if (::service::control::send(fd, &prepared, sizeof(prepared)) != sizeof(prepared))
+                        prepared_revision = wire.revision;
+                        prepared_timing = wire.timing;
+                        if (!candidate->send_offer(fd, open.version))
                             break;
                     }
                     continue;
@@ -206,7 +239,13 @@ void run_session(Driver& driver, int fd, const tunix_display_open& open, Surface
                                            [](Reservation&) { return true; }) != Result::ok ||
                             output.submit(mode_lease, transaction) != Result::ok)
                             break;
-                        const auto result = candidate->resource.switch_to(driver, open.connector);
+                        auto result = Switch::refused;
+                        if (prepared_revision && prepared_revision != inventory_revision)
+                            status = ESTALE;
+                        else if (inventory_revision == UINT64_MAX)
+                            status = EOVERFLOW;
+                        else
+                            result = candidate->resource.switch_to(driver, open.connector);
                         if (result == Switch::unknown)
                             _exit(1);
                         if (result == Switch::committed) {
@@ -218,6 +257,8 @@ void run_session(Driver& driver, int fd, const tunix_display_open& open, Surface
                             candidate = previous;
                             // The next text or compositor owner starts with the
                             // last committed mode, even after this front retires.
+                            ++inventory_revision;
+                            driver.committed_timing(open.connector, prepared_timing);
                             connector.width = front->mode.width;
                             connector.height = front->mode.height;
                             status = 0;

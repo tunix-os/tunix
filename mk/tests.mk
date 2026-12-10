@@ -2289,7 +2289,7 @@ $(BUILD_DIR)/tests/virtio_split_queue_test: tests/virtio_split_queue_test.cpp us
 test: test-virtio-pci
 test-virtio-pci: $(BUILD_DIR)/tests/virtio_pci_test
 	$<
-$(BUILD_DIR)/tests/virtio_pci_test: tests/virtio_pci_test.cpp kernel/include/kernel/virtio_pci.hpp include/tunix/virtio_net_layout.hpp
+$(BUILD_DIR)/tests/virtio_pci_test: tests/virtio_pci_test.cpp kernel/include/kernel/pci_msix.hpp kernel/include/kernel/virtio_pci.hpp include/tunix/virtio_net_layout.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -I. -Iinclude -fsanitize=address,undefined -fno-pie -no-pie "$<" -o "$@"
 
@@ -3105,9 +3105,22 @@ $(BUILD_DIR)/tests/usb_bot_lun_test: tests/usb_bot_lun_test.cpp kernel/drivers/u
 test: test-display-contract
 test-display-contract: $(BUILD_DIR)/tests/display_contract_test
 	$<
-$(BUILD_DIR)/tests/display_contract_test: tests/display_contract_test.cpp userspace/services/display/presentation.hpp userspace/services/display/contract.hpp
+$(BUILD_DIR)/tests/display_contract_test: tests/display_contract_test.cpp userspace/libc/display_selection.hpp include/tunix/display_selection.h include/tunix/display_layout.h include/tunix/display_inventory.h include/tunix/display_presentation.hpp data/driver-sdk/include/tunix/driver/display_pixels.hpp data/driver-sdk/include/tunix/driver/display_state.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. -Iinclude "$<" -o "$@"
+
+.PHONY: test-display-portability
+test: test-display-portability
+test-display-portability: $(BUILD_DIR)/tests/display_portability_test $(BUILD_DIR)/tests/pitched-display-drv
+	$^
+
+$(BUILD_DIR)/tests/pitched-display-drv: tests/driver-sdk/pitched-display.cpp data/driver-sdk/include/tunix/driver/display_state.hpp include/tunix/display_presentation.hpp include/tunix/display_layout.h include/tunix/display_metadata.h include/tunix/display_inventory.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -Iinclude -Idata/driver-sdk/include "$<" -o "$@"
+
+$(BUILD_DIR)/tests/display_portability_test: tests/display_portability_test.cpp include/tunix/display_metadata.h userspace/libc/display_selection.hpp include/tunix/display_selection.h include/tunix/display_layout.h include/tunix/display_inventory.h
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -Iuserspace/libc -Iinclude "$<" -o "$@"
 
 .PHONY: test-display-handoff
 test: test-display-handoff
@@ -3121,15 +3134,15 @@ $(BUILD_DIR)/tests/display_policy_handoff_test: tests/display_policy_handoff_tes
 test: test-virtio-gpu-control
 test-virtio-gpu-control: $(BUILD_DIR)/tests/virtio_gpu_control_test
 	$<
-$(BUILD_DIR)/tests/virtio_gpu_control_test: tests/virtio_gpu_control_test.cpp userspace/services/display/virtio/virgl_batch.hpp userspace/services/display/virtio/render_commands.hpp userspace/services/display/virtio/surface_arena.hpp userspace/services/display/virtio/presentation.hpp userspace/services/display/presentation.hpp userspace/services/display/virtio/resource.hpp userspace/services/display/virtio/control.hpp userspace/services/display/contract.hpp
+$(BUILD_DIR)/tests/virtio_gpu_control_test: tests/virtio_gpu_control_test.cpp userspace/services/display/virtio/virgl_batch.hpp userspace/services/display/virtio/render_commands.hpp userspace/services/display/virtio/surface_arena.hpp userspace/services/display/virtio/presentation.hpp data/driver-sdk/include/tunix/driver/display_pixels.hpp userspace/services/display/virtio/resource.hpp userspace/services/display/virtio/control.hpp data/driver-sdk/include/tunix/driver/display_state.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. -Iinclude "$<" -o "$@"
 
 .PHONY: test-virtio-gpu-pixels
 test-virtio-gpu-pixels: $(BUILD_DIR)/tests/virtio_gpu_pixel_commands
 	python3 tools/virtio_gpu_pixels.py --qemu "$(QEMU)" "$<"
 
-$(BUILD_DIR)/tests/virtio_gpu_pixel_commands: tests/virtio_gpu_pixel_commands.cpp userspace/services/display/virtio/resource.hpp kernel/include/kernel/virtio_gpu.hpp kernel/include/kernel/virtio_pci.hpp userspace/services/display/virtio/queue.hpp userspace/services/virtio/split_queue.hpp include/tunix/virtio_ring_layout.hpp userspace/services/display/virtio/control.hpp userspace/services/display/contract.hpp
+$(BUILD_DIR)/tests/virtio_gpu_pixel_commands: tests/virtio_gpu_pixel_commands.cpp userspace/services/display/virtio/resource.hpp kernel/include/kernel/virtio_gpu.hpp kernel/include/kernel/virtio_pci.hpp userspace/services/display/virtio/queue.hpp userspace/services/virtio/split_queue.hpp include/tunix/virtio_ring_layout.hpp userspace/services/display/virtio/control.hpp data/driver-sdk/include/tunix/driver/display_state.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -I. -Ikernel/include -Iinclude "$<" -o "$@"
 
@@ -3137,7 +3150,7 @@ $(BUILD_DIR)/tests/virtio_gpu_pixel_commands: tests/virtio_gpu_pixel_commands.cp
 test: test-virtio-gpu-queue
 test-virtio-gpu-queue: $(BUILD_DIR)/tests/virtio_gpu_queue_test
 	$<
-$(BUILD_DIR)/tests/virtio_gpu_queue_test: tests/virtio_gpu_queue_test.cpp userspace/services/display/virtio/queue.hpp userspace/services/display/virtio/control.hpp userspace/services/display/contract.hpp userspace/services/virtio/split_queue.hpp include/tunix/virtio_ring_layout.hpp
+$(BUILD_DIR)/tests/virtio_gpu_queue_test: tests/virtio_gpu_queue_test.cpp userspace/services/display/virtio/queue.hpp userspace/services/display/virtio/control.hpp data/driver-sdk/include/tunix/driver/display_state.hpp userspace/services/virtio/split_queue.hpp include/tunix/virtio_ring_layout.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Wl,--wrap=malloc -I. -Iinclude "$<" -o "$@"
 
@@ -3175,6 +3188,12 @@ test-terminal-gpu: check-qemu
 	+$(MAKE) kernel BUILD_DIR="$(BUILD_DIR)/gpu-console" SELF_TESTS=0 SCHED_DEBUG=0 GPU_CONSOLE_TEST=1
 	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/gpu-console/kernel/tunix.elf" --output "$(BUILD_DIR)/gpu-console/images/console.img" --virtio-gpu
 	$(PYTHON) tools/terminal_gpu_test.py --qemu "$(QEMU)" --code "$(OVMF_CODE)" --vars "$(OVMF_VARS)" --image "$(BUILD_DIR)/gpu-console/images/console.img" --vendor "$(IOMMU_TEST_VENDOR)" --strike "$(BUILD_DIR)/gpu-console/fonts/fira-$(TERMINAL_FONT_SIZE).strike"
+
+.PHONY: test-display-multiple-uefi
+test-display-multiple-uefi: check-qemu
+	+$(MAKE) kernel BUILD_DIR="$(BUILD_DIR)/gpu-console" SELF_TESTS=0 SCHED_DEBUG=0 GPU_CONSOLE_TEST=1
+	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/gpu-console/kernel/tunix.elf" --output "$(BUILD_DIR)/gpu-console/images/dual.img" --virtio-gpu
+	$(PYTHON) tools/virtio_gpu_guest.py --two-gpus $(if $(DISPLAY_VFIO_GPU_SERVER),--remote-gpu-server "$(DISPLAY_VFIO_GPU_SERVER)") $(if $(filter 1,$(QEMU_VIRGL)),--virgl) --vendor "$(IOMMU_TEST_VENDOR)" --qemu "$(QEMU)" --code "$(OVMF_CODE)" --vars "$(OVMF_VARS)" --image "$(BUILD_DIR)/gpu-console/images/dual.img"
 
 # Use a snapshot of an already populated demo root for the full-screen ports.
 .PHONY: test-terminal-gpu-apps
@@ -3238,8 +3257,11 @@ test-wayland-greeter: WAYLAND_LOGIN_POLICY=graphical
 test-wayland-greeter: test-wayland-login
 test-wayland-login: check-qemu test-display-handoff
 	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/wayland-login" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland-login/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=768 ROOT_LOGIN_POLICY=$(WAYLAND_LOGIN_POLICY) ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 PORTS="wayland-scene-test $(if $(filter 1,$(TVVT_TEST_APPS)),vim htop)"
+ifeq ($(DISPLAY_DISK_ONLY_TEST),1)
+	$(PYTHON) -c 'import subprocess, sys; table = subprocess.check_output(["nm", "--defined-only", sys.argv[1]]); assert b" tunix_gpu_start\n" not in table, "unexpected embedded GPU driver"' "$(BUILD_DIR)/wayland-login/kernel/tunix.elf"
+endif
 	$(PYTHON) tools/make_uefi.py --kernel "$(BUILD_DIR)/wayland-login/kernel/tunix.elf" --output "$(BUILD_DIR)/wayland-login/images/wayland-login.img" --virtio-gpu
-	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture --wayland-login $(if $(filter graphical,$(WAYLAND_LOGIN_POLICY)),--wayland-greeter $(if $(filter 1,$(TVVT_TEST_APPS)),--tvvt-apps)) --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wayland-login/root.img" --disk "$(BUILD_DIR)/wayland-login/images/wayland-login.img" --executables "$(BUILD_DIR)/wayland-login/userspace" --output "$(BUILD_DIR)/wayland-login/results"
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture --wayland-login $(if $(filter 1,$(DISPLAY_TEST_SECOND_GPU)),--wayland-second-gpu) $(if $(filter 1,$(DISPLAY_DISK_ONLY_TEST)),--wayland-disk-driver) $(if $(filter graphical,$(WAYLAND_LOGIN_POLICY)),--wayland-greeter $(if $(filter 1,$(TVVT_TEST_APPS)),--tvvt-apps)) --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wayland-login/root.img" --disk "$(BUILD_DIR)/wayland-login/images/wayland-login.img" --executables "$(BUILD_DIR)/wayland-login/userspace" --output "$(BUILD_DIR)/wayland-login/results"
 
 .PHONY: test-wlroots
 test-wlroots: check-qemu

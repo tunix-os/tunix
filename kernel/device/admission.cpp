@@ -21,7 +21,7 @@ bool within(const DeviceLimits& requested, const DeviceLimits& ceiling) {
 bool valid_policy(const DevicePolicy& policy) {
     if (!policy.id || !policy.vendor || policy.vendor == UINT16_MAX ||
         policy.class_code > 0xffffff || policy.revision_first > policy.revision_last ||
-        !policy.regions || !policy.region_count || !policy.effects ||
+        bool(policy.regions) != bool(policy.region_count) || !policy.effects ||
         !*policy.effects || !valid(policy.limits)) {
         return false;
     }

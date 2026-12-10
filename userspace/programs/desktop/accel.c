@@ -14,7 +14,8 @@
 #include <sys/ioctl.h>
 #include <time.h>
 #include <tunix/display_inventory.h>
-#include <tunix/render.h>
+#include <tunix/render_allocation.h>
+#include <tunix/render_selection.h>
 #include <unistd.h>
 #include <wlr/interfaces/wlr_buffer.h>
 #include <wlr/render/drm_format_set.h>
@@ -275,10 +276,15 @@ static const struct tunix_buffer_manager_v1_interface manager_wire = {
 
 static void bind_manager(struct wl_client *client, void *opaque, uint32_t version, uint32_t id) {
     struct wl_resource *resource = wl_resource_create(client, &tunix_buffer_manager_v1_interface, version, id);
-    if (resource)
-        wl_resource_set_implementation(resource, &manager_wire, opaque, NULL);
-    else
+    if (!resource) {
         wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(resource, &manager_wire, opaque, NULL);
+    if (version >= 2) {
+        const uint64_t provider = ((struct Accel *)opaque)->provider;
+        tunix_buffer_manager_v1_send_device(resource, provider >> 32, (uint32_t)provider, 1);
+    }
 }
 
 static size_t rect_bytes(const pixman_box32_t *box) {
@@ -545,8 +551,11 @@ struct Accel *accel_create(struct wl_display *wayland, uint64_t provider) {
         return NULL;
     gpu->provider = provider;
     gpu->profile = getenv("TUNIX_DESKTOP_PROFILE") != NULL;
+    const uint64_t previous = tunix_render_select(gpu->provider);
     gpu->display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
-    if (gpu->display == EGL_NO_DISPLAY || !eglInitialize(gpu->display, NULL, NULL) || !eglBindAPI(EGL_OPENGL_ES_API))
+    const EGLBoolean initialized = gpu->display != EGL_NO_DISPLAY && eglInitialize(gpu->display, NULL, NULL);
+    tunix_render_select(previous);
+    if (!initialized || !eglBindAPI(EGL_OPENGL_ES_API))
         goto failed;
     const EGLint attrs[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
                             EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE};
@@ -562,7 +571,7 @@ struct Accel *accel_create(struct wl_display *wayland, uint64_t provider) {
     if (!gpu->image_target || !setup_program(gpu) ||
         !wlr_drm_format_set_add(&gpu->formats, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR) ||
         !wlr_drm_format_set_add(&gpu->formats, DRM_FORMAT_ARGB8888, DRM_FORMAT_MOD_LINEAR) ||
-        !wl_global_create(wayland, &tunix_buffer_manager_v1_interface, 1, gpu, bind_manager))
+        !wl_global_create(wayland, &tunix_buffer_manager_v1_interface, 2, gpu, bind_manager))
         goto failed;
     wlr_buffer_register_resource_interface(&import_wire);
     wlr_renderer_init(&gpu->renderer, &renderer_impl, WLR_BUFFER_CAP_DATA_PTR);

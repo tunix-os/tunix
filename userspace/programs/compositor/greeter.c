@@ -6,6 +6,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <tunix/display_inventory.h>
+#include <tunix/display_selection.h>
 #include <tunix/font8x8.h>
 #include <tunix/greeter.h>
 #include <tunix/seat.h>
@@ -21,7 +22,7 @@ static void text(struct tunix_pixel_output *out, unsigned x, unsigned y, const c
         unsigned code = (unsigned char)*s;
         const uint8_t *glyph = font8x8_basic[code < 128 ? code : '?'];
         for (unsigned row = 0; row < 16 && y + row < out->height; ++row) {
-            uint32_t *pixels = out->pixels + (y + row) * (out->stride / 4) + x;
+            uint32_t *pixels = out->pixels + (size_t)(y + row) * (out->stride / 4) + x;
             for (unsigned col = 0; col < 8; ++col)
                 if (glyph[row / 2] & (1u << col))
                     pixels[col] = config.greeter_fg;
@@ -34,7 +35,7 @@ static bool draw(struct tunix_pixel_output *out, const char *label, const char *
     struct tunix_display_damage area = {0, 0, out->width,
                                         initial || out->height < 32 ? out->height : 32};
     for (unsigned y = 0; y < area.height; ++y) {
-        uint32_t *row = out->pixels + y * (out->stride / 4);
+        uint32_t *row = out->pixels + (size_t)y * (out->stride / 4);
         for (unsigned x = 0; x < out->width; ++x)
             row[x] = config.greeter_bg;
     }
@@ -46,7 +47,7 @@ static bool draw(struct tunix_pixel_output *out, const char *label, const char *
     const size_t cursor = offset + strlen(value) * 8;
     if (*label && cursor + 8 <= out->width && out->height >= 16)
         for (unsigned col = 0; col < 8; ++col)
-            out->pixels[15 * (out->stride / 4) + cursor + col] = config.greeter_fg;
+            out->pixels[(size_t)15 * (out->stride / 4) + cursor + col] = config.greeter_fg;
     return !tunix_display_present(out, &area, 1);
 }
 
@@ -141,7 +142,7 @@ int main(void) {
     struct tunix_pixel_output out = {0};
     if (!map || send(3, "e", 1, MSG_NOSIGNAL) != 1 ||
         recv(3, grants, sizeof(grants), MSG_TRUNC) != sizeof(grants) ||
-        tunix_display_begin(grants[0], 0, &out))
+        tunix_display_begin(grants[0], TU_DISPLAY_CONNECTED_OUTPUT, &out))
         return 1;
     close(grants[0]);
     int status = 1;

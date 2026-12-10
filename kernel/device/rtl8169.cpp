@@ -1,4 +1,6 @@
 #include <kernel/device_provider.hpp>
+#include <kernel/nic_info.hpp>
+#include <kernel/dmar_handoff.hpp>
 #include <kernel/rtl8169_policy.hpp>
 #include <kernel/drivers/rtl8169.hpp>
 
@@ -76,24 +78,19 @@ uint64_t identity(volatile uint32_t* r) {
     return !mac || mac == 0xffffffffffffull || (mac & 1) ? 0 : mac;
 }
 
-const Provider provider{&nic::rtl8169_policy,
-                        4096,
-                        1,
-                        quiescent,
-                        readback,
-                        drain,
-                        sanitize,
-                        mask,
-                        arm,
-                        ack,
-                        pending,
-                        ack,
-                        start,
-                        identity,
-                        2,
-                        true,
-                        false,
-                        false};
+const Provider provider{
+    .driver_class = DriverClass::ethernet,
+    .driver_path = "/usr/libexec/drivers/rtl8169-drv",
+    .policy = &nic::rtl8169_policy,
+    .register_bytes = 4096, .kernel_pages = 1,
+    .quiescent = quiescent, .readback = readback, .drain = drain, .sanitize = sanitize,
+    .mask = mask, .arm = arm, .ack = ack, .pending = pending, .clear = ack,
+    .start_io = start, .nic_info = nic::single_queue<identity>,
+    .register_bar = 2, .register_wide = true,
+    .retained_firmware = iommu::dmar::retained_nic,
+    .latched_irq = true, .driver_controls_msix = true,
+    .enable_upstream = iommu::dmar::enable_nic_upstream
+};
 }
 
 const Provider& rtl8169_provider() {

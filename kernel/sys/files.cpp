@@ -10,7 +10,7 @@
 #include <kernel/clock.hpp>
 #include <kernel/pty.hpp>
 #include <kernel/render_allocation.hpp>
-#include <tunix/render.h>
+#include <tunix/render_allocation.h>
 #include <tunix/pty.h>
 
 namespace kernel::user {

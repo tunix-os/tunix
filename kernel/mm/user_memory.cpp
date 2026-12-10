@@ -2371,8 +2371,8 @@ uintptr_t reserve_device_pages(Space& space, const uint64_t* frames, size_t coun
                             owner, RegionKind::device, true, frames);
 }
 
-bool activate_device(Space& space, uintptr_t address, void* owner) {
-    return activate_borrowed(space, address, owner, RegionKind::device, read | write);
+bool activate_device(Space& space, uintptr_t address, void* owner, bool writable) {
+    return activate_borrowed(space, address, owner, RegionKind::device, writable ? read | write : read);
 }
 
 bool revoke_device(Space& space, uintptr_t address, void* owner) {
@@ -4884,7 +4884,8 @@ bool resident_mapping_self_test() {
     const auto dma =
         reserve_device(*space, physical, 4096, memory::Cache::write_back, &owner, true);
     bool ok = mmio && dma && !space->resident_pages() && !space->page_count &&
-              activate_device(*space, mmio, &owner) && space->page_count == 1 &&
+              activate_device(*space, mmio, &owner, false) && space->page_count == 1 &&
+              !(root_mapping(space->root, mmio) & writable) &&
               !space->resident_pages() && activate_device(*space, dma, &owner) &&
               space->page_count == 2 && space->resident_pages() == 1 &&
               revoke_device(*space, mmio, &owner) && space->resident_pages() == 1 &&

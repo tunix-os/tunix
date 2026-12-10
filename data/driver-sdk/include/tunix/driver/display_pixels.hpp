@@ -1,20 +1,8 @@
 #pragma once
-#include "contract.hpp"
+#include "display_state.hpp"
 #include <string.h>
 
 namespace tunix::display {
-/** One command slot bound at enrollment to one surface and output generation.
- * One producer fills content and rectangles before release-publishing sequence.
- * The owner never stores private authority, completion, or a pointer here.
- * Rectangle capacity comes from the admitted mapping and private reservation. */
-struct PresentationSlot {
-    uint64_t sequence;
-    uint64_t content;
-    uint32_t count;
-    uint32_t flags;
-    static constexpr uint32_t full = 1;
-};
-
 struct PresentationSnapshot {
     uint64_t content;
     size_t count;
@@ -94,7 +82,7 @@ inline Result stage_pixels(Surface& surface, const Lease& lane,
     const auto status = surface.submit(lane, cmd.full, damage, cmd.count, cmd.content, token);
     if (status != Result::ok)
         return status;
-    // Virtio can lend a process-bound pixel range directly. A successful
+    // A provider can lend a process-bound pixel range directly. A successful
     // admission still requires the normal device transfer and release fence.
     if (pixels.source == pixels.backing && pixels.source_stride == pixels.backing_stride)
         return Result::ok;

@@ -10,11 +10,12 @@ namespace {
 struct DamageOwner {
     uint64_t sequence{};
     bool lose_flush{};
-    unsigned transfers{}, flushes{};
+    unsigned transfers{}, flushes{}, selects{};
     uint64_t flush_area{};
     uint64_t fence() { return ++sequence; }
     bool definite_refusal() const { return false; }
     template<class Command> bool execute(const Command&) { return true; }
+    bool execute(const SetScanout&) { ++selects; return true; }
     bool execute(const Transfer&) { ++transfers; return true; }
     bool execute(const Flush& f) {
         ++flushes;
@@ -70,6 +71,10 @@ void verify_damage() {
     const Damage adjacent[]{{0,0,4,8}, {4,0,4,8}};
     assert(front.refresh(owner, adjacent, 2));
     assert(owner.transfers == 4 && owner.flushes == 3 && owner.flush_area == 66);
+    const unsigned output = 3;
+    assert(front.refresh(owner, adjacent, 1, &output));
+    assert(owner.selects == 1 && owner.transfers == 5 && owner.flushes == 4);
+    assert(owner.flush_area == 66 + 1920u * 1080);
 }
 void verify_lane_retirement() {
     using namespace tunix::display;

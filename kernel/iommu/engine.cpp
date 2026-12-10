@@ -232,8 +232,12 @@ bool Engine::prepare(TakeoverPlan& plan, size_t unit) {
     if (!directory_ || !queue_ || !completion_ || (!intel && (!events_ || !blocked_))) {
         return fail(); // All allocations stay charged to this failed engine.
     }
-    if (const auto* dma = plan.preserved(unit)) {
-        if (!intel || !preserved_tables_.build({nullptr, [](void*, TablePage& page) {
+    while (const auto* dma = plan.preserved(unit, firmware_count_)) {
+        if (!intel || !next_domain_ || next_domain_ >= domain_id_limit_ ||
+            !firmware_domains_.ensure(firmware_count_ + 1))
+            return fail();
+        auto& firmware = firmware_domains_[firmware_count_];
+        if (!firmware.tables.build({nullptr, [](void*, TablePage& page) {
                 const auto physical = allocate();
                 if (!physical)
                     return false;
@@ -242,21 +246,21 @@ bool Engine::prepare(TakeoverPlan& plan, size_t unit) {
             }}, dma->ranges.data, dma->count, intel_aw_ + 2))
             return fail();
         const auto bus = dma->requester >> 8;
-        contexts_[bus] = allocate();
+        if (!contexts_[bus]) contexts_[bus] = allocate();
         if (!contexts_[bus])
             return fail();
         auto* context = words(contexts_[bus]) + (dma->requester & 255) * 2;
         context[1] = (uint64_t(next_domain_++) << 8) | intel_aw_;
-        context[0] = preserved_tables_.root() | 1;
+        context[0] = firmware.tables.root() | 1;
         words(directory_)[bus * 2] = contexts_[bus] | 1;
         // Publish every leaf and intermediate page before RTADDR/SRTP/TE.
         // Other root/context entries remain absent: no broad identity domain.
-        for (size_t i = 0; i < preserved_tables_.count(); ++i)
-            publish(preserved_tables_.page(i)->words, 4096);
+        for (size_t i = 0; i < firmware.tables.count(); ++i)
+            publish(firmware.tables.page(i)->words, 4096);
         publish(words(contexts_[bus]), 4096);
         publish(words(directory_), 4096);
-        preserved_requester_ = true;
-        preserved_id_ = dma->requester;
+        firmware.requester = dma->requester;
+        ++firmware_count_;
     }
     if (intel) {
         write32(0x38, 1u << 31); // Fault interrupt masked; D3 polls bounded records.
@@ -365,9 +369,9 @@ bool Engine::enable_intel_translation() {
     write32(0x18, te | qie);
     if (!wait32(0x1c, te, te))
         return false;
-    console::printf("iommu: VT-d registers=%x GSTS=%x RTADDR=%x preserved=%u requester=%x\n",
+    console::printf("iommu: VT-d registers=%x GSTS=%x RTADDR=%x preserved=%u\n",
                     scope_.registers, uint64_t(read32(0x1c)), read64(0x20),
-                    uint64_t(preserved_requester_), uint64_t(preserved_id_));
+                    uint64_t(firmware_count_));
     console::printf("iommu: VT-d second-stage address width=%u levels=%u\n",
                     intel_aw_ == 2 ? 48u : 39u, intel_aw_ + 2);
     ready_ = true;
@@ -388,10 +392,11 @@ bool Engine::invalidate(const Domain& domain, Completion* completion) {
 bool Engine::attach(Domain& domain, uint16_t requester, unsigned leaf_pages) {
     if (!healthy() || interrupt_ready_ || !takeover_ || !takeover_->covers(unit_, requester) ||
         domain.id || !leaf_pages || uint64_t(leaf_pages) > (1ull << ((scope_.vendor == Vendor::intel && intel_aw_ == 2) ? 27 : 18)) || domain_count_ == domain_capacity_ ||
-        !next_domain_ || next_domain_ >= domain_id_limit_ ||
-        (preserved_requester_ && requester == preserved_id_)) {
+        !next_domain_ || next_domain_ >= domain_id_limit_) {
         return false;
     }
+    for (size_t i = 0; i < firmware_count_; ++i)
+        if (firmware_domains_[i].requester == requester) return false;
     for (size_t i = 0; i < domain_count_; ++i) {
         if (endpoints_[i].requester == requester) {
             return false; // Aliased functions cannot acquire separate domains.

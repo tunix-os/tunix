@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="tunix_buffer_v1">
   <copyright>SPDX-License-Identifier: MIT</copyright>
-  <interface name="tunix_buffer_manager_v1" version="1">
+  <interface name="tunix_buffer_manager_v1" version="2">
     <description summary="import a Tunix render allocation">
       Private Mesa/compositor protocol for fenced, immutable BGRA8 render
       snapshots. The platform's allocation descriptor identifies the provider,
@@ -20,5 +20,14 @@
       <arg name="buffer" type="new_id" interface="wl_buffer"/>
       <arg name="allocation" type="fd" summary="immutable sample-only render allocation"/>
     </request>
+    <event name="device" since="2">
+      <description summary="renderer for this connection">
+        The provider incarnation is stable for this binding. Format bit 0
+        permits immutable premultiplied BGRA8 snapshots.
+      </description>
+      <arg name="provider_hi" type="uint"/>
+      <arg name="provider_lo" type="uint"/>
+      <arg name="formats" type="uint"/>
+    </event>
   </interface>
 </protocol>

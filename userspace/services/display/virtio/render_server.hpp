@@ -5,7 +5,8 @@
 #include "virgl_state.hpp"
 #include "session.hpp"
 #include <tunix/render.h>
-#include <tunix/network_service.h>
+#include <tunix/service.h>
+#include <tunix/service_peer.h>
 #include <tunix/ipc.h>
 #include <poll.h>
 #include <fcntl.h>

@@ -7,11 +7,6 @@ class Engine;
 struct Domain;
 }
 
-namespace kernel::device {
-// Read-only state capture used to qualify the reviewed physical provider.
-void survey_controller_configuration(const pci::Function&, pci::Config);
-}
-
 namespace kernel::iommu::dmar {
 bool matches_inventory(const pci::Inventory&);
 /// Read-only DMAR admission; no SCI pause or controller mutation.

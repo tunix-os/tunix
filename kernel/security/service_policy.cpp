@@ -11,24 +11,24 @@ constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::termina
     Role::gpu_driver, Role::display_policy};
 constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.limits}};
 constexpr DeviceRule gpu_devices[]{{&device::gpu::virtio_policy, device::gpu::virtio_policy.limits}};
-constexpr Budget gpu_budget{1, device::gpu::arena_ceiling, 1, 1, 0};
 constexpr Budget edu_budget{1, 8192, 1, 1, 0};
 constexpr DeviceRule nic_devices[]{
     {&device::nic::policy, device::nic::policy.limits},
     {&device::nic::virtio_policy, device::nic::virtio_policy.limits},
     {&device::nic::rtl8169_policy, device::nic::rtl8169_policy.limits}};
-constexpr uint64_t nic_dma_max = [] {
-    uint64_t largest = 0;
-    for (const auto& nic : nic_devices)
-        if (nic.limits.dma_bytes > largest) largest = nic.limits.dma_bytes;
-    return largest;
-}();
-constexpr Budget nic_budget{1, nic_dma_max, 1, 1, 0};
+template<size_t Count>
+constexpr Budget driver_budget(const DeviceRule (&devices)[Count]) {
+    uint64_t bytes = 0;
+    for (const auto& rule : devices)
+        if (rule.limits.dma_bytes > bytes) bytes = rule.limits.dma_bytes;
+    return {1, bytes, 1, 1, 0};
+}
+
 constexpr Launch launches[]{
     {Role::display_policy, 0, 0, 0077, "/sbin/display-srv", "--service-display-policy",
      "--no-device", "display-policy", 0},
-    {Role::gpu_driver, 9, 9, 0077, "/usr/libexec/drivers/virtio-gpu-drv", "--service-bootstrap",
-     "--service-device", "display", device::gpu::virtio_policy.id},
+    {Role::gpu_driver, 9, 9, 0077, "", "--service-bootstrap",
+     "--service-device", "display", 0},
     {Role::storage, 8, 8, 0077, "/sbin/storage-srv", "--service-bootstrap", "--service-provider",
      "storage", 0},
     {Role::users, 0, 0, 0077, "/sbin/user-srv", "--service-bootstrap", "--service-provider",
@@ -55,8 +55,8 @@ constexpr Launch launches[]{
 };
 constexpr Profile profiles[]{
     {Role::display_policy, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
-    {Role::gpu_driver, service_image::policy_abi, 1, gpu_budget, gpu_budget,
-     nullptr, 0, gpu_devices, 1, nullptr, 0},
+    {Role::gpu_driver, service_image::policy_abi, 1, driver_budget(gpu_devices), driver_budget(gpu_devices),
+     nullptr, 0, gpu_devices, sizeof(gpu_devices) / sizeof(*gpu_devices), nullptr, 0},
     // No ambient UID0, MMIO/DMA, device, launch or mount authority. Disk grants
     // arrive explicitly from init; account authorization uses one delegated peer.
     {Role::storage, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
@@ -84,12 +84,12 @@ constexpr Profile profiles[]{
     {Role::nic_driver,
      service_image::policy_abi,
      1, // The live ledger derives the NIC instance count and total at boot.
-     nic_budget,
-     nic_budget,
+     driver_budget(nic_devices),
+     driver_budget(nic_devices),
      nullptr,
      0,
      nic_devices,
-     3,
+     sizeof(nic_devices) / sizeof(*nic_devices),
      nullptr,
      0},
 };
@@ -274,13 +274,15 @@ bool valid_registry(const Profile* entries, size_t count) {
     return true;
 }
 
+static bool check_launch(const Profile&, const Launch&, bool registration);
+
 bool validate_compiled() {
     if (!valid_registry(profiles, sizeof(profiles) / sizeof(profiles[0]))) {
         return false;
     }
     for (size_t i = 0; i < sizeof(launches) / sizeof(launches[0]); ++i) {
         const auto* profile = lookup(launches[i].role);
-        if (!profile || !valid_launch(*profile, launches[i])) {
+        if (!profile || !check_launch(*profile, launches[i], true)) {
             return false;
         }
         for (size_t j = 0; j < i; ++j) {
@@ -299,7 +301,7 @@ bool validate_compiled() {
     return true;
 }
 
-bool valid_launch(const Profile& profile, const Launch& entry) {
+static bool check_launch(const Profile& profile, const Launch& entry, bool registration) {
     const auto text = [](const char* value, size_t bytes) {
         if (!value[0]) {
             return false;
@@ -319,15 +321,20 @@ bool valid_launch(const Profile& profile, const Launch& entry) {
         endpoint.name[i] = entry.endpoint[i];
     }
     const bool account_owner = profile.role == Role::users || profile.role == Role::display_policy;
+    // A graphics registration carries credentials and endpoint policy. The
+    // discovered device supplies the executable and device rule before launch.
+    const bool unresolved = registration && profile.role == Role::gpu_driver &&
+                            !entry.device_policy && !entry.executable[0];
     if (!valid_profile(profile) || entry.role != profile.role || entry.role == Role::init ||
         entry.uid == UINT32_MAX || entry.gid == UINT32_MAX ||
         (account_owner ? (entry.uid || entry.gid) : (!entry.uid || !entry.gid)) ||
-        (entry.umask & ~0777u) || entry.executable[0] != '/' ||
-        !text(entry.executable, sizeof(entry.executable)) ||
+        (entry.umask & ~0777u) ||
+        (!unresolved && (entry.executable[0] != '/' || !text(entry.executable, sizeof(entry.executable)))) ||
         !text(entry.bootstrap, sizeof(entry.bootstrap)) ||
         !text(entry.device_entry, sizeof(entry.device_entry)) || !name_valid(endpoint.name)) {
         return false;
     }
+    if (unresolved) return profile.device_count > 0;
     // Software services have no device policy or device entry authority.
     if (!entry.device_policy)
         return !profile.device_count && (profile.role == Role::terminal || profile.role == Role::input ||
@@ -340,6 +347,10 @@ bool valid_launch(const Profile& profile, const Launch& entry) {
         }
     }
     return false;
+}
+
+bool valid_launch(const Profile& profile, const Launch& entry) {
+    return check_launch(profile, entry, false);
 }
 
 const Launch* launch(Role role) {

@@ -1,7 +1,8 @@
 #include <kernel/ipc.hpp>
 #include <tunix/display_inventory.h>
 #include <kernel/object_index.hpp>
-#include <tunix/render.h>
+#include <tunix/render_allocation.h>
+#include <tunix/render_completion.h>
 #include <kernel/cap_profile.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/ipc_name.hpp>

@@ -2,6 +2,8 @@
 #include <kernel/display_surface.hpp>
 #include <kernel/local_socket.hpp>
 #include <tunix/display_inventory.h>
+#include <tunix/device_launch.h>
+#include <tunix/display_selection.h>
 #include <tunix/seat.h>
 #include <kernel/usb/seat.hpp>
 #include <kernel/cap_profile.hpp>
@@ -2867,10 +2869,11 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     }
     auto& parent = *current_task()->process;
     const bool display_terminal = operation == TU_SERVICE_START_DISPLAY_TERMINAL;
-    const bool display_policy = operation == TU_SERVICE_START_DISPLAY_POLICY;
+    const bool display_candidates = operation == TU_SERVICE_START_DISPLAY_CANDIDATES;
+    const bool display_policy = operation == TU_SERVICE_START_DISPLAY_POLICY || display_candidates;
     if (display_terminal && (target != TU_ROLE_TERMINAL || scope >= vfs::max_descriptors))
         return -TU_EINVAL;
-    if (display_policy && (target != TU_ROLE_DISPLAY_POLICY || scope >= vfs::max_descriptors))
+    if (display_policy && (target != TU_ROLE_DISPLAY_POLICY || (!display_candidates && scope >= vfs::max_descriptors)))
         return -TU_EINVAL;
     const bool storage_start = operation == TU_SERVICE_START_STORAGE;
     tunix_storage_launch storage{};
@@ -2889,17 +2892,20 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     const bool provider = storage_start || network_start || operation == TU_SERVICE_START_PROVIDER ||
                           operation == TU_SERVICE_RESTART_PROVIDER;
     const int restart_scope = storage_start ? storage.replacement_scope : int(scope);
-    const bool hardware =
+    const bool indexed = operation == TU_SERVICE_START_DEVICE_AT;
+    if (indexed && (scope >= UINT32_MAX || (target != TU_ROLE_GPU && target != TU_ROLE_NIC)))
+        return -TU_EINVAL;
+    const bool hardware = indexed ||
         operation == TU_SERVICE_START_DEVICE || operation == TU_SERVICE_RESTART_DEVICE;
     const bool endpoint = hardware || provider;
-    if ((!restart && !network_start && !storage_start && !display_terminal && !display_policy && scope) ||
+    if ((!indexed && !restart && !network_start && !storage_start && !display_terminal && !display_policy && scope) ||
         (restart && (restart_scope < 0 || unsigned(restart_scope) >= vfs::max_descriptors))) {
         return -TU_EINVAL;
     }
     if (operation == TU_SERVICE_QUERY) {
         return target < vfs::max_descriptors ? ipc::service_query(int(target), output) : -TU_EBADF;
     }
-    if (!endpoint && output) {
+    if (!endpoint && !display_candidates && output) {
         return -TU_EINVAL;
     }
     if (operation == TU_SERVICE_SELF) {
@@ -2921,7 +2927,7 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     // Both start entries use a compiled image, fresh credentials and fixed
     // startup arguments. Hardware selection remains inside the kernel.
     const auto* entry = service_policy::launch(role);
-    if (!entry || (hardware && !entry->device_policy) || (network_start && role != Role::network) || (storage_start && role != Role::storage) ||
+    if (!entry || (hardware && !service_policy::lookup(role)->device_count) || (network_start && role != Role::network) || (storage_start && role != Role::storage) ||
         (provider && !network_start && !storage_start && role != Role::compatibility && role != Role::stream && role != Role::users) ||
         (role == Role::gpu_driver && !hardware) ||
         (role == Role::users && !provider) || (role == Role::storage && !storage_start) ||
@@ -2929,6 +2935,16 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         return -TU_EPERM;
     }
 
+    OwnedArray<int32_t> display_inputs;
+    if (display_candidates) {
+        // The fresh child retains stdout and stderr. Each candidate consumes a
+        // descriptor and is authenticated separately during installation.
+        if (!output || !scope) return -TU_EINVAL;
+        if (output > TU_OPEN_MAX - 2) return -TU_EMFILE;
+        if (!display_inputs.allocate(output)) return -TU_ENOMEM;
+        if (!copy_from(*parent.space, display_inputs.data, scope, output * sizeof(int32_t)))
+            return -TU_EFAULT;
+    }
     tunix_network_launch network{};
     OwnedArray<int32_t> network_vector;
     const int32_t* network_scopes = network.scopes;
@@ -2986,20 +3002,11 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     const uint8_t* data;
     size_t bytes;
     auto selected = *entry;
-    uint64_t policy = entry->device_policy;
-    if (role == Role::nic_driver && hardware) {
-        if (auto error = device::select_nic(*service_policy::lookup(role), restart_device, policy))
+    if (hardware && (role == Role::gpu_driver || role == Role::nic_driver)) {
+        if (auto error = device::select_driver(*service_policy::lookup(role), restart_device, selected, indexed ? unsigned(scope + 1) : 0))
             return error;
-        constexpr char names[][sizeof(selected.executable)] = {
-            "/usr/libexec/drivers/e1000e-drv", "/usr/libexec/drivers/virtio-net-drv",
-            "/usr/libexec/drivers/rtl8169-drv"};
-        if (policy < 2 || policy > 4) return -TU_ENODEV;
-        __builtin_memcpy(selected.executable, names[policy - 2], sizeof(selected.executable));
-        entry = &selected;
     }
-    if (!service_image::backing(role, data, bytes, policy)) {
-        return -TU_ENOEXEC;
-    }
+    const auto policy = selected.device_policy;
     disk_driver::Candidate candidate;
     if (hardware) {
         const auto* ceiling = service_policy::lookup(role);
@@ -3012,7 +3019,16 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             KLOG(error, "driver", "disk admission refused policy=%u errno=%u", policy, uint64_t(-error));
             return error;
         }
+        if (!service_policy::valid_launch(*ceiling, selected)) return -TU_EPERM;
         entry = &selected;
+    }
+    // An endorsed disk image carries its own authenticated backing. Consult
+    // the recovery catalog only when selection explicitly falls back to it.
+    Image embedded;
+    if (!candidate.image().size()) {
+        if (!service_image::backing(role, data, bytes, policy))
+            return -TU_ENOEXEC;
+        embedded = Image{data, data + bytes};
     }
     task_resource::Error creation_error;
     auto* child = prepare_process(&parent, 0, &creation_error, entry);
@@ -3039,7 +3055,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             value /= 10;
         } while (value);
     }
-    const char* words[]{entry->executable, endpoint ? entry->device_entry : display_terminal ? "--service-display" : entry->bootstrap,
+    const char* words[]{entry->executable, endpoint ? entry->device_entry : display_terminal ? "--service-display" :
+                        display_candidates ? "--display-candidates" : entry->bootstrap,
                         endpoint ? number : nullptr};
     for (auto* word : words) {
         if (word) {
@@ -3051,7 +3068,6 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     }
     x86::InterruptFrame frame;
     uintptr_t tls;
-    Image embedded{data, data + bytes};
     child->space = load(candidate.image().size() ? candidate.image() : embedded, frame, tls,
                         &child->credentials, role, nullptr, false, nullptr,
                         child->resource_limits.stack.current, false, nullptr, &candidate);
@@ -3084,20 +3100,31 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         return -TU_EAGAIN;
     }
     if (display_terminal || display_policy) {
-        // Fresh service images start with slot zero vacant. Install only
-        // lookup on the selected incarnation before publishing the first task.
-        vfs::File* delegation = nullptr;
-        auto error = display_terminal ? ipc::create_gpu_delegation(*child, int(scope), delegation)
-                                      : ipc::create_display_policy_delegation(*child, int(scope), delegation);
-        if (!error) {
-            const vfs::Descriptor descriptor{delegation, TU_RIGHT_LOOKUP | TU_RIGHT_STAT, true};
-            vfs::Reservation slot;
-            error = vfs::reserve_descriptors(*child->files, 1, slot);
-            if (!error && (slot.slots()[0] != 0 ||
-                !vfs::commit_descriptors(*child->files, slot, &descriptor))) error = -TU_EIO;
-            vfs::cancel_descriptors(*child->files, slot);
+        const int single = int(scope);
+        const auto* inputs = display_candidates ? display_inputs.data : &single;
+        const size_t count = display_candidates ? display_inputs.size : 1;
+        long error = 0;
+        unsigned installed = 0;
+        for (size_t i = 0; i < count; ++i) {
+            vfs::File* delegation = nullptr;
+            error = display_terminal ? ipc::create_gpu_delegation(*child, inputs[i], delegation)
+                                     : ipc::create_display_policy_delegation(*child, inputs[i], delegation);
+            if (error == -TU_ECONNREFUSED && display_candidates && i) {
+                error = 0; // A retired incarnation cannot hide another live GPU.
+                continue;
+            }
+            if (error) break;
+            const long fd = vfs::install_reference(*child->files, *delegation, true,
+                                                   TU_RIGHT_LOOKUP | TU_RIGHT_STAT);
             vfs::put(delegation);
+            const unsigned expected = installed ? installed + 2 : 0;
+            if (fd != long(expected)) {
+                error = fd < 0 ? fd : -TU_EIO;
+                break;
+            }
+            ++installed;
         }
+        if (!error && !installed) error = -TU_ENODEV;
         if (error) {
             revoke_service(*child);
             discard_task(*task);

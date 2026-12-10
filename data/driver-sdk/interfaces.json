@@ -22,5 +22,25 @@
   "gpu": {
     "revision": 7,
     "fingerprint": "971a9c03701be4b208d848565628b6cc6ee5db10284fddfd37a8b121d4a4e457"
+  },
+  "display": {
+    "revision": 2,
+    "fingerprint": "0faf14d02d671780b288ebc9c2cd1d67750c0e1fb2bc0cab720452ec3c11be37"
+  },
+  "virgl": {
+    "revision": 2,
+    "fingerprint": "85a86a26f140c21a72c19f9119c815e0ff2a07291084e1a38079461f2bf1d7c0"
+  },
+  "virtio-gpu": {
+    "revision": 1,
+    "fingerprint": "ba8c2a476ec26fd383f52ce2ad5f719ae5b95cf6b3d7f3f1dc1c1ccd183683d2"
+  },
+  "regions": {
+    "revision": 1,
+    "fingerprint": "8cff20204926341f7fc39d014ab802bb8f1c0b65dc2b769cb240e11e244ef579"
+  },
+  "render": {
+    "revision": 1,
+    "fingerprint": "67abf9e9768c2fd24efc9cad53031226065fdca9d1934fcd961d1edcac5a947a"
   }
 }

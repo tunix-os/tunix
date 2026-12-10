@@ -69,11 +69,11 @@ failed:
 
 bool output_start(struct Output *output, struct OutputBackend *backend, int scope, unsigned connector) {
     if (scope >= 0) {
-        if (tunix_display_begin(scope, connector, &backend->lease))
+        if (tunix_display_begin_output(scope, connector, &backend->lease, &output->metadata))
             return false;
         output->width = backend->lease.width;
         output->height = backend->lease.height;
-        if (output->width > INT_MAX / 4 || output->height > INT_MAX) {
+        if (output->width > INT_MAX / 4 || output->height > INT_MAX || backend->lease.stride > INT_MAX) {
             tunix_display_end(&backend->lease);
             errno = EOVERFLOW;
             return false;

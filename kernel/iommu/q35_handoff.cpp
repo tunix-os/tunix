@@ -3,7 +3,6 @@
 #include <kernel/ahci_protocol.hpp>
 #include <kernel/nvme.hpp>
 #include <kernel/device_provider.hpp>
-#include <kernel/nic_policy.hpp>
 #include <kernel/pci_laboratory.hpp>
 #include <kernel/device_ownership.hpp>
 #include <kernel/pci_resource_plan.hpp>
@@ -69,7 +68,7 @@ bool q35_supported(const pci::Inventory& inventory, bool laboratory) {
                                    f.device_id == 0x2930 || f.device_id == 0x2922);
         if (!chipset && (f.header & 0x7f) != 1 && !(f.vendor == 0x1234 && f.device_id == 0x1111) &&
             !(f.vendor == 0x1022 && f.device_id == 0x1419) &&
-            !pci::gpu_handoff_requested(f) && !nvme_controller(f) && !usb_controller(f) && !((laboratory && q35_target(f)) || device::nic::reviewed(f))) {
+            !device::requested_boot_provider(f) && !nvme_controller(f) && !usb_controller(f) && !((laboratory && q35_target(f)) || device::emulated_endpoint(f))) {
             return false;
         }
     }
@@ -140,8 +139,8 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
         if (!memory::unmap_device(mapping) || !stopped) {
             return false;
         }
-    } else if (pci::gpu_handoff_requested(f)) {
-        if (!pci::fixture_acquisition(pci::platform_catalog().epoch, i + 1))
+    } else if (device::requested_boot_provider(f)) {
+        if (!pci::retained_acquisition(pci::platform_catalog().epoch, i + 1))
             return false;
     } else if (nvme_controller(f)) {
         uint64_t base, prefix;
@@ -241,13 +240,13 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
             return false;
         }
     } else if (!chipset && !bridge && !display && !unit &&
-               !((work.laboratory && q35_target(f)) || device::nic::reviewed(f))) {
+               !((work.laboratory && q35_target(f)) || device::emulated_endpoint(f))) {
         console::printf("iommu: unsupported handoff device=%x:%x\n", uint64_t(f.vendor),
                         uint64_t(f.device_id));
         return false;
     }
-    if (device::nic::reviewed(f) &&
-        !pci::fixture_acquisition(pci::platform_catalog().epoch, i + 1)) {
+    if (device::emulated_endpoint(f) &&
+        !pci::retained_acquisition(pci::platform_catalog().epoch, i + 1)) {
         return false;
     }
     // The reviewed Q35 chipset retains firmware configuration leases;
@@ -258,7 +257,7 @@ bool q35_handoff_function(void* context, size_t i, const pci::Function& f, const
     const uint64_t requester =
         (uint64_t(f.address.bus) << 8) | (uint64_t(f.address.device) << 3) | f.address.function;
     if ((bridge || (TUNIX_AHCI_BOOT && sata && f.parent != SIZE_MAX) ||
-         ((work.laboratory && q35_target(f)) || device::nic::reviewed(f))) &&
+         ((work.laboratory && q35_target(f)) || device::emulated_endpoint(f))) &&
         !device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
                                    {requester, requester + 1}, i + 2)) {
         return false;

@@ -1,5 +1,5 @@
 #pragma once
-#include "../presentation.hpp"
+#include "../../../../data/driver-sdk/include/tunix/driver/display_pixels.hpp"
 #include "resource.hpp"
 
 namespace tunix::display::virtio {
@@ -45,9 +45,8 @@ public:
             return Outcome::refused;
         accepted_ = sequence;
         const Damage whole{0, 0, mode.width, mode.height};
-        const bool uploaded = select_output ?
-            request.full && resource_.present(owner, *select_output, whole, true) :
-            resource_.refresh(owner, request.full ? &whole : scratch, request.full ? 1 : request.count);
+        const bool uploaded = resource_.refresh(owner, request.full ? &whole : scratch,
+                                                request.full ? 1 : request.count, select_output);
         if (!uploaded || !surface_.retired(token)) {
             uncertain_ = true;
             return Outcome::device_uncertain;

@@ -19,7 +19,7 @@ public:
     ~Supervisor();
     Supervisor(const Supervisor&) = delete;
     Supervisor& operator=(const Supervisor&) = delete;
-    int start(unsigned timeout_ms = 2000, int user_scope = -1);
+    int start(unsigned timeout_ms = 2000, int user_scope = -1, int device_index = -1);
     int stop(unsigned grace_ms = 2000);
     /** Close control pipes so the owned provider can drain and exit. */
     void request_stop() { close_pipes(); }

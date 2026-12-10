@@ -36,6 +36,9 @@ def run(root, vm, package):
             (overlay / 'lib/libc.so.1').chmod(0o755)
         create(image, vm / 'userspace', 'busybox', packages=overlay,
                login='autologin', fixture_files=[(package, 'tmp/driver-dev.tpkg'),
+               (Path('tests/driver-sdk/pitched-display.cpp'), 'tmp/pitched-display.cpp'),
+               (Path('tests/display_portability_test.cpp'), 'tmp/display-client.cpp'),
+               (Path('userspace/libc/display_selection.hpp'), 'tmp/display_selection.hpp'),
                (Path('tests/driver-sdk/native-build'), 'usr/bin/native-build')])
         subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root',
                         '--shell', '--shell-kind', 'busybox', '--one-disk', '--sdk-smoke',

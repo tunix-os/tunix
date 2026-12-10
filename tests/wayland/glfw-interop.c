@@ -231,9 +231,9 @@ int main(int argc, char **argv) {
     require(glfwInit() && glfwGetPlatform() == GLFW_PLATFORM_WAYLAND, "native Wayland platform");
     GLFWmonitor *monitor = glfwGetPrimaryMonitor();
     const GLFWvidmode *mode = monitor ? glfwGetVideoMode(monitor) : NULL;
-    require(mode && mode->width >= 640 && mode->height >= 480 && mode->refreshRate > 0 &&
-             ((argc == 4 && !strcmp(argv[1], "--game")) ||
-              !strcmp(glfwGetMonitorName(monitor), "TUNIX-1")), "named output with a current mode");
+    const char *name = monitor ? glfwGetMonitorName(monitor) : NULL;
+    require(mode && mode->width > 0 && mode->height > 0 && mode->refreshRate >= 0 &&
+            name && *name, "named output with a current mode");
     glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_EGL_CONTEXT_API);
     glfwWindowHint(GLFW_CLIENT_API, GLFW_OPENGL_ES_API);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 2);

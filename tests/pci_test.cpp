@@ -586,6 +586,8 @@ static void bootstrap_bar_tests() {
     display.bars[0] |= 8;
     assert(firmware_display_aperture(peers, 0, 0xfe000000, 8294400));
     assert(!firmware_display_aperture(peers, 0, 0xfe001000, 8294400));
+    assert(firmware_display_in_bar(peers, 0, 0, 16u << 20, 0xfe001000, 8294400));
+    assert(!firmware_display_in_bar(peers, 0, 0, 8u << 20, 0xfe020000, 8294400));
     bridge.bars[1] = 0;
     assert(!firmware_display_aperture(peers, 0, 0xfe000000, 8294400));
     uint32_t regs[]{0x70011, 0xfe000, 0xff000};

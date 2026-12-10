@@ -1,8 +1,14 @@
-#include <kernel/dmar_handoff.hpp>
+#include <kernel/pci_controller_survey.hpp>
+#include <kernel/drivers/intel_stolen.hpp>
+#include <kernel/pci.hpp>
 #include <kernel/debug.hpp>
 
+#if TUNIX_DIAGNOSTIC_BOOT
 namespace kernel::device {
-void survey_controller_configuration(const pci::Function& f, pci::Config config) {
+void survey_controller_configuration(const pci::Inventory& inventory, size_t index, pci::Config config,
+                                     const iommu::ReservedMemory* reservations, size_t count) {
+    const auto& f = inventory.functions[index];
+    intel_gop::report_configuration(inventory, index, config, reservations, count);
     const auto a = f.address;
 
     // Capability presence is not evidence that its requester mechanisms are
@@ -38,3 +44,4 @@ void survey_controller_configuration(const pci::Function& f, pci::Config config)
              uint64_t(cls), address, bytes);
 }
 }
+#endif

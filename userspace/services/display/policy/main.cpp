@@ -1,7 +1,10 @@
 #include "../../build_version.hpp"
 
 #include <stdio.h>
+#include <string.h>
 #include <tunix/display_inventory.h>
+#include <tunix/display_selection.h>
+#include <fcntl.h>
 #include <tunix/service.h>
 
 #if TUNIX_WAYLAND_OUTPUT_TEST >= 2
@@ -35,6 +38,18 @@ extern "C" int main(int argc, char** argv) {
     return first && second ? 0 : 1;
 #endif
 #else
-    return tunix::display::policy::serve(0);
+    // Earlier endorsed drivers recognize the bootstrap supervisor for setup.
+    // Init already selected their exact GPU and hands off that single scope.
+    if (argc == 2 && !strcmp(argv[1], "--service-display-policy"))
+        return tunix::display::policy::serve(0);
+    if (argc != 2 || strcmp(argv[1], "--display-candidates")) return 1;
+    // The bootstrap VT has first preference. A stale candidate or missing
+    // connector can be skipped without reconnecting to a different incarnation.
+    for (int scope = 0; fcntl(scope, F_GETFD) >= 0; scope = scope ? scope + 1 : 3) {
+        if (tunix_display_bind_seat(scope)) continue;
+        if (scope && tunix_rebind_display_terminal(scope)) continue;
+        return tunix::display::policy::serve(scope);
+    }
+    return 1;
 #endif
 }

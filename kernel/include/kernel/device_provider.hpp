@@ -1,27 +1,38 @@
 #pragma once
-#include <kernel/device_admission.hpp>
+#include <kernel/service_policy.hpp>
+#include "pci_msix.hpp"
+#include <kernel/pci_acquisition.hpp>
+
+namespace kernel::iommu { class Engine; struct Domain; }
+
+struct tunix_device_request;
 
 namespace kernel::device {
+
 // Reviewed device operations beneath the shared grant/IOMMU/retirement owner.
 // mask/arm/ack/pending run with IRQ exclusion and must remain nonblocking/GPR-only.
 // quiescent is a nonblocking snapshot under group/unit admission locks.
 // Drain/reset/readback run in thread context without group/unit submission locks.
 /** Queue geometry discovered with bus mastering disabled and retained for the grant. */
 struct QueueGeometry {
-    unsigned pairs = 1;
-    unsigned rx_depth = 0, tx_depth = 0;
-    size_t pair_bytes = 0;
+    // Boot-owned capability snapshot. Valid throughout reset and restart.
+    void* transport = nullptr; ///< Boot-owned, aligned private storage sized by the provider.
+    // Zero disables surface loans. The provider fills this only after
+    // verifying the device layout while bus mastering is disabled.
     struct {
-        unsigned depth{}, doorbell{}, scanouts{};
-        bool edid{};
-        size_t arena_bytes{};
-        uint32_t capsets{};
-    } display{};
+        size_t bootstrap_bytes{}, protected_prefix{};
+        bool render_allocations{};
+    } surfaces;
+    size_t queue_bytes = 0; ///< Shared queue DMA bytes, excluding kernel-only tail pages.
 };
 
+enum class DriverClass { diagnostic, ethernet, graphics };
+
 struct Provider {
+    DriverClass driver_class;
+    char driver_path[sizeof(service_policy::Launch::executable)]; ///< Default executable for this reviewed device.
     const DevicePolicy* policy;
-    uint64_t register_bytes; ///< Complete claimed extent of the register BAR.
+    uint64_t register_bytes; ///< Register aperture required by this backend. Acquisition proves the actual BAR extent.
     unsigned kernel_pages;
     bool (*quiescent)(volatile uint32_t*);
     bool (*readback)(volatile uint32_t*);
@@ -34,7 +45,7 @@ struct Provider {
     void (*clear)(
         volatile uint32_t*); // After CPU/IRQ retirement; may differ from IRQ acknowledgment.
     bool (*start_io)(volatile uint32_t*, uint64_t provider_frame, const QueueGeometry&);
-    uint64_t (*identity)(volatile uint32_t*);
+    bool (*nic_info)(volatile uint32_t*, const QueueGeometry&, tunix_device_request&);
     uint8_t register_bar = 0; ///< Explicit reviewed BAR; never inferred from device class.
     bool register_wide = false, register_prefetch = false;
     bool message_msix = false; ///< One kernel-owned MSI-X route for the whole grant.
@@ -45,6 +56,33 @@ struct Provider {
     // A full device reset may already have removed every queue binding.
     // Such providers must stay reset until the next grant is activated.
     bool drain_clears_configuration = false;
+    // A retained firmware controller may carry its own whole-group proof.
+    bool (*retained_firmware)(size_t index, uint64_t base, size_t bytes) = nullptr;
+
+    /// With null storage, perform the same checks without retaining the decoded layout.
+    bool (*validate_transport)(const uint8_t (&)[256], const pci::message_table::Bar (&)[6],
+                               unsigned msix_cap, const DevicePolicy&, void* storage) = nullptr;
+
+    void (*gpu_info)(const QueueGeometry&, tunix_device_request&) = nullptr;
+
+    size_t transport_bytes = 0; ///< Trivially destructible private state retained across restarts.
+    size_t transport_align = alignof(uint64_t);
+
+    /** Firmware-owned resources needing a protocol-specific handoff before BAR
+     * probing. The provider must prove ownership and return the retained record. */
+    bool (*boot_requested)(const pci::Function&) = nullptr;
+    bool (*boot_acquire)(pci::ConfigWriter, const pci::Inventory&, size_t,
+                         pci::AcquisitionClaims, pci::DeviceAcquisition&) = nullptr;
+    /// IRQ cause remains latched while masked, and pending() consumes it.
+    bool latched_irq = false;
+    /// The delegated register window can change MSI-X enable independently.
+    bool driver_controls_msix = false;
+    /// Establish upstream bus mastering only after the exact DMA domain is live.
+    bool (*enable_upstream)(size_t, iommu::Engine&, const iommu::Domain&) = nullptr;
+
+    /// Complete extents for the reviewed emulator boot path. Physical firmware
+    /// acquisition uses its own proof and never invokes this callback.
+    bool (*emulator_bars)(void*, const pci::Function&, pci::Bar*, size_t&) = nullptr;
 
     /** Decode only the policy-selected BAR shape. Acquisition still has to prove
      * the complete resource claim and config ownership before mapping it. */
@@ -71,7 +109,32 @@ struct Provider {
         output = address;
         return true;
     }
+
+    /** Check the acquired primary BAR before any register access. A larger
+     * assigned BAR is valid. Only policy-listed windows may be delegated. */
+    bool accepts_register_extent(const pci::DeviceAcquisition& acquired, uint64_t base) const {
+        if (acquired.count > sizeof(acquired.extents) / sizeof(acquired.extents[0])) return false;
+        bool found = false;
+        for (size_t i = 0; i < acquired.count; ++i) {
+            const auto& bar = acquired.extents[i];
+            if (bar.index != register_bar) continue;
+            if (found || bar.io || bar.wide != register_wide || bar.prefetch != register_prefetch ||
+                bar.range.begin != base || bar.range.end <= base ||
+                bar.range.end - base < register_bytes)
+                return false;
+            found = true;
+        }
+        return found;
+    }
 };
 
 const Provider* reviewed_provider(const pci::Function&);
+inline const Provider* emulated_endpoint(const pci::Function& f) {
+    const auto* p = reviewed_provider(f);
+    return p && p->emulator_bars ? p : nullptr;
+}
+inline const Provider* requested_boot_provider(const pci::Function& f) {
+    const auto* p = reviewed_provider(f);
+    return p && p->boot_requested && p->boot_requested(f) ? p : nullptr;
+}
 }

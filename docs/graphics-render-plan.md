@@ -6,7 +6,7 @@ The milestones are an offscreen Mesa triangle, an upstream Wayland shared-memory
 
 The kernel retains PCI, DMA isolation, IRQs, descriptor rights and device retirement. One userspace GPU driver per device owns queues, contexts, resources and fences. Mesa compiles shaders and batches commands in the application. Render authority alone permits neither modesetting nor reading other clients' buffers. The [display contract](display-contract.md) continues to govern output leases.
 
-Init delegates the output for the rendering and software-window fixtures. Introduce display-srv when the console and a graphical session first compete for physical output. It selects the holder of seat and output leases. Drivers and input-srv enforce them locally. User-srv establishes session identity. Terminal-srv owns text VTs, PTYs and canonical cells. The compositor runs as a session process and owns window state, focus and composition.
+Init delegates the output for the rendering and software-window fixtures. In production, display-srv coordinates seat and output handoff between the console and the foreground graphical session. Drivers and input-srv enforce the grants locally. User-srv establishes session identity. Terminal-srv owns text VTs, PTYs and canonical cells. The compositor runs as a session process and owns window state, focus and composition.
 
 An ordinary frame goes from client Mesa to the GPU driver. The application commits a buffer reference over Wayland. The compositor submits its own rendering and presents under its output lease. Init, user-srv and display-srv take no per-frame calls.
 

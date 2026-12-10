@@ -58,9 +58,8 @@ public:
     bool prepare(const acpi::IoFirmware&, const pci::Discovery&, const pci::Catalog&, pci::Config);
     bool prepare_physical(const acpi::IoFirmware&, const pci::Discovery&,
                           const pci::Catalog&, pci::Config, PhysicalTakeoverPolicy);
-    // One reserved requester per unit in the initial physical provider. This
-    // context is kernel-owned and must never be enrolled as a userspace domain.
-    const PreservedDma* preserved(size_t unit) const;
+    /** Each retained requester has an independent kernel-owned identity domain. */
+    const PreservedDma* preserved(size_t unit, size_t ordinal = 0) const;
     bool quiesce(size_t unit, TakeoverProvider);
     bool consume(size_t unit, Scope&);
     bool covers(size_t unit, uint16_t requester) const;
@@ -92,9 +91,13 @@ private:
     bool prepare_impl(const acpi::IoFirmware&, const pci::Discovery&,
                       const pci::Catalog&, pci::Config);
     PhysicalTakeoverPolicy physical_{};
-    OwnedArray<PreservedDma> preserved_;
+    struct UnitReservations {
+        OwnedArray<PreservedDma> requesters;
+        size_t count = 0;
+    };
+    OwnedArray<UnitReservations> preserved_;
     OwnedArray<bool> platform_only_;
-    OwnedArray<bool> retained_dma_;
+    OwnedArray<size_t> retained_dma_;
     OwnedArray<TakeoverUnit> units_;
     OwnedArray<Scope> sources_;
     OwnedArray<size_t> membership_;

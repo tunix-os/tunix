@@ -31,7 +31,14 @@ struct DeviceAcquisition {
     device::ResourceToken claims[6]{};
     BarProbe probe{};
     bool hardware_published = false;
+    bool firmware_display = false; ///< Verified containment of the complete active framebuffer.
 };
+
+/** Boot-only publication after quiescence and final resource reservation.
+ * Publish in catalog order. The producer retains immutable records until
+ * shutdown. Readers use the catalog epoch and cannot observe stale records. */
+bool retain_acquisition(const Catalog&, const DeviceAcquisition&);
+const DeviceAcquisition* retained_acquisition(uint64_t epoch, uint64_t record);
 
 // On failure after attempted ownership reservation the record is terminal and
 // retained. Success restores assigned decoding with BME off; it grants neither

@@ -16,7 +16,8 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <tunix/display_inventory.h>
-#include <tunix/render.h>
+#include <tunix/render_allocation.h>
+#include <tunix/render_selection.h>
 #include <unistd.h>
 #include <wayland-server.h>
 
@@ -141,13 +142,15 @@ bool graphics_start(struct Output *output, int scope, unsigned connector) {
         return false;
     gpu->scanout.fd = -1;
     output->gpu = gpu;
-    if (tunix_display_begin_gpu(scope, connector, &gpu->scanout))
+    if (tunix_display_begin_gpu_output(scope, connector, &gpu->scanout, &output->metadata))
         goto fail;
     gpu->provider = gpu->scanout.provider;
 
+    const uint64_t previous = tunix_render_select(gpu->provider);
     gpu->display = eglGetPlatformDisplay(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
-    if (gpu->display == EGL_NO_DISPLAY || !eglInitialize(gpu->display, NULL, NULL) ||
-        !eglBindAPI(EGL_OPENGL_ES_API))
+    const EGLBoolean initialized = gpu->display != EGL_NO_DISPLAY && eglInitialize(gpu->display, NULL, NULL);
+    tunix_render_select(previous);
+    if (!initialized || !eglBindAPI(EGL_OPENGL_ES_API))
         goto egl_error;
     const EGLint attrs[] = {EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
                            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE};
@@ -209,7 +212,7 @@ bool graphics_park(struct Output *output) {
 
 bool graphics_resume(struct Output *output, int scope, unsigned connector) {
     struct Graphics *gpu = output->gpu;
-    if (gpu->scanout.fd >= 0 || tunix_display_begin_gpu(scope, connector, &gpu->scanout))
+    if (gpu->scanout.fd >= 0 || tunix_display_begin_gpu_output(scope, connector, &gpu->scanout, &output->metadata))
         return false;
     if (gpu->scanout.provider != gpu->provider || gpu->scanout.width != output->width ||
         gpu->scanout.height != output->height) {
@@ -311,10 +314,14 @@ static void bind_manager(struct wl_client *client, void *gpu, uint32_t version, 
         return;
     }
     wl_resource_set_implementation(resource, &manager_api, gpu, NULL);
+    if (version >= 2) {
+        const uint64_t provider = ((struct Graphics *)gpu)->provider;
+        tunix_buffer_manager_v1_send_device(resource, provider >> 32, (uint32_t)provider, 1);
+    }
 }
 
 bool graphics_protocol(struct wl_display *display, struct Graphics *gpu) {
-    return wl_global_create(display, &tunix_buffer_manager_v1_interface, 1, gpu, bind_manager);
+    return wl_global_create(display, &tunix_buffer_manager_v1_interface, 2, gpu, bind_manager);
 }
 
 bool graphics_fits_texture(const struct Graphics *gpu, int width, int height) {

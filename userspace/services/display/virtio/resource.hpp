@@ -107,7 +107,7 @@ public:
      * Validate the entire list before publication. Only dirty pixels cross
      * the DMA boundary. Keep widely separated damage rectangles separate. */
     template<class Owner>
-    bool refresh(Owner& owner, const Damage* damage, size_t count) {
+    bool refresh(Owner& owner, const Damage* damage, size_t count, const unsigned* select = nullptr) {
         if (state_ != State::attached || !damage || !count)
             return false;
         uint32_t left = mode_.width, top = mode_.height, right = 0, bottom = 0;
@@ -128,6 +128,16 @@ public:
                 return token && transfer(mode_, stride_, bytes_, id_, damage[index++], token, upload);
             }))
             return uncertain();
+        if (select) {
+            // Untouched pixels already reside in this resource. Changing the
+            // scanout can nevertheless change every visible pixel.
+            const auto flip = owner.fence();
+            if (!flip || !owner.execute(set_scanout(*select, mode_, id_, flip)))
+                return uncertain();
+            const auto token = owner.fence();
+            return token && owner.execute(flush(id_, {0, 0, mode_.width, mode_.height}, token))
+                ? true : uncertain();
+        }
         const Damage bounds{left, top, right - left, bottom - top};
         if (uint64_t(bounds.width) * bounds.height > dirty_pixels) {
             index = 0;

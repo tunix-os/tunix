@@ -1,7 +1,7 @@
 #pragma once
 #include "../services/control_packet.hpp"
 #include "../services/display/lane_event.hpp"
-#include "../services/display/presentation.hpp"
+#include "../../data/driver-sdk/include/tunix/driver/display_pixels.hpp"
 #include "../services/supervisor.hpp"
 #include <tunix.h>
 #include <tunix/display_inventory.h>

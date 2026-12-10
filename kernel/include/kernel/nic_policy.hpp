@@ -19,7 +19,7 @@ inline constexpr DevicePolicy policy{
     regions,
     1,
     "82574L RX/TX descriptor queues and doorbells; kernel-owned reset/NVM/IRQ controls",
-    {tunix::e1000::arena_bytes, {tunix::e1000::iova, tunix::e1000::iova + tunix::e1000::arena_bytes}, 1, 1, device_read | device_write}};
+    {tunix::e1000::arena_bytes, {tunix::e1000::iova, tunix::e1000::iova + tunix::e1000::arena_bytes}, 1, 1, device_read | device_write}, "e1000e", "nic"};
 // Modern virtio-net is a separate reviewed virtual provider. Only doorbells are
 // writable by the driver: common configuration and MSI-X remain kernel-owned.
 // This is the maximum authority of the reviewed notify aperture. The device
@@ -32,9 +32,6 @@ inline constexpr RegisterRegion virtio_regions[]{{0x3000, tunix::virtio_net::not
 inline constexpr DevicePolicy virtio_policy{
     3, 0x1af4, 0x1041, 0x020000, 1, 1, virtio_regions, 1,
     "modern virtio-net notify page; kernel-owned features/reset/queue addresses/MSI-X",
-    {virtio_dma_bytes, {0x1000, 0x1000 + virtio_dma_bytes}, 1, 1, device_read | device_write}};
+    {virtio_dma_bytes, {0x1000, 0x1000 + virtio_dma_bytes}, 1, 1, device_read | device_write}, "virtio-net", "nic"};
 
-inline bool reviewed(const pci::Function& function) {
-    return matches(policy, function) || matches(virtio_policy, function);
-}
 }

@@ -12,8 +12,6 @@
 #include <kernel/q35_handoff.hpp>
 #include <kernel/device_runtime.hpp>
 #include <kernel/device_provider.hpp>
-#include <kernel/nic_policy.hpp>
-#include <kernel/rtl8169_policy.hpp>
 #include <kernel/pci_laboratory.hpp>
 #include <kernel/pci_transport.hpp>
 #include <kernel/pci_resource_plan.hpp>
@@ -210,10 +208,8 @@ void initialize(void*) {
     size_t eligible = 0;
     for (size_t i = 0; i < inventory.count; ++i) {
         const auto& f = inventory.functions[i];
-        if ((f.class_revision >> 8) != 0x020000 && (f.class_revision >> 8) != 0x030000)
-            continue;
         const auto* provider = device::reviewed_provider(f);
-        if (!provider)
+        if (!provider || provider->driver_class == device::DriverClass::diagnostic)
             continue;
         // A provider match describes registers; only a retained handoff
         // permits enrollment. A contained NIC stays unavailable to userspace.
@@ -221,9 +217,10 @@ void initialize(void*) {
         if (!provider->register_address(f, physical))
             continue;
         const auto epoch = pci::platform_catalog().epoch;
-        const bool retained = provider->policy == &device::nic::rtl8169_policy
-            ? iommu::dmar::retained_nic(i, physical, provider->register_bytes)
-            : pci::fixture_acquisition(epoch, i + 1) != nullptr;
+        const auto* acquired = pci::retained_acquisition(epoch, i + 1);
+        const bool retained = provider->retained_firmware
+            ? provider->retained_firmware(i, physical, provider->register_bytes)
+            : acquired && provider->accepts_register_extent(*acquired, physical);
         if (!retained)
             continue;
         if (!candidates.ensure(eligible + 1))

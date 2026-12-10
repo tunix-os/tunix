@@ -16,15 +16,11 @@
 #define TUNIX_DEVICE_VERSION 3u
 
 /* Reviewed policies own one bounded DMA arena, one MMIO region and one IRQ.
- * EDU: 8 KiB arena/one MMIO page; 82574L: 32 KiB arena/two queue MMIO pages.
- * Modern virtio-net: 72 KiB per compiled queue pair and one notify page.
- * The kernel retains an additional control page outside the CPU mapping.
- * NIC_INFO.sequence reports negotiated pairs (1..16); PREPARE.policy identifies
- * the reviewed backend (2=82574L, 3=modern virtio-net).
- * RTL8168H: 648 KiB arena and the complete 4-KiB BAR2 register page. Unlike
- * virtual providers, this explicitly includes NIC-local reset/PHY/indirect
- * configuration; external IOMMU/interrupt remapping remains kernel-owned.
- * Policy 4 selects this opt-in, exact-board provider.
+ * PREPARE returns the admitted DMA extent and first register mapping. The
+ * optional REGION_INFO interface enumerates mapping lengths and permissions.
+ * NIC_INFO reports the negotiated queues. Each backend defines the registers
+ * reachable through its operating grant. The RTL8168H driver receives its
+ * whole device-local register page under kernel DMA and IRQ remapping.
  * PREPARE returns only an IRQ FD; the arena has no independent handle/lifetime.
  * Version 1's DMA/IRQ descriptor pair is no longer accepted. */
 enum {

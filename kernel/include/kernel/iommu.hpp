@@ -191,9 +191,12 @@ private:
     memory::DeviceMapping registers_{};
     uint64_t directory_ = 0, queue_ = 0, completion_ = 0, events_ = 0, blocked_ = 0;
     uint64_t contexts_[256]{};
-    ReservedTables preserved_tables_;
-    bool preserved_requester_ = false;
-    uint16_t preserved_id_ = 0;
+    struct FirmwareDomain {
+        ReservedTables tables;
+        uint16_t requester = 0;
+    };
+    OwnedArray<FirmwareDomain> firmware_domains_;
+    size_t firmware_count_ = 0;
     uint32_t tail_ = 0, sequence_ = 0, event_head_ = 0;
     uint16_t next_domain_ = 1;
     // Indexed by enrolled requester. Storage is boot-long because the IRQ

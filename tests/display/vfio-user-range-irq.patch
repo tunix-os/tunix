@@ -1,0 +1,88 @@
+--- a/lib/irq.c
++++ b/lib/irq.c
+@@ -101,7 +101,7 @@
+     assert(start + count <= vfu_ctx->irq_count[index]);
+
+     if (count == 0) {
+-        count = vfu_ctx->irq_count[index];
++        count = vfu_ctx->irq_count[index] - start;
+     }
+
+     vfu_log(vfu_ctx, LOG_DEBUG, "disabling IRQ type %s range [%u, %u)",
+@@ -121,7 +121,10 @@
+         break;
+     }
+
+-    for (i = start; i < count; i++) {
++    if (index == VFIO_PCI_MSIX_IRQ_INDEX && vfu_ctx->irq_state_cbs[index]) {
++        vfu_ctx->irq_state_cbs[index](vfu_ctx, start, count, true);
++    }
++    for (i = start; i < start + count; i++) {
+         close_safely(&efds[i]);
+     }
+ }
+@@ -263,6 +266,13 @@
+         }
+     }
+
++    /* A VFIO PCI vector becomes live once its trigger eventfd is installed.
++     * The frontend owns guest masking and pending replay from this point. */
++    if (irq_set->index == VFIO_PCI_MSIX_IRQ_INDEX &&
++        vfu_ctx->irq_state_cbs[irq_set->index]) {
++        vfu_ctx->irq_state_cbs[irq_set->index](vfu_ctx, irq_set->start,
++                                               irq_set->count, false);
++    }
+     return 0;
+ }
+
+--- a/lib/libvfio-user.c
++++ b/lib/libvfio-user.c
+@@ -850,6 +850,48 @@
+         }
+     }
+
++    /* QEMU's VT-d frontend invalidates whole IOVA ranges, including holes.
++     * Preflight the range before retiring any registrations. A request to
++     * split a live registration needs a different implementation. */
++    if (dma_unmap->flags == 0) {
++        uintptr_t start = dma_unmap->addr;
++        uintptr_t end;
++        btree_iter_t iter;
++        dma_memory_region_t *region;
++
++        if (!dma_unmap->size || dma_unmap->size - 1 > UINTPTR_MAX - start) {
++            return ERROR_INT(EINVAL);
++        }
++        end = start + (dma_unmap->size - 1);
++        for (btree_iter_init(&vfu_ctx->dma->regions, start, &iter);
++             (region = btree_iter_get(&iter, NULL)) != NULL;
++             btree_iter_next(&iter)) {
++            uintptr_t first = (uintptr_t)region->info.iova.iov_base;
++
++            if (first > end) {
++                break;
++            }
++            if (first < start || region->info.iova.iov_len - 1 > end - first) {
++                return ERROR_INT(EINVAL);
++            }
++        }
++        for (;;) {
++            btree_iter_init(&vfu_ctx->dma->regions, start, &iter);
++            region = btree_iter_get(&iter, NULL);
++            if (region == NULL || (uintptr_t)region->info.iova.iov_base > end) {
++                break;
++            }
++            ret = dma_controller_remove_region(vfu_ctx->dma,
++                                               region->info.iova.iov_base,
++                                               region->info.iova.iov_len,
++                                               vfu_ctx->dma_unregister, vfu_ctx);
++            if (ret < 0) {
++                return ret;
++            }
++        }
++        ret = 0;
++        goto out;
++    }
+     ret = dma_controller_remove_region(vfu_ctx->dma,
+                                        (vfu_dma_addr_t)(uintptr_t)dma_unmap->addr,
+                                        dma_unmap->size,

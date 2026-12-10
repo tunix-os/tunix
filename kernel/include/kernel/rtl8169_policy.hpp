@@ -28,7 +28,7 @@ inline constexpr DevicePolicy rtl8169_policy{
      {tunix::rtl8169::iova, tunix::rtl8169::iova + tunix::rtl8169::arena_bytes},
      1,
      1,
-     device_read | device_write}};
+     device_read | device_write}, "rtl8169", "nic"};
 // Declaration does not enable discovery or grant admission. A trusted physical
 // provider must first qualify XID, acquisition, complete group and IRQ routing.
 }

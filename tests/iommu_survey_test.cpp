@@ -75,7 +75,7 @@ void translation_tests() {
     TranslationFixture f;
     GraphicsTranslationSnapshot result;
     auto scan = [&](TranslationFixture& fixture, GraphicsTranslationSnapshot& out) {
-        return survey_n100_graphics_translations({&fixture, TranslationFixture::read}, 32,
+        return survey_adln_graphics_translations({&fixture, TranslationFixture::read}, 32,
             0x7c000000, 0x80800000, 0, 8192, out);
     };
     assert(scan(f, result) && result.present == 2 && !result.outside &&
@@ -94,9 +94,9 @@ void translation_tests() {
     assert(scan(missing, result) && result.framebuffer_missing == 1);
     TranslationFixture local; local.entries[0] |= 2;
     assert(scan(local, result) && result.unsupported == 1);
-    assert(!survey_n100_graphics_translations({&f, TranslationFixture::read}, 32,
+    assert(!survey_adln_graphics_translations({&f, TranslationFixture::read}, 32,
         0x7c000000, 0x80800000, 16384, 1, result));
-    assert(!survey_n100_graphics_translations({nullptr, nullptr}, 32,
+    assert(!survey_adln_graphics_translations({nullptr, nullptr}, 32,
         0x7c000000, 0x80800000, 0, 1, result));
 }
 void graphics_layout_tests() {
@@ -104,7 +104,7 @@ void graphics_layout_tests() {
     gpu.control = 0x2c1; gpu.base_low = 0x7c800001;
     gpu.data_begin = 0x7c800000; gpu.data_end = 0x80800000;
     GraphicsHostSnapshot host{0x2c1, 0x7c800001, 0x7c000001, 0x7b000001, 0x80800001};
-    assert(n100_graphics_reserved_layout(gpu, host, 0x7c000000, 0x80800000));
+    assert(adln_graphics_reserved_layout(gpu, host, 0x7c000000, 0x80800000));
     for (unsigned mode = 0; mode < 15; ++mode) {
         auto g = gpu; auto h = host;
         uint64_t begin = 0x7c000000, end = 0x80800000;
@@ -125,55 +125,55 @@ void graphics_layout_tests() {
         case 13: g.control = h.control = 0x3c1; break; // Wrong DSM size.
         case 14: g.base_low |= 2; h.data |= 2; break; // Reserved address bits.
         }
-        assert(!n100_graphics_reserved_layout(g, h, begin, end));
+        assert(!adln_graphics_reserved_layout(g, h, begin, end));
     }
 }
 void graphics_tests() {
     GraphicsFixture host; host.host = true;
     GraphicsHostSnapshot host_result;
-    assert(survey_n100_graphics_host({&host, GraphicsFixture::read}, host_result));
+    assert(survey_adln_graphics_host({&host, GraphicsFixture::read}, host_result));
     assert(host_result.data == 0x7c000001 && host_result.control == 0x200);
     for (unsigned i = 1; i <= 14; ++i) {
         GraphicsFixture f; f.host = true; f.fail = i;
         GraphicsHostSnapshot untouched; untouched.data = 123;
-        assert(!survey_n100_graphics_host({&f, GraphicsFixture::read}, untouched));
+        assert(!survey_adln_graphics_host({&f, GraphicsFixture::read}, untouched));
         assert(untouched.data == 123);
     }
     for (unsigned i = 8; i <= 14; ++i) {
         GraphicsFixture f; f.host = true; f.change = i;
-        assert(!survey_n100_graphics_host({&f, GraphicsFixture::read}, host_result));
+        assert(!survey_adln_graphics_host({&f, GraphicsFixture::read}, host_result));
     }
     GraphicsFixture wrong_host;
-    assert(!survey_n100_graphics_host({&wrong_host, GraphicsFixture::read}, host_result));
+    assert(!survey_adln_graphics_host({&wrong_host, GraphicsFixture::read}, host_result));
     assert(wrong_host.calls == 1);
-    assert(!survey_n100_graphics_host({nullptr, nullptr}, host_result));
+    assert(!survey_adln_graphics_host({nullptr, nullptr}, host_result));
     GraphicsFixture valid;
     GraphicsSnapshot result;
-    assert(survey_n100_graphics({&valid, GraphicsFixture::read}, result));
+    assert(survey_adln_graphics({&valid, GraphicsFixture::read}, result));
     assert(result.data_begin == 0x7c800000 && result.data_end == 0x80800000);
     const auto calls = valid.calls;
     for (unsigned i = 1; i <= calls; ++i) {
         GraphicsFixture f; f.fail = i;
         GraphicsSnapshot untouched; untouched.data_begin = 123;
-        assert(!survey_n100_graphics({&f, GraphicsFixture::read}, untouched));
+        assert(!survey_adln_graphics({&f, GraphicsFixture::read}, untouched));
         assert(untouched.data_begin == 123);
     }
     for (unsigned i = 12; i <= calls; ++i) {
         GraphicsFixture f; f.change = i;
-        assert(!survey_n100_graphics({&f, GraphicsFixture::read}, result));
+        assert(!survey_adln_graphics({&f, GraphicsFixture::read}, result));
     }
     GraphicsFixture wrong; wrong.identity = 0x12348086;
-    assert(!survey_n100_graphics({&wrong, GraphicsFixture::read}, result) && wrong.calls == 1);
+    assert(!survey_adln_graphics({&wrong, GraphicsFixture::read}, result) && wrong.calls == 1);
     for (uint64_t control : {0ull, 0xff00ull, 0x10000ull}) {
         GraphicsFixture f; f.control = control;
-        assert(!survey_n100_graphics({&f, GraphicsFixture::read}, result));
+        assert(!survey_adln_graphics({&f, GraphicsFixture::read}, result));
     }
     GraphicsFixture small; small.control = 0xf000;
-    assert(survey_n100_graphics({&small, GraphicsFixture::read}, result));
+    assert(survey_adln_graphics({&small, GraphicsFixture::read}, result));
     assert(result.data_end - result.data_begin == (4u << 20));
     GraphicsFixture absent; absent.high = UINT32_MAX;
-    assert(!survey_n100_graphics({&absent, GraphicsFixture::read}, result));
-    assert(!survey_n100_graphics({nullptr, nullptr}, result));
+    assert(!survey_adln_graphics({&absent, GraphicsFixture::read}, result));
+    assert(!survey_adln_graphics({nullptr, nullptr}, result));
 }
 int main() {
     graphics_tests();

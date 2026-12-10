@@ -271,6 +271,30 @@ int main() {
                 ? count == 1 && ranges[0].begin == 0x7c000000 && ranges[0].end == 0x80800000
                 : !count);
         }};
+    // Two independent firmware requesters on the same VT-d engine. Each
+    // policy review must see only the reservation covering that requester.
+    {
+        firmware.dmar.count = 4;
+        firmware.dmar.length = 144;
+        firmware.dmar.records[3] = {112, 32, 1};
+        auto* second = rmrr + 32;
+        __builtin_memcpy(second, rmrr, 32);
+        put(second + 8, 0x9000000, 8);
+        put(second + 16, 0x9000fff, 8);
+        second[30] = 3;
+        iommu::TakeoverPlan multiple;
+        const iommu::PhysicalTakeoverPolicy per_device{nullptr,
+            [](void*, const pci::Function& f, const iommu::Scope&, const iommu::ReservedMemory* ranges, size_t n) {
+                if (f.device_id < 2) return !n;
+                return n == 1 && ranges[0].begin == (f.device_id == 2 ? 0x7c000000u : 0x9000000u);
+            }};
+        assert(multiple.prepare_physical(firmware, discovery, catalog, config, per_device));
+        assert(multiple.preserved(1)->requester == 0x2010);
+        assert(multiple.preserved(1, 1)->requester == 0x2018);
+        assert(!multiple.preserved(1, 2));
+        firmware.dmar.count = 3;
+        firmware.dmar.length = 112;
+    }
     iommu::TakeoverPlan strict;
     assert(!strict.prepare(firmware, discovery, catalog, config));
     catalog.records[2].obligations |= pci::unsupported_extension;

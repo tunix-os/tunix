@@ -1,5 +1,5 @@
 #pragma once
-#include <stdint.h>
+#include <tunix/display_presentation.hpp>
 #include <stddef.h>
 
 namespace tunix::display {
@@ -7,7 +7,6 @@ namespace tunix::display {
 // receives backend completions. Rights come from the retained endpoint.
 enum Right : unsigned { query = 1, render = 2, present = 4, modeset = 8 };
 struct Mode { uint64_t id; uint32_t width, height; };
-struct Damage { uint32_t x, y, width, height; };
 
 inline bool fits(Mode mode, uint64_t stride, uint64_t bytes) {
     return mode.id && mode.width && mode.height && stride >= uint64_t(mode.width) * 4 &&
@@ -15,8 +14,7 @@ inline bool fits(Mode mode, uint64_t stride, uint64_t bytes) {
 }
 
 inline bool inside(Mode mode, Damage r) {
-    return r.width && r.height && r.x < mode.width && r.y < mode.height &&
-           r.width <= mode.width - r.x && r.height <= mode.height - r.y;
+    return damage_inside(mode.width, mode.height, r);
 }
 
 enum class Result { ok, denied, stale, busy, invalid, exhausted, no_memory };
@@ -175,9 +173,11 @@ public:
           content_(initial_content) {}
     Surface(const Surface&) = delete;
 
+    const Output& output() const { return lease_.output; }
     uint64_t content_generation() const { return content_; }
     Mode mode() const { return mode_; }
     bool in_use() const { return pending_ != 0; }
+    bool pending(uint64_t ticket) const { return ticket && ticket == pending_; }
 
     /// One cooperating renderer owns the write side. Once returned, content
     /// identifies the base image for replay. Enrollment fixes the mapping.
@@ -222,4 +222,35 @@ public:
         return true;
     }
 };
+
+/** Tracks the active reader of a direct scanout plane. The provider pins
+ * each Surface at its stable address and serializes hardware completions.
+ * Call switched only after the hardware confirms that selection changed
+ * and reads of the displaced surface ended. Failed or uncertain commits
+ * leave both submissions pending. */
+class ScanoutReader {
+    const Output& output_;
+    Surface* active_{};
+    uint64_t ticket_{};
+public:
+    explicit ScanoutReader(const Output& output) : output_(output) {}
+    ScanoutReader(const ScanoutReader&) = delete;
+
+    bool switched(Surface& source, uint64_t ticket) {
+        if (&source.output() != &output_ || &source == active_ || !source.pending(ticket)) return false;
+        if (active_ && !active_->retired(ticket_)) return false;
+        active_ = &source;
+        ticket_ = ticket;
+        return true;
+    }
+
+    /// Call after the backend proves the plane has stopped reading all pixels.
+    bool drained() {
+        if (active_ && !active_->retired(ticket_)) return false;
+        active_ = nullptr;
+        ticket_ = 0;
+        return true;
+    }
+};
+
 }

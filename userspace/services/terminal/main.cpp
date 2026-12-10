@@ -387,13 +387,10 @@ bool input_work(bool& progress) {
     return true;
 }
 
-int change_mode(const tunix_display_console& request) {
-    if (request.width == graphics.width() && request.height == graphics.height())
-        return 0;
-    unsigned width, height;
-    if (!graphics.geometry(request.width, request.height, width, height))
-        return EINVAL;
-
+// Stage every physical VT before presenting its first frame on a new geometry.
+// Only a successful draw or modeset publishes grids and signals applications.
+template<class Paint>
+int replace_grids(unsigned width, unsigned height, Paint paint) {
     struct Prepared {
         Prepared* next;
         Console* console;
@@ -426,7 +423,7 @@ int change_mode(const tunix_display_console& request) {
     if (!error) {
         auto& screen = visible->screen;
         const auto cursor = screen.visible ? screen.row * width + screen.column : width * height;
-        error = graphics.modeset(request.width, request.height, screen, cursor);
+        error = paint(screen, cursor);
         if (!error) {
             columns = width;
             rows = height;
@@ -451,6 +448,18 @@ int change_mode(const tunix_display_console& request) {
         free(entry);
     }
     return error;
+}
+
+int change_mode(const tunix_display_console& request, const tunix_display_metadata* timing = nullptr) {
+    if (!timing && request.width == graphics.width() && request.height == graphics.height())
+        return 0;
+    unsigned width, height;
+    if (!graphics.geometry(request.width, request.height, width, height))
+        return EINVAL;
+
+    return replace_grids(width, height, [&](auto& screen, unsigned cursor) {
+        return graphics.modeset(request.width, request.height, screen, cursor, timing);
+    });
 }
 
 long fetch_work(bool progress, tunix_terminal_message& m) {
@@ -633,14 +642,19 @@ int run(int argc, char** argv) {
                 break;
             }
             graphics.close_session();
-            if (!graphics.enroll(scope) || graphics.columns() < columns || graphics.rows() < rows) {
-                graphics.close_session();
+            if (!graphics.enroll(scope)) {
                 m.result = -TU_ENODEV;
             } else {
                 native_console = true;
-                if (!selected->drain()) m.result = -TU_EIO;
-                if (!graphics.active()) m.result = -TU_EIO;
+                if (graphics.columns() != columns || graphics.rows() != rows) {
+                    m.result = -replace_grids(graphics.columns(), graphics.rows(), [&](auto& screen, unsigned cursor) {
+                        return graphics.draw(screen, cursor, screen.cursor_shape) ? 0 : EIO;
+                    });
+                } else if (!selected->drain() || !graphics.active()) {
+                    m.result = -TU_EIO;
+                }
             }
+            if (m.result) graphics.close_session();
             close(scope);
             break;
         }
@@ -649,6 +663,29 @@ int run(int argc, char** argv) {
             break;
         case TU_TERMINAL_MODE: {
             if (!graphics.active()) { m.result = -TU_ENOTSUP; break; }
+            if (m.size == sizeof(tunix_display_timing_control)) {
+                tunix_display_timing_control control;
+                memcpy(&control, m.data, sizeof(control));
+                tunix_display_metadata record{};
+                const auto& ref = control.record;
+                int error = graphics.query_mode(control.mode, ref.provider, ref.revision, record);
+                if (!error && control.operation == TU_DISPLAY_TIMING_SET) {
+                    if (!ref.revision || ref.provider != record.provider || ref.output != record.output ||
+                        ref.timing != record.timing)
+                        error = ESTALE;
+                    else if (!(record.flags & TU_DISPLAY_CURRENT_MODE)) {
+                        tunix_display_console request{};
+                        request.width = record.width;
+                        request.height = record.height;
+                        error = change_mode(request, &record);
+                    }
+                } else if (!error) {
+                    control.record = record;
+                    memcpy(m.data, &control, sizeof(control));
+                }
+                m.result = -error;
+                break;
+            }
             tunix_display_console request{};
             if (m.size != sizeof(request)) { m.result = -TU_EINVAL; break; }
             memcpy(&request, m.data, sizeof(request));
@@ -660,7 +697,7 @@ int run(int argc, char** argv) {
                 request.connector = graphics.connector();
                 request.column = columns;
                 request.row = rows;
-                request.flexible = 1;
+                request.flexible = graphics.flexible();
                 memcpy(m.data, &request, sizeof(request));
             }
             break;
