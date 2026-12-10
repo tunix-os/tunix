@@ -1,4 +1,6 @@
 #pragma once
+#include <tunix/display_layout.h>
+#include <tunix/display_pool.h>
 #include "../services/control_packet.hpp"
 #include "../services/display/lane_event.hpp"
 #include "../../data/driver-sdk/include/tunix/driver/display_pixels.hpp"
@@ -577,6 +579,10 @@ void qualify_gpu_driver(service::Supervisor& driver) {
     tunix_service_endpoint endpoint{};
     check(!tunix_service_query(driver.scope(), &endpoint), "GPU instance query");
     int fd = tunix_service_connect(driver.scope(), "display", SOCK_NONBLOCK);
+#if !TUNIX_GPU_SESSION_TEST
+    if (fd < 0 && errno == ENOENT)
+        return; // A retained firmware driver may decline graphical output.
+#endif
     pollfd readable{fd, POLLIN, 0};
     check(fd >= 0 && poll(&readable, 1, 3000) == 1, "GPU inventory response");
     struct {
@@ -592,6 +598,14 @@ void qualify_gpu_driver(service::Supervisor& driver) {
               inventory.header.count * sizeof(tunix_display_connector) &&
           inventory.header.provider == endpoint.instance && inventory.first.enabled,
           "GPU authenticated discovery");
+    if (!(inventory.first.enabled & (TU_DISPLAY_CUSTOM_SIZE | TU_DISPLAY_POOL_AVAILABLE))) {
+        close(fd);
+        tunix_pixel_output surface{};
+        check(!tunix_display_begin(driver.scope(), 0, &surface), "fixed output admission");
+        check(!tunix_display_present(&surface, nullptr, 0), "fixed output flip");
+        check(!tunix_display_end(&surface), "fixed output retirement");
+        return;
+    }
     qualify_live_session(fd, driver.scope(), endpoint.instance, inventory.first);
     close(fd);
 #if TUNIX_MESA_PRESENT_TEST

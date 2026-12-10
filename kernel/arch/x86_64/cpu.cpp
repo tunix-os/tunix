@@ -158,6 +158,7 @@ void initialize_cpu_local(CpuLocal& cpu) {
     caps.tsc_deadline = leaf1.c & (1u << 24);
     caps.pcid = leaf1.c & (1u << 17);
     caps.invpcid = seven.b & (1u << 10);
+    caps.clflush_line_bytes = ((leaf1.b >> 8) & 255) * 8;
     caps.clflushopt = seven.b & (1u << 23);
     caps.prefetchw = extended_features.c & (1u << 8);
     caps.mwait = leaf1.c & (1u << 3);

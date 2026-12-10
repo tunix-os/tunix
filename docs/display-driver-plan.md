@@ -165,7 +165,7 @@ IG0 captured the N100 reference and exercised the offline decoders. See the
 IG1 uses requester-specific Alder Lake-N resource discovery during the physical
 VT-d handoff. The first native qualification preserved the firmware console
 through to a working shell. IG2 adds the signed userspace driver and idle
-surface bindings. IG3 starts drawing through the inherited plane.
+surface bindings. IG3 uses the inherited plane for the terminal and TVVT/Pixman.
 
 Build one `intel-gpu-drv` per admitted device. The first backend targets the
 Xe_LPD display block used by Alder Lake-N. Linux v6.12 maps Alder Lake-P/N

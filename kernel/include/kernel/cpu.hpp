@@ -34,6 +34,7 @@ struct CpuCapabilities {
     uint32_t tsc_denominator = 0, tsc_numerator = 0, crystal_hz = 0;
     bool apic = false, x2apic = false, tsc_deadline = false;
     bool invariant_tsc = false, rdtscp = false, arat = false;
+    uint16_t clflush_line_bytes = 0; ///< CPUID.01H reports CLFLUSH granularity in eight-byte units.
     bool pcid = false, invpcid = false, clflushopt = false, prefetchw = false;
     bool erms = false, fsrm = false;
     bool waitpkg = false;

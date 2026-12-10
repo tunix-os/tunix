@@ -1,6 +1,10 @@
+#include "intel_plane.hpp"
 #include <kernel/intel_display.hpp>
+#include <kernel/display_surface.hpp>
 #include <kernel/intel_display_policy.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/cpu.hpp>
+#include <kernel/irq_state.hpp>
 #include <kernel/dmar_handoff.hpp>
 #include <kernel/drivers/intel_stolen.hpp>
 #include <kernel/clock.hpp>
@@ -19,6 +23,8 @@ struct Surface {
     service_instance::Charge charge{};
     uint64_t identity{}, offset{}, address{};
     bool uncertain{};
+    bool staging{};
+    display_surface::Offer* offers{};
 };
 
 struct Lease;
@@ -29,6 +35,9 @@ struct Adapter {
     service_instance::DeviceIdentity device{};
     thread::Mutex lock;
     volatile uint64_t* ggtt{};
+    volatile uint32_t* registers{};
+    InheritedPlane plane;
+    Surface* front{};
     uint64_t bytes{}, iova{}, first_firmware_page{}, after_firmware_page{};
     uint64_t framebuffer_bytes{};
     uint64_t generation{}, owner{};
@@ -140,15 +149,69 @@ void quarantine(Lease& lease, Surface& s) {
          lease.adapter->device.record);
 }
 
-bool retire(Lease& lease, Surface& s) {
-    if (s.uncertain)
+bool restore(Lease& lease) {
+    auto& adapter = *lease.adapter;
+    auto* front = adapter.front;
+    if (!front)
+        return true;
+    if (!adapter.plane.arm(adapter.registers, front->offset, adapter.plane.surface)) {
+        quarantine(lease, *front);
         return false;
+    }
+    adapter.front = nullptr;
+    KLOG(info, "intel-display", "retired scanout and restored firmware plane");
+    return true;
+}
+
+long arm(Lease& lease, Surface& surface) {
+    auto& a = *lease.adapter;
+    if (!a.plane.width || surface.uncertain || surface.staging || a.front == &surface || surface.frames.size * page < a.framebuffer_bytes)
+        return -TU_EINVAL;
+    // Display may read independently of the CPU caches. Write back the new
+    // buffer before arming it, then leave the old mapping pinned until latch.
+    for (const auto frame : surface.frames) {
+        auto* data = static_cast<char*>(memory::physical_pointer({frame}));
+        // A page bounds the interrupt exclusion. Keep the capability read,
+        // instructions and completion fence on the same CPU.
+        x86::IrqGuard irq;
+        const auto& caps = x86::current_cpu().capabilities;
+        const unsigned reported = caps.clflush_line_bytes;
+        const unsigned line = reported && page % reported == 0 ? reported : sizeof(uint64_t);
+        if (caps.clflushopt) {
+            for (size_t offset = 0; offset < page; offset += line)
+                asm volatile("clflushopt (%0)" : : "r"(data + offset) : "memory");
+            asm volatile("sfence" ::: "memory");
+        } else {
+            for (size_t offset = 0; offset < page; offset += line)
+                asm volatile("clflush (%0)" : : "r"(data + offset) : "memory");
+            asm volatile("mfence" ::: "memory");
+        }
+    }
+    auto* previous = a.front;
+    const auto current = previous ? previous->offset : a.plane.surface;
+    a.front = &surface;
+    if (!a.plane.arm(a.registers, current, surface.offset)) {
+        // Either surface could still be referenced. Keep both even when a
+        // subsequent close tries to retire another allocation.
+        quarantine(lease, surface);
+        if (previous) quarantine(lease, *previous);
+        return -TU_EIO;
+    }
+    if (!previous)
+        KLOG(info, "intel-display", "latched pipe=%u surface=%x width=%u height=%u",
+         uint64_t(a.plane.pipe), surface.offset, uint64_t(a.plane.width), uint64_t(a.plane.height));
+    return 0;
+}
+
+bool retire(Lease& lease, Surface& s) {
+    if (s.uncertain || (lease.adapter->front == &s && !restore(lease)))
+        return false;
+    display_surface::retire(s.offers);
     if (s.address && !user::revoke_device(*lease.space, s.address, &s))
         debug::panic("intel-display", "surface CPU retirement failed");
     s.address = 0;
-    // This stage never writes a plane address or submits GPU commands.
-    // Consequently all bindings are idle. A future arm operation must add
-    // a hardware retirement proof here before removing a referenced PTE.
+    if (s.staging)
+        return true;
     if (!write_ggtt(*lease.adapter, s, false) ||
         translate(*lease.adapter, s, false) != Mapping::complete) {
         quarantine(lease, s);
@@ -163,8 +226,9 @@ long bind(Lease& lease, tunix_intel_display& r, vfs::Transfer& transfer) {
         r.identity || r.address || r.offset)
         return -TU_EINVAL;
     const auto pages = r.bytes / page;
-    const auto offset = find_space(a, pages);
-    if (!offset)
+    const bool staging = r.operation == TU_INTEL_DISPLAY_STAGING;
+    const auto offset = staging ? 0 : find_space(a, pages);
+    if (!staging && !offset)
         return -TU_ENOSPC;
     if (a.generation == UINT64_MAX)
         return -TU_EOVERFLOW;
@@ -175,6 +239,7 @@ long bind(Lease& lease, tunix_intel_display& r, vfs::Transfer& transfer) {
     auto* surface = new (storage) Surface;
     auto& s = *surface;
     s.offset = offset;
+    s.staging = staging;
     if (!user::service_display_charge(*lease.process, r.bytes, s.charge) ||
         !s.frames.allocate(pages)) {
         free_surface(s);
@@ -193,7 +258,7 @@ long bind(Lease& lease, tunix_intel_display& r, vfs::Transfer& transfer) {
         free_surface(s);
         return -TU_ENOMEM;
     }
-    const auto mapped = translate(a, s, true);
+    const auto mapped = staging ? Mapping::complete : translate(a, s, true);
     if (mapped == Mapping::refused) {
         if (!user::revoke_device(*lease.space, s.address, &s))
             debug::panic("intel-display", "surface CPU rollback failed");
@@ -202,7 +267,7 @@ long bind(Lease& lease, tunix_intel_display& r, vfs::Transfer& transfer) {
     }
     s.next = lease.surfaces;
     lease.surfaces = &s;
-    if (mapped != Mapping::complete || !write_ggtt(a, s, true)) {
+    if (mapped != Mapping::complete || (!staging && !write_ggtt(a, s, true))) {
         quarantine(lease, s);
         return -TU_EIO;
     }
@@ -223,15 +288,10 @@ long bind(Lease& lease, tunix_intel_display& r, vfs::Transfer& transfer) {
 long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t) {
     auto& lease = *static_cast<Lease*>(file.context);
     auto& p = *user::current_task()->process;
-    if (command != TUNIX_INTEL_DISPLAY_IOCTL)
+    if (command != TUNIX_INTEL_DISPLAY_IOCTL && command != TU_DISPLAY_SURFACE_IOCTL)
         return -TU_ENOTTY;
     if (&p != lease.process)
         return -TU_EPERM;
-    tunix_intel_display r;
-    if (!transfer.in(transfer.context, 0, &r, sizeof(r)))
-        return -TU_EFAULT;
-    if (r.version != TUNIX_INTEL_DISPLAY_VERSION || r.size != sizeof(r) || r.reserved)
-        return -TU_EINVAL;
     if (!vfs::lock(p.image_lock))
         return -TU_EINTR;
     Unlock image{p.image_lock};
@@ -245,16 +305,44 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
     if (a.failed || !a.engine->healthy())
         return -TU_EIO;
 
-    if (r.operation == TU_INTEL_DISPLAY_BIND)
+    if (command == TU_DISPLAY_SURFACE_IOCTL) {
+        tunix_display_surface offer;
+        if (!transfer.in(transfer.context, 0, &offer, sizeof(offer)))
+            return -TU_EFAULT;
+        if (offer.version != 1 || offer.size != sizeof(offer) || offer.operation != TU_DISPLAY_OFFER)
+            return -TU_EINVAL;
+        for (auto* s = lease.surfaces; s; s = s->next) {
+            if (s->identity != offer.offset || !s->staging)
+                continue;
+            offer.offset = 0;
+            if (offer.bytes != s->frames.size * page)
+                return -TU_EINVAL;
+            return display_surface::offer(s->offers, p, s->frames.data, s->frames.size,
+                                          0, transfer, offer, 0, s->address);
+        }
+        return -TU_ENOENT;
+    }
+    tunix_intel_display r;
+    if (!transfer.in(transfer.context, 0, &r, sizeof(r)))
+        return -TU_EFAULT;
+    if (r.version != TUNIX_INTEL_DISPLAY_VERSION || r.size != sizeof(r) || r.reserved || r.width || r.height || r.pitch || r.flags)
+        return -TU_EINVAL;
+    if (r.operation == TU_INTEL_DISPLAY_BIND || r.operation == TU_INTEL_DISPLAY_STAGING)
         return bind(lease, r, transfer);
     if (r.address || r.bytes || r.offset)
         return -TU_EINVAL;
     if (r.operation == TU_INTEL_DISPLAY_INFO && !r.identity) {
         r.bytes = a.framebuffer_bytes;
         r.offset = a.bytes;
+        r.width = a.plane.width;
+        r.height = a.plane.height;
+        r.pitch = a.plane.pitch;
         return transfer.out(transfer.context, 0, &r, sizeof(r)) ? 0 : -TU_EFAULT;
     }
-    if (r.operation != TU_INTEL_DISPLAY_RELEASE || !r.identity)
+    if (r.operation == TU_INTEL_DISPLAY_RESTORE && !r.identity)
+        return restore(lease) ? 0 : -TU_EIO;
+    if ((r.operation != TU_INTEL_DISPLAY_RELEASE && r.operation != TU_INTEL_DISPLAY_ARM) ||
+        !r.identity)
         return -TU_EINVAL;
     auto** entry = &lease.surfaces;
     while (*entry && (*entry)->identity != r.identity)
@@ -262,6 +350,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
     if (!*entry)
         return -TU_ENOENT;
     auto* s = *entry;
+    if (r.operation == TU_INTEL_DISPLAY_ARM)
+        return arm(lease, *s);
     if (!retire(lease, *s))
         return -TU_EIO;
     *entry = s->next;
@@ -276,6 +366,7 @@ void release(vfs::File& file) {
         debug::panic("intel-display", "lease retirement outside thread context");
     // Last file reference follows the last operation. Pin an uncertain lease
     // and its charge through reboot, but remove every CPU alias.
+    restore(lease);
     auto** entry = &lease.surfaces;
     while (*entry) {
         auto* s = *entry;
@@ -330,6 +421,14 @@ static bool enroll_requester(iommu::Engine& engine, const iommu::Scope& scope, s
     a.bytes = bytes;
     a.iova = iova;
     a.framebuffer_bytes = frame.bytes;
+    const auto display_registers = memory::map_device(
+        {resources.registers + InheritedPlane::register_begin},
+        (InheritedPlane::register_end - InheritedPlane::register_begin) / page);
+    if (display_registers.base) {
+        a.registers = static_cast<volatile uint32_t*>(display_registers.base);
+        if (!a.plane.discover(a.registers, frame, resources.aperture))
+            KLOG(warning, "intel-plane", "no supported inherited primary plane");
+    }
     a.first_firmware_page = (frame.address - resources.aperture) / page;
     a.after_firmware_page = (frame.address - resources.aperture + frame.bytes + page - 1) / page;
     return true;

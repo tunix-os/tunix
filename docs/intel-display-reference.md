@@ -23,9 +23,8 @@ USB boot log reports an 800×600×32 GOP framebuffer at `0x4000000000`, pitch
 3,200 bytes. A separate Linux EFI boot-parameter survey reported 1920×1080
 at that address with pitch 7,680. The previous Tunix GGTT survey counted
 16,384 present entries with zero outside the admitted reservation and zero
-missing framebuffer pages. These captures do not establish the active Intel
-plane registers on a future boot. IG3 must read the actual inherited state
-before changing it. [Native Tunix qualification](n100-hardware.md)
+missing framebuffer pages. The scanout backend reads the live plane on
+each boot. [Native Tunix qualification](n100-hardware.md)
 
 ## Reproduce
 
@@ -108,10 +107,8 @@ a build-signed copy for boots without an installed package.
 | Draw | The driver writes through its direct CPU mapping. The descriptor supplies neither an MMIO mapping nor a GPU command submission interface in this stage. |
 | Release or close | Withdraw the CPU mapping, remove the idle GGTT entries, and wait for VT-d removal and a read/write-draining invalidation before reuse. An uncertain result retains the associated backing and quota and closes admission for the requester. |
 
-The firmware console remains the active scanout during IG2. All bindings
-are idle because the driver has no plane-arm operation. IG3 must establish
-which plane owns each active binding and prove scanout retirement before
-IG2's removal path can reclaim one.
+IG2 qualified idle bindings with the firmware console active. The live
+release conditions are covered under IG3 below.
 
 The GGTT code adapts the PTE encoding and 64-bit writes from
 `gen8_ggtt_pte_encode`, `gen8_set_pte` and `gen8_ggtt_insert_entries`
@@ -133,3 +130,34 @@ binding had retired. An ordinary shell invocation of its service entry exited
 with status 77. The firmware console remained available through the probe and
 clean reboot. QEMU production scanout also passed on virtual VT-d and AMD-Vi
 with the VirGL profile enabled.
+
+## IG3 inherited scanout
+
+The Intel backend looks for an enabled primary plane on a pipe enabled by the
+display fuses. It checks the live and programmed surface addresses against the
+verified GOP aperture and requires the same linear XRGB8888 format, origin,
+dimensions and pitch. A mismatch leaves the firmware console available. This
+stage changes the surface address of a running plane. Its inherited clocks,
+link and timing stay active.
+
+| Path | Contract |
+| --- | --- |
+| Renderer enrollment | The signed driver publishes one fixed mode over the existing display protocol. The renderer receives CPU-only staging memory through the process-bound surface broker. |
+| Frame submission | The driver snapshots and checks damage, copies it to the private inactive scanout, and requests a kernel arm. It updates the displaced buffer with the same damage after the latch fence so both buffers start the next frame with matching contents. |
+| Hardware latch | The kernel writes back the new buffer, posts the surface register write, checks the live register and waits for a further frame count advance before allowing the old buffer to be reused. |
+| Exit or failure | Closing the output restores the firmware surface before releasing the active binding. An uncertain update retains both possible scanout allocations, and the final grant close attempts firmware restoration. |
+
+The readout fields and arm ordering follow the primary-plane path in Linux
+v6.12 i915, especially `skl_plane_get_hw_state`,
+`skl_get_initial_plane_config` and the plane arm sequence in
+`skl_universal_plane.c` (MIT). The Tunix port changes only the address while
+the existing plane remains enabled. [Pinned i915 plane code](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/i915/display/skl_universal_plane.c)
+
+The N100 used pipe A, 1920×1080 and a 7,680-byte pitch. The test pattern
+appeared on HDMI at the new GGTT offset, and the firmware picture returned
+after the test. Terminal-srv subsequently drew the interactive shell through
+the Intel output. A separate ext2-root boot authenticated the disk-installed
+driver, started the TVVT Pixman desktop and rendered typed text at the native
+mode. Exiting the desktop returned to the text console. This qualifies the
+inherited mode on that machine. Physical evidence for other Intel display
+families and operation at newly selected modes remains for later stages.
