@@ -4,7 +4,7 @@ namespace kernel::device {
 namespace {
 bool valid(const DeviceLimits& limits) {
     return limits.dma_bytes && !(limits.dma_bytes & 4095) && limits.dma_objects &&
-           limits.dma_objects <= limits.dma_bytes / 4096 && limits.irq_routes &&
+           limits.dma_objects <= limits.dma_bytes / 4096 &&
            limits.dma_access && !(limits.dma_access & ~(device_read | device_write)) &&
            limits.iova.begin < limits.iova.end && !(limits.iova.begin & 4095) &&
            !(limits.iova.end & 4095) && limits.dma_bytes <= limits.iova.end - limits.iova.begin;

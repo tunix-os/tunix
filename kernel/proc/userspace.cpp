@@ -2459,7 +2459,8 @@ bool prepare_service_devices(uint64_t epoch, size_t records, size_t nics, size_t
 }
 
 bool service_device_charge(Process& p, uint64_t policy, service_instance::DeviceIdentity device,
-                           const device::DeviceLimits& limits, service_instance::Charge& charge) {
+                           const device::DeviceLimits& limits, service_instance::Charge& charge,
+                           bool reserve_device_only) {
     if (!p.service.held()) {
         return false;
     }
@@ -2471,7 +2472,9 @@ bool service_device_charge(Process& p, uint64_t policy, service_instance::Device
            service_policy::eligible_device(*profile, policy, limits) &&
            service_ledger.charge_device(
                p.service, p.incarnation, image, device,
-               {1, limits.dma_bytes, limits.dma_objects, limits.irq_routes, 0}, charge);
+               reserve_device_only ? service_policy::Budget{.device_grants = 1}
+                                   : service_policy::Budget{1, limits.dma_bytes, limits.dma_objects,
+                                                            limits.irq_routes, 0}, charge);
 }
 
 service_instance::DeviceIdentity service_device_identity(Process& p) {
@@ -3014,8 +3017,17 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         for (size_t i = 0; i < ceiling->device_count; ++i)
             if (ceiling->devices[i].policy->id == policy) device = ceiling->devices[i].policy;
         if (!device) return -TU_ENODEV;
+        auto vendor = device->vendor;
+        auto product = device->device;
+        if (restart_device.valid()) {
+            const auto& inventory = pci::platform_inventory();
+            if (restart_device.record > inventory.count) return -TU_ENODEV;
+            const auto& function = inventory.functions[restart_device.record - 1];
+            vendor = function.vendor;
+            product = function.device_id;
+        }
         if (auto error = candidate.select(parent.filesystem->root, parent.filesystem->mounts,
-                                          *device, selected)) {
+                                          *device, selected, vendor, product)) {
             KLOG(error, "driver", "disk admission refused policy=%u errno=%u", policy, uint64_t(-error));
             return error;
         }

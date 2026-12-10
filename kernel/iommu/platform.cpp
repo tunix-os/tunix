@@ -11,6 +11,8 @@
 #include <kernel/usb/xhci.hpp>
 #include <kernel/q35_handoff.hpp>
 #include <kernel/device_runtime.hpp>
+#include <kernel/intel_display.hpp>
+#include "../proc/user_internal.hpp"
 #include <kernel/device_provider.hpp>
 #include <kernel/pci_laboratory.hpp>
 #include <kernel/pci_transport.hpp>
@@ -284,6 +286,12 @@ void initialize(void*) {
     if (!initialize_interrupts(engines, count, takeover, native_dmar || physical_amd)) {
         return;
     }
+    if (native_dmar)
+        device::intel_display::enroll(engines, takeover, inventory);
+    const auto& catalog = pci::platform_catalog();
+    if (!bindings && device::intel_display::count() &&
+        !user::prepare_service_devices(catalog.epoch, catalog.count, 0, device::intel_display::count()))
+        return;
     if (bindings && !device::initialize(owners.data, domains.data, io, functions.data, device_mmio.data, bindings)) {
         return;
     }

@@ -210,6 +210,7 @@ struct Process {
     uint32_t observed_args_flags = 0;
 
     service_instance::Lease service; // Never inherited; serialized by service_lock.
+    bool intel_display_claim{};
     unsigned device_claims = 0;
     bool registered = false, waitable = false;
     Process* parent_owner = nullptr; // Owning pin, changed under relationship lock.
@@ -407,8 +408,8 @@ long service_control(uint64_t operation, uint64_t role, uintptr_t output, uint64
 /// Boot only, before publishing device workers or service processes.
 bool prepare_service_devices(uint64_t epoch, size_t records, size_t nics, size_t gpus);
 bool service_device_charge(Process&, uint64_t policy, service_instance::DeviceIdentity,
-                           const device::DeviceLimits&,
-                           service_instance::Charge&);
+                           const device::DeviceLimits&, service_instance::Charge&,
+                           bool reserve_device_only = false);
 void service_release_charge(service_instance::Charge&);
 /** Ambient authority for machine-wide control or minting grants. Existing FDs have their own ceilings. */
 bool service_display_charge(Process&, uint64_t bytes, service_instance::Charge&);

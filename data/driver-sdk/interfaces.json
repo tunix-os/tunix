@@ -42,5 +42,9 @@
   "render": {
     "revision": 1,
     "fingerprint": "67abf9e9768c2fd24efc9cad53031226065fdca9d1934fcd961d1edcac5a947a"
+  },
+  "intel-display": {
+    "revision": 1,
+    "fingerprint": "0195be0d00a644a78157d2505f6f6e3e4102e10427c8c1284ecb66c3f6e1763e"
   }
 }

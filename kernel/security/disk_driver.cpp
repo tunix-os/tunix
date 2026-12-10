@@ -46,7 +46,8 @@ bool identifier(const uint8_t* p, size_t n) {
 // A missing default record denotes a legacy or embedded installation. Once
 // an administrator selects a disk candidate, every missing component is fatal.
 long Candidate::select(const vfs::Path& root, vfs::MountNamespace* space,
-                       const device::DevicePolicy& policy, service_policy::Launch& launch) {
+                       const device::DevicePolicy& policy, service_policy::Launch& launch,
+                       uint16_t vendor, uint16_t product) {
     using Role = service_image::Role;
     const char* cls = launch.role == Role::nic_driver   ? "nic"
                       : launch.role == Role::edu_driver ? "edu"
@@ -54,8 +55,7 @@ long Candidate::select(const vfs::Path& root, vfs::MountNamespace* space,
                                                         : nullptr;
     if (!cls)
         return -TU_EINVAL;
-    uint8_t ids[]{uint8_t(policy.vendor >> 8), uint8_t(policy.vendor), uint8_t(policy.device >> 8),
-                  uint8_t(policy.device)};
+    uint8_t ids[]{uint8_t(vendor >> 8), uint8_t(vendor), uint8_t(product >> 8), uint8_t(product)};
     char pci[] = "0000:0000";
     hex(pci, ids, 2);
     hex(pci + 5, ids + 2, 2);

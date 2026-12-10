@@ -91,3 +91,45 @@ GGMS/MSAC values and split or invalid reservations. Physical qualification
 currently covers the N100 configuration. Each individual RMRR must fit a
 reserved descriptor in both boot maps. Additional Intel display IP families
 require their own reviewed register descriptions and qualification.
+
+## IG2 driver and surface bindings
+
+Init uses the controlled GPU launcher for each enrolled requester. The
+`intel-gpu-drv` executable and its endorsement ship in `tunix-drivers-base`.
+The endorsement lists the supported Alder Lake-N devices. The launcher checks
+the actual requester’s vendor and device IDs against it and verifies the
+`intel-gpu` SDK contract before executing the image. The recovery image carries
+a build-signed copy for boots without an installed package.
+
+| Operation | Ownership and lifetime |
+| --- | --- |
+| Admit the driver | The kernel matches the exact boot-catalog record and its consumed VT-d handoff. The driver gets a process- and image-bound descriptor. |
+| Bind a surface | Allocate and charge backing on demand. A checked, read-only VT-d window above the firmware reservations receives the backing. After queued invalidation completes, the kernel enters the approved IOVA into empty GGTT slots and verifies the posted writes. |
+| Draw | The driver writes through its direct CPU mapping. The descriptor supplies neither an MMIO mapping nor a GPU command submission interface in this stage. |
+| Release or close | Withdraw the CPU mapping, remove the idle GGTT entries, and wait for VT-d removal and a read/write-draining invalidation before reuse. An uncertain result retains the associated backing and quota and closes admission for the requester. |
+
+The firmware console remains the active scanout during IG2. All bindings
+are idle because the driver has no plane-arm operation. IG3 must establish
+which plane owns each active binding and prove scanout retirement before
+IG2's removal path can reclaim one.
+
+The GGTT code adapts the PTE encoding and 64-bit writes from
+`gen8_ggtt_pte_encode`, `gen8_set_pte` and `gen8_ggtt_insert_entries`
+in Linux v6.12 commit `adc218676eef25575469234709c2d87185ca223a`,
+`drivers/gpu/drm/i915/gt/intel_ggtt.c` (MIT, copyright 2020 Intel
+Corporation). Linux v7.0 retains the same encoding and uncached Gen12
+mapping rule for this path. Tunix supplies the VT-d lifetime, checks
+the previously vacant entries, and reads back the writes. [Pinned i915 source](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/i915/gt/intel_ggtt.c)
+
+Use `make -j32 test-driver-contract` to check the signed driver and SDK note.
+`make -j32 usb-hardware-uefi INTEL_DISPLAY_TEST=1` exercises the binding path
+at startup. The driver must allocate a framebuffer-sized surface, write
+through the CPU alias, retire it, and reject stale and malformed operations
+before reporting ready.
+
+The physical N100 passed the qualification build with VT-d and interrupt
+remapping active. `ps` showed the supervised Intel driver after the tested
+binding had retired. An ordinary shell invocation of its service entry exited
+with status 77. The firmware console remained available through the probe and
+clean reboot. QEMU production scanout also passed on virtual VT-d and AMD-Vi
+with the VirGL profile enabled.

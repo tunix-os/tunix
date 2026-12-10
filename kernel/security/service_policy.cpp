@@ -2,6 +2,7 @@
 #include <kernel/edu_policy.hpp>
 #include <kernel/nic_policy.hpp>
 #include <kernel/virtio_gpu_policy.hpp>
+#include <kernel/intel_display_policy.hpp>
 #include <kernel/rtl8169_policy.hpp>
 
 namespace kernel::service_policy {
@@ -10,7 +11,10 @@ constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::termina
     Role::compatibility, Role::stream, Role::network, Role::users, Role::storage,
     Role::gpu_driver, Role::display_policy};
 constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.limits}};
-constexpr DeviceRule gpu_devices[]{{&device::gpu::virtio_policy, device::gpu::virtio_policy.limits}};
+constexpr DeviceRule gpu_devices[]{
+    {&device::gpu::virtio_policy, device::gpu::virtio_policy.limits},
+    {&device::intel_display::policy, device::intel_display::policy.limits}};
+
 constexpr Budget edu_budget{1, 8192, 1, 1, 0};
 constexpr DeviceRule nic_devices[]{
     {&device::nic::policy, device::nic::policy.limits},

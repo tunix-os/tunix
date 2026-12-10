@@ -321,7 +321,13 @@ ScopeError inspect_intel_route(const acpi::IoFirmware& fw, const pci::Inventory&
                 return ScopeError::reserved;
             if (used == capacity)
                 return ScopeError::unsupported;
-            ranges[used++] = {begin, inclusive_end + 1};
+            // Preserve deterministic address order across DMAR table layouts.
+            size_t position = used++;
+            while (position && ranges[position - 1].begin > begin) {
+                ranges[position] = ranges[position - 1];
+                --position;
+            }
+            ranges[position] = {begin, inclusive_end + 1};
         }
     }
     // Failed calls leave count/output unpublished; scratch entries are not evidence.

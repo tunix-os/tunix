@@ -164,7 +164,7 @@ bool survey_adln_graphics_translations(RegisterReader reader, unsigned bytes, ui
             continue;
         }
         ++s.present;
-        // N100 uses system memory. Local-memory and unknown flag/address bits
+        // The integrated backend uses system memory. Local-memory or unknown bits
         // cannot be treated as an ordinary physical page inside the reservation.
         if (value & ~(physical_mask | 1))
             ++s.unsupported;

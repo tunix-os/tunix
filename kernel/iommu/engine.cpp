@@ -250,7 +250,11 @@ bool Engine::prepare(TakeoverPlan& plan, size_t unit) {
         if (!contexts_[bus])
             return fail();
         auto* context = words(contexts_[bus]) + (dma->requester & 255) * 2;
-        context[1] = (uint64_t(next_domain_++) << 8) | intel_aw_;
+        firmware.domain = {firmware.tables.root(), next_domain_++, dma->requester, true, 0};
+        for (size_t i = 0; i < dma->count; ++i)
+            if (dma->ranges[i].end > firmware.reserved_end)
+                firmware.reserved_end = dma->ranges[i].end;
+        context[1] = (uint64_t(firmware.domain.id) << 8) | intel_aw_;
         context[0] = firmware.tables.root() | 1;
         words(directory_)[bus * 2] = contexts_[bus] | 1;
         // Publish every leaf and intermediate page before RTADDR/SRTP/TE.
@@ -259,7 +263,6 @@ bool Engine::prepare(TakeoverPlan& plan, size_t unit) {
             publish(firmware.tables.page(i)->words, 4096);
         publish(words(contexts_[bus]), 4096);
         publish(words(directory_), 4096);
-        firmware.requester = dma->requester;
         ++firmware_count_;
     }
     if (intel) {
@@ -389,6 +392,34 @@ bool Engine::invalidate(const Domain& domain, Completion* completion) {
            complete(completion);
 }
 
+Engine::FirmwareDomain* Engine::retained(const Scope& source) {
+    if (!healthy() || scope_.vendor != Vendor::intel || !matches(source))
+        return nullptr;
+    for (size_t i = 0; i < firmware_count_; ++i)
+        if (firmware_domains_[i].domain.requester == source.requester)
+            return &firmware_domains_[i];
+    return nullptr;
+}
+
+uint64_t Engine::retained_window(const Scope& source, uint64_t bytes) {
+    auto* firmware = retained(source);
+    const uint64_t limit = 1ull << (intel_aw_ == 2 ? 48 : 39);
+    if (!firmware || firmware->window_end || !bytes || (bytes & 4095) ||
+        firmware->reserved_end >= limit || bytes > limit - firmware->reserved_end)
+        return 0;
+    firmware->window_end = firmware->reserved_end + bytes;
+    firmware->domain.leaf_pages = Domain::leaves_for_end(firmware->window_end);
+    return firmware->reserved_end;
+}
+
+bool Engine::update_retained(const Scope& source, uint64_t iova, const uint64_t* frames,
+                             size_t count, Completion& completion) {
+    auto* firmware = retained(source);
+    return firmware && iova >= firmware->reserved_end && iova < firmware->window_end &&
+           count <= (firmware->window_end - iova) / 4096 &&
+           update_pages(firmware->domain, iova, frames, count, completion);
+}
+
 bool Engine::attach(Domain& domain, uint16_t requester, unsigned leaf_pages) {
     if (!healthy() || interrupt_ready_ || !takeover_ || !takeover_->covers(unit_, requester) ||
         domain.id || !leaf_pages || uint64_t(leaf_pages) > (1ull << ((scope_.vendor == Vendor::intel && intel_aw_ == 2) ? 27 : 18)) || domain_count_ == domain_capacity_ ||
@@ -396,7 +427,7 @@ bool Engine::attach(Domain& domain, uint16_t requester, unsigned leaf_pages) {
         return false;
     }
     for (size_t i = 0; i < firmware_count_; ++i)
-        if (firmware_domains_[i].requester == requester) return false;
+        if (firmware_domains_[i].domain.requester == requester) return false;
     for (size_t i = 0; i < domain_count_; ++i) {
         if (endpoints_[i].requester == requester) {
             return false; // Aliased functions cannot acquire separate domains.

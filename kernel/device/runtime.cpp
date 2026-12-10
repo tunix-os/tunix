@@ -1,4 +1,5 @@
 #include <kernel/device_runtime.hpp>
+#include <kernel/intel_display.hpp>
 #include <kernel/display_surface.hpp>
 #include <kernel/render_allocation.hpp>
 #include <tunix/render_allocation.h>
@@ -2016,7 +2017,7 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
         }
     }
     const auto& catalog = pci::platform_catalog();
-    if (!user::prepare_service_devices(catalog.epoch, catalog.count, nics, gpus))
+    if (!user::prepare_service_devices(catalog.epoch, catalog.count, nics, gpus + intel_display::count()))
         return false;
     for (unsigned i = 0; i < controller_count; ++i) {
         auto& c = controllers[i];
@@ -2082,9 +2083,7 @@ static bool eligible_for_service(const Device& device, const service_policy::Pro
 }
 
 long service_device_count(const service_policy::Profile& profile) {
-    if (!initialized)
-        return 0;
-    size_t count = 0;
+    size_t count = profile.role == service_image::Role::gpu_driver ? intel_display::count() : 0;
     for (const auto& device : devices)
         count += eligible_for_service(device, profile);
     return count <= INT32_MAX ? long(count) : -TU_EOVERFLOW;
@@ -2094,7 +2093,15 @@ long service_device_count(const service_policy::Profile& profile) {
 // exact identity under the same lock if another launch wins the race.
 long select_driver(const service_policy::Profile& profile, service_instance::DeviceIdentity& exact,
                 service_policy::Launch& launch, unsigned ordinal) {
-    if (!initialized) return -TU_ENODEV;
+    const bool graphics = profile.role == service_image::Role::gpu_driver;
+    const auto retained = graphics ? intel_display::count() : 0;
+    // Enumerate the retained firmware display first. Exact restarts use its
+    // original record. The ordinary queue/IRQ grants keep their own registry.
+    if (graphics && (intel_display::contains(exact) || (ordinal && ordinal <= retained)))
+        return intel_display::select(exact, launch, ordinal);
+    if (ordinal) ordinal -= retained;
+    if (!initialized)
+        return graphics && exact.empty() ? intel_display::select(exact, launch, ordinal) : -TU_ENODEV;
     const auto epoch = pci::platform_catalog().epoch;
     LockedIrq guard(catalog_lock);
     if (!exact.empty() && exact.epoch != epoch) return -TU_ENODEV;
@@ -2121,6 +2128,8 @@ long select_driver(const service_policy::Profile& profile, service_instance::Dev
             return 0;
         }
     }
+    if (!indexed && !eligible && graphics && exact.empty())
+        return intel_display::select(exact, launch, 0);
     return eligible ? -TU_EAGAIN : -TU_ENODEV;
 }
 
@@ -2131,6 +2140,8 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
     const auto epoch = pci::platform_catalog().epoch;
     if (exact.valid() && exact.epoch != epoch)
         return -TU_ENODEV;
+    if (profile.role == service_image::Role::gpu_driver && intel_display::contains(exact))
+        return intel_display::grant(p, exact);
     if (!initialized) {
         KLOG(warning, "device", "service grant refused: runtime not initialized");
         return -TU_ENODEV; // Physical handoff remains a separate qualification gate.
@@ -2272,11 +2283,12 @@ void owner_lost(user::Process& p) {
 
 void exec_detach(user::Process& p) {
     owner_lost(p);
-    cpu_retired.wait([](void* pointer) { return may_fork(*static_cast<user::Process*>(pointer)); },
+    cpu_retired.wait([](void* pointer) { return !__atomic_load_n(&static_cast<user::Process*>(pointer)->device_claims, __ATOMIC_ACQUIRE); },
                      &p);
 }
 
 bool may_fork(const user::Process& p) {
-    return !__atomic_load_n(&p.device_claims, __ATOMIC_ACQUIRE);
+    return !__atomic_load_n(&p.device_claims, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&p.intel_display_claim, __ATOMIC_ACQUIRE);
 }
 } // namespace kernel::device

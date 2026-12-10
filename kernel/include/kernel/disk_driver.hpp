@@ -15,7 +15,7 @@ class Candidate {
 
 public:
     long select(const vfs::Path&, vfs::MountNamespace*, const device::DevicePolicy&,
-                service_policy::Launch&);
+                service_policy::Launch&, uint16_t vendor, uint16_t product);
 
     const vfs::Image& image() const {
         return image_;

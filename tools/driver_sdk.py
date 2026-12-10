@@ -28,6 +28,7 @@ INTERFACES = {
                 'display_surface.h', 'display_layout.h', 'display_pool.h', 'display_metadata.h', 'display_presentation.hpp')] +
                [DATA / 'include/tunix/driver/directional_event.hpp'],
     'render': [INCLUDE / 'render_allocation.h', INCLUDE / 'render_completion.h'],
+    'intel-display': [INCLUDE / 'intel_display.h'],
     'virgl': [INCLUDE / 'render.h'],
     'virtio-gpu': [INCLUDE / 'virtio_gpu_layout.hpp', INCLUDE / 'virtio_ring_layout.hpp'],
     # Immutable descriptor for existing revision 7 virtio GPU packages.
@@ -37,6 +38,7 @@ INTERFACES = {
 CLASSES = {'edu': ['launch'], 'nic': ['launch', 'nic'], 'gpu': ['launch', 'gpu']}
 
 CLASSES['display'] = ['launch', 'display', 'regions']
+CLASSES['intel-gpu'] = [*CLASSES['display'], 'intel-display']
 CLASSES['virtio-gpu'] = [*CLASSES['display'], 'render', 'virtio-gpu', 'virgl']
 
 for provider in ('e1000e', 'virtio-net', 'rtl8169'):

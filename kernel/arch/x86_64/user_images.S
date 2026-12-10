@@ -198,6 +198,17 @@ tunix_service_storage_record_start:
 .incbin TUNIX_SERVICE_STORAGE_RECORD
 tunix_service_storage_record_end:
 
+.balign 16
+.global tunix_intel_gpu_start, tunix_intel_gpu_end
+tunix_intel_gpu_start:
+.incbin TUNIX_INTEL_GPU_ELF
+tunix_intel_gpu_end:
+.balign 16
+.global tunix_intel_gpu_record_start, tunix_intel_gpu_record_end
+tunix_intel_gpu_record_start:
+.incbin TUNIX_INTEL_GPU_RECORD
+tunix_intel_gpu_record_end:
+
 #if !TUNIX_DISPLAY_DISK_ONLY_TEST
 .balign 16
 .global tunix_gpu_start, tunix_gpu_end

@@ -646,6 +646,13 @@ bool retire_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
     return true;
 }
 
+const device::intel_gop::Resources* retained_graphics(size_t function) {
+    if (!work.verified || !work.stopped || work.epoch != pci::platform_catalog().epoch ||
+        function >= work.inventory->count || !work.controllers[function].preserved.size)
+        return nullptr;
+    return &work.controllers[function].graphics;
+}
+
 bool retained_nic(size_t index, uint64_t bar, size_t bytes) {
     if (!work.verified || !work.claimed || !work.stopped || !work.inventory ||
         index >= work.inventory->count || !bar || bytes != 4096 || (bar & 4095))

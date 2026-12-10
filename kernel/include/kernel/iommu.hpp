@@ -91,6 +91,11 @@ public:
     // Submission/table mutation remains externally serialized. Wait owns no
     // submission lock and can overlap unrelated domains and fault intake.
     bool wait(Completion&);
+    /// Derived IOVA base above this requester's firmware mappings. Zero refuses.
+    uint64_t retained_window(const Scope&, uint64_t bytes);
+    /// Read-only pages in the window at or above its admitted base. Same submission
+    /// and completion contract as update_pages(). A null vector removes leaves.
+    bool update_retained(const Scope&, uint64_t iova, const uint64_t*, size_t, Completion&);
     // Under submission serialization, reserve capacity for a whole batch before
     // table mutation. Normal work leaves 16 slots for the two runtime grants'
     // containment batches (at most five descriptors each). Busy is retryable.
@@ -193,8 +198,10 @@ private:
     uint64_t contexts_[256]{};
     struct FirmwareDomain {
         ReservedTables tables;
-        uint16_t requester = 0;
+        Domain domain;
+        uint64_t reserved_end = 0, window_end = 0;
     };
+    FirmwareDomain* retained(const Scope&);
     OwnedArray<FirmwareDomain> firmware_domains_;
     size_t firmware_count_ = 0;
     uint32_t tail_ = 0, sequence_ = 0, event_head_ = 0;

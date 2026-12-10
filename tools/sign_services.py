@@ -89,7 +89,7 @@ def record(image, role, trust, private, work):
     return payload + signature
 
 
-def sign(output, init, edu, nic=None, terminal=None, input_service=None, compatibility=None, stream=None, network=None, user_service=None, storage_service=None, gpu=None, virtio_net=None, rtl8169=None, display_policy=None):
+def sign(output, init, edu, nic=None, terminal=None, input_service=None, compatibility=None, stream=None, network=None, user_service=None, storage_service=None, gpu=None, virtio_net=None, rtl8169=None, display_policy=None, intel_gpu=None):
     output.mkdir(parents=True, exist_ok=True)
     with (output / 'lock').open('a+b') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -108,6 +108,7 @@ def sign(output, init, edu, nic=None, terminal=None, input_service=None, compati
                       ([('virtio-net.record', virtio_net, 3)] if virtio_net else []) +
                       ([('rtl8169.record', rtl8169, 3)] if rtl8169 else []) +
                       ([('gpu.record', gpu, 11)] if gpu else []) +
+                      ([('intel-gpu.record', intel_gpu, 11)] if intel_gpu else []) +
                       ([('display-policy.record', display_policy, 12)] if display_policy else [])]
         # Interrupted multi-file publication cannot authorize an image: the next
         # build repairs the public outputs and the kernel checks the entire set.
@@ -133,9 +134,10 @@ def main():
     parser.add_argument('--rtl8169', type=Path)
     parser.add_argument('--gpu', type=Path)
     parser.add_argument('--display-policy', type=Path)
+    parser.add_argument('--intel-gpu', type=Path)
     args = parser.parse_args()
     try:
-        sign(args.output, args.init, args.edu, args.nic, args.terminal, args.input, args.compatibility, args.stream, args.network, args.user, args.storage, args.gpu, args.virtio_net, args.rtl8169, args.display_policy)
+        sign(args.output, args.init, args.edu, args.nic, args.terminal, args.input, args.compatibility, args.stream, args.network, args.user, args.storage, args.gpu, args.virtio_net, args.rtl8169, args.display_policy, args.intel_gpu)
     except (OSError, ValueError) as error:
         parser.exit(1, f'service signing: {error}\n')
 

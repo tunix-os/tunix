@@ -328,7 +328,7 @@ driver-sdk-package:
 DRIVER_SIGN_DIR := $(BUILD_DIR)/driver-signing
 .PHONY: driver-sign
 DRIVER_SIGN_KEY ?= $(if $(DRIVER_RELEASE_PUBLIC_KEY),,$(DRIVER_TRUST_DIR)/development.pem)
-driver-sign: $(DRIVER_TRUST_DIR)/release.der $(addprefix $(BUILD_DIR)/userspace/,edu-drv.elf virtio-net-drv.elf e1000e-drv.elf rtl8169-drv.elf virtio-gpu-drv.elf)
+driver-sign: $(DRIVER_TRUST_DIR)/release.der $(addprefix $(BUILD_DIR)/userspace/,edu-drv.elf virtio-net-drv.elf e1000e-drv.elf rtl8169-drv.elf virtio-gpu-drv.elf intel-gpu-drv.elf)
 	@test -n "$(DRIVER_SIGN_KEY)" || { echo "set DRIVER_SIGN_KEY to an Ed25519 private key" >&2; exit 1; }
 	@mkdir -p "$(DRIVER_SIGN_DIR)"
 	@set -e; export TUNIX_DRIVER_SDK="$(DRIVER_CONTRACT_DIR)"; \
@@ -336,7 +336,8 @@ driver-sign: $(DRIVER_TRUST_DIR)/release.der $(addprefix $(BUILD_DIR)/userspace/
 	openssl pkey -in "$(DRIVER_SIGN_KEY)" -pubout -outform DER -out "$$trusted"; \
 	cmp "$$trusted" "$(DRIVER_TRUST_DIR)/release.der"; \
 	for spec in 'edu-drv edu 1234:11e8' 'e1000e-drv nic 8086:10d3' 'virtio-net-drv nic 1af4:1041' \
-	            'rtl8169-drv nic 10ec:8168' 'virtio-gpu-drv gpu 1af4:1050'; do \
+	            'rtl8169-drv nic 10ec:8168' 'virtio-gpu-drv gpu 1af4:1050' \
+	            'intel-gpu-drv gpu 8086:46d0,8086:46d1,8086:46d2,8086:46d3,8086:46d4'; do \
 	  set -- $$spec; data/driver-sdk/driverctl sign "$(DRIVER_SIGN_KEY)" \
 	    "$(BUILD_DIR)/userspace/$$1.elf" "$$1" "$$2" "$$3" "$(DRIVER_SIGN_DIR)/$$1.record"; \
 	done
@@ -353,7 +354,7 @@ test-driver-sdk: driver-sdk-package
 .PHONY: test-driver-contract
 test-driver-contract: driver-sign
 	$(HOST_CXX) -std=c++20 -Iinclude -Ikernel/include tests/driver-sdk/contract.cpp -o "$(DRIVER_SIGN_DIR)/contract-test"
-	@set -e; for spec in 'edu-drv edu' 'virtio-net-drv virtio-net' 'e1000e-drv e1000e' 'rtl8169-drv rtl8169' 'virtio-gpu-drv virtio-gpu'; do \
+	@set -e; for spec in 'edu-drv edu' 'virtio-net-drv virtio-net' 'e1000e-drv e1000e' 'rtl8169-drv rtl8169' 'virtio-gpu-drv virtio-gpu' 'intel-gpu-drv intel-gpu'; do \
 	  set -- $$spec; "$(DRIVER_SIGN_DIR)/contract-test" "$(BUILD_DIR)/userspace/$$1.elf" "$(DRIVER_CONTRACT_DIR)/$$2.json"; \
 	done
 root-programs: driver-sign
