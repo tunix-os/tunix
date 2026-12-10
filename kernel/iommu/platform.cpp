@@ -287,7 +287,7 @@ void initialize(void*) {
         return;
     }
     if (native_dmar)
-        device::intel_display::enroll(engines, takeover, inventory);
+        device::intel_display::enroll(engines, takeover, inventory, config);
     const auto& catalog = pci::platform_catalog();
     if (!bindings && device::intel_display::count() &&
         !user::prepare_service_devices(catalog.epoch, catalog.count, 0, device::intel_display::count()))

@@ -330,6 +330,11 @@ for display policy candidate delegation and graphical login. Qualify buffer reus
 with `test-tvvt-native DISPLAY_TEST_RETAIN_FRONT=1 TVVT_NATIVE_RENDERER=pixman
 TVVT_NATIVE_PANEL=waybar`. This fixture uses padded rows and releases each
 source only after displacement. Run with both virtual IOMMU vendors.
+For the native Intel combo HDMI/DVI backend, see [IG4 timing selection](docs/intel-display-reference.md#ig4-native-timing-selection).
+Run `test-intel-modes` for VBT routing, timing and clock/watermark admission.
+Use `displayctl modes` and `displayctl set-mode INDEX` on an N100 diagnostic
+boot. Verify visible pixels at a non-16:9 timing, an invalid request, restoration
+to GOP, and HDMI unplug/replug while a live console owns the output.
 Run test-virtio-gpu-production and test-virtio-gpu-guest
 sequentially with each virtual IOMMU vendor. The production-driver test checks
 the advertised mode on screen. The self-test adds resize and restart coverage.

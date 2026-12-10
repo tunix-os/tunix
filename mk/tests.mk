@@ -3427,3 +3427,16 @@ $(BUILD_DIR)/tests/fair_hierarchy_test: $(FAIR_HIERARCHY_TEST_SRC) $(wildcard ke
 .PHONY: test-intel-display-reference
 test-intel-display-reference: test-iommu-survey
 	$(PYTHON) tests/display/intel_reference_test.py
+
+.PHONY: test-intel-modes
+test-intel-modes: $(BUILD_DIR)/tests/intel_modes_test
+	$< tests/display/ig0/linkr.edid tests/display/ig0/n100-general-definitions.bin
+
+$(BUILD_DIR)/tests/intel_modes_test: tests/display/intel_modes_test.cpp kernel/drivers/display/intel_ddc.cpp \
+    kernel/drivers/display/intel_ddc.hpp kernel/drivers/display/intel_clock.hpp \
+    kernel/drivers/display/intel_watermark.hpp kernel/drivers/display/intel_gmbus.hpp include/tunix/intel_display.h \
+    userspace/drivers/intel-gpu/connection.hpp $(wildcard userspace/services/display/edid/*.hpp)
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+	  -fsanitize=address,undefined -fno-sanitize-recover=all -Wl,--gc-sections -Ikernel/include -Iinclude \
+	  $(filter %.cpp,$^) -o "$@"

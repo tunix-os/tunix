@@ -161,3 +161,54 @@ driver, started the TVVT Pixman desktop and rendered typed text at the native
 mode. Exiting the desktop returned to the text console. This qualifies the
 inherited mode on that machine. Physical evidence for other Intel display
 families and operation at newly selected modes remains for later stages.
+
+## IG4 native timing selection
+
+Use `displayctl modes` on the physical text console, then
+`displayctl set-mode INDEX`. The index belongs to the current inventory
+revision. The console resizes its grid and paints the new shared surface before
+the driver requests a hardware switch.
+
+| Boundary | Implementation |
+| --- | --- |
+| Route discovery | Decode the active transcoder's DDI. Match that port to an OpRegion VBT child and use the reported DDC pin and transmitter limit. |
+| Monitor timings | Read checksummed E-DDC blocks through the bound device descriptor. The catalog includes base and CTA detailed timings, established and DMT standard timings, CTA video codes, and DisplayID Type I and VII detailed timings. Hardware candidates retain the full clock, porches and sync polarities. |
+| Hardware admission | The display 13 combo PHY backend admits progressive 8-bit RGB within the live CDCLK, the link limit and the available display buffer. It calculates a combo DPLL configuration and single-plane watermarks using firmware memory-latency values. |
+| Mode transition | Keep the active and candidate surfaces pinned together. Quiesce the plane, transcoder and DDI, program the checked clock and timing, then confirm the new live surface and advancing frame count. A failed transition attempts to restore the previous state before freeing either buffer. |
+| Hotplug | A DDC watcher invalidates the catalog revision after two missed probes. Reconnecting the same sink retains the active scanout. A different sink retires the old session before the replacement catalog is published. |
+| Firmware fallback | Retain the original GOP state as the release target, including its clock, timing, scaler and cursor. Unsupported routes and power configurations can continue to offer the inherited mode. |
+
+The backend covers the already powered, single-output Alder Lake-N combo
+HDMI/DVI path. Mode admission covers multiple aspect ratios and does not depend
+on the dimensions selected by firmware. HDMI rates requiring SCDC scrambling,
+DisplayPort and Type-C links, interlaced scanout, and simultaneous native
+outputs require their own link and power support. Standard timings without a
+matching DMT entry still need GTF/CVT generation. Console modes currently
+return to GOP timing when presentation ownership ends.
+
+The optional ADL-P/N display power firmware is packaged in
+`tunix-drivers-base` under `/lib/firmware/i915/`. The firmware-free UEFI recovery
+image exercises modesetting with the inherited power wells and display deep
+idle disabled. The pinned payload versions and digests accompany the
+redistribution notice. [Firmware provenance](../third_party/i915/README.tunix.md)
+
+The MMIO sequencing follows [i915 transcoder configuration](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/i915/display/intel_display.c),
+[DDI power and buffer transitions](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/i915/display/intel_ddi.c),
+[combo DPLL setup](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/i915/display/intel_dpll_mgr.c)
+and [watermarks](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/i915/display/skl_watermark.c).
+The host tests use a real EDID and reordered VBT children, as well as synthetic
+4:3, 5:4 and ultrawide timings. The GMBUS replay exercises device loss,
+reconnection, segment addressing and a stalled bus. Run `make -j32 test-intel-modes`.
+
+On the N100, the production driver enumerated 23 timings from the Linkr sink.
+Linkr captured the live console at 1280×800 (16:10) and 1600×1200 (4:3).
+The console reported 160×50 and 200×75 cells respectively. An out-of-range
+mode index returned a stale-identity error and the next valid switch succeeded.
+A separate checked binding switched to 1280×720 at 74.25 MHz and restored GOP.
+
+The final firmware-free boot repeated the invalid request and switched
+1600×1200 → 1920×1080 → 1280×800 in one terminal session. Host replay verified
+loss and return handling. A physical HDMI cable cycle on the N100 produced
+DDC loss and recovery events 10.06 seconds apart. Linkr captured the same
+1280×800 console after reconnect, and the live session then switched to
+1600×1200 and back to 1280×800.

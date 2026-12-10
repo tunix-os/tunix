@@ -1,4 +1,6 @@
 #include "intel_plane.hpp"
+#include "intel_ddc.hpp"
+#include "intel_tmds.hpp"
 #include <kernel/intel_display.hpp>
 #include <kernel/display_surface.hpp>
 #include <kernel/intel_display_policy.hpp>
@@ -33,15 +35,18 @@ struct Adapter {
     iommu::Engine* engine{};
     iommu::Scope scope{};
     service_instance::DeviceIdentity device{};
-    thread::Mutex lock;
+    thread::Mutex lock, ddc_lock;
     volatile uint64_t* ggtt{};
     volatile uint32_t* registers{};
     InheritedPlane plane;
+    Ddc ddc;
+    ComboTmds tmds;
     Surface* front{};
     uint64_t bytes{}, iova{}, first_firmware_page{}, after_firmware_page{};
-    uint64_t framebuffer_bytes{};
+    uint64_t framebuffer_bytes{}, active_bytes{};
+    uint32_t refresh_mhz{};
     uint64_t generation{}, owner{};
-    bool failed{};
+    bool failed{}, edid_seen{}, edid_present{};
     Lease* retained{}; ///< Uncertain bindings retain storage and quota through reboot.
 };
 
@@ -154,23 +159,23 @@ bool restore(Lease& lease) {
     auto* front = adapter.front;
     if (!front)
         return true;
-    if (!adapter.plane.arm(adapter.registers, front->offset, adapter.plane.surface)) {
+    const bool restored = adapter.tmds.modified() ? adapter.tmds.restore(front->offset)
+        : adapter.plane.arm(adapter.registers, front->offset, adapter.plane.surface);
+    if (!restored) {
         quarantine(lease, *front);
         return false;
     }
     adapter.front = nullptr;
+    adapter.active_bytes = adapter.framebuffer_bytes;
     KLOG(info, "intel-display", "retired scanout and restored firmware plane");
     return true;
 }
 
-long arm(Lease& lease, Surface& surface) {
-    auto& a = *lease.adapter;
-    if (!a.plane.width || surface.uncertain || surface.staging || a.front == &surface || surface.frames.size * page < a.framebuffer_bytes)
-        return -TU_EINVAL;
+void flush_surface(const Surface& surface, uint64_t bytes) {
     // Display may read independently of the CPU caches. Write back the new
     // buffer before arming it, then leave the old mapping pinned until latch.
-    for (const auto frame : surface.frames) {
-        auto* data = static_cast<char*>(memory::physical_pointer({frame}));
+    for (size_t i = 0; i < (bytes + page - 1) / page; ++i) {
+        auto* data = static_cast<char*>(memory::physical_pointer({surface.frames[i]}));
         // A page bounds the interrupt exclusion. Keep the capability read,
         // instructions and completion fence on the same CPU.
         x86::IrqGuard irq;
@@ -187,6 +192,14 @@ long arm(Lease& lease, Surface& surface) {
             asm volatile("mfence" ::: "memory");
         }
     }
+}
+
+long arm(Lease& lease, Surface& surface) {
+    auto& a = *lease.adapter;
+    if (!a.plane.width || surface.uncertain || surface.staging || a.front == &surface ||
+        surface.frames.size * page < a.active_bytes)
+        return -TU_EINVAL;
+    flush_surface(surface, a.active_bytes);
     auto* previous = a.front;
     const auto current = previous ? previous->offset : a.plane.surface;
     a.front = &surface;
@@ -201,6 +214,78 @@ long arm(Lease& lease, Surface& surface) {
         KLOG(info, "intel-display", "latched pipe=%u surface=%x width=%u height=%u",
          uint64_t(a.plane.pipe), surface.offset, uint64_t(a.plane.width), uint64_t(a.plane.height));
     return 0;
+}
+
+long modeset(Lease& lease, vfs::Transfer& transfer) {
+    auto& a = *lease.adapter;
+    tunix_intel_mode request;
+    if (!transfer.in(transfer.context, 0, &request, sizeof(request)))
+        return -TU_EFAULT;
+    const bool check = request.operation == TU_INTEL_MODE_CHECK;
+    const bool firmware = request.operation == TU_INTEL_MODE_SET_FIRMWARE;
+    const bool readout = request.operation == TU_INTEL_MODE_GET_FIRMWARE;
+    if (request.version != TUNIX_INTEL_MODE_VERSION || request.size != sizeof(request) ||
+        (!check && !firmware && !readout && request.operation != TU_INTEL_MODE_SET) ||
+        (check || readout ? (request.identity || request.pitch) : !request.identity))
+        return -TU_EINVAL;
+    if (firmware || readout) {
+        if (request.flags || request.clock_khz || request.pitch || request.width ||
+            request.hsync_start || request.hsync_end || request.htotal || request.height ||
+            request.vsync_start || request.vsync_end || request.vtotal)
+            return -TU_EINVAL;
+        if (readout) {
+            if (!a.tmds.firmware_timing(request))
+                return -TU_ENODEV;
+            return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0 : -TU_EFAULT;
+        }
+        if (!a.tmds.modified())
+            return -TU_EINVAL;
+    }
+    uint64_t bytes = a.framebuffer_bytes;
+    if (!firmware) {
+        const auto pitch = request.pitch;
+        if (!a.tmds.check(request))
+            return -TU_EINVAL;
+        bytes = uint64_t(request.pitch) * request.height;
+        if (bytes >= a.bytes)
+            return -TU_ENOSPC;
+        if (check)
+            return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0 : -TU_EFAULT;
+        if (pitch != request.pitch)
+            return -TU_EINVAL;
+    }
+    auto* surface = lease.surfaces;
+    while (surface && surface->identity != request.identity)
+        surface = surface->next;
+    if (!surface)
+        return -TU_ENOENT;
+    if (surface == a.front || surface->uncertain || surface->staging || surface->frames.size * page < bytes)
+        return -TU_EINVAL;
+
+    flush_surface(*surface, bytes);
+    auto* previous = a.front;
+    const auto old_offset = previous ? previous->offset : a.plane.surface;
+    const auto result = firmware ? a.tmds.activate_firmware(old_offset, surface->offset)
+                                 : a.tmds.activate(request, old_offset, surface->offset);
+    switch (result) {
+    case ComboTmds::Switch::refused:
+        return -TU_EINVAL;
+    case ComboTmds::Switch::uncertain:
+        quarantine(lease, *surface);
+        if (previous)
+            quarantine(lease, *previous);
+        return -TU_EIO;
+    case ComboTmds::Switch::confirmed:
+        a.active_bytes = bytes;
+        a.front = surface;
+        if (firmware)
+            a.tmds.firmware_timing(request);
+        KLOG(info, "intel-display", "modeset pipe=%u %ux%u clock=%u stride=%u",
+             uint64_t(a.plane.pipe), uint64_t(request.width), uint64_t(request.height),
+             uint64_t(request.clock_khz), uint64_t(request.pitch));
+        return 0;
+    }
+    return -TU_EIO;
 }
 
 bool retire(Lease& lease, Surface& s) {
@@ -285,18 +370,73 @@ long bind(Lease& lease, tunix_intel_display& r, vfs::Transfer& transfer) {
     return copied ? -TU_EIO : -TU_EFAULT;
 }
 
+bool owns_image(const Lease& lease, const vfs::File& file, user::Process& process) {
+    return lease.image == process.image_epoch && !file.closing() &&
+           user::active_service_role(process) == service_image::Role::gpu_driver;
+}
+
+long read_edid(Lease& lease, vfs::File& file, user::Process& process, vfs::Transfer& transfer) {
+    auto& a = *lease.adapter;
+    tunix_intel_edid request;
+    {
+        if (!vfs::lock(process.image_lock))
+            return -TU_EINTR;
+        Unlock image{process.image_lock};
+        if (!owns_image(lease, file, process))
+            return -TU_EPERM;
+        if (!transfer.in(transfer.context, 0, &request, sizeof(request)))
+            return -TU_EFAULT;
+        if (request.version != TUNIX_INTEL_EDID_VERSION || request.size != sizeof(request) ||
+            request.block > UINT8_MAX || request.reserved)
+            return -TU_EINVAL;
+    }
+    if (!a.ddc.registers)
+        return -TU_ENODEV;
+
+    bool available;
+    {
+        // Only the GMBUS controller is held during I²C waits. The adapter
+        // retains the display power wells and the pinned VFS file retains this
+        // lease through last close. Ordinary presentation can keep flipping.
+        if (!a.ddc_lock.lock())
+            return -TU_EINTR;
+        Unlock bus{a.ddc_lock};
+        available = a.ddc.read(request.block, request.data);
+        if (!request.block && available != a.edid_present) {
+            a.edid_present = available;
+            if (available) {
+                KLOG(info, "intel-display", "DDC base block %s extensions=%u",
+                     a.edid_seen ? "recovered" : "verified", uint64_t(request.data[126]));
+                a.edid_seen = true;
+            } else {
+                KLOG(info, "intel-display", "DDC base block no longer readable");
+            }
+        }
+    }
+    if (!available)
+        return -TU_EIO;
+    if (!vfs::lock(process.image_lock))
+        return -TU_EINTR;
+    Unlock image{process.image_lock};
+    if (!owns_image(lease, file, process))
+        return -TU_EPERM;
+    return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0 : -TU_EFAULT;
+}
+
 long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t) {
     auto& lease = *static_cast<Lease*>(file.context);
     auto& p = *user::current_task()->process;
-    if (command != TUNIX_INTEL_DISPLAY_IOCTL && command != TU_DISPLAY_SURFACE_IOCTL)
+    if (command != TUNIX_INTEL_DISPLAY_IOCTL && command != TU_DISPLAY_SURFACE_IOCTL &&
+        command != TUNIX_INTEL_EDID_IOCTL && command != TUNIX_INTEL_MODE_IOCTL)
         return -TU_ENOTTY;
     if (&p != lease.process)
         return -TU_EPERM;
+    if (command == TUNIX_INTEL_EDID_IOCTL)
+        return read_edid(lease, file, p, transfer);
     if (!vfs::lock(p.image_lock))
         return -TU_EINTR;
     Unlock image{p.image_lock};
-    if (lease.image != p.image_epoch || file.closing() ||
-        user::active_service_role(p) != service_image::Role::gpu_driver)
+    if (!owns_image(lease, file, p))
         return -TU_EPERM;
     auto& a = *lease.adapter;
     if (!a.lock.lock())
@@ -305,6 +445,8 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
     if (a.failed || !a.engine->healthy())
         return -TU_EIO;
 
+    if (command == TUNIX_INTEL_MODE_IOCTL)
+        return modeset(lease, transfer);
     if (command == TU_DISPLAY_SURFACE_IOCTL) {
         tunix_display_surface offer;
         if (!transfer.in(transfer.context, 0, &offer, sizeof(offer)))
@@ -325,7 +467,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
     tunix_intel_display r;
     if (!transfer.in(transfer.context, 0, &r, sizeof(r)))
         return -TU_EFAULT;
-    if (r.version != TUNIX_INTEL_DISPLAY_VERSION || r.size != sizeof(r) || r.reserved || r.width || r.height || r.pitch || r.flags)
+    if (r.version != TUNIX_INTEL_DISPLAY_VERSION || r.size != sizeof(r) || r.reserved || r.width || r.height || r.pitch || r.refresh_mhz)
         return -TU_EINVAL;
     if (r.operation == TU_INTEL_DISPLAY_BIND || r.operation == TU_INTEL_DISPLAY_STAGING)
         return bind(lease, r, transfer);
@@ -337,6 +479,7 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
         r.width = a.plane.width;
         r.height = a.plane.height;
         r.pitch = a.plane.pitch;
+        r.refresh_mhz = a.refresh_mhz;
         return transfer.out(transfer.context, 0, &r, sizeof(r)) ? 0 : -TU_EFAULT;
     }
     if (r.operation == TU_INTEL_DISPLAY_RESTORE && !r.identity)
@@ -398,7 +541,7 @@ const vfs::Operations operations{.read = nullptr, .write = nullptr, .ioctl = ioc
 }
 
 static bool enroll_requester(iommu::Engine& engine, const iommu::Scope& scope, size_t index,
-            const intel_gop::Resources& resources) {
+            const intel_gop::Resources& resources, pci::Config config) {
     if (used == adapters.size)
         return false;
     const auto& catalog = pci::platform_catalog();
@@ -420,7 +563,7 @@ static bool enroll_requester(iommu::Engine& engine, const iommu::Scope& scope, s
     a.ggtt = static_cast<volatile uint64_t*>(map.base);
     a.bytes = bytes;
     a.iova = iova;
-    a.framebuffer_bytes = frame.bytes;
+    a.framebuffer_bytes = a.active_bytes = frame.bytes;
     const auto display_registers = memory::map_device(
         {resources.registers + InheritedPlane::register_begin},
         (InheritedPlane::register_end - InheritedPlane::register_begin) / page);
@@ -428,6 +571,18 @@ static bool enroll_requester(iommu::Engine& engine, const iommu::Scope& scope, s
         a.registers = static_cast<volatile uint32_t*>(display_registers.base);
         if (!a.plane.discover(a.registers, frame, resources.aperture))
             KLOG(warning, "intel-plane", "no supported inherited primary plane");
+        else {
+            constexpr unsigned asls = 0xfc; // PCI OpRegion address, i915_reg.h.
+            const auto ddi = a.plane.tmds_ddi(a.registers);
+            uint32_t opregion;
+            if (ddi != UINT32_MAX && config.read(config.context, catalog.records[index].address,
+                                                  asls, 4, opregion))
+                a.ddc.discover(opregion, resources.registers, ddi);
+            if (a.ddc.route.pin) {
+                a.tmds.discover(a.plane, a.registers, resources.registers, a.ddc.route.max_tmds_khz);
+                a.refresh_mhz = a.tmds.refresh_mhz();
+            }
+        }
     }
     a.first_firmware_page = (frame.address - resources.aperture) / page;
     a.after_firmware_page = (frame.address - resources.aperture + frame.bytes + page - 1) / page;
@@ -435,7 +590,7 @@ static bool enroll_requester(iommu::Engine& engine, const iommu::Scope& scope, s
 }
 
 void enroll(iommu::Engine* engines, const iommu::TakeoverPlan& plan,
-            const pci::Inventory& inventory) {
+            const pci::Inventory& inventory, pci::Config config) {
     size_t candidates = 0;
     for (size_t i = 0; i < inventory.count; ++i)
         candidates += iommu::dmar::retained_graphics(i) != nullptr;
@@ -451,7 +606,7 @@ void enroll(iommu::Engine* engines, const iommu::TakeoverPlan& plan,
                 if (record.address.segment != scope.segment || record.requester != scope.requester)
                     continue;
                 const auto* graphics = iommu::dmar::retained_graphics(i);
-                if (graphics && !enroll_requester(engines[u], scope, i, *graphics))
+                if (graphics && !enroll_requester(engines[u], scope, i, *graphics, config))
                     KLOG(warning, "intel-display", "retained requester unavailable record=%u", uint64_t(i + 1));
                 break;
             }

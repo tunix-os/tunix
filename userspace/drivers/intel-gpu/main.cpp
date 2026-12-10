@@ -62,14 +62,15 @@ bool qualify_surface(const tunix_intel_display& info) {
     invalid.bytes = 1;
     if (ioctl(0, TUNIX_INTEL_DISPLAY_IOCTL, &invalid) != -1 || errno != EINVAL)
         return false;
-    dprintf(1, "intel-gpu-drv: protected surface bound and retired bytes=%llu GGTT-offset=%llx\n",
+    dprintf(1, "intel-gpu-drv: protected surface bound and retired bytes=%llu GGTT-offset=%llx refresh=%u mHz\n",
             static_cast<unsigned long long>(surface.bytes),
-            static_cast<unsigned long long>(surface.offset));
+            static_cast<unsigned long long>(surface.offset), info.refresh_mhz);
     return true;
 }
 #endif
 }
 
+#include "sink.hpp"
 #include "output.hpp"
 
 extern "C" int main(int argc, char** argv) {
@@ -87,6 +88,27 @@ extern "C" int main(int argc, char** argv) {
         dprintf(2, "intel-gpu-drv: surface qualification failed errno=%d\n", errno);
         return 1;
     }
+    if (info.width) {
+        const auto malformed = [] {
+            tunix_intel_edid r{TUNIX_INTEL_EDID_VERSION, sizeof(r), 256, 0, {}};
+            return ioctl(0, TUNIX_INTEL_EDID_IOCTL, &r) == -1 && errno == EINVAL;
+        };
+        if (!malformed())
+            return 1;
+    }
+#endif
+    SinkCatalog sink;
+    timespec probe_deadline{};
+    const bool clock_available = !clock_gettime(CLOCK_MONOTONIC, &probe_deadline);
+    ++probe_deadline.tv_sec;
+    const bool probed = info.width && clock_available && sink.probe(0, &probe_deadline);
+    if (probed)
+        sink.qualify();
+#if TUNIX_INTEL_DISPLAY_TEST
+    if (probed)
+        sink.report();
+    else if (info.width)
+        dprintf(2, "intel-gpu-drv: EDID unavailable errno=%d\n", errno);
 #endif
     const auto provider = strtoull(argv[2], nullptr, 10);
     const int listener = info.width ? tunix_service_listen(3, "display", SOCK_SEQPACKET | SOCK_NONBLOCK, UINT32_MAX) : -1;
@@ -97,7 +119,7 @@ extern "C" int main(int argc, char** argv) {
         return 1;
     close(5);
     if (listener >= 0) {
-        FixedOutput driver(info, provider);
+        IntelOutput driver(info, provider, sink);
         _exit(driver.serve(listener) ? 0 : 1);
     }
     char stop;

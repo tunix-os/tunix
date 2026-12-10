@@ -62,6 +62,19 @@ bool InheritedPlane::discover(volatile uint32_t* regs, const memory::Framebuffer
     return true;
 }
 
+unsigned InheritedPlane::tmds_ddi(const volatile uint32_t* regs) const {
+    // ADL-N combo PHY: the transcoder names the actual DDI, independently
+    // of the pipe, firmware child order and any userspace connector number.
+    if (!width)
+        return UINT32_MAX;
+    constexpr unsigned ddi_function = 0x60400;
+    const auto ctl = regs[(ddi_function + pipe * 0x1000 - register_begin) / 4];
+    const auto port = (ctl >> 27) & 15;
+    if (!(ctl & enable) || ((ctl >> 24) & 7) > 1 || port < 1 || port > 2)
+        return UINT32_MAX;
+    return port - 1;
+}
+
 bool InheritedPlane::arm(volatile uint32_t* regs, uint32_t current, uint32_t next) const {
     if (!width || (next & ~address_mask))
         return false;
@@ -71,8 +84,8 @@ bool InheritedPlane::arm(volatile uint32_t* regs, uint32_t current, uint32_t nex
     if (read(plane_control) != control ||
         (read(intel_display::surface) & address_mask) != current)
         return false;
-    // Only the address changes. The BIOS pipe, timing, stride and control
-    // registers stay at their inherited settings. PLANE_SURF arms at vblank.
+    // Ordinary flips change only the address. The active timing, stride
+    // and control registers stay the same. PLANE_SURF arms at vblank.
     read(intel_display::surface) = next;
     const uint32_t posted = read(intel_display::surface);
     (void)posted;

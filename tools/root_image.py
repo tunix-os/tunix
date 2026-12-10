@@ -56,6 +56,10 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     # Zsh's default HOME holds history and completion caches for the root user.
     (tree / 'root').chmod(0o700)
     inventory = recovery_manifest.entries(shell, include_bash, disk_boot=True)
+    # Optional display power firmware lives on disk with its redistribution
+    # notice. The embedded recovery driver needs no on-disk firmware.
+    for name in ('adlp_dmc.bin', 'adlp_dmc_ver2_16.bin', 'LICENSE.i915', 'README.tunix.md'):
+        inventory[f'lib/firmware/i915/{name}'] = ('DATA', f'third_party/i915/{name}')
     for destination, (kind, source) in inventory.items():
         target = tree / destination
         target.parent.mkdir(parents=True, exist_ok=True)

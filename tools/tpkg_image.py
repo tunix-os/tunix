@@ -34,6 +34,8 @@ def native_owners(recovery):
         if path.startswith('usr/libexec/drivers/') and path.endswith('-drv'):
             owners[path] = DRIVERS
             owners[path + '.record'] = DRIVERS
+        elif path.startswith('lib/firmware/i915/'):
+            owners[path] = DRIVERS
         elif source in tools or path in ('bin/poweroff', 'usr/share/pci.ids'):
             owners[path] = TOOLS
     for name in ('getfacl', 'setfacl'):
