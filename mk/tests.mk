@@ -1531,11 +1531,11 @@ $(BUILD_DIR)/tests/acpi_memory_region_test: tests/acpi_memory_region_test.cpp te
 test: test-iommu-survey
 test-iommu-survey: $(BUILD_DIR)/tests/iommu_survey_test
 	$<
-$(BUILD_DIR)/tests/iommu_survey_test: tests/iommu_survey_test.cpp kernel/iommu/survey.cpp kernel/drivers/display/intel_stolen.cpp kernel/include/kernel/iommu_survey.hpp kernel/include/kernel/drivers/intel_stolen.hpp
+$(BUILD_DIR)/tests/iommu_survey_test: tests/iommu_survey_test.cpp tests/hardware_heap.cpp kernel/iommu/survey.cpp kernel/drivers/display/intel_stolen.cpp kernel/include/kernel/iommu_survey.hpp kernel/include/kernel/drivers/intel_stolen.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
-	  tests/iommu_survey_test.cpp kernel/iommu/survey.cpp kernel/drivers/display/intel_stolen.cpp -o "$@"
+	  tests/iommu_survey_test.cpp tests/hardware_heap.cpp kernel/iommu/survey.cpp kernel/drivers/display/intel_stolen.cpp -o "$@"
 
 .PHONY: test-controller-handoff
 test: test-controller-handoff
@@ -3422,3 +3422,8 @@ $(BUILD_DIR)/tests/fair_hierarchy_test: $(FAIR_HIERARCHY_TEST_SRC) $(wildcard ke
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 	  -fno-sanitize-recover=all -Ikernel/include -Iinclude $(FAIR_HIERARCHY_TEST_SRC) -o "$@"
+
+# IG0 has no MMIO or device ownership dependencies.
+.PHONY: test-intel-display-reference
+test-intel-display-reference: test-iommu-survey
+	$(PYTHON) tests/display/intel_reference_test.py

@@ -1,0 +1,93 @@
+# Intel display resource discovery and reference
+
+IG0 establishes an offline reference for the Intel driver. The Linux collector
+reads PCI sysfs, DRM connectors and i915 debugfs, discovering each card by its
+bound driver and DRM minor. It does not map registers or change display state.
+
+## N100 reference
+
+Collected 2026-12-10 on Ubuntu kernel `7.0.0-48-generic`, build
+`#48-Ubuntu`, with the Linkr HDMI sink connected.
+
+| Input | Observed result |
+| --- | --- |
+| PCI and IP | Intel `8086:46d1`, PCI revision 00, display version 13 stepping D0, GT stepping A0. Linux exposed pipes A, B and C. |
+| PCI resources | BAR0 begins at `0x6000000000` and spans 16 MiB. BAR2 begins at `0x4000000000` and spans 256 MiB. GGC `0x02c1` selects an 8 MiB GGTT window starting at `0x6000800000`. |
+| Board routing | VBT version 1.0, BDB 256, 40-byte child records. Of ten slots, two were populated. Handle 4 routes HDMI-B to DDC pin 2. Handle 1 routes HDMI-A to DDC pin 1. Both have device type `0x60d2`. IGT 2.3 and the replay independently decoded the same VBT bytes. |
+| Live KMS | HDMI-A-1 disconnected. HDMI-A-2 connected to DDI A / PHY A, pipe A. Primary plane 1A used XR30 with modifier `0x0100000000000008`. |
+| Active mode | Linkr’s first EDID detailed timing and i915’s adjusted mode agreed on 1920×1080, 148.5 MHz pixel clock, totals 2200×1125 and 60 Hz. |
+| Loaded firmware | DMC `i915/adlp_dmc.bin` 2.20, GuC `i915/tgl_guc_70.bin` 70.49.4, HuC `i915/tgl_huc.bin` 7.9.3. These are observations about the Linux installation. |
+
+**Tunix firmware handoff, captured independently.** The retained native Tunix
+USB boot log reports an 800×600×32 GOP framebuffer at `0x4000000000`, pitch
+3,200 bytes. A separate Linux EFI boot-parameter survey reported 1920×1080
+at that address with pitch 7,680. The previous Tunix GGTT survey counted
+16,384 present entries with zero outside the admitted reservation and zero
+missing framebuffer pages. These captures do not establish the active Intel
+plane registers on a future boot. IG3 must read the actual inherited state
+before changing it. [Native Tunix qualification](n100-hardware.md)
+
+## Reproduce
+
+Run the collector on an i915 Linux system with debugfs mounted and readable.
+Retain the raw JSON outside the source tree.
+
+```sh
+sudo python3 tools/intel_display_reference.py > linux-display.json
+python3 tools/intel_display_replay.py --compare-igt linux-display.json
+make -j32 test-intel-display-reference
+```
+
+The comparison uses `intel_vbt_decode` from intel-gpu-tools. The offline test
+uses the original Linkr EDID and the populated VBT general-definitions block
+from the N100. It also exercises a synthetic ADL-N `46d0`, a relocated BAR,
+a 4 MiB GGTT, disabled pipes, different routing, truncated VBT and damaged
+EDID. The replay covers the first progressive base-block detailed timing.
+PCI ID coverage here grants no additional devices permission to take over scanout.
+
+| Captured file | SHA-256 |
+| --- | --- |
+| Whole debugfs VBT (9,216 bytes including trailing padding) | `ab18b0129bc16edc57f20bcba6cd91fdc2011aac83dffac20c8ec3fd15e06c54` |
+| Linkr EDID (256 bytes) | `509a5d6d37da3ea836115cb160aeddc47d7a57a6b4cb6a973a8c207aad0b35c7` |
+
+## Upstream inputs
+
+Linux v6.12 commit `adc218676eef25575469234709c2d87185ca223a` is the
+reference. The independent Python replay uses the ADL-N PCI IDs, hardware
+field encodings and the calculations below. It stays outside the Tunix runtime.
+The upstream v7.0 source still follows the same GGMS, pipe-disable and
+progressive refresh calculations used here.
+
+| Reference | Scope used in IG0 |
+| --- | --- |
+| [i915 PCI IDs](https://github.com/torvalds/linux/blob/v6.12/include/drm/intel/i915_pciids.h), [display device](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/i915/display/intel_display_device.c), [registers](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/i915/i915_reg.h) | ADL-N family and per-pipe DFSM disable bits |
+| [GGTT](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/i915/gt/intel_ggtt.c) | `gen8_get_total_gtt_size`, `gen6_gttadr_offset`, `gen8_gmch_probe` |
+| [VBT layout](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/i915/display/intel_vbt_defs.h), [BIOS parser](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/i915/display/intel_bios.c) | VBT/BDB section extents, child record stride, handle, type, DVO port and DDC pin |
+| [DRM modes](https://github.com/torvalds/linux/blob/v6.12/drivers/gpu/drm/drm_modes.c) | Progressive case of `drm_mode_vrefresh` |
+
+## IG1 firmware scanout preservation
+
+The Intel backend recognizes the Alder Lake-N GPU ID family and locates a
+single compatible system agent on the same PCI root. Its read-only probe
+leaves the active display decoding throughout handoff.
+
+| Evidence | How Tunix uses it |
+| --- | --- |
+| Assigned BARs and PCI command | Match the enumerated requester against live configuration. Reserve the 16 MiB GTTMMADR window and the GMADR aperture at their assigned addresses, plus the legacy I/O window when assigned. |
+| MSAC and GGMS | Decode the aperture size from MSAC. The GGTT starts 8 MiB into GTTMMADR on this family. GGMS independently selects 2, 4 or 8 MiB of table entries. |
+| GPU and system-agent stolen-memory registers | Require agreement on the locked, below-4-GiB layout, including data and translation-table sizes. |
+| Requester-scoped DMAR RMRRs and boot memory map | Accept multiple disjoint, adjacent reservations in any table order when their union exactly covers the stolen range and firmware reserves each range. Missing coverage, gaps, overlaps or unrelated extents refuse preservation. |
+| Boot framebuffer and live translations | Require a framebuffer inside this device’s assigned aperture. Inspect the decoded table read-only and check that all framebuffer pages are present and every present translation stays within the reservation. |
+
+The aperture encoding follows the [Intel MSAC register description](https://edc.intel.com/content/www/us/en/design/publications/12th-generation-core-processors-datasheet-volume-2-of-2/multi-size-aperture-control-msac-0-2-0-pci-offset-60/).
+The GGTT and PCI ID references are listed above. The companion IDs follow
+the [coreboot PCI catalog](https://github.com/coreboot/coreboot/blob/main/src/include/device/pci_ids.h).
+
+On the physical N100, Tunix reached a working USB shell with firmware scanout
+intact. The GGTT at `0x6000800000` was 8 MiB with 16,384 present entries.
+There was one scoped RMRR and zero outside, unsupported or missing framebuffer
+entries. The host tests exercise relocated BARs, a second GPU ID, different
+GGMS/MSAC values and split or invalid reservations. Physical qualification
+currently covers the N100 configuration. Each individual RMRR must fit a
+reserved descriptor in both boot maps. Additional Intel display IP families
+require their own reviewed register descriptions and qualification.

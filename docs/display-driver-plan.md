@@ -159,8 +159,12 @@ monitor refresh or physical scanout latency.
 
 ## Intel display driver port (G4/G5) {#intel_display_port}
 
-**On hold.** Resume IG0–IG5 after the shared display path passes the
-[portability acceptance tests](display-portability-audit.md#display_portability_gates).
+IG0 captured the N100 reference and exercised the offline decoders. See the
+[hardware evidence and replay commands](intel-display-reference.md) and the
+[shared display qualification](display-portability-audit.md#display_portability_gates).
+IG1 uses requester-specific Alder Lake-N resource discovery during the physical
+VT-d handoff. The first native qualification preserved the firmware console
+through to a working shell. IG2 adds the userspace driver and surface bindings.
 
 Build one `intel-gpu-drv` per admitted device. The first backend targets the
 Xe_LPD display block used by Alder Lake-N. Linux v6.12 maps Alder Lake-P/N

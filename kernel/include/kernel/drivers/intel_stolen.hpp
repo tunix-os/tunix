@@ -5,32 +5,53 @@
 namespace kernel::device::intel_gop {
 using iommu::RegisterReader;
 
-/// Alder Lake-N register layout consumed by the stolen-memory and GGTT reader.
+// Linux INTEL_ADLN_IDS. These devices share the Gen12 integrated memory
+// controller programming model. Other Intel families need their own review.
+constexpr bool adln_gpu_id(uint32_t id) {
+    return (id & 0xffff) == 0x8086 && (id >> 16) >= 0x46d0 && (id >> 16) <= 0x46d4;
+}
+
+constexpr bool adln_host_id(uint32_t id) {
+    if ((id & 0xffff) != 0x8086) return false;
+    // Alder Lake-N system-agent IDs from coreboot's PCI device catalog.
+    switch (id >> 16) {
+    case 0x4617: case 0x461b: case 0x461c: case 0x4614: case 0x4618:
+    case 0x4678: case 0x4679: case 0x467c: case 0x4677: return true;
+    default: return false;
+    }
+}
 inline bool matches_gpu(const pci::Function& f) {
-    return f.vendor == 0x8086 && f.device_id == 0x46d1 && (f.class_revision >> 8) == 0x030000;
+    return adln_gpu_id(uint32_t(f.device_id) << 16 | f.vendor) && (f.class_revision >> 8) == 0x030000;
 }
 inline bool matches_host(const pci::Function& f) {
-    return f.vendor == 0x8086 && f.device_id == 0x461c && (f.class_revision >> 8) == 0x060000;
+    return adln_host_id(uint32_t(f.device_id) << 16 | f.vendor) && (f.class_revision >> 8) == 0x060000;
 }
-inline constexpr uint32_t bar_bytes[]{16u << 20, 0, 256u << 20, 0, 64, 0};
 
+/// Decoded PCI resources for one requester. GTTMMADR is a fixed-function
+/// BAR on this IP. MSAC selects GMADR capacity and GGMS selects GGTT bytes.
+struct Resources {
+    static constexpr uint64_t register_bytes = 16ull << 20, table_offset = 8ull << 20;
+    uint64_t registers{}, aperture{}, aperture_bytes{};
+    static constexpr unsigned legacy_io_bytes = 64;
+    unsigned table_bytes{};
+    uint16_t legacy_io{};
+    bool operator==(const Resources&) const = default;
+};
 
-// Read-only adapter for the reviewed Alder Lake-N graphics identity (8086:46d1).
-// Config-space evidence only: no GGTT walk, MMIO reads, BAR sizing or writes.
-// DSM is data stolen memory, not necessarily the complete graphics RMRR.
 struct GraphicsSnapshot {
     uint32_t command = 0, control = 0, base_low = 0, base_high = 0;
-    uint32_t bars[4]{};
+    uint32_t bars[4]{}, msac{};
     uint64_t data_begin = 0, data_end = 0;
 };
 
+bool decode_resources(const GraphicsSnapshot&, Resources&);
 bool survey_adln_graphics(RegisterReader, GraphicsSnapshot&);
 
 struct GraphicsHostSnapshot {
     uint32_t control = 0, data = 0, gtt = 0, tseg = 0, low_top = 0;
 };
 
-// Companion 8086:461c host-bridge registers; report raw values until they
+// Companion system-agent registers; report raw values until they
 // have been reconciled with the GPU, RMRR and firmware memory-map evidence.
 bool survey_adln_graphics_host(RegisterReader, GraphicsHostSnapshot&);
 // Necessary layout agreement only. Does not prove live GGTT entries, device
@@ -79,10 +100,16 @@ struct ConfigReader {
 #if TUNIX_DIAGNOSTIC_BOOT
 void report_configuration(const pci::Inventory&, size_t, pci::Config, const iommu::ReservedMemory*, size_t);
 #endif
-/** The reviewed stolen-memory decoder proves one contiguous reservation. */
+/** Describe a locked contiguous stolen region split into disjoint RMRRs.
+ * Reject gaps, overlap and additional unrelated memory. DMAR order is immaterial. */
+bool reserved_span(const iommu::ReservedMemory*, size_t, iommu::ReservedMemory&);
+
 inline bool supports_preservation(const pci::Function& f, size_t ranges, uint32_t command) {
-    return matches_gpu(f) && ranges == 1 && (command & 7) == 7;
+    return matches_gpu(f) && ranges && (command & 6) == 6;
 }
-bool qualify_graphics(pci::Config, const pci::Inventory&, size_t index,
+/// Validate the live BAR assignments against enumeration before the IOMMU
+/// owner reserves them. An unassigned legacy I/O window has base zero.
+bool discover_resources(pci::Config, const pci::Function&, GraphicsSnapshot&, Resources&);
+bool qualify_graphics(pci::Config, const pci::Inventory&, size_t index, const Resources& claimed,
                       const iommu::ReservedMemory*, size_t count);
 }

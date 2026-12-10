@@ -7,11 +7,12 @@ bool survey_adln_graphics(RegisterReader reader, GraphicsSnapshot& output) {
     // Register offsets/encoding cross-checked against Linux v6.12's Intel
     // early stolen-memory discovery. Keep the adapter identity-bounded; other
     // generations need review, even if their config fields look similar.
-    constexpr unsigned offsets[] = {0, 8, 0x0e, 4, 0x50, 0xc0, 0xc4, 0x10, 0x14, 0x18, 0x1c};
-    constexpr unsigned widths[] = {4, 4, 1, 2, 2, 4, 4, 4, 4, 4, 4};
-    uint64_t values[11]{};
+    constexpr unsigned offsets[] = {0, 8, 0x0e, 4, 0x50, 0xc0, 0xc4, 0x10, 0x14, 0x18, 0x1c, 0x60};
+    constexpr unsigned widths[] = {4, 4, 1, 2, 2, 4, 4, 4, 4, 4, 4, 4};
+    constexpr auto count = sizeof(offsets) / sizeof(*offsets);
+    uint64_t values[count]{};
     for (unsigned pass = 0; pass < 2; ++pass) {
-        for (unsigned i = 0; i < 11; ++i) {
+        for (unsigned i = 0; i < count; ++i) {
             uint64_t value;
             if (!reader.read(reader.context, offsets[i], widths[i], value) ||
                 value >= (1ull << (widths[i] * 8)))
@@ -21,12 +22,13 @@ bool survey_adln_graphics(RegisterReader reader, GraphicsSnapshot& output) {
             else if (values[i] != value)
                 return false;
             // Refuse before touching device-specific fields on another GPU.
-            if ((i == 0 && value != 0x46d18086) || (i == 1 && (value >> 8) != 0x030000) ||
+            if ((i == 0 && !adln_gpu_id(value)) || (i == 1 && (value >> 8) != 0x030000) ||
                 (i == 2 && (value & 0x7f) != 0))
                 return false;
         }
     }
     GraphicsSnapshot s;
+    s.msac = values[11];
     s.command = values[3];
     s.control = values[4];
     s.base_low = values[5];
@@ -43,6 +45,44 @@ bool survey_adln_graphics(RegisterReader reader, GraphicsSnapshot& output) {
         return false;
     s.data_end = s.data_begin + bytes;
     output = s;
+    return true;
+}
+
+bool decode_resources(const GraphicsSnapshot& gpu, Resources& result) {
+    const unsigned size_mask = (gpu.msac >> 16) & 31;
+    const unsigned ggms = (gpu.control >> 6) & 3;
+    if (!ggms || gpu.msac == UINT32_MAX || (size_mask & (size_mask + 1)) ||
+        (gpu.bars[0] & 15) != 4 || (gpu.bars[2] & 15) != 12)
+        return false;
+    Resources r;
+    r.registers = (uint64_t(gpu.bars[1]) << 32) | (gpu.bars[0] & ~15u);
+    r.aperture = (uint64_t(gpu.bars[3]) << 32) | (gpu.bars[2] & ~15u);
+    r.aperture_bytes = uint64_t(size_mask + 1) << 27;
+    r.table_bytes = (1u << ggms) << 20;
+    if (!r.registers || !r.aperture || (r.registers & (r.register_bytes - 1)) ||
+        (r.aperture & (r.aperture_bytes - 1)) || r.registers > UINT64_MAX - r.register_bytes ||
+        r.aperture > UINT64_MAX - r.aperture_bytes ||
+        (r.registers < r.aperture + r.aperture_bytes && r.aperture < r.registers + r.register_bytes))
+        return false;
+    result = r;
+    return true;
+}
+
+bool reserved_span(const iommu::ReservedMemory* ranges, size_t count, iommu::ReservedMemory& result) {
+    if (!ranges || !count) return false;
+    uint64_t begin = UINT64_MAX, end = 0, bytes = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto r = ranges[i];
+        if (r.begin >= r.end || ((r.begin | r.end) & 4095) || bytes > UINT64_MAX - (r.end - r.begin))
+            return false;
+        for (size_t j = 0; j < i; ++j)
+            if (ranges[j].begin < r.end && r.begin < ranges[j].end) return false;
+        if (r.begin < begin) begin = r.begin;
+        if (r.end > end) end = r.end;
+        bytes += r.end - r.begin;
+    }
+    if (end - begin != bytes) return false;
+    result = {begin, end};
     return true;
 }
 
@@ -64,7 +104,7 @@ bool survey_adln_graphics_host(RegisterReader reader, GraphicsHostSnapshot& outp
                 values[i] = value;
             else if (value != values[i])
                 return false;
-            if ((i == 0 && value != 0x461c8086) || (i == 1 && (value >> 8) != 0x060000))
+            if ((i == 0 && !adln_host_id(value)) || (i == 1 && (value >> 8) != 0x060000))
                 return false;
         }
     }

@@ -5,14 +5,15 @@
 #include <kernel/virtual_memory.hpp>
 #include <kernel/device_ownership.hpp>
 #include <kernel/clock.hpp>
+#include <kernel/owned_array.hpp>
 #include <kernel/debug.hpp>
 
 namespace kernel::device::intel_gop {
 namespace {
-// Alder Lake-N divides the graphics register BAR into registers and a GGTT.
-constexpr uint64_t table_bytes = bar_bytes[0] / 2;
-bool inspect_ggtt(uint64_t table, iommu::ReservedMemory reserved, uint64_t frame_offset,
+bool inspect_ggtt(const Resources& resources, iommu::ReservedMemory reserved, uint64_t frame_offset,
                   uint64_t frame_bytes, GraphicsTranslationSnapshot& result) {
+    const uint64_t table = resources.registers + Resources::table_offset;
+    const auto table_bytes = resources.table_bytes;
     const auto map = memory::map_device({table}, table_bytes / 4096,
                                         memory::Access::read_only);
     if (!map.base)
@@ -20,12 +21,13 @@ bool inspect_ggtt(uint64_t table, iommu::ReservedMemory reserved, uint64_t frame
 
     struct Context {
         uintptr_t base;
+        unsigned bytes;
         uint64_t deadline;
-    } c{reinterpret_cast<uintptr_t>(map.base), clock::now() + 10000000000ull};
+    } c{reinterpret_cast<uintptr_t>(map.base), table_bytes, clock::now() + 10000000000ull};
 
     const RegisterReader reader{&c, [](void* opaque, unsigned offset, unsigned width, uint64_t& value) {
         const auto& context = *static_cast<Context*>(opaque);
-        if (width != 8 || (offset & 7) || offset >= table_bytes ||
+        if (width != 8 || (offset & 7) || offset >= context.bytes ||
             (!(offset & 4095) && clock::now() >= context.deadline))
             return false;
         value = *reinterpret_cast<volatile uint64_t*>(context.base + offset);
@@ -40,95 +42,81 @@ bool inspect_ggtt(uint64_t table, iommu::ReservedMemory reserved, uint64_t frame
 }
 }
 
-bool qualify_graphics(pci::Config config, const pci::Inventory& inventory, size_t index,
-                      const iommu::ReservedMemory* ranges, size_t range_count) {
-    if (index >= inventory.count || !ranges) return false;
-    const auto& function = inventory.functions[index];
-    if (!supports_preservation(function, range_count, function.command)) return false;
-    const auto reserved = ranges[0];
-    const auto* companion = companion_host(inventory, function);
-    if (!companion) return false;
-    // Re-read the live route before borrowing the GGTT. The plan's retained
-    // snapshot alone cannot establish that the same requester is still covered.
-    iommu::Scope scope{};
-    iommu::ReservedMemory observed{};
-    size_t count = 0;
-    if (iommu::inspect_intel_route(acpi::platform().io, inventory, config, index, scope,
-                                   &observed, 1, count) != iommu::ScopeError::none ||
-        count != 1 || observed.begin != reserved.begin || observed.end != reserved.end)
+// Both diagnosis and admission consume the requester-specific BAR geometry,
+// framebuffer and independently established firmware reservations.
+static bool verify_scanout(const pci::Inventory& inventory, size_t index, const Resources& r,
+                           iommu::ReservedMemory reserved, GraphicsTranslationSnapshot& result) {
+    const auto& frame = memory::boot_information().framebuffer();
+    return frame.type == 1 && pci::firmware_display_in_bar(inventory, index, 2, r.aperture_bytes,
+                                                           frame.address, frame.bytes) &&
+           pci::exclusive_bar_start(inventory, index, 0, r.registers, r.register_bytes) &&
+           inspect_ggtt(r, reserved, frame.address - r.aperture, frame.bytes, result);
+}
+
+bool discover_resources(pci::Config config, const pci::Function& f, GraphicsSnapshot& gpu,
+                        Resources& resources) {
+    Resources r;
+    if (!survey_adln_graphics(ConfigReader{config, f.address}.reader(), gpu) ||
+        gpu.command != f.command || !decode_resources(gpu, r))
         return false;
-    ConfigReader g{config, function.address}, h{config, companion->address};
+    for (unsigned i = 0; i < 4; ++i)
+        if (gpu.bars[i] != f.bars[i]) return false;
+
+    uint32_t io, unused;
+    if (!config.read(config.context, f.address, 0x20, 4, io) || io != f.bars[4] ||
+        !config.read(config.context, f.address, 0x24, 4, unused) || unused || f.bars[5])
+        return false;
+    if ((io & ~3u) || (gpu.command & 1)) {
+        if ((io & (Resources::legacy_io_bytes - 1)) != 1 ||
+            io < Resources::legacy_io_bytes || io > UINT16_MAX)
+            return false;
+        r.legacy_io = io & ~3u;
+    } else if (io != 0 && io != 1) return false;
+    resources = r;
+    return true;
+}
+
+bool qualify_graphics(pci::Config config, const pci::Inventory& inventory, size_t index,
+                      const Resources& claimed, const iommu::ReservedMemory* ranges, size_t count) {
+    if (index >= inventory.count) return false;
+    const auto& f = inventory.functions[index];
+    iommu::ReservedMemory reserved{};
+    if (!supports_preservation(f, count, f.command) || !reserved_span(ranges, count, reserved)) return false;
+    const auto* companion = companion_host(inventory, f);
+    if (!companion) return false;
+
+    iommu::Scope scope{};
+    OwnedArray<iommu::ReservedMemory> observed;
+    size_t n = 0;
+    if (!observed.allocate(count) ||
+        iommu::inspect_intel_route(acpi::platform().io, inventory, config, index, scope,
+                                   observed.data, count, n) != iommu::ScopeError::none || n != count)
+        return false;
+    for (size_t i = 0; i < count; ++i) {
+        if (ranges[i].begin != observed[i].begin || ranges[i].end != observed[i].end ||
+            !memory::boot_information().reserved_dma_memory({ranges[i].begin, ranges[i].end}))
+            return false;
+    }
     GraphicsSnapshot gpu{};
     GraphicsHostSnapshot host{};
-    if (!survey_adln_graphics(g.reader(), gpu) || !survey_adln_graphics_host(h.reader(), host) ||
+    Resources live;
+    if (!discover_resources(config, f, gpu, live) || !(live == claimed) ||
+        !survey_adln_graphics_host(ConfigReader{config, companion->address}.reader(), host) ||
         !adln_graphics_reserved_layout(gpu, host, reserved.begin, reserved.end))
         return false;
-    const auto& boot = memory::boot_information();
-    if (!boot.reserved_dma_memory({reserved.begin, reserved.end}) ||
-        !device::reserve_ownership({device::SpaceKind::memory, 0}, {reserved.begin, reserved.end},
-                                   0) ||
-        ((gpu.control >> 6) & 3) != 3 || (gpu.command & 7) != 7 || (gpu.bars[0] & 15) != 4 ||
-        (gpu.bars[2] & 15) != 12)
-        return false;
-    const uint64_t registers = (uint64_t(gpu.bars[1]) << 32) | (gpu.bars[0] & ~15u);
-    const uint64_t aperture = (uint64_t(gpu.bars[3]) << 32) | (gpu.bars[2] & ~15u);
-    const auto& frame = boot.framebuffer();
-    if (!registers || registers > UINT64_MAX - 2 * table_bytes || !frame.bytes ||
-        frame.address < aperture || frame.address - aperture >= bar_bytes[2] ||
-        frame.bytes > bar_bytes[2] - (frame.address - aperture))
-        return false;
+    for (size_t i = 0; i < count; ++i)
+        if (!device::reserve_ownership({device::SpaceKind::memory, 0}, {ranges[i].begin, ranges[i].end}, 0))
+            return false;
+
     GraphicsTranslationSnapshot result;
-    const bool valid = inspect_ggtt(registers + table_bytes, reserved, frame.address - aperture,
-                                    frame.bytes, result);
-    KLOG(info, "intel-gop", "graphics present=%u outside=%u unsupported=%u missing=%u",
+    const bool valid = verify_scanout(inventory, index, live, reserved, result);
+    KLOG(info, "intel-gop", "GGTT=%x bytes=%u RMRRs=%u present=%u outside=%u unsupported=%u missing=%u",
+         live.registers + Resources::table_offset, uint64_t(live.table_bytes), uint64_t(count),
          result.present, result.outside, result.unsupported, result.framebuffer_missing);
-    return valid && result.present && !result.outside && !result.unsupported &&
-           !result.framebuffer_missing;
+    return valid && result.present && !result.outside && !result.unsupported && !result.framebuffer_missing;
 }
 
 #if TUNIX_DIAGNOSTIC_BOOT
-// Qualified Alder Lake-N graphics register layout. Retain firmware ownership; borrow an RO/UC alias
-// of the GGTT window, never the adjacent command/engine register block.
-static void report_graphics_translations(const GraphicsSnapshot& gpu, const GraphicsHostSnapshot& host,
-                                  iommu::ReservedMemory reservation) {
-    const auto& boot = memory::boot_information();
-    if (!adln_graphics_reserved_layout(gpu, host, reservation.begin, reservation.end) ||
-        !boot.reserved_dma_memory({reservation.begin, reservation.end}) ||
-        ((gpu.control >> 6) & 3) != 3 || !(gpu.command & 2) || (gpu.bars[0] & 15) != 4 ||
-        (gpu.bars[2] & 15) != 12) {
-        KLOG(warning, "iommu-survey",
-             "graphics GGTT skipped: layout/ownership prerequisites absent");
-        return;
-    }
-    const uint64_t registers = (uint64_t(gpu.bars[1]) << 32) | (gpu.bars[0] & ~15u);
-    const uint64_t aperture = (uint64_t(gpu.bars[3]) << 32) | (gpu.bars[2] & ~15u);
-    constexpr uint64_t register_bytes = bar_bytes[0];
-    const auto& frame = boot.framebuffer();
-    if (!registers || (registers & (register_bytes - 1)) ||
-        registers > UINT64_MAX - register_bytes || !aperture || !frame.bytes ||
-        frame.address < aperture || frame.address - aperture > UINT64_MAX - frame.bytes ||
-        boot.overlaps_framebuffer({registers, registers + register_bytes}))
-        return;
-    const auto table = registers + table_bytes;
-    if (!device::reserve_ownership({device::SpaceKind::memory, 0},
-                                   {registers, registers + register_bytes}, 0))
-        return;
-    KLOG(info, "iommu-survey", "graphics layout agrees; surveying GGTT read-only (10s bound)");
-    GraphicsTranslationSnapshot result;
-    const bool valid = inspect_ggtt(table, reservation, frame.address - aperture, frame.bytes, result);
-    if (!valid) {
-        KLOG(warning, "iommu-survey", "graphics GGTT incomplete/unstable; no preservation proof");
-        return;
-    }
-    KLOG(info, "iommu-survey",
-         "graphics GGTT present=%u outside=%u unsupported=%u framebuffer-missing=%u",
-         result.present, result.outside, result.unsupported, result.framebuffer_missing);
-    if (result.outside)
-        KLOG(warning, "iommu-survey", "graphics GGTT first outside index=%x entry=%x",
-             result.first_outside_index, result.first_outside_entry);
-    KLOG(info, "iommu-survey", "graphics GGTT observation grants no ownership or DMA authority");
-}
-
 void report_configuration(const pci::Inventory& inventory, size_t index, pci::Config config,
                           const iommu::ReservedMemory* reservations, size_t count) {
     const auto& function = inventory.functions[index];
@@ -170,9 +158,25 @@ void report_configuration(const pci::Inventory& inventory, size_t index, pci::Co
     GraphicsHostSnapshot snapshot{};
     if (!host || !survey_adln_graphics_host(ConfigReader{config, host->address}.reader(), snapshot))
         return;
+    iommu::ReservedMemory span{};
+    Resources r;
+    if (!reserved_span(reservations, count, span) ||
+        !adln_graphics_reserved_layout(graphics, snapshot, span.begin, span.end) ||
+        !(graphics.command & 2) || !decode_resources(graphics, r)) return;
+    for (unsigned b = 0; b < 4; ++b)
+        if (graphics.bars[b] != function.bars[b]) return;
     for (size_t i = 0; i < count; ++i)
-        if (adln_graphics_reserved_layout(graphics, snapshot, reservations[i].begin, reservations[i].end))
-            report_graphics_translations(graphics, snapshot, reservations[i]);
+        if (!memory::boot_information().reserved_dma_memory({reservations[i].begin, reservations[i].end})) return;
+    const auto& boot = memory::boot_information();
+    if (boot.overlaps_framebuffer({r.registers, r.registers + r.register_bytes}) ||
+        !device::reserve_ownership({device::SpaceKind::memory, 0},
+                                   {r.registers, r.registers + r.register_bytes}, 0)) return;
+    GraphicsTranslationSnapshot result;
+    if (verify_scanout(inventory, index, r, span, result))
+        KLOG(info, "iommu-survey", "graphics GGTT present=%u outside=%u unsupported=%u framebuffer-missing=%u",
+             result.present, result.outside, result.unsupported, result.framebuffer_missing);
+    else
+        KLOG(warning, "iommu-survey", "graphics GGTT incomplete/unstable; no preservation proof");
 }
 #endif
 }

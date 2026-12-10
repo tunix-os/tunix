@@ -32,7 +32,7 @@ inline const Device* profile(const pci::Function& f) {
         return nullptr;
     const unsigned cls = f.class_revision >> 8;
     if (device::intel_gop::matches_gpu(f)) {
-        static constexpr Device gpu{Kind::graphics, device::intel_gop::bar_bytes};
+        static constexpr Device gpu{Kind::graphics};
         return &gpu;
     }
     if (device::rtl8169::matches_mac(f)) {

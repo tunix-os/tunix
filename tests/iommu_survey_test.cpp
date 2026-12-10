@@ -45,6 +45,7 @@ struct GraphicsFixture {
         case 8: assert(width == 4); value = f.host ? 0x06000001 : 0x03000001; break;
         case 0x0e: assert(width == 1); value = 0; break;
         case 4: assert(width == 2); value = 7; break;
+        case 0x60: assert(width == 4); value = 0x10000; break;
         case 0x50: assert(width == 2); value = f.control; break;
         case 0xc0: assert(width == 4); value = f.low; break;
         case 0xc4: assert(width == 4); value = f.high; break;
@@ -128,6 +129,70 @@ void graphics_layout_tests() {
         assert(!adln_graphics_reserved_layout(g, h, begin, end));
     }
 }
+
+void graphics_root_topology() {
+    kernel::pci::Inventory inventory{};
+    assert(inventory.functions.allocate(3));
+    inventory.count = 3;
+    auto& gpu = inventory.functions[1];
+    gpu.vendor = 0x8086;
+    gpu.device_id = 0x46d4;
+    gpu.class_revision = 0x03000000;
+    gpu.address = {3, 96, 7, 0};
+    gpu.parent = SIZE_MAX;
+    auto& host = inventory.functions[2];
+    host.vendor = 0x8086;
+    host.device_id = 0x4617;
+    host.class_revision = 0x06000000;
+    host.address = {3, 96, 1, 0};
+    host.parent = SIZE_MAX;
+    auto& other = inventory.functions[0];
+    other = host;
+    ++other.address.segment;
+    assert(companion_host(inventory, gpu) == &host);
+    other.address.segment = host.address.segment;
+    ++other.address.device;
+    assert(!companion_host(inventory, gpu));
+    ++other.address.bus;
+    assert(companion_host(inventory, gpu) == &host);
+    gpu.parent = 0;
+    assert(!companion_host(inventory, gpu));
+}
+
+void graphics_resources() {
+    GraphicsFixture alternate;
+    alternate.identity = 0x46d08086;
+    GraphicsSnapshot gpu;
+    assert(survey_adln_graphics({&alternate, GraphicsFixture::read}, gpu));
+    gpu.bars[0] = 0x80000004;
+    gpu.bars[1] = 1;
+    gpu.bars[2] = 0x4000000c;
+    gpu.bars[3] = 2;
+    for (unsigned ggms = 1; ggms <= 3; ++ggms) {
+        gpu.control = ggms << 6;
+        for (unsigned encoding : {0u, 1u, 3u, 7u}) {
+            gpu.msac = encoding << 16;
+            Resources r;
+            assert(decode_resources(gpu, r));
+            assert(r.registers + r.table_offset == 0x180800000 && r.aperture == 0x240000000);
+            assert(r.table_bytes == (1u << ggms << 20) && r.aperture_bytes == uint64_t(encoding + 1) << 27);
+        }
+    }
+    gpu.bars[2] = 12; gpu.msac = 31u << 16;
+    Resources large;
+    assert(decode_resources(gpu, large) && large.aperture_bytes == (1ull << 32));
+    for (unsigned msac : {2u << 16, 0xffffffffu}) {
+        gpu.msac = msac;
+        assert(!decode_resources(gpu, large));
+    }
+    kernel::iommu::ReservedMemory span{}, parts[]{{0x2000, 0x5000}, {0x1000, 0x2000}};
+    assert(reserved_span(parts, 2, span) && span.begin == 0x1000 && span.end == 0x5000);
+    assert(!reserved_span(parts, 0, span));
+    parts[1].end += 4096;
+    assert(!reserved_span(parts, 2, span));
+    parts[1] = {0x6000, 0x7000};
+    assert(!reserved_span(parts, 2, span));
+}
 void graphics_tests() {
     GraphicsFixture host; host.host = true;
     GraphicsHostSnapshot host_result;
@@ -176,6 +241,8 @@ void graphics_tests() {
     assert(!survey_adln_graphics({nullptr, nullptr}, result));
 }
 int main() {
+    graphics_root_topology();
+    graphics_resources();
     graphics_tests();
     graphics_layout_tests();
     translation_tests();

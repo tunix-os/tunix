@@ -30,6 +30,7 @@ struct Work {
     struct Controller {
         OwnedArray<ReservedMemory> preserved;
         device::ControllerStop stop{};
+        device::intel_gop::Resources graphics{};
         device::ResourceToken registers{};
         uint64_t base = 0;
         size_t bytes = 0;
@@ -149,6 +150,18 @@ bool claim_function(size_t index, const pci::Function& f, const Device& d) {
     } else if (!device::reserve_ownership({device::SpaceKind::configuration, f.address.segment},
                                    {requester(f), uint64_t(requester(f)) + 1}, 0))
         return false;
+    if (d.kind == Kind::graphics) {
+        using namespace device::intel_gop;
+        GraphicsSnapshot snapshot;
+        Resources r;
+        if (!discover_resources(work.config, f, snapshot, r) ||
+            !claim(device::SpaceKind::memory, r.registers, r.register_bytes) ||
+            !claim(device::SpaceKind::memory, r.aperture, r.aperture_bytes) ||
+            (r.legacy_io && !claim(device::SpaceKind::io, r.legacy_io, r.legacy_io_bytes)))
+            return false;
+        work.controllers[index].graphics = r;
+        return true;
+    }
     for (unsigned b = 0; b < 6; ++b) {
         uint32_t raw;
         if (b >= ((f.header & 0x7f) == 1 ? 2u : 6u))
@@ -511,7 +524,7 @@ bool retire_handoff(iommu::TakeoverPlan& plan, pci::Config config) {
                                            requester(inventory.functions[i]) != retained->requester))
                 ++i;
             if (i == inventory.count || !device::intel_gop::qualify_graphics(
-                    config, inventory, i, retained->ranges.data, retained->count))
+                    config, inventory, i, work.controllers[i].graphics, retained->ranges.data, retained->count))
                 return false;
             auto& saved = work.controllers[i].preserved;
             if (saved.size || !saved.allocate(retained->count)) return false;
