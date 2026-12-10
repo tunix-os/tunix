@@ -64,7 +64,7 @@ A restarted provider uses its service defaults until an authorized caller reappl
 | --- | --- | --- |
 | `kern.sched.protect_ns` | Build default 50000; 0–1000000000 ns | Next EEVDF dispatch; does not switch scheduler family or alter a running request |
 | `kern.sched.request_ns` | 5000000; 250000–20000000 ns | CPU-local EEVDF initial and future request length. A change takes effect at renewal. This and the following scheduler experiments are read-only under FIFO and shared-LLC EEVDF. |
-| `kern.sched.short_bursts` | 0; boolean | Experiment: cap the next request at 1 ms after a sub-millisecond CPU burst followed by at least as much sleep, while the current burst is still under 1 ms. |
+| `kern.sched.short_bursts` | 1 with workload groups, 0 with the flat control; boolean | Auto threads cap the next request at 1 ms after a sub-millisecond CPU burst followed by at least as much sleep, while the current burst is still under 1 ms. |
 | `kern.sched.wake_defer_ns` | 0; 0–50000 ns | Experiment: let a busy CPU use its imminent fair deadline for ordinary remote wakes. Requires a qualified common TSC. |
 | `kern.sched.input_wakeup` | 0, boolean | CPU-local EEVDF may prefer the signed input owner's eligible waiter on a physical report. Source and CPU budgets bound preferred dispatch. |
 | `kern.sched.idle_wake` | 0; 0–2 | 0 keeps ordinary wake placement. 1 allows off-stack untimed wakes to move from a busy home CPU to an allowed idle physical core in the same LLC. 2 also considers an idle home CPU whose SMT sibling has runnable work, with a 5 ms per-thread cooldown for those sibling-triggered moves. |

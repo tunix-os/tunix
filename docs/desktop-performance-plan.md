@@ -7,6 +7,8 @@ scheduler. The table records the implementation and evidence gates for each
 stage.
 See [current scheduling policy](scheduler-plan.md), [interactive benchmarks](scheduler-interactive.md)
 and [W9 graphics measurements](graphics-render-plan.md).
+Use `SCHED_WORKLOAD_GROUPS=0` when reproducing P0–P6 flat-EEVDF
+controls with the current build.
 
 ## Implementation and decision gates
 
@@ -94,8 +96,8 @@ wakes. Worker progress varied by less than 0.4% across the three boots.
 | Short renewals + 50 µs timer reuse | 104 µs | 5.93 ms | 7.79 ms | 24 | 4,547 | 2.541 billion |
 
 The mixed run reused the timer on 1,396 wakes. It reduced the far tail while
-worker progress fell by about 1%. Both switches remain opt-in pending the
-production default matrix in P9.
+worker progress fell by about 1%. [P9](#p9-default-qualification) repeats
+the controls across host placements.
 
 ### P3 game and editor replays
 
@@ -590,3 +592,232 @@ not reproduce a priority inversion.
 Keep dependency handoff disabled until a production trace identifies a
 bounded, request-scoped priority inversion. The P4 physical input preference
 remains a separate source-scoped policy.
+
+## P9 default qualification
+
+Run the policy comparisons sequentially. Use the same userspace packages,
+1080p VirGL mode, 8 GiB guest memory, seeded input sequence and host helper
+mask within each placement. Start each policy in a new VM with a disposable
+copy of the assembled ext2 root. Keep guest workers scheduler-managed.
+
+| Ryzen 9950X placement | Host vCPU pins | Guest topology |
+| --- | --- | --- |
+| Same LLC | 1, 2 | Two cores sharing one LLC |
+| Split LLC | 1, 9 | Two separate LLC domains |
+| SMT | 1, 17 | Two siblings on one physical core |
+
+Record press and release distributions, counts above 1 ms and 4 ms, and
+total and least-worker progress. Use IRQ entry to Wayland callback for the
+Linux comparison. Use RFB changed pixels for the Geany replay and report
+Doom's simulation and pixel timings separately. Favor policies whose tails
+improve across placements and whose competing work continues to progress.
+Use sustained shares and worker progress alongside the key latency tails.
+
+The matrix consumes prebuilt images. Assemble both EEVDF variants with
+`tvvt-native-images`, `TVVT_NATIVE_RENDERER=egl`,
+`TVVT_NATIVE_PANEL=waybar`, `TVVT_NATIVE_LATENCY=1`,
+`TVVT_KEY_PATTERN=paced`, `TVVT_NATIVE_LOGIN=demo`,
+`TVVT_NATIVE_ROOT_SIZE_MB=2048`, `LTO_DEFAULT=1` and
+`TVVT_NATIVE_EXTRA_PORTS='geany-benchmark chocolate-doom glmark2'`.
+Keep each `root.img`, `images/tvvt-native.img` and `kernel/tunix.elf`
+together in a separate directory. The two build variants differ in
+`SCHED_WORKLOAD_GROUPS`. Run from the checkout:
+
+```sh
+python3 tools/desktop_policy_matrix.py build/p9/screen \
+    --flat build/p9/image-0 --grouped build/p9/image-1 \
+    --placement same:1,2 smt:1,17 \
+    --policy stock grouped short reuse scoped 1ms short-reuse --trace
+
+cc -O2 -shared -fPIC tools/mesa_affinity_guard.c -ldl -o build/p9/mesa-affinity-guard.so
+python3 tools/desktop_policy_matrix.py build/p9/split-screen \
+    --placement split:1,9 --policy stock grouped short reuse scoped 1ms short-reuse \
+    --trace --mesa-affinity-guard build/p9/mesa-affinity-guard.so
+```
+
+A split placement has no entire spare LLC on the 9950X. The optional host
+test library rejects Mesa's subsequent affinity writes in the benchmark QEMU
+process. The affinity probes still check every helper against the requested
+mask. Use the same library for the paired Linux reference and Tunix runs.
+
+Each run retains per-edge samples, the guest command, verified affinity,
+work counters and workload-specific validation. Use `--linux KERNEL INITRD`
+with keyboard-only `idle cpu io gpu` cases. The reference runner uses
+the same two-vCPU topology, PS/2 scan set and key sequence.
+
+### Editor progress under compilation
+
+Each boot ran the same seven visible edits while Make rebuilt 32 objects.
+The host verified affinity at the start and end of the replay. All runs
+saved the expected text.
+
+| Placement | Flat median / slowest edit | Grouped median / slowest edit | Build rounds during edit, flat / grouped |
+| --- | ---: | ---: | ---: |
+| Same LLC | 30.0 / 837.4 ms | 30.0 / 59.1 ms | 3 / 1 |
+| Split LLC | 89.3 / 749.3 ms | 30.0 / 89.3 ms | 3 / 1 |
+| SMT | 89.8 / 809.4 ms | 30.0 / 59.7 ms | 3 / 1 |
+
+Foreground and build work continued under both policies. The longer flat
+replays gave the build more time to complete rounds. The fixed-duration
+P7 share test isolates the CPU allocation effect.
+
+### IRQ-to-callback under CPU competition
+
+Each case used 192 measured presses and two scheduler-managed CPU workers.
+Times in the table are p50 / p95 / p99. The workers' total rate is
+shown in billions of iterations per second.
+
+| Placement | Flat EEVDF | Grouped EEVDF | Over 1 ms, flat / grouped | Worker rate, flat / grouped |
+| --- | ---: | ---: | ---: | ---: |
+| Same LLC | 0.111 / 0.178 / 2.185 ms | 0.104 / 0.119 / 1.316 ms | 2 / 2 | 2.73 / 2.70 |
+| Split LLC | 0.110 / 0.121 / 1.964 ms | 0.120 / 0.186 / 0.256 ms | 2 / 1 | 2.67 / 2.67 |
+| SMT | 0.073 / 0.137 / 1.405 ms | 0.111 / 0.124 / 0.173 ms | 4 / 1 | 2.68 / 2.69 |
+
+The GPU case gave mixed p95 results. Grouping improved p99 on split LLC
+and SMT, and raised it from 1.87 ms to 2.01 ms on same LLC.
+The two split-LLC idle misses in the grouped screening boot also warrant
+checking against the loaded results before attributing idle tail changes.
+
+### Linux reference at the same input boundary
+
+The reference booted the pinned Linux 7.0.0-48 image and Weston 14.0.2 DRM kiosk.
+Both guests used PS/2 scan set 2 and started timing at IRQ handler entry.
+The samples end at the Wayland application callback, before applying the
+key to the scene. Each placement used the same 192 measured presses and
+two CPU competitors.
+
+| Placement | Linux p95 / p99 | Grouped Tunix p95 / p99 | Linux presses over 1 ms | Tunix presses over 1 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Same LLC | 18 / 24 µs | 119 / 1,316 µs | 0 | 2 |
+| Split LLC | 26 / 550 µs | 186 / 256 µs | 1 | 1 |
+| SMT | 21 / 30 µs | 124 / 173 µs | 0 | 1 |
+
+Linux had the lower p95 in every placement. Single-boot p99 values are
+sensitive to a few outliers, including the split-LLC Linux run. With no
+CPU competitors, Linux p95 was 19–20 µs and grouped Tunix p95 was
+52–61 µs. Linux redraw and I/O control runs are in the raw matrix.
+Use the keyboard-only CPU cases for the direct comparison above.
+
+### Presentation and scheduler controls
+
+With flat EEVDF held fixed, asynchronous presentation gave lower p99
+than synchronous presentation under the same glmark2 workload. Frame
+counts cover the foreground measurement interval.
+
+| Placement | Async / sync key p99 | Async / sync frames |
+| --- | ---: | ---: |
+| Same LLC | 1.87 / 2.50 ms | 9,121 / 9,053 |
+| Split LLC | 2.22 / 2.39 ms | 8,784 / 8,713 |
+| SMT | 1.96 / 2.12 ms | 8,887 / 8,911 |
+
+The separate scheduling controls used flat EEVDF to isolate each change.
+The table gives CPU-load key p99 in ms. Each entry represents one boot.
+
+| Setting | Same LLC | Split LLC | SMT |
+| --- | ---: | ---: | ---: |
+| Stock 5 ms request | 2.185 | 1.964 | 1.405 |
+| 1 ms request | 1.465 | 1.053 | 0.707 |
+| Short-burst renewal | 1.358 | 0.127 | 1.222 |
+| 50 µs timer reuse | 1.317 | 2.712 | 3.582 |
+| Short bursts and timer reuse | 1.358 | 1.129 | 0.749 |
+| Scoped physical input wake | 0.179 | 1.334 | 0.136 |
+
+The 1 ms request helped the flat CPU test, while the same-LLC GPU p99
+increased from 1.87 to 2.27 ms and worker rate in the CPU case fell about 4%.
+The combined short-burst and timer profile lost about 5–6% CPU worker
+throughput across the three placements. Grouping improved the editor
+replay and the CPU-load tail with a smaller throughput change.
+
+On the grouped kernel, the scoped preference was tested again with two
+CPU competitors and concurrent USB pointer motion. The 256-press profiles
+showed mixed tails and almost identical worker throughput.
+
+| Placement | Grouped p95 / p99 | Grouped + scoped p95 / p99 | Over 1 ms, grouped / scoped |
+| --- | ---: | ---: | ---: |
+| Same LLC | 1.23 / 3.19 ms | 1.50 / 3.20 ms | 39 / 45 |
+| Split LLC | 2.32 / 4.20 ms | 1.38 / 2.68 ms | 63 / 55 |
+| SMT | 1.80 / 3.99 ms | 1.52 / 3.13 ms | 57 / 55 |
+
+Scoped wakes can reorder eligible peers within the selected workload.
+They do not give that workload precedence over a sibling group.
+
+### Short-burst renewals with grouping
+
+The same mixed-input test saw a consistent gain from short renewals
+with grouping enabled. CPU worker throughput stayed within 0.5% of
+the grouped control in each pair.
+
+| Placement | Grouped p95 / p99 | Grouped + short renewals p95 / p99 | Over 1 ms, grouped / short |
+| --- | ---: | ---: | ---: |
+| Same LLC | 1.23 / 3.19 ms | 1.18 / 1.69 ms | 39 / 38 |
+| Split LLC | 2.32 / 4.20 ms | 1.21 / 1.51 ms | 63 / 45 |
+| SMT | 1.80 / 3.99 ms | 1.18 / 1.42 ms | 57 / 35 |
+
+The glmark2 cross-check exercised the combined default during rendering.
+
+| Placement | Grouped / grouped + short p99 | Grouped / grouped + short frames |
+| --- | ---: | ---: |
+| Same LLC | 2.01 / 0.71 ms | 9,251 / 8,884 |
+| Split LLC | 2.09 / 1.88 ms | 8,797 / 8,647 |
+| SMT | 1.75 / 1.99 ms | 8,762 / 8,790 |
+
+Graphics progress remained close across the pairs. Short renewals gave
+the strongest gain in mixed keyboard and pointer traffic. The GPU-only
+key profile had a small p99 increase on SMT.
+
+### Doom simulation and presentation
+
+Each timedemo completed 7,117 tics. The separate live replay verified
+24 turns and measured wall time from host input to changed pixels.
+Both competing workers progressed throughout each mode.
+
+| Placement | Flat / grouped timedemo | Flat / grouped visible p95 |
+| --- | ---: | ---: |
+| Same LLC | 199.9 / 204.7 fps | 61.21 / 61.37 ms |
+| Split LLC | 202.4 / 202.0 fps | 61.69 / 61.73 ms |
+| SMT | 211.8 / 187.0 fps | 61.28 / 61.50 ms |
+| SMT, reversed order | 196.9 / 186.6 fps | 61.37 / 61.53 ms |
+
+The SMT pairs showed a throughput tradeoff while sharing a single
+physical core. The foreground Geany tail improved on that placement,
+and the live game kept the same visible response. These workloads favor
+grouping for desktop use while retaining the flat control for throughput
+experiments.
+
+The combined policy with short renewals reached 216.0 fps on SMT
+with 61.46 ms visible p95 in
+its qualification boot. The single combined-policy run recovered the
+earlier throughput gap. Keep the repeated grouping-only result in the
+comparison rather than treating this one result as a throughput guarantee.
+
+### Selected defaults
+
+| Control | Default | Basis |
+| --- | --- | --- |
+| Workload hierarchy | Enabled for CPU-local EEVDF | Protects the editor under parallel compilation and improves the CPU-load input tail across all three placements. |
+| Automatic short-burst renewal | Enabled with the hierarchy | Reduces the mixed keyboard and pointer tail while preserving worker progress. The 1 ms bound applies after qualified blocking. |
+| Base fair request | 5 ms | Retains the full request for CPU-bound work and explicit batch hints. |
+| Dispatch protection | 50 µs | Keeps the existing dispatch protection during these comparisons. |
+| Remote-wake timer reuse | Off | The SMT tail and combined worker rates favor immediate notification. |
+| Scoped physical input preference | Off | The grouped trials vary by placement. The scoped mechanism remains available for targeted tests. |
+| Asynchronous TVVT presentation | Enabled | Sustains GPU frame progress and reduces time spent waiting for presentation in the input loop. |
+| Dependency handoff | Disabled | The P8 evidence lacks a production request with an exact runnable worker and blocked caller. |
+
+`SCHED_WORKLOAD_GROUPS=0` selects flat accounting and the earlier
+automatic-renewal default. The scalar controls remain available through
+[runtime tuning](runtime-tuning.md).
+
+The hardware qualification covers KVM on the Ryzen 9950X with native
+MWAITX. The N100's documented Linux endpoints were unreachable during
+P9. Keep WAITPKG hardware measurements separate from these trials.
+
+The default build passed the scheduler models, the four-vCPU userspace
+suite, live cross-UID shares, and the required-MWAITX, AUTO and masked
+service profiles. The copied-service pressure fixture now validates the
+documented peer teardown at the byte-capacity boundary while preserving
+its independent cancellation and accounting checks.
+[Service pressure contract](service-execution.md#copied-runtime-and-coverage)
+
+The qualification artifacts are indexed by `build/p9/report.json`.
+It points to per-boot results and excludes runs rejected by the
+affinity or startup checks.

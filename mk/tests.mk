@@ -3265,11 +3265,12 @@ TVVT_W9_ANIMATION ?= 0
 TVVT_KEY_PATTERN ?=
 TVVT_KEY_SEED ?= 1
 TVVT_NATIVE_DIR := $(BUILD_DIR)/tvvt-native
+TVVT_NATIVE_ROOT_SIZE_MB ?= $(if $(strip $(TVVT_GEANY)$(TVVT_DOOM)),2048,512)
 TVVT_NATIVE_RESULTS ?= $(TVVT_NATIVE_DIR)/$(TVVT_NATIVE_RENDERER)-$(if $(filter 1,$(TVVT_NATIVE_LATENCY)),latency,$(TVVT_NATIVE_PANEL))-results
 # Tuning writes require root. Geany keeps the first-boot login exercise when
 # running without overrides.
 TVVT_NATIVE_LOGIN = $(if $(TVVT_W9_LOADS),$(if $(TVVT_W9_TUNING),demo,$(if $(TVVT_GEANY),firstboot,demo)),firstboot)
-.PHONY: test-tvvt-native benchmark-tvvt-interactive benchmark-wayland-w9 benchmark-wayland-keys
+.PHONY: tvvt-native-images test-tvvt-native benchmark-tvvt-interactive benchmark-wayland-w9 benchmark-wayland-keys
 TVVT_GAME_HZ ?= 60
 TVVT_GAME_DELAY ?= 0
 .PHONY: benchmark-desktop-game
@@ -3312,10 +3313,10 @@ benchmark-tvvt-interactive:
 	  TVVT_NATIVE_LATENCY=1 TVVT_INTERACTIVE_SAMPLES=$(if $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),$(TVVT_INTERACTIVE_SAMPLES),300) \
 	  TVVT_NATIVE_RESULTS="$(if $(filter file,$(origin TVVT_NATIVE_RESULTS)),$(TVVT_NATIVE_DIR)/$(TVVT_NATIVE_RENDERER)-interactive-results,$(TVVT_NATIVE_RESULTS))" LTO_DEFAULT=1
 
-test-tvvt-native: check-qemu
+tvvt-native-images: check-qemu
 	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset \
 	  BUILD_DIR="$(TVVT_NATIVE_DIR)" ROOT_IMAGE="$(abspath $(TVVT_NATIVE_DIR)/root.img)" \
-	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=$(if $(strip $(TVVT_GEANY)$(TVVT_DOOM)),2048,512) ROOT_LOGIN_POLICY=$(TVVT_NATIVE_LOGIN) ROOT_BOOT_TEST=1 \
+	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=$(TVVT_NATIVE_ROOT_SIZE_MB) ROOT_LOGIN_POLICY=$(TVVT_NATIVE_LOGIN) ROOT_BOOT_TEST=1 \
 	  BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 MESA_VIRGL=$(if $(filter egl,$(TVVT_NATIVE_RENDERER)),1,0) \
 	  $(if $(strip $(TVVT_KEY_PATTERN)$(TVVT_GAME)$(TVVT_DOOM)$(filter 1,$(TVVT_PROFILE_TRACE))),SCHED_WAKE_PROFILE=1 KEY_LATENCY_PROFILE=1) \
 	  PORTS="tvvt-desktop-probe $(if $(TVVT_GEANY),geany-benchmark) $(if $(TVVT_DOOM),chocolate-doom) \
@@ -3323,9 +3324,11 @@ test-tvvt-native: check-qemu
 	    $(if $(filter 1,$(TVVT_TEST_APPS)),htop) $(if $(filter egl,$(TVVT_NATIVE_RENDERER)),glfw-interop) \
 	    $(if $(filter gtk,$(TVVT_NATIVE_PANEL)),tvvt-gtk-probe) \
 	    $(if $(filter waybar,$(TVVT_NATIVE_PANEL)),waybar tunix-appearance) \
-	    $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),wayland-scene-test)"
+	    $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),wayland-scene-test) $(TVVT_NATIVE_EXTRA_PORTS)"
 	$(PYTHON) tools/make_uefi.py --kernel "$(TVVT_NATIVE_DIR)/kernel/tunix.elf" \
 	  --output "$(TVVT_NATIVE_DIR)/images/tvvt-native.img" --virtio-gpu
+
+test-tvvt-native: tvvt-native-images
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture \
 	  --wayland-login --tvvt-native "$(TVVT_NATIVE_RENDERER)" --tvvt-native-panel "$(TVVT_NATIVE_PANEL)" \
 	  $(if $(filter 1,$(TVVT_TEST_APPS)),--tvvt-apps) \

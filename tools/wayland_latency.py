@@ -2,12 +2,22 @@
 import argparse
 from contextlib import contextmanager
 import json
+import os
 import random
 import re
 import socket
 import struct
 import sys
 import time
+
+
+def renderer_environment():
+    env = ['env', 'GALLIUM_THREAD=0', 'mesa_glthread=false']
+    if guard := os.getenv('TUNIX_TEST_MESA_AFFINITY_GUARD'):
+        # Limit the interposer to the host QEMU process, outside either guest.
+        existing = os.getenv('LD_PRELOAD')
+        env.append(f'LD_PRELOAD={guard}:{existing}' if existing else f'LD_PRELOAD={guard}')
+    return env
 
 
 def renderer_helpers(pins, fallback):

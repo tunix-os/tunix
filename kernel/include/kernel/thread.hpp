@@ -8,7 +8,7 @@ namespace kernel::x86 { class CpuBitmap; }
 
 namespace kernel::thread {
 
-/// Bytes charged for a thread and its baseline kernel execution backing.
+/// Worst-case thread charge used to size the boot admission budget.
 size_t admission_cost();
 struct Thread;
 

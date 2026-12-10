@@ -433,8 +433,10 @@ expiry, duplicate RELEASE and slot reuse. It fills a rejection outbox while anot
 connection cancels work, stops the service with two executing workers and queued
 work, and gates completion publication after notification drain and immediately
 before poll enrollment. It checks that all logical request/byte/response charges
-return to zero after joining workers. It does not measure exact kernel/allocator
-page reclamation. Additional shared-lease cases are documented below.
+return to zero after joining workers. If the stalled peer closes at the
+byte-capacity boundary, the fixture verifies the complete queued rejection
+prefix and EOF before checking progress on the other connection. Additional
+shared-lease cases are documented below.
 
 Another test deliberately releases before consuming replies, filling the kernel's
 byte queue independently of request credits. Current seqpacket POLLOUT promises

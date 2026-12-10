@@ -287,13 +287,18 @@ Client connect(const Harness& h) {
     return client;
 }
 
-void send_bytes(int fd, const uint8_t* bytes, size_t size) {
+bool send_bytes(int fd, const uint8_t* bytes, size_t size, bool allow_pressure_close = false) {
     for (;;) {
         const ssize_t count = send(fd, bytes, size, MSG_DONTWAIT | MSG_NOSIGNAL);
-        if (count == ssize_t(size)) {
-            return;
+        if (count == ssize_t(size))
+            return true;
+        if (allow_pressure_close && count < 0 && errno == EPIPE)
+            return false;
+        if (count >= 0 || (errno != EINTR && errno != EAGAIN)) {
+            dprintf(2, "service-execution: send count=%lld bytes=%zu errno=%d\n",
+                    (long long)count, size, errno);
+            check(false, "send complete record");
         }
-        check(count < 0 && (errno == EINTR || errno == EAGAIN), "send complete record");
         ready(fd, POLLOUT);
     }
 }
@@ -308,8 +313,8 @@ void control(Client& client, Kind kind, Key key) {
     send_bytes(client.fd, bytes, sizeof(bytes));
 }
 
-void submit(Client& client, Key key, uint32_t length = max_inline, bool counter = false,
-            bool expired = false) {
+bool submit(Client& client, Key key, uint32_t length = max_inline, bool counter = false,
+            bool expired = false, bool allow_pressure_close = false) {
     Record record{};
     record.kind = Kind::submit;
     record.identity = client.session.identity;
@@ -323,7 +328,7 @@ void submit(Client& client, Key key, uint32_t length = max_inline, bool counter 
     for (uint32_t i = 0; i < record.input_size; ++i) {
         bytes[wire_size + i] = uint8_t(key.request + i);
     }
-    send_bytes(client.fd, bytes, wire_size + record.inline_size);
+    return send_bytes(client.fd, bytes, wire_size + record.inline_size, allow_pressure_close);
 }
 
 struct Reply {
@@ -503,8 +508,27 @@ void cancellation_and_pressure() {
     check(!getsockopt(stalled.fd, SOL_SOCKET, SO_SNDBUF, &copied_queue_bytes, &size) &&
               copied_queue_bytes >= int(sizeof(uint32_t) + wire_size), "get copy queue capacity");
     const unsigned records_per_queue = copied_queue_bytes / (sizeof(uint32_t) + wire_size);
+    bool pressure_closed = false;
     for (unsigned i = 0; i < 2 * records_per_queue + 1; ++i) {
-        submit(stalled, {i + 1, 1, 0}, 0, true);
+        if (!submit(stalled, {i + 1, 1, 0}, 0, /*counter=*/true,
+                    /*expired=*/false, /*allow_pressure_close=*/true)) {
+            // POLLOUT can describe a residual smaller than a response.
+            // Teardown at that boundary is valid only after saturation.
+            check(i > records_per_queue, "stalled peer closed before response saturation");
+            pressure_closed = true;
+            break;
+        }
+    }
+    if (pressure_closed) {
+        for (unsigned i = 0; i < records_per_queue; ++i) {
+            const auto response = receive(stalled).record;
+            check(response.kind == Kind::rejected && response.key.request == i + 1,
+                  "saturated peer's rejection records survive close");
+        }
+        uint8_t bytes[wire_size];
+        check(receive_copied(stalled.fd, bytes, sizeof(bytes)) == 0,
+              "saturated peer closes after its rejection records");
+        puts("userspace: service saturated peer preserved rejection records through EOF");
     }
     control(client, Kind::cancel, {3, 1, 2});
     auto cancelled = receive(client).record;

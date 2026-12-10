@@ -8,9 +8,10 @@ import tempfile
 import time
 from pathlib import Path
 
+from interactive_fixture import configure_topology
 from qemu_affinity import Qmp, host_topology, pin_helpers, pin_vcpus, validate_pins, verify_affinity
 from qemu_platform import native_wait_args, native_wait_profile
-from wayland_latency import observe, renderer_helpers
+from wayland_latency import observe, renderer_environment, renderer_helpers
 
 
 def main():
@@ -20,6 +21,8 @@ def main():
     parser.add_argument("results", type=Path)
     parser.add_argument("--vendor", choices=("amd", "intel"), default="amd")
     parser.add_argument("--pins", default="1,2")
+    parser.add_argument("--match-topology", action="store_true",
+                        help="expose the LLC/core/SMT shape of the pinned CPUs to the guest")
     parser.add_argument("--helpers", default="0,8,16,24")
     parser.add_argument("--load", choices=("idle", "cpu", "io", "gpu"))
     parser.add_argument("--samples", type=int, default=1000)
@@ -43,7 +46,7 @@ def main():
             boot_args += f" w9.load={args.load} w9.samples={args.samples} w9.workers={workers}"
         if args.keys:
             boot_args += " i8042.direct w9.keys=1"
-        cmd = ["env", "GALLIUM_THREAD=0", "mesa_glthread=false", "taskset", "-c", ",".join(map(str, helpers)), "build/tools/qemu-build/qemu-system-x86_64",
+        cmd = [*renderer_environment(), "taskset", "-c", ",".join(map(str, helpers)), "build/tools/qemu-build/qemu-system-x86_64",
                "-machine", "q35,kernel-irqchip=split", "-accel", "kvm",
                *native_wait_args("host,migratable=off", native_wait_profile()),
                "-smp", str(len(pins)), "-m", "8192", "-vga", "none", "-nic", "none",
@@ -55,6 +58,8 @@ def main():
                "-kernel", str(args.kernel), "-initrd", str(args.initrd),
                "-append", boot_args, "-no-reboot",
                "-qmp", f"unix:{qmp},server=on,wait=off", "-S"]
+        if args.match_topology:
+            configure_topology(cmd, pins)
         if args.load == "io":
             disk = Path(tmp) / "writeback.ext2"
             with disk.open("wb") as image:

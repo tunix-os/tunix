@@ -1,5 +1,6 @@
 """Pinned, sequential CPU-local request-length sweeps on a disposable disk."""
 from functools import lru_cache
+from itertools import groupby
 import hashlib
 import json
 from pathlib import Path
@@ -15,15 +16,22 @@ from terminal_fixture import Keyboard, has_shell_prompt
 
 def configure_topology(command, pins):
     rows = {row['cpu']: row for row in host_topology()}
-    threads = 2 if len(pins) == 4 else 1
-    if len(pins) != 2 * threads or pins[threads] in rows[pins[0]]['siblings']:
-        raise ValueError('interactive benchmark needs two distinct physical cores')
-    if threads == 2 and any(set(pins[i:i+2]) != set(rows[pins[i]]['siblings']) for i in (0, 2)):
-        raise ValueError('four-vCPU interactive placement needs two ordered SMT sibling pairs')
-    same = pins[threads] in rows[pins[0]]['llc_cpus']
-    sockets = 1 if same else 2
+    def cache(cpu):
+        return tuple(sorted(rows[cpu]['llc_cpus']))
+
+    def core(cpu):
+        return tuple(sorted(rows[cpu]['siblings']))
+
+    sockets = [[(identity, list(siblings)) for identity, siblings in groupby(cpus, core)]
+               for _, cpus in groupby(pins, cache)]
+    cores = {len(socket) for socket in sockets}
+    threads = {len(siblings) for socket in sockets for _, siblings in socket}
+    identities = [identity for socket in sockets for identity, _ in socket]
+    if (len(cores) != 1 or len(threads) != 1 or len(pins) != len(set(pins)) or
+            len(identities) != len(set(identities)) or len(sockets) != len({cache(cpu) for cpu in pins})):
+        raise ValueError('pins must describe equal LLC domains with ordered, equal-sized cores')
     command[command.index('-smp') + 1] = (
-        f'{len(pins)},sockets={sockets},cores={2 // sockets},threads={threads}')
+        f'{len(pins)},sockets={len(sockets)},cores={cores.pop()},threads={threads.pop()}')
     if 'AuthenticAMD' in Path('/proc/cpuinfo').read_text():
         command[command.index('-cpu') + 1] += ',topoext=on'
 

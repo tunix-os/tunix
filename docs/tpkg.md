@@ -66,7 +66,10 @@ also match the SDK's libc archive and CRT bytes. Local ports can list shared
 repository files in `source.files` using `repo_path` and a path within the
 prepared source tree. The build records their content hashes. This lets a port
 consume private implementation files independently of the exported SDK.
-A changed dependency payload triggers revalidation even when its SONAME stays the same.
+A changed dependency payload triggers revalidation even when its SONAME stays
+the same. A staging workspace retains its verified compatible artifacts.
+New workspaces can use the shared selection, which remains stable across exact
+rebuilds while its cached archive is intact.
 
 ## Maintaining the target contract
 

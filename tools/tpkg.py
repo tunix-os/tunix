@@ -2,6 +2,7 @@
 """Host-side v1 Tunix package archives and a local, content-addressed cache."""
 
 import argparse
+import fcntl
 import hashlib
 import io
 import json
@@ -212,17 +213,32 @@ class Cache:
             pack(archive, manifest, root)
             digest = file_hash(archive)
             archive.replace(self.blob(digest))
-        identities = [('build', manifest['build_key'])]
+        self._write_reference('build', manifest['build_key'], digest)
         if compatible:
-            identities.append(('selection', manifest['selection_key']))
-        for kind, identity in identities:
-            reference = self.ref(kind, identity)
-            reference.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(mode='w', dir=reference.parent,
-                                             delete=False) as output:
-                output.write(digest + '\n')
-            Path(output.name).replace(reference)
+            # Give new workspaces a stable default even when an exact rebuild
+            # publishes a different artifact for the same compatible inputs.
+            identity = manifest['selection_key']
+            selection = self.directory / 'selection'
+            selection.mkdir(exist_ok=True)
+            with (selection / '.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                try:
+                    current = self.lookup('selection', identity)
+                    if current and file_hash(current[1]) == current[0]:
+                        return digest
+                except (OSError, ValueError):
+                    # A dangling or corrupt selection can be repopulated.
+                    pass
+                self._write_reference('selection', identity, digest)
         return digest
+
+    def _write_reference(self, kind, identity, digest):
+        reference = self.ref(kind, identity)
+        reference.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', dir=reference.parent,
+                                         delete=False) as output:
+            output.write(digest + '\n')
+        Path(output.name).replace(reference)
 
 
 def main():

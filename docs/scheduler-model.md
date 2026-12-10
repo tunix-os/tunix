@@ -1,6 +1,6 @@
 # EEVDF accounting models and CPU-local policy core
 
-Tunix runs CPU-local EEVDF by default (`SCHED_POLICY=eevdf`). `eevdf-shared` selects the experimental shared-domain adapter and `fifo` selects the comparison scheduler. See the [scheduler plan](scheduler-plan.md) for current placement policy.
+Tunix runs CPU-local EEVDF by default (`SCHED_POLICY=eevdf`), with [hierarchical workload accounting](scheduler-interactive.md#cpu-local-workload-fairness). `eevdf-shared` selects the experimental shared-domain adapter and `fifo` selects the comparison scheduler. See the [scheduler plan](scheduler-plan.md) for current placement policy.
 
 | Where to look | Question it answers |
 | --- | --- |
@@ -587,7 +587,7 @@ capacity are outside this implementation.
 At most once per 100 ms they derive a decaying preferred LLC, used only as a
 placement hint. Exec resets the hint; process lifetime owns its samples. This is
 not hierarchical scheduling or a group service entitlement. Kernel-owner threads
-are excluded. The option remains off by default; burst observations remain
+are excluded. The grouped EEVDF build enables the option by default. Burst observations remain
 telemetry and do not change weights or deadlines.
 
 ### Validation and remaining limits

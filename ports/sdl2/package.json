@@ -3,6 +3,7 @@
   "name": "sdl2",
   "package_name": "libsdl2-2.0-0",
   "package_version": "2.32.10",
+  "package_revision": 1,
   "build_system": "cmake",
   "source": {
     "kind": "archive",

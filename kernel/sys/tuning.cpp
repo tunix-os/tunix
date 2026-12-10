@@ -29,6 +29,9 @@ namespace sysv_msg = ipc::sysv_message_limits;
 namespace sem = ipc::sysv_semaphore_limits;
 namespace shm = ipc::sysv_shared_limits;
 
+// P9 qualified automatic short requests with the workload hierarchy.
+constexpr uint64_t short_bursts_default = TUNIX_SCHED_WORKLOAD_GROUPS;
+
 Setting settings[] = {
     {"vm.file_cache_pages", "pages", 0, cache::maximum_capacity, 0, 0},
     {"vm.readahead_pages", "pages", 0, 64, 64, 64},
@@ -114,7 +117,8 @@ Setting settings[] = {
     {"vm.physical_pages", "pages", 0, UINT64_MAX, 0, 0, false},
     {"vm.free_pages", "pages", 0, UINT64_MAX, 0, 0, false},
     {"kern.sched.request_ns", "ns", 250000, 20000000, 5000000, 5000000, bool(TUNIX_SCHED_EEVDF)},
-    {"kern.sched.short_bursts", "bool", 0, 1, 0, 0, bool(TUNIX_SCHED_EEVDF)},
+    {"kern.sched.short_bursts", "bool", 0, 1, short_bursts_default, short_bursts_default,
+     bool(TUNIX_SCHED_EEVDF)},
     {"kern.sched.input_wakeup", "bool", 0, 1, 0, 0, bool(TUNIX_SCHED_EEVDF)},
     {"kern.sched.idle_wake", "mode", 0, 2, 0, 0, bool(TUNIX_SCHED_EEVDF)},
     {"kern.sched.smt", "mode", 0, 2, 1, 1, bool(TUNIX_SCHED_EEVDF&& TUNIX_SCHED_LLC_ASSIST)},

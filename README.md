@@ -41,6 +41,11 @@ greeter. See the [Tunix Virtual VT guide](docs/tvvt.md).
 
 - **Display.** The VM prefers 1920×1080. Use `displayctl list` to inspect modes
   and `displayctl set 1280x720` as root to resize the console and GTK window.
+- **Doom.** Play the bundled Freedoom campaign from the TVVT terminal:
+
+  ```sh
+  chocolate-doom -iwad /usr/share/games/doom/freedoom1.wad
+  ```
 - **Network.** Demo uses QEMU NAT and DHCP. After creating a regular account
   with `useradd -m alice` and `passwd alice`, connect from the host with
   `ssh -p 2222 alice@127.0.0.1`. See the [SSH guide](docs/openssh.md).

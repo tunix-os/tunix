@@ -1,6 +1,7 @@
 # Scheduler comparison and measurement workflow
 
 CPU-local EEVDF with bounded LLC assistance (H1) is the development default.
+Use `SCHED_WORKLOAD_GROUPS=0` to reproduce these flat-EEVDF controls.
 `SCHED_LLC_ASSIST=0` selects the local baseline; `SCHED_POLICY=fifo` and
 `SCHED_POLICY=eevdf-shared` retain FIFO and shared-LLC EEVDF (H2) comparisons.
 Topology-aware placement is enabled; measured process hints (`SCHED_GROUP_LLC=1`)

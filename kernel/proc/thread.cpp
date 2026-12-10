@@ -1165,7 +1165,7 @@ Thread* create(Function function, void* context, x86::CpuId cpu) {
     return create(process::kernel_process(), function, context, cpu);
 }
 
-size_t admission_cost() {
+static size_t base_admission_cost() {
     const size_t state_pages = (x86::xstate::bytes() + 4095) / 4096;
     size_t affinity_bytes = secondary_schedulers.size / 64 * (2 * sizeof(uint64_t));
 #if TUNIX_SCHED_SHARED
@@ -1174,15 +1174,16 @@ size_t admission_cost() {
     return sizeof(Thread) + affinity_bytes + (24 + state_pages + 3) * 4096;
 }
 
-size_t admission_cost(const process::Process& process) {
-    auto cost = admission_cost();
+size_t admission_cost() {
+    auto cost = base_admission_cost();
 #if TUNIX_SCHED_WORKLOAD_GROUPS
-    if (process::origin(process) == task_resource::Origin::user)
-        cost += sched::WorkloadPath::levels * sizeof(sched::FairLane);
-#else
-    (void)process;
+    cost += sched::WorkloadPath::levels * sizeof(sched::FairLane);
 #endif
     return cost;
+}
+
+static size_t admission_cost(const process::Process& process) {
+    return process::origin(process) == task_resource::Origin::user ? admission_cost() : base_admission_cost();
 }
 
 // Reserve admission before preparing object storage, stacks and state.

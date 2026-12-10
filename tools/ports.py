@@ -840,45 +840,33 @@ class Ports:
                                              or (candidate.get('static_runtime') == sdk['static_runtime']
                                                  and candidate['selection_key'] == static_key)))))
 
-        previous = None
         if not rebuild and record.exists():
-            candidate = json.loads(record.read_text())
-            if (candidate.get('format') == 'tpkg' and matches(candidate)
-                    and candidate['files'] == inventory(package / 'root')):
-                previous = candidate
+            previous = json.loads(record.read_text())
+            if (previous.get('format') == 'tpkg' and matches(previous)
+                    and previous['files'] == inventory(package / 'root')):
+                # Keep the workspace's verified dependency bytes. Another
+                # workspace's compatible rebuild can have different output.
+                if self.cache and not self.cache.lookup('build', previous['build_key']):
+                    artifact = self.cache.publish(previous, package / 'root', bool(sdk['target']))
+                    atomic_json(package / 'artifact.json', dict(sha256=artifact, manifest=tpkg.key(previous)))
+                reason = 'exact build' if previous['build_key'] == key else 'compatible binary'
+                print(f'Port unchanged: {name} ({reason})')
+                return
+
         if not rebuild and self.cache:
-            # Use the same shared dependency payloads across staging workspaces.
-            # A different compatible local build can invalidate every dependent
-            # cache key even when its package version and ABI match.
             search = [('selection', selection_key), ('selection', static_key)] if compatible else []
-            if previous is None:
-                search.append(('build', key))
-            receipt = None
-            if previous is not None and search:
-                try:
-                    receipt = json.loads((package / 'artifact.json').read_bytes())
-                except (OSError, ValueError):
-                    pass
+            search.append(('build', key))
             for group, reference in search:
                 try:
                     cached = self.cache.lookup(group, reference)
                     if not cached:
                         continue
-                    if previous is not None and receipt == dict(sha256=cached[0], manifest=tpkg.key(previous)):
-                        break  # This workspace already holds the selected artifact.
                     archive = self.restore_package(name, cached, matches)
                     reason = 'exact build' if group == 'build' else 'compatible binary'
                     print(f'Reused tpkg: {name} ({reason}) {archive}')
                     return
                 except (OSError, tarfile.TarError, ValueError, KeyError, TypeError) as error:
                     print(f'Ignoring unusable tpkg cache entry for {name}: {error}', file=sys.stderr)
-        if previous is not None:
-            if self.cache and not self.cache.lookup('build', previous['build_key']):
-                artifact = self.cache.publish(previous, package / 'root', bool(sdk['target']))
-                atomic_json(package / 'artifact.json', dict(sha256=artifact, manifest=tpkg.key(previous)))
-            reason = 'exact build' if previous['build_key'] == key else 'compatible binary'
-            print(f'Port unchanged: {name} ({reason})')
-            return
         if binary_only:
             raise ValueError('no compatible binary package for ' + name)
         provenance = None

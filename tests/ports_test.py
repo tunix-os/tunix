@@ -538,17 +538,37 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     _, locked = tpkg_workflow.read_lock(split_lock)
     assert locked['split']['manifest'] == tpkg.key(manifest)
 
-    # Staging adopts the shared compatible payload even when an older local
-    # archive has the same build inputs. Later runs retain the verified copy.
+    # Publishing an exact rebuild must not churn the shared selection.
+    selected = split_build.cache.lookup('selection', manifest['selection_key'])
     shared = dict(manifest, files=inventory(variant))
     checksum = split_build.cache.publish(shared, variant, compatible=True)
-    split_build.execute('stage', ['split'], binary_only=True)
-    assert (split_build.build / 'ports-root/usr/bin/split-data').read_text() == (
-        'different archive with the same build inputs\n')
-    assert json.loads((package / 'artifact.json').read_bytes()) == {
-        'sha256': checksum, 'manifest': tpkg.key(shared)}
+    assert checksum != selected[0]
+    assert split_build.cache.lookup('selection', manifest['selection_key']) == selected
+    fresh = Ports(base / 'split-fresh', sdk, recipes, cache=cache)
+    fresh.execute('stage', ['split'], binary_only=True)
+    assert (fresh.build / 'ports-root/usr/bin/split-data').read_text() == 'original\n'
+
+    # A workspace also keeps its verified bytes if a legacy publisher has
+    # already moved the shared reference. This preserves downstream cache keys.
+    consumer, _, consumer_recipe = recipe('split-consumer')
+    consumer_recipe.pop('dependencies')
+    consumer_recipe['build_dependencies'] = ['split-dev']
+    (consumer / 'package.json').write_text(json.dumps(consumer_recipe))
+    split_build.execute('stage', ['split-consumer'])
+    consumer_manifest = split_build.build / 'packages/split-consumer/manifest.json'
+    consumer_inode = consumer_manifest.stat().st_ino
+    selection = split_build.cache.ref('selection', manifest['selection_key'])
+    selection.write_text(checksum + '\n')
     inode = (package / 'manifest.json').stat().st_ino
-    split_build.execute('stage', ['split'], binary_only=True)
+    split_build.execute('stage', ['split', 'split-dev', 'split-consumer'], binary_only=True)
     assert (package / 'manifest.json').stat().st_ino == inode
+    assert consumer_manifest.stat().st_ino == consumer_inode
+    assert (split_build.build / 'ports-root/usr/bin/split-data').read_text() == 'original\n'
+    assert (split_build.build / 'ports-root/usr/include/split.h').read_text() == 'original\n'
+
+    # A dangling selection can still be repaired on publication.
+    selection.write_text('0' * 64 + '\n')
+    repaired = split_build.cache.publish(shared, variant, compatible=True)
+    assert split_build.cache.lookup('selection', manifest['selection_key'])[0] == repaired
 
 print('PASS: pinned archives, ordered patches, source preservation, dependency caches, manifests and staging exclusion')

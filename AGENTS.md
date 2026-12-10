@@ -220,8 +220,8 @@ and required/AUTO/masked service profiles after scheduler/affinity changes.
 ## Desktop workload scheduling
 
 Read docs/desktop-performance-plan.md for P-stage experiments.
-`SCHED_WORKLOAD_GROUPS=1` enables CPU-local hierarchical EEVDF.
-The default remains flat. Run test-fair-hierarchy and
+CPU-local EEVDF accounts runnable workload groups by default.
+Use `SCHED_WORKLOAD_GROUPS=0` for the flat control. Run test-fair-hierarchy and
 benchmark-workload-fairness; compare Geany against the same 32-object
 build at 1, 8 and 32 jobs. Dependency diagnostics only justify a new
 handoff if they identify the blocked caller, exact runnable worker and

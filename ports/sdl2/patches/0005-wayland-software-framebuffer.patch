@@ -1,0 +1,287 @@
+Preserve the Wayland window on EGL probe failure and present software surfaces through wl_shm.
+
+--- a/src/video/SDL_video.c
++++ b/src/video/SDL_video.c
+@@ -1958,6 +1958,15 @@
+         flags &= ~SDL_WINDOW_FOREIGN;
+     }
+ 
++    /* Probe EGL before dropping a working Wayland software window. */
++    if (SDL_strcmp(_this->name, "wayland") == 0 &&
++        (flags & SDL_WINDOW_OPENGL) && !(window->flags & SDL_WINDOW_OPENGL)) {
++        if (SDL_GL_LoadLibrary(NULL) < 0) {
++            return -1;
++        }
++        loaded_opengl = SDL_TRUE;
++    }
++
+     /* Restore video mode, etc. */
+     if (!(window->flags & SDL_WINDOW_FOREIGN)) {
+         SDL_HideWindow(window);
+@@ -2000,7 +2009,7 @@
+         SDL_Vulkan_UnloadLibrary();
+     }
+ 
+-    if (need_gl_load) {
++    if (need_gl_load && !loaded_opengl) {
+         if (SDL_GL_LoadLibrary(NULL) < 0) {
+             return -1;
+         }
+@@ -2683,6 +2692,11 @@
+             attempt_texture_framebuffer = SDL_TRUE;
+         }
+     } else {
++        /* Prefer the native Wayland framebuffer for software surfaces. */
++        if (_this->CreateWindowFramebuffer && SDL_strcmp(_this->name, "wayland") == 0) {
++            attempt_texture_framebuffer = SDL_FALSE;
++        }
++
+         /* Check for platform specific defaults */
+ #if defined(__LINUX__)
+         /* On WSL, direct X11 is faster than using OpenGL for window framebuffers, so try to detect WSL and avoid texture framebuffer. */
+--- a/src/video/wayland/SDL_waylandshmbuffer.c
++++ b/src/video/wayland/SDL_waylandshmbuffer.c
+@@ -107,7 +107,7 @@
+ 
+ static void buffer_handle_release(void *data, struct wl_buffer *wl_buffer)
+ {
+-    /* NOP */
++    ((struct Wayland_SHMBuffer *)data)->busy = SDL_FALSE;
+ }
+ 
+ static struct wl_buffer_listener buffer_listener = {
+@@ -116,17 +116,30 @@
+ 
+ int Wayland_AllocSHMBuffer(int width, int height, struct Wayland_SHMBuffer *shmBuffer)
+ {
++    return Wayland_AllocSHMBufferWithFormat(width, height, WL_SHM_FORMAT_ARGB8888,
++                                            NULL, shmBuffer);
++}
++
++int Wayland_AllocSHMBufferWithFormat(int width, int height, Uint32 format,
++                                    struct wl_event_queue *queue,
++                                    struct Wayland_SHMBuffer *shmBuffer)
++{
+     SDL_VideoDevice *vd = SDL_GetVideoDevice();
+     SDL_VideoData *data = vd->driverdata;
+     struct wl_shm_pool *shm_pool;
+     int shm_fd;
+     int stride;
+-    const Uint32 SHM_FMT = WL_SHM_FORMAT_ARGB8888;
+ 
+     if (!shmBuffer) {
+         return SDL_InvalidParamError("shmBuffer");
+     }
+ 
++    /* The Wayland pool size and stride are signed 32-bit values. */
++    if (!data->shm || width <= 0 || height <= 0 ||
++        width > INT32_MAX / 4 || height > INT32_MAX / (width * 4)) {
++        return SDL_SetError("Invalid or unavailable Wayland shared framebuffer");
++    }
++
+     stride = width * 4;
+     shmBuffer->shm_data_size = stride * height;
+ 
+@@ -145,11 +158,20 @@
+     SDL_assert(shmBuffer->shm_data != NULL);
+ 
+     shm_pool = wl_shm_create_pool(data->shm, shm_fd, shmBuffer->shm_data_size);
+-    shmBuffer->wl_buffer = wl_shm_pool_create_buffer(shm_pool, 0, width, height, stride, SHM_FMT);
+-    wl_buffer_add_listener(shmBuffer->wl_buffer, &buffer_listener, shmBuffer);
+-
+-    wl_shm_pool_destroy(shm_pool);
+     close(shm_fd);
++    if (shm_pool) {
++        shmBuffer->wl_buffer = wl_shm_pool_create_buffer(shm_pool, 0, width, height, stride, format);
++        wl_shm_pool_destroy(shm_pool);
++    }
++    if (!shmBuffer->wl_buffer) {
++        Wayland_ReleaseSHMBuffer(shmBuffer);
++        return SDL_OutOfMemory();
++    }
++    if (queue) {
++        WAYLAND_wl_proxy_set_queue((struct wl_proxy *)shmBuffer->wl_buffer, queue);
++    }
++    shmBuffer->busy = SDL_FALSE;
++    wl_buffer_add_listener(shmBuffer->wl_buffer, &buffer_listener, shmBuffer);
+ 
+     return 0;
+ }
+--- a/src/video/wayland/SDL_waylandshmbuffer.h
++++ b/src/video/wayland/SDL_waylandshmbuffer.h
+@@ -20,15 +20,21 @@
+ #ifndef SDL_waylandshmbuffer_h_
+ #define SDL_waylandshmbuffer_h_
+ 
++struct wl_event_queue;
++
+ struct Wayland_SHMBuffer
+ {
+     struct wl_buffer *wl_buffer;
+     void *shm_data;
+     int shm_data_size;
++    SDL_bool busy;
+ };
+ 
+ /* Allocates an SHM buffer with the format WL_SHM_FORMAT_ARGB8888 */
+ extern int Wayland_AllocSHMBuffer(int width, int height, struct Wayland_SHMBuffer *shmBuffer);
++extern int Wayland_AllocSHMBufferWithFormat(int width, int height, Uint32 format,
++                                            struct wl_event_queue *queue,
++                                            struct Wayland_SHMBuffer *buffer);
+ extern void Wayland_ReleaseSHMBuffer(struct Wayland_SHMBuffer *shmBuffer);
+ 
+ #endif
+\ No newline at end of file
+--- a/src/video/wayland/SDL_waylandvideo.c
++++ b/src/video/wayland/SDL_waylandvideo.c
+@@ -276,6 +276,9 @@
+     device->SetWindowIcon = Wayland_SetWindowIcon;
+     device->GetWindowSizeInPixels = Wayland_GetWindowSizeInPixels;
+     device->DestroyWindow = Wayland_DestroyWindow;
++    device->CreateWindowFramebuffer = Wayland_CreateWindowFramebuffer;
++    device->UpdateWindowFramebuffer = Wayland_UpdateWindowFramebuffer;
++    device->DestroyWindowFramebuffer = Wayland_DestroyWindowFramebuffer;
+     device->SetWindowHitTest = Wayland_SetWindowHitTest;
+     device->FlashWindow = Wayland_FlashWindow;
+     device->HasScreenKeyboardSupport = Wayland_HasScreenKeyboardSupport;
+--- a/src/video/wayland/SDL_waylandwindow.c
++++ b/src/video/wayland/SDL_waylandwindow.c
+@@ -2287,12 +2287,115 @@
+     }
+ }
+ 
++struct Wayland_Framebuffer
++{
++    struct wl_event_queue *releases;
++    struct Wayland_SHMBuffer buffers[2];
++    void *pixels;
++};
++
++void Wayland_DestroyWindowFramebuffer(_THIS, SDL_Window *window)
++{
++    SDL_WindowData *wind = window->driverdata;
++    struct Wayland_Framebuffer *framebuffer = wind ? wind->framebuffer : NULL;
++
++    if (framebuffer) {
++        Wayland_ReleaseSHMBuffer(&framebuffer->buffers[0]);
++        Wayland_ReleaseSHMBuffer(&framebuffer->buffers[1]);
++        if (framebuffer->releases) {
++            WAYLAND_wl_event_queue_destroy(framebuffer->releases);
++        }
++        SDL_free(framebuffer->pixels);
++        SDL_free(framebuffer);
++        wind->framebuffer = NULL;
++    }
++}
++
++int Wayland_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format,
++                                    void **pixels, int *pitch)
++{
++    SDL_WindowData *wind = window->driverdata;
++    struct Wayland_Framebuffer *framebuffer;
++    const int width = wind->drawable_width;
++    const int height = wind->drawable_height;
++
++    Wayland_DestroyWindowFramebuffer(_this, window);
++    framebuffer = SDL_calloc(1, sizeof(*framebuffer));
++    if (!framebuffer) {
++        return SDL_OutOfMemory();
++    }
++    wind->framebuffer = framebuffer;
++    framebuffer->releases = WAYLAND_wl_display_create_queue(wind->waylandData->display);
++    if (!framebuffer->releases) {
++        Wayland_DestroyWindowFramebuffer(_this, window);
++        return SDL_OutOfMemory();
++    }
++
++    /* The compositor can keep the current buffer until we replace it. */
++    for (int i = 0; i < SDL_arraysize(framebuffer->buffers); ++i) {
++        if (Wayland_AllocSHMBufferWithFormat(width, height, WL_SHM_FORMAT_XRGB8888,
++                                             framebuffer->releases, &framebuffer->buffers[i]) < 0) {
++            Wayland_DestroyWindowFramebuffer(_this, window);
++            return -1;
++        }
++    }
++    framebuffer->pixels = SDL_calloc(1, framebuffer->buffers[0].shm_data_size);
++    if (!framebuffer->pixels) {
++        Wayland_DestroyWindowFramebuffer(_this, window);
++        return SDL_OutOfMemory();
++    }
++
++    *format = SDL_PIXELFORMAT_XRGB8888;
++    *pixels = framebuffer->pixels;
++    *pitch = width * 4;
++    return 0;
++}
++
++int Wayland_UpdateWindowFramebuffer(_THIS, SDL_Window *window, const SDL_Rect *rects, int numrects)
++{
++    SDL_WindowData *wind = window->driverdata;
++    struct Wayland_Framebuffer *framebuffer = wind->framebuffer;
++    struct wl_display *display = wind->waylandData->display;
++    struct Wayland_SHMBuffer *buffer;
++
++    if ((window->flags & SDL_WINDOW_HIDDEN) || numrects <= 0) {
++        return 0;
++    }
++    while (framebuffer->buffers[0].busy && framebuffer->buffers[1].busy) {
++        /* A configure handler could resize the window during presentation.
++           Dispatch only events for these buffer releases here. */
++        if (WAYLAND_wl_display_dispatch_queue(display, framebuffer->releases) < 0) {
++            return SDL_SetError("Wayland connection lost while waiting for a framebuffer");
++        }
++    }
++    buffer = &framebuffer->buffers[framebuffer->buffers[0].busy ? 1 : 0];
++
++    /* SDL owns a persistent drawing surface. Each rotating buffer needs the
++       full current image, while damage is relative to the previous commit. */
++    SDL_memcpy(buffer->shm_data, framebuffer->pixels, buffer->shm_data_size);
++    buffer->busy = SDL_TRUE;
++    wl_surface_attach(wind->surface, buffer->wl_buffer, 0, 0);
++    if (wl_compositor_get_version(wind->waylandData->compositor) >= 4) {
++        for (int i = 0; i < numrects; ++i) {
++            wl_surface_damage_buffer(wind->surface, rects[i].x, rects[i].y, rects[i].w, rects[i].h);
++        }
++    } else {
++        wl_surface_damage(wind->surface, 0, 0, wind->window_width, wind->window_height);
++    }
++    wl_surface_commit(wind->surface);
++    if (WAYLAND_wl_display_flush(display) < 0 && WAYLAND_wl_display_get_error(display)) {
++        return SDL_SetError("Wayland connection lost while presenting a framebuffer");
++    }
++    return 0;
++}
++
+ void Wayland_DestroyWindow(_THIS, SDL_Window *window)
+ {
+     SDL_VideoData *data = _this->driverdata;
+     SDL_WindowData *wind = window->driverdata;
+ 
+-    if (data) {
++    if (data && wind) {
++        Wayland_DestroyWindowFramebuffer(_this, window);
+ #ifdef SDL_VIDEO_OPENGL_EGL
+         if (wind->egl_surface) {
+             SDL_EGL_DestroySurface(_this, wind->egl_surface);
+--- a/src/video/wayland/SDL_waylandwindow.h
++++ b/src/video/wayland/SDL_waylandwindow.h
+@@ -93,6 +93,7 @@
+     struct xdg_toplevel_icon_v1 *xdg_toplevel_icon_v1;
+ 
+     struct Wayland_SHMBuffer icon;
++    struct Wayland_Framebuffer *framebuffer;
+ 
+     /* floating dimensions for restoring from maximized and fullscreen */
+     int floating_width, floating_height;
+@@ -147,6 +148,11 @@
+ extern int Wayland_SetWindowModalFor(_THIS, SDL_Window *modal_window, SDL_Window *parent_window);
+ extern void Wayland_SetWindowTitle(_THIS, SDL_Window *window);
+ extern void Wayland_DestroyWindow(_THIS, SDL_Window *window);
++extern int Wayland_CreateWindowFramebuffer(_THIS, SDL_Window *window, Uint32 *format,
++                                            void **pixels, int *pitch);
++extern int Wayland_UpdateWindowFramebuffer(_THIS, SDL_Window *window,
++                                            const SDL_Rect *rects, int numrects);
++extern void Wayland_DestroyWindowFramebuffer(_THIS, SDL_Window *window);
+ extern void Wayland_SuspendScreenSaver(_THIS);
+ extern void Wayland_SetWindowIcon(_THIS, SDL_Window *window, SDL_Surface *icon);
+ 

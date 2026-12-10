@@ -165,6 +165,10 @@ for a desktop without the panel or add `--panel /path/to/program` to choose a
 different panel. Within an existing Wayland session, run `tunix-desktop` to
 use the nested Pixman backend.
 
+SDL 2 applications such as Chocolate Doom use Wayland shared-memory buffers
+when EGL is unavailable. On the native EGL desktop, SDL can use GLES through
+Mesa and VirGL.
+
 | Component | Behavior |
 | --- | --- |
 | Background | The compositor opens a private connection for one `tvvt` client. Its controlling shell opens independent GUI connections through the public session socket. The app ID carries no background authority. |

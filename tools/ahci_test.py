@@ -538,7 +538,7 @@ def run(args):
             if 'AuthenticAMD' in Path('/proc/cpuinfo').read_text():
                 command[command.index('-cpu') + 1] += ',topoext=on'
             command[command.index('-machine') + 1] += ',smp-cache.0.cache=l3,smp-cache.0.topology=die'
-        if args.scheduler_probe:
+        if args.scheduler_probe or args.tvvt_native_latency:
             import interactive_fixture
             interactive_fixture.configure_topology(command, args.vcpu_pins)
         if args.nic:
@@ -584,7 +584,8 @@ def run(args):
             if measure_wayland:
                 # Disable host Mesa's threaded GL paths equally in both guests.
                 # Radeon worker LLC chasing can otherwise override test affinity.
-                command = ['env', 'GALLIUM_THREAD=0', 'mesa_glthread=false', *command]
+                from wayland_latency import renderer_environment
+                command = [*renderer_environment(), *command]
             (args.output / (label + '.command.json')).write_text(json.dumps(command, indent=2))
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=error,
                                        stderr=error, pass_fds=pass_fds)

@@ -28,7 +28,7 @@ and reject mutations with `ENOTSUP`.
 
 | Hint | Request renewal |
 | --- | --- |
-| `TU_LATENCY_AUTO` | Follows `kern.sched.short_bursts`, which defaults to off. |
+| `TU_LATENCY_AUTO` | Follows `kern.sched.short_bursts`, enabled by default with workload groups. |
 | `TU_LATENCY_INTERACTIVE` | Enables short-burst renewal for the thread. |
 | `TU_LATENCY_BATCH` | Always uses the normal configured request length. |
 
@@ -309,8 +309,9 @@ batches. These batches set the capture cadence.
 
 ## CPU-local workload fairness
 
-Build with `SCHED_WORKLOAD_GROUPS=1` to compare hierarchical EEVDF with
-the flat default. Each CPU schedules the runnable branches at its root,
+CPU-local EEVDF uses hierarchical workload accounting by default.
+Build with `SCHED_WORKLOAD_GROUPS=0` for the flat control. Each CPU
+schedules the runnable branches at its root,
 then applies EEVDF again within the selected workload until it reaches a
 thread. A sibling workload has one equal-weight scheduling entity at
 its parent regardless of how many workers it starts. A thread's nice
