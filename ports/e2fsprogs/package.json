@@ -86,6 +86,7 @@
       "{destdir}/usr/sbin/fsck.ext2"
     ]
   ],
+  "standalone_static_feature": "recovery",
   "features": {
     "recovery": {
       "default": false,

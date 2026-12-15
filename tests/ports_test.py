@@ -195,11 +195,40 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     assert not (compatible.work / 'sources').exists()
     assert json.loads((compatible.build / 'packages/binary/manifest.json').read_text()) == receipt
 
+    # Recovery executables keep the SDK baked into their static image. Only an
+    # explicitly selected standalone variant may reuse it across SDK changes.
+    checker, checker_source, checker_recipe = recipe('checker')
+    checker_recipe.update(standalone_static_feature='recovery',
+                          features={'recovery': {'default': False}})
+    (checker / 'package.json').write_text(json.dumps(checker_recipe))
+    (checker_source / 'start.c').write_text('void _start(void) { for (;;) {} }\n')
+    (checker_source / 'Makefile').write_text(
+        'all:\n\tgcc -nostdlib -static-pie -Wl,-z,shstk -o checker start.c\n'
+        'install:\n\tinstall -Dm755 checker $(DESTDIR)/usr/sbin/checker\n')
+    feature = ['checker.recovery=on']
+    recovery = Ports(base / 'recovery', sdk, recipes, cache=cache, features=feature)
+    recovery.execute('resolve', ['checker'])
+    receipt_path = 'packages/checker/manifest.json'
+    recovery_receipt = json.loads((recovery.build / receipt_path).read_text())
+    assert recovery_receipt['standalone_static'] and recovery_receipt['static_runtime']
+    producer.execute('resolve', ['checker'])
+    archive_input = sdk / 'sysroot/usr/lib/libc.a'
+    archive_input.write_bytes(b'changed SDK implementation')
+    new_recovery = Ports(base / 'new-recovery', sdk, recipes, cache=cache, features=feature)
+    rejected(lambda: new_recovery.execute('resolve', ['checker'], binary_only=True, exact=True))
+    new_recovery.execute('resolve', ['checker'], binary_only=True)
+    assert not (new_recovery.work / 'sources').exists()
+    assert json.loads((new_recovery.build / receipt_path).read_text()) == recovery_receipt
+    rejected(lambda: consumer.execute('resolve', ['checker'], binary_only=True))
+    archive_input.unlink()
+
     # A changed reviewed ABI must refuse both references in a fresh consumer.
     sdk_value['tpkg_target']['kernel_abi'] += 1
     sdk_meta.write_text(json.dumps(sdk_value))
     mismatch = Ports(base / 'mismatch', sdk, recipes, cache=cache)
     rejected(lambda: mismatch.execute('stage', ['binary'], binary_only=True))
+    recovery_mismatch = Ports(base / 'recovery-mismatch', sdk, recipes, cache=cache, features=feature)
+    rejected(lambda: recovery_mismatch.execute('resolve', ['checker'], binary_only=True))
     sdk_value['tpkg_target']['kernel_abi'] -= 1
     sdk_meta.write_text(json.dumps(sdk_value))
 

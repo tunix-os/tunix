@@ -276,13 +276,16 @@ Install `install-info` on the build host when selecting ports with Info manuals.
 ### Mesa development packages
 
 Mesa 26.3.1 builds with host Meson, Ninja 1.13 or newer, Bison, Flex, and
-Python with Mako and packaging. The Meson adapter uses the same isolated
+Python with Mako, packaging and PyYAML. The Meson adapter uses the same isolated
 target dependency view as other ports. Seed the Tunix cross compiler
 and C++ runtime packages first. `make -j32 port-build PORT=mesa-dev`
 produces the runtime libraries and development headers in tpkg. These
 packages are opt-in. `make -j32 test-mesa-egl MESA_TEST_VIRGL=0` exercises
 the software surfaceless EGL baseline. The experimental acceleration
 test enables the native VirGL adapter and requires the VirGL renderer.
+
+If a version manager or virtual environment takes precedence over the distro
+Python, check the build interpreter with `python3 -c 'import mako, packaging, yaml'`.
 
 ### Wayland packages
 

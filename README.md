@@ -19,7 +19,8 @@ On Debian or Ubuntu, install the host build and image tools:
 ```sh
 sudo apt install build-essential libssl-dev binutils openssl grub-common grub-pc-bin \
   grub-efi-amd64-bin ovmf dosfstools mtools e2fsprogs python3 python3-venv \
-  curl xz-utils zstd lzip texinfo ninja-build pkg-config libglib2.0-dev libpixman-1-dev \
+  python3-mako python3-packaging python3-yaml meson ninja-build bison flex \
+  curl xz-utils zstd lzip texinfo pkg-config libglib2.0-dev libpixman-1-dev \
   libgtk-3-dev gettext gperf sassc
 git submodule update --init -- busybox qemu
 make qemu-build
@@ -28,6 +29,10 @@ make check-tools
 # make -j"$(nproc)" gnu-packages
 make -j"$(nproc)" demo
 ```
+
+Graphics ports can build from source when their recipes or dependencies change.
+Use the [host Wayland scanner and Python setup](docs/ports.md#wayland-packages)
+when refreshing those packages.
 
 **Demo recreates its 16 GiB ext2 root on every launch**, including when
 `DEMO_ROOT_IMAGE` points to another file. Log in as `root` with an empty

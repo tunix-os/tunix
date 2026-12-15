@@ -71,6 +71,14 @@ the same. A staging workspace retains its verified compatible artifacts.
 New workspaces can use the shared selection, which remains stable across exact
 rebuilds while its cached archive is intact.
 
+The static recovery variants of e2fsprogs and dosfstools are self-contained.
+Their recipes opt in to reuse across SDK implementation changes with
+`standalone_static_feature`. The manifest retains the exact SDK and static
+runtime fingerprints used at build time. Compatible selection still checks
+the source, recipe, dependency payloads, compiler profile and target ABI.
+Changing any of these inputs or requesting an exact build refreshes the
+checker when the required artifact is absent.
+
 ## Maintaining the target contract
 
 `tools/tpkg-target.json` declares the reviewed host build target contract

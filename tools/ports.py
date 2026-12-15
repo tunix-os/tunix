@@ -758,6 +758,7 @@ class Ports:
             return
         source_name = recipe['name']
         name = recipe.get('package_name', source_name)
+        standalone_feature = recipe.pop('standalone_static_feature', None)
         enabled = {}
         for name_feature, options in sorted(recipe.get('features', {}).items()):
             default = options['default']
@@ -771,6 +772,10 @@ class Ports:
                         not all(isinstance(item, str) for item in arguments)):
                     raise ValueError('unsupported feature arguments: ' + name_feature)
                 recipe[field] = recipe.get(field, []) + arguments
+        if standalone_feature is not None and (not isinstance(standalone_feature, str) or
+                                               standalone_feature not in enabled):
+            raise ValueError('standalone_static_feature must name a port feature: ' + name)
+        standalone = enabled.get(standalone_feature, False)
         inputs = self.source_inputs(recipe, directory)
         source_spec, source_key, patches = inputs
         siblings = {output for output, _ in self.output_specs(recipe)}
@@ -799,6 +804,8 @@ class Ports:
             selection['headers'] = digest(self.sdk / 'sysroot/usr/include')
         if enabled:
             selection['features'] = enabled
+        if standalone:
+            selection['standalone_static'] = True
         selection_key = tpkg.key(selection)
         static_key = tpkg.key(dict(selection=selection_key, runtime=sdk['static_runtime']))
         host_tools = {name: dict(path=path, sha256=tpkg.file_hash(Path(path)))
@@ -833,12 +840,16 @@ class Ports:
         compatible = prefer_binary and bool(sdk['target'])
 
         def matches(candidate):
-            return (candidate['name'] == name and candidate['target'] == sdk['target']
-                    and (candidate['build_key'] == key
-                         or (compatible and ((candidate.get('static_runtime') is None
-                                              and candidate['selection_key'] == selection_key)
-                                             or (candidate.get('static_runtime') == sdk['static_runtime']
-                                                 and candidate['selection_key'] == static_key)))))
+            if candidate['name'] != name or candidate['target'] != sdk['target']:
+                return False
+            if candidate['build_key'] == key:
+                return True
+            if not compatible:
+                return False
+            runtime = candidate.get('static_runtime')
+            if candidate['selection_key'] == selection_key:
+                return runtime is None or (standalone and candidate.get('standalone_static') is True)
+            return runtime == sdk['static_runtime'] and candidate['selection_key'] == static_key
 
         if not rebuild and record.exists():
             previous = json.loads(record.read_text())
@@ -1048,9 +1059,12 @@ class Ports:
                 if info_index.is_file() and not info_index.is_symlink():
                     info_index.unlink()
             static_runtime = audit_payload(payload, efi_modules=(name == 'grub'))
+            if standalone and not static_runtime:
+                raise ValueError('standalone static variant has no audited static payload: ' + name)
             files = inventory(payload)
             manifest = dict(version=tpkg.FORMAT, format='tpkg', **tpkg.identity(dict(recipe, name=name)),
-                            build_key=key, selection_key=static_key if static_runtime else selection_key,
+                            build_key=key,
+                            selection_key=static_key if static_runtime and not standalone else selection_key,
                             static_runtime=sdk['static_runtime'] if static_runtime else None,
                             source_key=source_key, source=source_spec,
                             patches=[dict(name=patch.name, sha256=tpkg.file_hash(patch)) for patch in patches],
@@ -1059,6 +1073,8 @@ class Ports:
                             build_dependencies=tpkg.dependencies(recipe, 'build_dependencies'),
                             dependency_payloads=dependencies, sdk=sdk['exact'], host_tools=host_tools,
                             features=enabled, files=files)
+            if standalone:
+                manifest['standalone_static'] = True
             if 'capability_profiles' in recipe:
                 declarations = recipe['capability_profiles']
                 if not isinstance(declarations, list):

@@ -25,6 +25,7 @@
       "{destdir}/usr/share/licenses/dosfstools/COPYING"
     ]
   ],
+  "standalone_static_feature": "recovery",
   "features": {
     "recovery": {
       "default": false,
