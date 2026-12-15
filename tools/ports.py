@@ -6,6 +6,8 @@ developer's source checkout. Native binaries are never configure/test runners
 on the host: recipes name host tools or explicit guest-test orchestration.
 """
 import argparse
+from contextlib import ExitStack
+from dataclasses import dataclass
 import fcntl
 import hashlib
 import json
@@ -22,7 +24,11 @@ import tarfile
 import tempfile
 import zipfile
 from port_sources import fetch_file
+import port_contracts
+import port_inputs
 import tpkg
+import tpkg_abi as abi
+from port_resolver import Resolver
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -99,13 +105,16 @@ def inventory(tree):
     return result
 
 
-def merge(payload, destination, owners=None, owner='package', *, skip_info_index=False, exclude=()):
+def merge(payload, destination, owners=None, owner='package', *, skip_info_index=False, exclude=(),
+          expected_files=None):
     """Merge a package into host staging, refusing conflicting content or modes.
 
     Parent symlinks are never install destinations. Absolute target symlinks
     remain literal target paths; the host must not dereference them.
     """
     manifest = inventory(payload)
+    if expected_files is not None and manifest != expected_files:
+        raise ValueError('package payload changed before merge: ' + owner)
     owners = owners if owners is not None else {}
     for relative, entry in manifest.items():
         if relative in exclude:
@@ -322,6 +331,37 @@ with ExitStack() as files:
     return str(frontend)
 
 
+@dataclass
+class Source:
+    """One prepared-tree key, with read-only lookup pins for older packages."""
+    spec: dict
+    key: str
+    patches: list
+    legacy_keys: tuple
+
+
+@dataclass
+class Request:
+    """Source and policy inputs shared by all compatible binary selections."""
+    name: str
+    recipe: dict
+    directory: Path
+    source: Source
+    selection: dict
+    roots: list
+    supplements: tuple
+
+
+@dataclass
+class Build:
+    """Provenance of an exact source build in its private dependency view."""
+    key: str
+    selection_key: str
+    payloads: dict
+    host_tools: dict
+    tool_inputs: dict
+
+
 class Ports:
     """One serialized build workspace; independent Make builds use distinct roots."""
     def __init__(self, build, sdk=None, recipes=None, cache=None, features=()):
@@ -331,6 +371,8 @@ class Ports:
         self.cache = tpkg.Cache(cache) if cache is not None else None
         self.work = self.build / 'ports'
         self.work.mkdir(parents=True, exist_ok=True)
+        self._names = None
+        self._providers = None
         self.features = {}
         for value in features:
             match = re.fullmatch(r'([a-z0-9][a-z0-9+_.-]*)\.([a-z0-9_-]+)=(on|off)', value)
@@ -348,14 +390,17 @@ class Ports:
         value = json.loads(path.read_text())
         if value.get('version') != 1 or value.get('name') != path.parent.name:
             raise ValueError('unsupported/mismatched recipe: ' + str(path))
+        if self.recipes == ROOT / 'ports' and 'package_version' not in value:
+            raise ValueError('missing package_version: ' + str(path))
         packaging = path.with_name('package-outputs.json')
         if packaging.is_file():
             outputs = json.loads(packaging.read_text())
             if value.get('build_system') != 'native-product' or outputs.keys() - {
-                'package_revision', 'package_name', 'subpackages', 'provides', 'replaces'
+                'package_revision', 'package_name', 'abi_revision', 'subpackages', 'provides', 'replaces'
             }:
                 raise ValueError('invalid native product packaging: ' + str(packaging))
             value.update(outputs)
+        tpkg.identity(value)
         return value
 
     def output_specs(self, recipe):
@@ -366,24 +411,42 @@ class Ports:
                 raise ValueError('invalid or colliding package output: ' + name)
             yield name, spec
 
+    def recipe_index(self):
+        """Index binary aliases and split outputs once per workflow."""
+        index = {}
+        for path in sorted(self.recipes.glob('*/package.json')):
+            parent = self.source_recipe(path)
+            abi.revision(parent)
+            primary = parent.get('package_name', parent['name'])
+            aliases = {parent['name']: parent, primary: parent}
+            for output, spec in self.output_specs(parent):
+                abi.revision(spec)
+                runtime = spec.get('runtime_dependencies', [primary] if spec.get('debug') else [])
+                if output in aliases:
+                    raise ValueError('duplicate binary package: ' + output)
+                aliases[output] = dict(tpkg.identity(dict(parent, name=output)), version=1,
+                                       output=primary, runtime_dependencies=runtime,
+                                       provides=spec.get('provides', []))
+            for alias, recipe in aliases.items():
+                if not tpkg.TOKEN.fullmatch(alias) or alias in index:
+                    raise ValueError('invalid or duplicate binary package: ' + alias)
+                index[alias] = (recipe, path.parent)
+        return index
+
     def recipe(self, name):
         if not tpkg.TOKEN.fullmatch(name):
             raise ValueError('invalid port name: ' + name)
-        path = self.recipes / name / 'package.json'
-        if path.is_file():
-            value = self.source_recipe(path)
-            return value, path.parent
-        for path in sorted(self.recipes.glob('*/package.json')):
-            parent = self.source_recipe(path)
-            primary = parent.get('package_name', parent['name'])
-            if name == primary:
-                return parent, path.parent
-            for output, spec in self.output_specs(parent):
-                if name == output:
-                    runtime = spec.get('runtime_dependencies', [primary] if spec.get('debug') else [])
-                    return dict(tpkg.identity(dict(parent, name=name)), version=1, output=primary,
-                                runtime_dependencies=runtime), path.parent
-        raise ValueError('unknown port or package: ' + name)
+        if self._names is None:
+            path = self.recipes / name / 'package.json'
+            if path.is_file():
+                return self.source_recipe(path), path.parent
+            index = self.recipe_index()
+        else:
+            index = self._names
+        if name not in index:
+            raise ValueError('unknown port or package: ' + name)
+        recipe, directory = index[name]
+        return dict(recipe), directory
 
     def binary_name(self, name):
         recipe, _ = self.recipe(name)
@@ -415,7 +478,7 @@ class Ports:
                 # own runtime outputs do not belong in its input sysroot.
                 siblings = {output for output, _ in self.output_specs(recipe)}
                 dependencies = [dependency for dependency in dependencies if dependency not in siblings]
-                dependencies += tpkg.dependencies(recipe, 'build_dependencies')
+                dependencies += self.checked_dependencies(recipe, 'build_dependencies')
                 if 'output' in recipe:
                     dependencies.insert(0, recipe['output'])
             for dependency in dependencies:
@@ -428,8 +491,38 @@ class Ports:
             visit(name)
         return result
 
+    def checked_dependencies(self, recipe, kind):
+        if self._providers is None:
+            recipes = self._names or self.recipe_index()
+            providers = tpkg.providers({name: value for name, (value, _) in recipes.items()
+                                        if name == value.get('package_name', name)})
+            # Source aliases refer to the binary's actual version, even when
+            # it also declares an unversioned compatibility Provides.
+            for name, (value, _) in recipes.items():
+                binary = value.get('package_name', name)
+                if name != binary:
+                    providers[name] = [(binary, value)]
+            if self._names is not None:
+                self._providers = providers
+        else:
+            providers = self._providers
+        return list(dict.fromkeys(tpkg.resolve(recipe['name'], text, providers)
+                                  for text in tpkg.relations(recipe, kind)))
+
     def runtime_dependencies(self, recipe):
-        return [self.binary_name(name) for name in tpkg.dependencies(recipe, 'runtime_dependencies')]
+        return self.checked_dependencies(recipe, 'runtime_dependencies')
+
+    def runtime_relations(self, recipe):
+        """Keep all alternatives for native installs, including absent ports."""
+        names = self._names or self.recipe_index()
+        result = []
+        for text in tpkg.relations(recipe, 'runtime_dependencies'):
+            branches = []
+            for name, bounds in tpkg.alternatives(text):
+                binary = self.binary_name(name) if name in names else name
+                branches.append(binary + bounds)
+            result.append('|'.join(branches))
+        return list(dict.fromkeys(result))
 
     def source_spec(self, recipe, directory):
         """Resolve source pins into self-contained package provenance."""
@@ -465,6 +558,7 @@ class Ports:
     def source_inputs(self, recipe, directory):
         source = self.source_spec(recipe, directory)
         kind = source['kind']
+        legacy = []
         fingerprint = hashlib.sha256(b'prepared-source-v1\0' + json.dumps(source, sort_keys=True).encode())
         series = directory / 'patches/series'
         patches = []
@@ -486,11 +580,16 @@ class Ports:
                 if revision != source['commit']:
                     raise ValueError('submodule revision differs from recipe: ' + recipe['name'])
                 fingerprint.update(revision.encode())
-            fingerprint.update(digest(original).encode())
+            pins = port_inputs.checkout_pins(original)
+            for pin in pins[1:]:
+                previous = fingerprint.copy()
+                previous.update(pin.encode())
+                legacy.append(previous.hexdigest())
+            fingerprint.update(pins[0].encode())
         elif kind == 'gcc-product':
             # All split packages come from the same compiler configuration.
             for path in ('toolchain/patches/gcc-15.2.0.patch', 'tools/toolchain_products.py',
-                         'tools/toolchain_source.py', 'mk/ports.mk'):
+                         'tools/toolchain_source.py', 'mk/gnu-cross.mk'):
                 fingerprint.update((ROOT / path).read_bytes())
         elif kind == 'archive':
             checksum = source['sha256']
@@ -498,12 +597,12 @@ class Ports:
                 raise ValueError('invalid archive checksum')
         else:
             raise ValueError('unsupported source kind: ' + kind)
-        return source, fingerprint.hexdigest(), patches
+        return Source(source, fingerprint.hexdigest(), patches, tuple(legacy))
 
     def prepare(self, name, inputs=None):
         if inputs is None:
             inputs = self.source_inputs(*self.recipe(name))
-        source, key, patches = inputs
+        source, key, patches = inputs.spec, inputs.key, inputs.patches
         kind = source['kind']
         if kind == 'gcc-product':
             products = Path(os.environ.get('GNU_PRODUCTS', self.build / 'gnu-cross/products'))
@@ -626,8 +725,10 @@ class Ports:
         # SDK export and the port workflow hold the existing SDK lock. Record
         # one exact snapshot per command, even when building a whole closure.
         runtime = [self.sdk / 'sysroot/usr/lib' / name for name in ('libc.a', 'crt1.o')]
+        headers = inventory(self.sdk / 'sysroot/usr/include')
         return {
             'exact': digest(self.sdk),
+            'headers': {'usr/include/' + path: entry for path, entry in headers.items()},
             'target': metadata.get('tpkg_target'),
             'tools': {name: metadata[name] for name in ('cc', 'ld', 'ar', 'ranlib', 'nm', 'strip', 'readelf')
                       if name in metadata},
@@ -667,14 +768,19 @@ class Ports:
             stage.rename(package)
         return archive
 
-    def publish_outputs(self, manifest, recipe, payload):
+    def publish_outputs(self, stage, manifest, recipe, dependencies, contracts, opened):
+        # Keep all outputs available until we have bound imports between
+        # siblings. A failed contract check cannot publish a partial group.
+        payload = stage / 'root'
         outputs = sorted(self.output_specs(recipe))
-        # Debug extraction must see the original files before other outputs
-        # move them out of the staging tree.
-        for name, spec in sorted(outputs, key=lambda output: not output[1].get('debug')):
-            with tempfile.TemporaryDirectory(prefix=name + '-', dir=payload.parent) as temporary:
-                stage = Path(temporary)
-                root = stage / 'root'
+        records = {manifest['name']: manifest}
+        stages = {manifest['name']: stage}
+        revisions = {manifest['name']: abi.revision(recipe)}
+        with ExitStack() as work:
+            for name, spec in sorted(outputs, key=lambda output: not output[1].get('debug')):
+                temporary = work.enter_context(tempfile.TemporaryDirectory(prefix=name + '-', dir=payload.parent))
+                stages[name] = Path(temporary)
+                root = stages[name] / 'root'
                 root.mkdir()
                 split_output(payload, root, spec)
                 files = inventory(root)
@@ -684,44 +790,42 @@ class Ports:
                 manifest.setdefault('outputs', {})[name] = key
                 output = dict(manifest, name=name, build_key=key, selection_key=key, files=files,
                               build_dependencies=[manifest['name']],
-                              dependency_payloads={}, runtime_dependencies=self.runtime_dependencies(spec))
+                              dependency_payloads={}, runtime_dependencies=self.runtime_relations(spec))
                 for field in ('capability_profiles', 'config_files', 'provides', 'conflicts',
                               'breaks', 'replaces', 'replaces_files', 'outputs'):
                     output.pop(field, None)
                     if field in spec:
                         output[field] = spec[field]
                 if spec.get('debug'):
-                    # Bind to the exact executable bytes, including across
-                    # builds which share a version but have different addresses.
                     executables = {path: tpkg.file_hash(payload / path) for path in spec['debug']}
                     debug_abi = manifest['name'] + '-symbols-' + tpkg.key(executables)
                     manifest.setdefault('provides', []).append(debug_abi)
                     output['runtime_dependencies'] = [debug_abi]
-                self.publish_package(stage, output)
-
-    def build_output(self, name, parent, sdk, binary_only):
-        packages = self.build / 'packages'
-        record = json.loads((packages / parent / 'manifest.json').read_bytes())
-        key = record['outputs'][name]
-        package = packages / name
-        local = package / 'manifest.json'
-        if local.is_file():
-            manifest = json.loads(local.read_bytes())
-            if manifest['build_key'] == key and manifest['files'] == inventory(package / 'root'):
-                if self.cache and not self.cache.lookup('build', key):
-                    self.cache.publish(manifest, package / 'root', False)
-                print(f'Port unchanged: {name} (matching output)')
-                return
-        reference = self.cache.lookup('build', key) if self.cache else None
-        if reference:
-            archive = self.restore_package(name, reference, lambda m: m['name'] == name
-                                           and m['build_key'] == key and m['target'] == sdk['target'])
-            print(f'Reused tpkg: {name} (matching output) {archive}')
-            return
-        if binary_only:
-            raise ValueError('no cached output for ' + name)
-        # A partial cache can contain the base archive alone.
-        self.build_port(parent, sdk, rebuild=True)
+                records[name] = output
+                revisions[name] = abi.revision(spec) if 'abi_revision' in spec else abi.revision(recipe)
+            manifest['files'] = inventory(payload)
+            images = {name: abi.scan(stages[name] / 'root', record['files'])
+                      for name, record in records.items()}
+            interfaces = port_contracts.describe(records, images, contracts, revisions,
+                                                 self.resolver.contracts.runtime)
+            for name, record in records.items():
+                record['interfaces'] = interfaces[name]
+                closure = self.plan([name], runtime_only=True)
+                undeclared = interfaces[name]['dependencies'].keys() - set(closure)
+                if undeclared:
+                    raise ValueError(f'{name}: undeclared runtime provider {min(undeclared)}')
+            # On notification failure any input visible in this sysroot
+            # could have been used. A copied compiler/guest product has no
+            # local build steps unless it also declares install commands.
+            copy_only = port_contracts.packaged_product(manifest) and not recipe.get('install_commands')
+            declared = set() if copy_only else {entry['name'] for entry in dependencies}
+            manifest['build_inputs'] = port_inputs.capture(dependencies, opened, declared)
+            for dependency, inputs in manifest['build_inputs'].items():
+                inputs['source_tree'] = self.resolver.source_tree(dependency)
+                inputs['revision'] = contracts[dependency]['revision']
+            for name in manifest.get('outputs', {}):
+                self.publish_package(stages[name], records[name])
+            self.publish_package(stage, manifest)
 
     def native_product(self, name, directory, selection, source_spec):
         expected = dict(recipe=digest(directory, skip=directory / 'package-outputs.json'),
@@ -751,11 +855,8 @@ class Ports:
                 return source, provenance
         raise ValueError('no matching native product; build the saved product with make gnu-' + name)
 
-    def build_port(self, name, sdk, prefer_binary=False, binary_only=False, rebuild=False):
+    def request(self, name, sdk):
         recipe, directory = self.recipe(name)
-        if recipe.get('output'):
-            self.build_output(name, recipe['output'], sdk, binary_only)
-            return
         source_name = recipe['name']
         name = recipe.get('package_name', source_name)
         standalone_feature = recipe.pop('standalone_static_feature', None)
@@ -777,24 +878,22 @@ class Ports:
             raise ValueError('standalone_static_feature must name a port feature: ' + name)
         standalone = enabled.get(standalone_feature, False)
         inputs = self.source_inputs(recipe, directory)
-        source_spec, source_key, patches = inputs
         siblings = {output for output, _ in self.output_specs(recipe)}
-        roots = [dependency for dependency in self.runtime_dependencies(recipe)
-                 if dependency not in siblings] + tpkg.dependencies(recipe, 'build_dependencies')
-        dependency_records = [json.loads((self.build / 'packages' / d / 'manifest.json').read_text())
-                              for d in self.plan(roots)]
-        dependencies = {record['name']: tpkg.key(record['files']) for record in dependency_records}
+        runtime = self.runtime_dependencies(recipe)
+        roots = [dependency for dependency in runtime
+                 if dependency not in siblings] + self.checked_dependencies(recipe, 'build_dependencies')
         # Exclude test orchestration from artifact identity. The runner still
         # picks up these changes on the next port-test invocation.
         build_recipe = {k: v for k, v in recipe.items() if k not in ('guest_test', 'test_dependencies')}
-        selection = dict(format=tpkg.FORMAT, source=source_key,
-                         recipe=build_recipe, supplemental=digest(directory, skip=directory / 'package.json'),
-                         dependencies=dependencies, target=sdk['target'], profile=sdk['profile'])
+        supplements = port_inputs.checkout_pins(directory, recipe=True)
+        selection = dict(format=tpkg.FORMAT, source=inputs.key,
+                         recipe=build_recipe, supplemental=supplements[0],
+                         target=sdk['target'], profile=sdk['profile'])
         if recipe.get('subpackages'):
             selection['output_format'] = 2
         # A legacy dependency can now resolve to a different binary name.
-        if self.runtime_dependencies(recipe) != tpkg.dependencies(recipe, 'runtime_dependencies'):
-            selection['runtime_packages'] = self.runtime_dependencies(recipe)
+        if runtime != tpkg.preferred_names(recipe, 'runtime_dependencies'):
+            selection['runtime_packages'] = runtime
         if recipe.get('build_system') == 'native-product':
             # The release checksum alone does not identify native configure
             # choices or the build script executed by the target compiler.
@@ -806,8 +905,12 @@ class Ports:
             selection['features'] = enabled
         if standalone:
             selection['standalone_static'] = True
-        selection_key = tpkg.key(selection)
-        static_key = tpkg.key(dict(selection=selection_key, runtime=sdk['static_runtime']))
+        return Request(name, recipe, directory, inputs, selection, roots, supplements)
+
+    def exact_build(self, request, sdk, dependency_records):
+        recipe = request.recipe
+        dependencies = {record['name']: tpkg.key(record['files']) for record in dependency_records}
+        selection_key = tpkg.key(dict(request.selection, dependencies=dependencies))
         host_tools = {name: dict(path=path, sha256=tpkg.file_hash(Path(path)))
                       for name in recipe.get('host_tools', ['make']) if (path := shutil.which(name))}
         host_cc = os.environ.get('HOST_CC', 'gcc')
@@ -831,58 +934,24 @@ class Ports:
             path = shutil.which(words[0]) if words else None
             tool_inputs[role] = dict(command=command, path=path,
                                      sha256=tpkg.file_hash(Path(path)) if path else None)
+        # A semantic break can require a new link even with byte-identical
+        # supplier files. Include it in exact provenance as well as admission.
+        revisions = {name: self.resolver.choices[name].interface['revision'] for name in dependencies}
         key = tpkg.key(dict(selection=selection_key, sdk=sdk['exact'], host_tools=host_tools,
+                             dependency_revisions=revisions,
                              tools=tool_inputs,
-                             framework=[tpkg.file_hash(Path(__file__)),
-                                        tpkg.file_hash(Path(__file__).with_name('port_sources.py'))]))
-        package = self.build / 'packages' / name
-        record = package / 'manifest.json'
-        compatible = prefer_binary and bool(sdk['target'])
+                             framework=[tpkg.file_hash(Path(__file__).with_name(module))
+                                        for module in ('ports.py', 'port_sources.py', 'port_inputs.py',
+                                                       'port_contracts.py', 'tpkg_abi.py')]))
+        return Build(key, selection_key, dependencies, host_tools, tool_inputs)
 
-        def matches(candidate):
-            if candidate['name'] != name or candidate['target'] != sdk['target']:
-                return False
-            if candidate['build_key'] == key:
-                return True
-            if not compatible:
-                return False
-            runtime = candidate.get('static_runtime')
-            if candidate['selection_key'] == selection_key:
-                return runtime is None or (standalone and candidate.get('standalone_static') is True)
-            return runtime == sdk['static_runtime'] and candidate['selection_key'] == static_key
-
-        if not rebuild and record.exists():
-            previous = json.loads(record.read_text())
-            if (previous.get('format') == 'tpkg' and matches(previous)
-                    and previous['files'] == inventory(package / 'root')):
-                # Keep the workspace's verified dependency bytes. Another
-                # workspace's compatible rebuild can have different output.
-                if self.cache and not self.cache.lookup('build', previous['build_key']):
-                    artifact = self.cache.publish(previous, package / 'root', bool(sdk['target']))
-                    atomic_json(package / 'artifact.json', dict(sha256=artifact, manifest=tpkg.key(previous)))
-                reason = 'exact build' if previous['build_key'] == key else 'compatible binary'
-                print(f'Port unchanged: {name} ({reason})')
-                return
-
-        if not rebuild and self.cache:
-            search = [('selection', selection_key), ('selection', static_key)] if compatible else []
-            search.append(('build', key))
-            for group, reference in search:
-                try:
-                    cached = self.cache.lookup(group, reference)
-                    if not cached:
-                        continue
-                    archive = self.restore_package(name, cached, matches)
-                    reason = 'exact build' if group == 'build' else 'compatible binary'
-                    print(f'Reused tpkg: {name} ({reason}) {archive}')
-                    return
-                except (OSError, tarfile.TarError, ValueError, KeyError, TypeError) as error:
-                    print(f'Ignoring unusable tpkg cache entry for {name}: {error}', file=sys.stderr)
-        if binary_only:
-            raise ValueError('no compatible binary package for ' + name)
+    def build_port(self, request, build, sdk, dependency_records, interfaces):
+        name, directory, recipe = request.name, request.directory, request.recipe
+        inputs, selection = request.source, request.selection
+        source_name = recipe['name']
         provenance = None
         if recipe.get('build_system') == 'native-product':
-            source, provenance = self.native_product(name, directory, selection, source_spec)
+            source, provenance = self.native_product(name, directory, selection, inputs.spec)
         else:
             source, _ = self.prepare(source_name, inputs)
         # Each port gets an isolated dependency view. Adding a later port must
@@ -894,7 +963,25 @@ class Ports:
         shutil.copytree(self.sdk, view, symlinks=True)
         for dependency in dependency_records:
             merge(self.build / 'packages' / dependency['name'] / 'root', view / 'sysroot',
-                  skip_info_index=True)
+                  owner=dependency['name'], skip_info_index=True, expected_files=dependency['files'])
+        package = self.build / 'packages' / name
+        package.parent.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=name + '-', dir=package.parent) as temporary:
+            stage = Path(temporary)
+            with port_inputs.observe(view / 'sysroot', dependency_records, sdk['headers']) as opened:
+                manifest = self.compile_port(request, build, sdk, view, source, provenance, stage)
+            if not manifest.get('standalone_static') and not port_contracts.packaged_product(manifest):
+                headers = port_inputs.selection(sdk['headers'], opened)
+                if headers['paths']:
+                    manifest['sdk_headers'] = headers
+            self.publish_outputs(stage, manifest, recipe, dependency_records, interfaces, opened)
+
+    def compile_port(self, request, build, sdk, view, source, provenance, stage):
+        name, directory, recipe = request.name, request.directory, request.recipe
+        inputs = request.source
+        key, tool_inputs = build.key, build.tool_inputs
+        enabled = request.selection.get('features', {})
+        standalone = request.selection.get('standalone_static', False)
         environment = self.environment(recipe, directory, view)
         output = self.work / 'build' / (name + '-' + key[:20])
         if output.exists():
@@ -1019,104 +1106,110 @@ class Ports:
                 make_tools.append(f"{variable}={shlex.quote(compiler)} --sysroot={shlex.quote(str(view / 'sysroot'))}")
         if system not in ('meson', 'data', 'gcc-product', 'native-product'):
             run(['make', *make_tools, *recipe.get('make_args', [])])
-        package.parent.mkdir(exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=name + '-', dir=package.parent) as temporary:
-            stage = Path(temporary)
-            payload = stage / 'root'
-            payload.mkdir()
-            if system in ('gcc-product', 'native-product'):
-                shutil.copytree(source, payload, symlinks=True, dirs_exist_ok=True)
-            elif system == 'meson':
-                run(['meson', 'install', '-C', 'meson', '--destdir', str(payload), '--no-rebuild',
-                     *recipe.get('install_args', [])])
-            elif 'install_files' in recipe:
-                # Reduced existing ports can declare their supported payload
-                # instead of upstream install rules building extra examples.
-                for entry in recipe['install_files']:
-                    relative = Path(entry['to'])
-                    if relative.is_absolute() or '..' in relative.parts:
-                        raise ValueError('invalid install destination: ' + str(relative))
-                    target = payload / relative
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile((source if entry.get('source') else output) / entry['from'], target)
-                    target.chmod(int(entry.get('mode', '644'), 8))
-                for installed in payload.rglob('*'):
-                    if installed.is_dir():
-                        installed.chmod(0o755)
-            else:
-                run(['make', *make_tools, 'DESTDIR=' + str(payload), 'PREFIX=/usr', *recipe.get('install_args', []), recipe.get('install_target', 'install')])
-            # Trusted, explicit host tools can generate package data (notably
-            # terminfo) after cross-install. Never run a target-side generator.
-            substitutions = dict(destdir=str(payload), source=str(source),
-                                 recipe=str(directory), output=str(output), sdk=str(view))
-            for command in recipe.get('install_commands', []):
-                if not isinstance(command, list) or not command or not all(isinstance(a, str) for a in command):
-                    raise ValueError('invalid install command: ' + name)
-                run([argument.format_map(substitutions) for argument in command])
-            # The Info menu is an assembly output, never owned by a package.
-            info_index = payload / 'usr/share/info/dir'
-            if not any(parent.is_symlink() for parent in info_index.parents if parent != payload):
-                if info_index.is_file() and not info_index.is_symlink():
-                    info_index.unlink()
-            static_runtime = audit_payload(payload, efi_modules=(name == 'grub'))
-            if standalone and not static_runtime:
-                raise ValueError('standalone static variant has no audited static payload: ' + name)
-            files = inventory(payload)
-            manifest = dict(version=tpkg.FORMAT, format='tpkg', **tpkg.identity(dict(recipe, name=name)),
-                            build_key=key,
-                            selection_key=static_key if static_runtime and not standalone else selection_key,
-                            static_runtime=sdk['static_runtime'] if static_runtime else None,
-                            source_key=source_key, source=source_spec,
-                            patches=[dict(name=patch.name, sha256=tpkg.file_hash(patch)) for patch in patches],
-                            target=sdk['target'],
-                            profile=sdk['profile'], tool_inputs=tool_inputs, runtime_dependencies=self.runtime_dependencies(recipe),
-                            build_dependencies=tpkg.dependencies(recipe, 'build_dependencies'),
-                            dependency_payloads=dependencies, sdk=sdk['exact'], host_tools=host_tools,
-                            features=enabled, files=files)
-            if standalone:
-                manifest['standalone_static'] = True
-            if 'capability_profiles' in recipe:
-                declarations = recipe['capability_profiles']
-                if not isinstance(declarations, list):
-                    raise ValueError('capability_profiles must be an array of declarations')
-                for declaration in declarations:
-                    required = {'name', 'entry', 'launcher_uid', 'uid', 'gid', 'family', 'port'}
-                    optional = {'grants', 'modules', 'arguments'}
-                    if (not isinstance(declaration, dict) or not required <= declaration.keys()
-                            or declaration.keys() - required - optional):
-                        raise ValueError('invalid capability profile declaration')
-                    for field in optional & declaration.keys():
-                        if not isinstance(declaration[field], list) or not all(isinstance(v, str) for v in declaration[field]):
-                            raise ValueError('profile ' + field + ' must be an array of strings')
-                    entry = declaration['entry']
-                    if not isinstance(entry, str) or not entry.startswith('/') or files.get(entry[1:], {}).get('kind') != 'file':
-                        raise ValueError('profile entry must name an installed regular file')
-                manifest['capability_profiles'] = declarations
-            for field in ('runtime_requirements', 'provides', 'conflicts', 'breaks',
-                          'replaces', 'replaces_files', 'config_files'):
-                if field not in recipe:
-                    continue
-                values = recipe[field]
-                if not isinstance(values, list) or any(not isinstance(v, str) or not v for v in values):
-                    raise ValueError('invalid package metadata ' + field)
-                if field == 'config_files':
-                    if any(files.get(v, {}).get('kind') != 'file' for v in values):
-                        raise ValueError('config_files must name regular payload files')
-                manifest['runtime_dependencies' if field == 'runtime_requirements' else field] = values
-            if provenance is not None:
-                manifest['native_product'] = provenance
-            self.publish_outputs(manifest, recipe, payload)
-            manifest['files'] = inventory(payload)
-            self.publish_package(stage, manifest)
+        payload = stage / 'root'
+        payload.mkdir()
+        if system in ('gcc-product', 'native-product'):
+            shutil.copytree(source, payload, symlinks=True, dirs_exist_ok=True)
+        elif system == 'meson':
+            run(['meson', 'install', '-C', 'meson', '--destdir', str(payload), '--no-rebuild',
+                 *recipe.get('install_args', [])])
+        elif 'install_files' in recipe:
+            # Reduced existing ports can declare their supported payload
+            # instead of upstream install rules building extra examples.
+            for entry in recipe['install_files']:
+                relative = Path(entry['to'])
+                if relative.is_absolute() or '..' in relative.parts:
+                    raise ValueError('invalid install destination: ' + str(relative))
+                target = payload / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile((source if entry.get('source') else output) / entry['from'], target)
+                target.chmod(int(entry.get('mode', '644'), 8))
+            for installed in payload.rglob('*'):
+                if installed.is_dir():
+                    installed.chmod(0o755)
+        else:
+            run(['make', *make_tools, 'DESTDIR=' + str(payload), 'PREFIX=/usr', *recipe.get('install_args', []), recipe.get('install_target', 'install')])
+        # Trusted, explicit host tools can generate package data (notably
+        # terminfo) after cross-install. Never run a target-side generator.
+        substitutions = dict(destdir=str(payload), source=str(source),
+                             recipe=str(directory), output=str(output), sdk=str(view))
+        for command in recipe.get('install_commands', []):
+            if not isinstance(command, list) or not command or not all(isinstance(a, str) for a in command):
+                raise ValueError('invalid install command: ' + name)
+            run([argument.format_map(substitutions) for argument in command])
+        # The Info menu is an assembly output, never owned by a package.
+        info_index = payload / 'usr/share/info/dir'
+        if not any(parent.is_symlink() for parent in info_index.parents if parent != payload):
+            if info_index.is_file() and not info_index.is_symlink():
+                info_index.unlink()
+        static_runtime = audit_payload(payload, efi_modules=(name == 'grub'))
+        selection_key = build.selection_key
+        if static_runtime and not standalone:
+            selection_key = tpkg.key(dict(selection=selection_key, runtime=sdk['static_runtime']))
+        if standalone and not static_runtime:
+            raise ValueError('standalone static variant has no audited static payload: ' + name)
+        files = inventory(payload)
+        manifest = dict(version=tpkg.FORMAT, format='tpkg', **tpkg.identity(dict(recipe, name=name)),
+                        build_key=key, request_key=tpkg.key(request.selection),
+                        selection_key=selection_key,
+                        static_runtime=sdk['static_runtime'] if static_runtime else None,
+                        source_key=inputs.key, source=inputs.spec,
+                        patches=[dict(name=patch.name, sha256=tpkg.file_hash(patch)) for patch in inputs.patches],
+                        target=sdk['target'],
+                        profile=sdk['profile'], tool_inputs=tool_inputs, runtime_dependencies=self.runtime_relations(recipe),
+                        build_dependencies=tpkg.relations(recipe, 'build_dependencies'),
+                        dependency_payloads=build.payloads, sdk=sdk['exact'], host_tools=build.host_tools,
+                        features=enabled, files=files)
+        if standalone:
+            manifest['standalone_static'] = True
+        if 'capability_profiles' in recipe:
+            declarations = recipe['capability_profiles']
+            if not isinstance(declarations, list):
+                raise ValueError('capability_profiles must be an array of declarations')
+            for declaration in declarations:
+                required = {'name', 'entry', 'launcher_uid', 'uid', 'gid', 'family', 'port'}
+                optional = {'grants', 'modules', 'arguments'}
+                if (not isinstance(declaration, dict) or not required <= declaration.keys()
+                        or declaration.keys() - required - optional):
+                    raise ValueError('invalid capability profile declaration')
+                for field in optional & declaration.keys():
+                    if not isinstance(declaration[field], list) or not all(isinstance(v, str) for v in declaration[field]):
+                        raise ValueError('profile ' + field + ' must be an array of strings')
+                entry = declaration['entry']
+                if not isinstance(entry, str) or not entry.startswith('/') or files.get(entry[1:], {}).get('kind') != 'file':
+                    raise ValueError('profile entry must name an installed regular file')
+            manifest['capability_profiles'] = declarations
+        for field in ('runtime_requirements', 'provides', 'conflicts', 'breaks',
+                      'replaces', 'replaces_files', 'config_files'):
+            if field not in recipe:
+                continue
+            values = recipe[field]
+            if not isinstance(values, list) or any(not isinstance(v, str) or not v for v in values):
+                raise ValueError('invalid package metadata ' + field)
+            if field == 'config_files':
+                if any(files.get(v, {}).get('kind') != 'file' for v in values):
+                    raise ValueError('config_files must name regular payload files')
+            manifest['runtime_dependencies' if field == 'runtime_requirements' else field] = list(values)
+        if provenance is not None:
+            manifest['native_product'] = provenance
+        return manifest
 
     def assemble(self, runtime, selected):
         packages = self.build / 'packages'
         self.assemble_payloads({
-            name: (json.loads((packages / name / 'manifest.json').read_text()),
-                   packages / name / 'root') for name in runtime
+            name: (self.resolver.choices[name].installed(), packages / name / 'root')
+            for name in runtime
         }, selected)
 
+    def check_interfaces(self, runtime):
+        tpkg.check_versions({name: record for name, (record, _) in runtime.items()})
+        interfaces = {name: manifest['interfaces'] for name, (manifest, _) in runtime.items()
+                      if 'interfaces' in manifest}
+        interfaces['@runtime'] = abi.runtime_interface(self.sdk / 'sysroot/lib/libc.so.1')
+        abi.check_runtime(interfaces)
+
     def assemble_payloads(self, runtime, selected):
+        self.check_interfaces(runtime)
         stage = self.build / 'ports-root'
         with tempfile.TemporaryDirectory(dir=self.build) as temporary:
             assembled = Path(temporary) / 'root'
@@ -1146,7 +1239,7 @@ class Ports:
                     owners[str(path.relative_to(assembled))] = ['@sdk']
             for name, (manifest, root) in runtime.items():
                 merge(root, assembled, owners, name,
-                      skip_info_index=True)
+                      skip_info_index=True, expected_files=manifest['files'])
             generate_info_index(assembled, owners)
             from tpkg_image import ASSEMBLY
             if os.path.lexists(assembled / ASSEMBLY):
@@ -1161,12 +1254,22 @@ class Ports:
         print('Assembled selected ports: ' + str(stage))
 
     def execute(self, action, names, binary_only=False, exact=False):
+        self._names = self.recipe_index()
+        try:
+            return self.run(action, names, binary_only, exact)
+        finally:
+            self._names = None
+            self._providers = None
+
+    def run(self, action, names, binary_only, exact):
         selected = list(names)
         if action == 'test':
             for name in names:
-                selected.extend(tpkg.dependencies(self.recipe(name)[0], 'test_dependencies'))
-        order = self.plan(selected)
-        if {self.binary_name(name) for name, _ in self.features} - set(order):
+                selected.extend(self.checked_dependencies(self.recipe(name)[0], 'test_dependencies'))
+        runtime = self.plan(selected, runtime_only=True)
+        full = action in ('fetch', 'build', 'test', 'resolve') or exact
+        order = self.plan(selected) if full else runtime
+        if self.features and {self.binary_name(name) for name, _ in self.features} - set(self.plan(selected)):
             raise ValueError('feature override does not apply to the selected ports')
         if action == 'fetch':
             for name in order:
@@ -1179,11 +1282,18 @@ class Ports:
         if order and self.cache and not shutil.which('zstd'):
             raise ValueError('missing build-host tool: zstd (required for .tpkg artifacts)')
         sdk = self.sdk_inputs()
+        self.order, self.runtime = order, runtime
+        self.resolver = Resolver(self, sdk, inventory, exact=exact or action in ('test', 'build'),
+                                 binary_only=binary_only, planning=action == 'plan')
+        if action == 'plan':
+            self.resolver.report(order)
+            return
         for name in order:
-            self.build_port(name, sdk, prefer_binary=action in ('stage', 'resolve') and not exact,
-                            binary_only=binary_only)
+            self.resolver.ensure(name)
         if action in ('stage', 'test'):
-            self.assemble(self.plan(selected, runtime_only=True), [self.binary_name(name) for name in selected])
+            self.assemble(runtime, [self.binary_name(name) for name in selected])
+        elif action in ('runtime', 'resolve'):
+            self.resolver.check_runtime()
         if action == 'test':
             for name in names:
                 recipe, _ = self.recipe(name)
@@ -1196,7 +1306,7 @@ class Ports:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('list', 'fetch', 'build', 'resolve', 'test', 'stage'))
+    parser.add_argument('action', choices=('list', 'fetch', 'build', 'resolve', 'test', 'stage', 'plan'))
     parser.add_argument('--port', action='append', default=[])
     parser.add_argument('--build-dir', type=Path, default=Path('build'))
     parser.add_argument('--sdk', type=Path)
@@ -1206,14 +1316,14 @@ def main():
     parser.add_argument('--binary-only', action='store_true', help='stage using compatible cached packages')
     parser.add_argument('--exact', action='store_true', help='stage only exact SDK and toolchain builds')
     args = parser.parse_args()
-    if (args.binary_only or args.exact) and args.action != 'stage':
-        parser.error('--binary-only and --exact require stage')
+    if (args.binary_only or args.exact) and args.action not in ('stage', 'plan', 'resolve'):
+        parser.error('--binary-only and --exact require stage, plan or resolve')
     ports = Ports(args.build_dir, args.sdk, cache=args.cache_dir, features=args.feature)
     if args.action == 'list':
         for name in ports.names():
             print(name)
         return
-    if not args.port and args.action != 'stage':
+    if not args.port and args.action not in ('stage', 'plan'):
         parser.error('select a port with --port (Make: PORT=name)')
     with (ports.work / 'workflow.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

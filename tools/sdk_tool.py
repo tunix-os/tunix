@@ -69,9 +69,12 @@ def native_libraries(arguments, sysroot, static=False):
                 if not core.is_file():
                     raise ValueError('no native library for -lc')
                 argument = str(core)
+                # This was a linker input, even inside a configure probe
+                # that set '-x c' for stdin. Keep it out of the C frontend.
+                linker = True
                 if not runtime_static and static:
                     output += ['-Wl,--push-state', '-Wl,-Bdynamic',
-                               '-Wl,' + argument if linker else argument, '-Wl,--pop-state']
+                               '-Wl,' + argument, '-Wl,--pop-state']
                     index += 1
                     continue
             elif name == 'gcc':
@@ -191,6 +194,9 @@ def main():
             command += ['-pie', '-Wl,--dynamic-linker=/lib/ld-tunix.so']
         else:
             command += ['-static-pie']
+        # A caller's -x language also applies to subsequent positional
+        # arguments. Never feed libc.so or libc.a to cc1 as source text.
+        command += ['-x', 'none']
         if dynamic or shared:
             command += ['-Wl,--push-state,-Bdynamic', str(library / 'libc.so'), '-lgcc', '-Wl,--pop-state']
         else:

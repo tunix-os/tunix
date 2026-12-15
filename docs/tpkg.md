@@ -6,6 +6,8 @@ format. The native `tpkg` command manages packages added to its installed
 database on a local ext2 root.
 ```sh
 make -j32 port-build PORT=less
+make ports-plan
+make ports-plan PORT=openssh
 make -j32 ports-stage PORTS="less ed"
 make -j32 ports-stage PORTS="less ed" TPKG_BINARY_ONLY=1
 python3 tools/tpkg.py inspect /path/to/package.tpkg
@@ -14,10 +16,33 @@ python3 tools/tpkg.py inspect /path/to/package.tpkg
 Use the same SDK profile to populate and consume the cache. Demo uses the
 production LTO profile. Set `LTO_DEFAULT=1` when building artifacts for demo
 from a development workspace. Plain `make demo` tries cached packages before
-building from source. `make demo TPKG_BINARY_ONLY=1` refuses a cache miss in
-either the selected userland closure or the static boot-checker closure.
+building from source. `make demo TPKG_BINARY_ONLY=1` refuses a cache miss for
+the disk userland, the static boot checkers or the `libcrypt-dev` archive
+linked into `user-srv`.
 Base system and SDK builds still run as needed. `TPKG_EXACT=1` selects exact SDK/toolchain builds for image staging.
 Explicit `port-build` and `port-test` already use exact builds.
+
+## Predicting a rebuild
+
+`make ports-plan` reads the existing demo SDK and checks the disk packages
+and embedded checkers. It can populate the local metadata index. It never
+downloads sources, compiles, replaces packages or writes an image. After
+changing SDK inputs, export the new SDK first. Use `BUILD_DIR=build` to
+inspect the development workspace or `PORTS_PLAN_SDK` to select a snapshot.
+
+| Result | What happens on the next stage |
+| --- | --- |
+| `KEEP` | Reuse a verified workspace payload. |
+| `RESTORE` | Extract a matching cache object. |
+| `REBUILD` | No eligible object is available. The line names the failed check. |
+| `CHECK` | A supplier needs a build. Compare its actual result before deciding whether this consumer needs work. |
+| `OUTPUT` | Another output of the indicated source build. |
+| `LOCKED` | A lock pins the object by digest. Replay never selects a replacement. |
+
+For a preflight that fails on unresolved packages, add `TPKG_BINARY_ONLY=1`.
+To inspect only one closure, pass `PORT=name` or `PORTS="name other"`.
+To check an offline bundle, set `TPKG_CACHE_DIR`, `TPKG_LOCK` and
+`BOOT_CHECKERS_LOCK` to its directory and lock paths.
 
 The default host cache is `$XDG_CACHE_HOME/tunix/tpkg`, or
 `~/.cache/tunix/tpkg` when XDG_CACHE_HOME is unset. Set `TPKG_CACHE_DIR` to
@@ -35,13 +60,14 @@ trust boundaries.
 Recipe schema `version` remains 1. `package_version` is the upstream
 version string, `package_revision` is the nonnegative Tunix packaging
 revision, and `package_epoch` allows future version ordering overrides.
-Revisions and epochs default to zero. Local fixtures can omit the upstream
-version and use `0`. Recipes can declare `runtime_dependencies` and
+Revisions and epochs default to zero. Every shipped port declares a version.
+Temporary test fixtures can omit it and use `0`. Recipes can declare `runtime_dependencies` and
 `build_dependencies` separately. The legacy `dependencies` list populates
 both until each port is reviewed. `test_dependencies` and `guest_test`
-affect testing. Only the selected runtime closure enters an ordinary image.
-The host build currently visits both build and runtime requirements when
-selecting binary artifacts.
+affect testing. Staging starts with the requested packages and their
+runtime dependencies. A reusable binary can skip the compiler, generators
+and development archives used to build it. A cache miss prepares the full
+source dependency tree in a private sysroot.
 
 Archives are zstd-compressed pax tar with a `+MANIFEST.json` first member
 and a sorted `root/` payload. The manifest records the versioned identity,
@@ -53,31 +79,117 @@ Info indexes belong to the assembled image and stay out of package archives.
 `tpkg inspect` displays the manifest. Cache restoration additionally verifies
 payload hashes and exact archive membership.
 
-An exact build key covers source and patch pins, recipe build inputs, the
-exported SDK, build tooling and the payloads of selected build/runtime
-dependencies. Dependency provenance and test-only recipe edits do not
-invalidate the same dependency bytes. The build and staging output names
-the selected path as an exact build or a compatible binary.
+| Decision | Evidence |
+| --- | --- |
+| Which exact artifact? | SHA-256 of the archive, checked against a local reference, lock or signed catalog. |
+| Same build inputs? | `build_key` covers the producer request, SDK, host tools, build scripts, dependency payloads and ABI revisions. Explicit source builds and tests use this key. |
+| Same producer request? | `request_key` covers the port's own source, patches, recipe, features, target and compiler/ISA/LTO profile. Test commands and current dependency file hashes stay outside this key. |
+| Can this binary still run? | `interfaces` records the consumer's actual library and symbol requirements. The same contract feeds image assembly and live transactions. |
+| Does this build incorporate changed inputs? | `build_inputs` and `sdk_headers` identify files consumed during the build. These are host rebuild rules and never impose installation dependencies. |
 
-Compatible binary selection requires matching source, recipe, dependency
-payloads, target contract and SDK compiler/ISA/LTO profile. It can reuse a
-dynamic port across compatible SDK implementation changes. Static executables
-also match the SDK's libc archive and CRT bytes. Local ports can list shared
-repository files in `source.files` using `repo_path` and a path within the
-prepared source tree. The build records their content hashes. This lets a port
-consume private implementation files independently of the exported SDK.
-A changed dependency payload triggers revalidation even when its SONAME stays
-the same. A staging workspace retains its verified compatible artifacts.
-New workspaces can use the shared selection, which remains stable across exact
-rebuilds while its cached archive is intact.
+### Dependency versions
 
-The static recovery variants of e2fsprogs and dosfstools are self-contained.
-Their recipes opt in to reuse across SDK implementation changes with
-`standalone_static_feature`. The manifest retains the exact SDK and static
-runtime fingerprints used at build time. Compatible selection still checks
-the source, recipe, dependency payloads, compiler profile and target ABI.
-Changing any of these inputs or requesting an exact build refreshes the
-checker when the required artifact is absent.
+A port can declare a requirement directly in `package.json`. This excerpt
+uses the versions needed for OpenSSL 3 APIs and curl’s `CURLOPT_PROTOCOLS_STR`.
+
+```json
+{
+  "version": 1,
+  "name": "tpkg",
+  "package_version": "0.1.0",
+  "package_revision": 1,
+  "build_dependencies": ["libssl-dev>=3.0.0", "libcurl4-openssl-dev>=7.85.0"],
+  "runtime_dependencies": ["libssl3t64>=3.0.0", "libcurl4t64>=7.85.0"]
+}
+```
+
+| Requirement | Selection |
+| --- | --- |
+| `libm` | Any compatible version |
+| `libssl-dev>=3.0.0` | At least 3.0.0 |
+| `tool=1.10` | Upstream 1.10 with any packaging revision, epoch zero |
+| `libwlroots-0.20>=0:0.20.2-1` | Include the packaging revision in the comparison |
+| `api>=3.0,<5.0` | A single provider meeting both bounds. Includes 3.0 and excludes 5.0. |
+| `tool-a \| tool-b` | Either package satisfies this entry. |
+| `tool-a>=2,<4 \| tool-b>=6` | Either a matching tool-a or a matching tool-b. |
+
+Every array entry must hold. Within an entry, separate alternatives with
+`|` and append bounds to each name with commas. Use `<`, `<=`, `=`, `>=`
+or `>` directly before the version. Quote expressions passed to the shell.
+
+A package can advertise a virtual capability with `"provides": ["api=3.2"]`.
+A bare offer of `api` satisfies only unversioned requests. One provider
+must meet all bounds in an alternative. Keep each capability at one
+advertised version per package.
+
+The host tree offers one version per package. For builds, tests and image
+assembly it picks the first alternative with a matching version, preferring
+the concrete package and then providers in name order. A failed compilation
+does not trigger a retry with another implementation. Runtime alternatives
+survive source-to-binary name translation in `+MANIFEST.json`. The native
+solver can keep an installed provider or choose a different one to satisfy
+the rest of the transaction. ELF imports still require the actual library
+interface used when linking the client.
+
+Use the earliest version that supplies a required feature or fix. Leave
+the name unqualified when the existing ABI checks suffice. Raise the
+packaging revision when changing dependency declarations for an unchanged
+upstream release.
+
+### When a dependency changes
+
+| Change | Compatible staging decision |
+| --- | --- |
+| Edit a shared function body, add an export or remove an unused export | Replace the provider. Reuse a consumer if its imports and other inputs still match. |
+| Change a required SONAME, remove an imported definition or break a transitive loader path | Seek another usable consumer, then rebuild if necessary. Refuse an unsatisfied image. |
+| Change a global object's or TLS object's size, or change a symbol from a function to data | Recheck the recorded kind and size. Ordinary functions and IFUNC implementations share the callable contract. |
+| Change a used header, static archive, object, generator or template | Compare the recorded input paths and bytes. If no eligible build still supplies them, rebuild the consumer. |
+| Change documentation or an unopened header | Reuse consumers with unchanged tracked inputs. |
+| Change a contract invisible to ELF, such as a structure layout, callback signature or plugin protocol | Bump the provider's `abi_revision`. Its concrete consumers require that exact revision. |
+| Change SDK static libc or startup code | Recheck ordinary static programs and the SDK development payload. The self-contained recovery checkers explicitly opt into reuse via `standalone_static_feature`. |
+
+For example, updating a shared OpenSSL function can leave a dynamically
+linked client intact. A consumer that read `libcrypto.a` may have copied
+the old implementation into its own image. It needs a fresh link when
+that archive changes.
+
+The scanner uses the target ELF dynamic table and loader search order. A
+direct `DT_NEEDED` entry matters even with no symbol imports. Unresolved weak
+imports are optional. DSO metadata cannot describe arbitrary `dlopen` paths
+or infer C argument types. Declare those dependencies in the recipe and
+maintain the ABI revision. The image registers the actual libc exports on
+`tunix-core`. Core ABI epochs and privileged executable hashes remain separate
+checks.
+
+### Reusing earlier packages
+
+The cache keeps multiple builds of one request. The resolver tries the
+workspace and indexed archives before compiling. The SQLite file
+`interfaces-v1.sqlite` contains derived metadata. It can be removed when
+builds are idle and rebuilt from the objects. `python3 tools/tpkg.py index`
+indexes existing objects explicitly. Misses also trigger discovery.
+
+For archives made before tracking, the resolver checks the original selection
+key using the original dependency inventories. It binds imports against those
+providers, then tests the result against the new providers. Earlier archives
+lack file-open records, so the resolver conservatively includes the declared
+development inputs. Missing evidence can require a rebuild. Original archives
+and their hashes remain unchanged.
+
+New builds observe file opens in their private target sysroot. The record
+includes aliases of opened files so retargeting a header or generator symlink
+can invalidate its consumers. An unchanged build-only recipe tree can satisfy
+the recorded input without restoring its packages. If observations are
+unavailable or overflow, selection falls back to the declared inputs.
+
+Repository inputs use the paths, file contents, links and executable bits
+that Git preserves. An empty directory or a different checkout umask leaves
+the request unchanged. The SDK, prepared source and installed files retain
+their exact mode checks.
+
+Saved native products keep the compiler lock of the guest that produced
+them. Repackaging a product does not relink it against the current host
+workspace.
 
 ## Maintaining the target contract
 
@@ -88,7 +200,9 @@ for an incompatible libc, CRT or loader contract change. Change the CPU
 profile when requirements change. Bump package policy when a global packaging
 or toolchain change requires rebuilding otherwise compatible binaries.
 
-Package-specific rebuilds should increment that recipe's packaging revision.
+Use `package_revision` to publish a newer package of the same upstream
+version. Use `abi_revision` for an incompatible package interface. It defaults
+to zero and applies to each split output unless that output overrides it.
 An unchanged epoch is a compatibility decision that requires review of
 the affected kernel and runtime interfaces. The host cache and native installer
 compare the current target contract for equality. The solver compares package
@@ -102,11 +216,13 @@ exporting the SDK for a lockfile you intend to replay with `make demo`.
 
 ```sh
 python3 tools/tpkg.py ports list
+python3 tools/tpkg.py ports plan --sdk build/demo/sdk --build-dir build/demo openssh
 python3 tools/tpkg.py ports sync less tpkg
 python3 tools/tpkg.py build -j32 less tpkg
 python3 tools/tpkg.py build -j32 --feature zstd.legacy=on zstd
 python3 tools/tpkg.py lock create -j32 demo.lock less tpkg
 python3 tools/tpkg.py lock show demo.lock
+python3 tools/tpkg.py lock plan demo.lock
 python3 tools/tpkg.py lock stage demo.lock
 python3 tools/tpkg.py repo create my-repo --key repo-private.pem --lock demo.lock
 make -j32 demo TPKG_LOCK=demo.lock
@@ -114,7 +230,7 @@ make -j32 demo TPKG_LOCK=demo.lock
 
 `ports sync` prepares the pinned source closure selected in the local recipes.
 Prepared trees are separate from developer checkouts. The source, patch and
-build cache rules are the same as the Make targets. `build` and `lock create`
+build cache rules are the same as the Make targets. `build`, `ports plan` and `lock create`
 accept repeatable `--feature port.feature=on|off` arguments for Boolean options
 declared by a recipe. The resolved choices affect artifact selection and are
 recorded in the manifest and lockfile. Supported feature overrides append
@@ -123,20 +239,24 @@ contains one variant per package version.
 
 A lockfile records the selected roots, exact artifact SHA-256 digests and
 manifest hashes, source archive or Git pins, patch hashes, feature choices and
-SDK runtime identity. It keeps build-only provenance as well as the runtime
-selection. `lock create --binary-only` uses the cache and refuses missing
-compatible artifacts. `lock stage` and `TPKG_LOCK` replay the exact runtime
-archives from the cache with the matching SDK runtime.
+SDK runtime identity. By default it keeps build-only provenance as well as
+the runtime selection.
 
-They need no source
-recipes or builds. Transfer the cache objects and matching SDK alongside a
+| Option or command | Effect |
+| --- | --- |
+| `lock create --runtime-only` | Include only the installation closure. The demo and recovery bundles use this mode. |
+| `lock create --binary-only` | Fail if the selected closure cannot be resolved without source builds. |
+| `lock create --exact` | Require exact producer inputs when selecting the artifacts. |
+| `lock plan` | Verify locked runtime objects, interfaces and SDK identity without staging. |
+| `lock stage` or `TPKG_LOCK` | Replay the exact runtime archives with no source recipes or builds. |
+
+Transfer the cache objects and matching SDK alongside a
 lockfile when moving between hosts. In Make, `TPKG_LOCK` takes precedence over
 `PORTS` for both staging and image creation. Set `TPKG_REPLAY_SDK` to use a
 retained SDK snapshot independently of the local SDK for base-system builds.
 
-Host-backed source builds are the supported production workflow. Native
-source builds depend on a future self-hosted compiler and build-tool
-environment.
+The host drives the recipe workflow. The [native GNU toolchain](native-toolchain.md)
+also builds programs and selected saved package products inside Tunix.
 
 ## Image inventory
 
@@ -294,6 +414,18 @@ libsolv's RPM comparison profile. Explicit requests are retained as manual
 installs. Autoremove selects unused automatic packages and rechecks the resulting
 dependency closure.
 
+The solver checks ABI revisions, unique SONAME providers, required exports
+and indirect loader edges in the projected installation. A compatible shared
+library can upgrade by itself. An incompatible provider needs matching
+consumer upgrades in the same transaction. Local archive replacement gets
+the same final check.
+
+An earlier archive can acquire a separately signed interface record when
+published from a lock. The catalog must still match the original archive
+manifest exactly. A supplement cannot override embedded metadata. An
+unannotated package can satisfy ordinary names and revision zero alone.
+Use an updated image inventory for the core's libc exports.
+
 Downloaded archives are verified in private files outside the mutation lock.
 Tpkg rechecks the installed database generation after reacquiring the lock.
 The archive's own manifest must exactly match the signed catalog. Downloads
@@ -435,6 +567,9 @@ installer after its durable intent, then check that repeated repair completes
 publication and records file ownership. The lock fixture covers hardlink aliases,
 negative ranges, blocking acquisition, signals, fork and retirement.
 
+The library fixture calls an installed DSO before and after a compatible
+upgrade. It exercises conflicting search paths, missing libc imports, removed
+symbols, changed symbol kinds and a coordinated ABI migration.
 
 `make test-tpkg-fences` runs the production replay routine against a disposable
 directory tree and SQLite database in a host user namespace. It interrupts
@@ -444,7 +579,7 @@ also exercises WAL recovery and offline ext2 verification.
 
 ### Keeping a demo package snapshot
 
-On the 9950X, `make -j32 demo-prebuilts` explicitly refreshes the full demo
+On the 9950X, `make -j32 demo-prebuilts` explicitly refreshes the demo runtime
 package lock and the separate static recovery checker lock, and copies their content-addressed artifacts to
 `$XDG_DATA_HOME/tunix/prebuilts/demo` (default `~/.local/share/tunix/prebuilts/demo`).
 `make -j32 demo-offline` stages this snapshot without building ports. Both

@@ -8,6 +8,7 @@ import sqlite3
 import tempfile
 
 import tpkg
+import tpkg_abi
 
 ASSEMBLY = '.tpkg-assembly.json'
 BASE = 'tunix-base'
@@ -56,7 +57,8 @@ def seed(tree, assembly, base_paths, inventory, *, version, api, native):
     if len({record['name'] for record in manifests}) != len(manifests):
         raise ValueError('duplicate image package')
     system = {
-        CORE: system_manifest(CORE, version, target, provides=['tunix-system-api=' + api]),
+        CORE: system_manifest(CORE, version, target, provides=['tunix-system-api=' + api],
+                              interfaces=tpkg_abi.runtime_interface(tree / 'lib/libc.so.1')),
         DRIVERS: system_manifest(DRIVERS, version, target, ['tunix-system-api=' + api]),
         TOOLS: system_manifest(TOOLS, version, target, ['tunix-system-api=' + api]),
     }

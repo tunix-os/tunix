@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 
 import tpkg
+import tpkg_abi
 
 
 def read_manifest(archive):
@@ -31,7 +32,8 @@ def read_manifest(archive):
     return text, manifest
 
 
-def publish(destination, private_key, archives):
+def publish(destination, private_key, archives, supplements=None):
+    """Sign one catalog, binding any legacy supplements to exact objects."""
     destination = destination.resolve()
     if destination.exists():
         raise FileExistsError(destination)
@@ -40,6 +42,7 @@ def publish(destination, private_key, archives):
         objects = snapshot / 'objects'
         objects.mkdir(parents=True)
         packages = {}
+        pending = dict(supplements or {})
         for archive in archives:
             text, manifest = read_manifest(archive)
             digest = tpkg.file_hash(archive)
@@ -50,11 +53,21 @@ def publish(destination, private_key, archives):
             if manifest['target'] != json.loads(
                     Path(__file__).with_name('tpkg-target.json').read_bytes()):
                 raise ValueError(f'incompatible package target in {archive}')
+            if 'interfaces' in manifest:
+                tpkg_abi.validate(manifest['interfaces'])
             target = objects / (digest + '.tpkg')
             shutil.copyfile(archive, target)
             if tpkg.file_hash(target) != digest:
                 raise ValueError(f'archive changed while copying {archive}')
             packages[identity] = dict(manifest=text, sha256=digest, size=target.stat().st_size)
+            if digest in pending:
+                if 'interfaces' in manifest:
+                    raise ValueError('catalog cannot override an archive interface')
+                contract = pending.pop(digest)
+                tpkg_abi.validate(contract)
+                packages[identity]['interfaces'] = contract
+        if pending:
+            raise ValueError('unmatched archive interface supplement')
         catalog = snapshot / 'catalog.json'
         catalog.write_bytes(tpkg.json_bytes(
             dict(version=1, packages=[packages[key] for key in sorted(packages)])))

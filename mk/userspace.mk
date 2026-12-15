@@ -160,7 +160,8 @@ BOOT_CHECKERS_DIR := $(BUILD_DIR)/boot-checkers
 boot-checkers root-programs: $(BOOT_CHECKERS)
 $(BOOT_CHECKERS) &: sdk ports/e2fsprogs/package.json ports/dosfstools/package.json
 ifeq ($(strip $(BOOT_CHECKERS_LOCK)),)
-	+$(PYTHON) tools/tpkg.py lock create $(if $(filter 1,$(TPKG_BINARY_ONLY)),--binary-only) --build-dir "$(BOOT_CHECKERS_DIR)" --sdk "$(abspath $(BUILD_DIR)/sdk)" \
+	+$(PYTHON) tools/tpkg.py lock create --runtime-only $(TPKG_SELECTION_FLAGS) \
+	  --build-dir "$(BOOT_CHECKERS_DIR)" --sdk "$(abspath $(BUILD_DIR)/sdk)" \
 	  --feature e2fsprogs.recovery=on --feature dosfstools.recovery=on "$(BOOT_CHECKERS_DIR)/boot-checkers.lock" e2fsprogs dosfstools
 else
 	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(BOOT_CHECKERS_DIR)" --sdk "$(abspath $(BUILD_DIR)/sdk)" "$(BOOT_CHECKERS_LOCK)"
@@ -603,7 +604,7 @@ $(BUILD_DIR)/userspace/tests/network_dhcp6.o: tests/network_dhcp6_test.cpp $(wil
 USER_CRYPT_ARCHIVE := $(BUILD_DIR)/packages/libcrypt-dev/root/usr/lib/libcrypt.a
 USER_CRYPT_HEADER := $(BUILD_DIR)/packages/libcrypt-dev/root/usr/include/crypt.h
 $(USER_CRYPT_ARCHIVE) $(USER_CRYPT_HEADER) &: sdk ports/libxcrypt/package.json $(wildcard ports/libxcrypt/patches/*)
-	+$(PYTHON) tools/ports.py resolve --port libxcrypt --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
+	+$(PYTHON) tools/ports.py resolve $(TPKG_SELECTION_FLAGS) --port libxcrypt --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 
 $(BUILD_DIR)/userspace/services/user/password.o: $(USER_CRYPT_HEADER)
 $(BUILD_DIR)/userspace/services/user/password.o: private USER_FLAGS += -isystem $(BUILD_DIR)/packages/libcrypt-dev/root/usr/include

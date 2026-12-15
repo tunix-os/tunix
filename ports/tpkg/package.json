@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_version": "0.1.0",
   "name": "tpkg",
   "source": {
     "kind": "local",
@@ -14,16 +15,16 @@
     "libsqlite3-dev",
     "libarchive-dev",
     "libsolv-dev",
-    "libssl-dev",
+    "libssl-dev>=3.0.0",
     "zlib1g-dev",
     "zstd",
-    "libcurl4-openssl-dev"
+    "libcurl4-openssl-dev>=7.85.0"
   ],
   "runtime_dependencies": [
-    "libssl3t64",
+    "libssl3t64>=3.0.0",
     "zlib1g",
-    "libcurl4t64",
+    "libcurl4t64>=7.85.0",
     "ca-certificates"
   ],
-  "package_revision": 1
+  "package_revision": 2
 }

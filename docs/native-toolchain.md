@@ -81,7 +81,15 @@ build runs only on an explicit `make test-gnu-bootstrap`. Normal builds,
 Plain `make demo` includes the packaged GCC/G++, binutils, Make and development
 files. Staging prefers compatible cached packages. On a new host without compiler
 packages or prepared compiler products, run `make gnu-packages` once to produce
-the seed. The full maintainer package set is opt-in.
+the seed. The demo also includes the native maintainer tools.
+
+`make ports-plan PORT=gcc` checks the installed demo SDK and package cache.
+The seed's source fingerprint covers the compiler patches, product tools and
+`mk/gnu-cross.mk`. Test orchestration in `mk/ports.mk` can change independently.
+The cache recognizes the original fingerprint for the identical extracted
+seed rules. An SDK change can refresh `tunix-devel` without rebuilding GCC
+or a saved guest-built Perl. Explicit exact builds still check full input
+provenance.
 
 The persistent bootstrap
 fixture refuses to replace a previous build disk. Use `GNU_BOOTSTRAP_DIR`

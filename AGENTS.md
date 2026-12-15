@@ -1751,6 +1751,12 @@ Read docs/ports.md before changing package recipes or target toolchain wrappers.
 Read docs/tpkg.md before changing package identity, archive reuse or public ABI
 epochs. Keep incompatible kernel/runtime changes and tpkg-target.json in sync.
 Test source builds and cross-workspace binary staging with test-ports.
+`make ports-plan` checks an existing demo SDK without compiling. Run it
+with `TPKG_BINARY_ONLY=1` to require a fully cached selection. Keep exact
+archive hashes, exact build provenance and consumer compatibility separate.
+Use `abi_revision` for package breaks invisible to ELF. Exercise both
+test-tpkg-tools guest profiles for solver changes, and keep signed catalogs,
+image registration, capability hashes and driver API matching in agreement.
 `make sdk` exports a compiler-version-qualified, relocatable C SDK; shared libc
 is a startup dependency, with initial-exec internal TLS and one runtime per
 process. The interpreter forwards runtime TLS identities to libc after its
@@ -1798,7 +1804,7 @@ fresh roots from the assembled runtime manifests. Existing roots require
 an explicit seed and verification. Shared image metadata such as the Info
 menu stays base-owned. Test host source features, exact lockfile replay,
 and signed publication with test-ports. Native packages still use the host SDK.
-The demo installs SQLite and sqlite-dev. The matching sqlite-dbg archive stays
+The demo installs sqlite3 and libsqlite3-dev. The matching sqlite3-dbgsym archive stays
 in the package cache for explicit installation. See docs/ports.md for
 subpackages and reuse of saved Perl and Libtool guest builds.
 Run test-tpkg-tools[-uefi] on disposable images. The fixture verifies actual

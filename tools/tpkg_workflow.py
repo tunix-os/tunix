@@ -10,6 +10,7 @@ import tempfile
 
 import ports
 import tpkg
+import tpkg_abi
 import tpkg_repo
 
 DEFAULT_CACHE = Path(os.environ.get('TPKG_CACHE_DIR') or (
@@ -63,10 +64,17 @@ def runtime_sdk(build):
 
 
 def write_lock(build, args):
-    build.execute('resolve', args.ports, binary_only=args.binary_only)
+    build.execute('runtime' if args.runtime_only else 'resolve', args.ports,
+                  binary_only=args.binary_only, exact=args.exact)
     artifacts = []
-    for name in build.plan(args.ports):
-        manifest = json.loads((build.build / 'packages' / name / 'manifest.json').read_bytes())
+    supplements = {}
+    for name in build.runtime if args.runtime_only else build.order:
+        choice = build.resolver.choices[name]
+        manifest = choice.manifest
+        if 'interfaces' not in manifest:
+            # Old archives stay immutable. The lock and any signed catalog
+            # published from it carry the derived contract separately.
+            supplements[name] = choice.interface
         reference = build.cache.lookup('build', manifest['build_key'])
         if reference is not None:
             checksum, archive = reference
@@ -87,7 +95,9 @@ def write_lock(build, args):
     document = dict(version=1, target=sdk['target'], profile=sdk['profile'],
                     runtime_sdk=runtime_sdk(build),
                     requested=list(dict.fromkeys(build.binary_name(name) for name in args.ports)),
-                    runtime=build.plan(args.ports, runtime_only=True), artifacts=artifacts)
+                    runtime=build.runtime, artifacts=artifacts)
+    if supplements:
+        document['interfaces'] = supplements
     # An explicit refresh writes and replaces the whole lockfile atomically.
     args.file.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=args.file.parent, delete=False) as temporary:
@@ -117,6 +127,11 @@ def read_lock(path):
     if (not isinstance(runtime, list) or len(set(runtime)) != len(runtime) or
             set(runtime) - lookup.keys() or set(record['requested']) - set(runtime)):
         raise ValueError('invalid runtime closure in lockfile')
+    supplements = record.get('interfaces', {})
+    if not isinstance(supplements, dict) or supplements.keys() - lookup.keys():
+        raise ValueError('invalid compatibility supplement in lockfile')
+    for interface in supplements.values():
+        tpkg_abi.validate(interface)
     return record, lookup
 
 
@@ -126,6 +141,7 @@ def verify_archive(archive, entry):
     _, manifest = tpkg_repo.read_manifest(archive)
     if artifact_record(manifest, entry['sha256']) != entry:
         raise ValueError('locked archive provenance mismatch: ' + entry['name'])
+    return manifest
 
 
 def export_lock(path, cache, directory):
@@ -151,7 +167,7 @@ def export_lock(path, cache, directory):
         snapshot.replace(directory / path.name)
 
 
-def stage_lock(build, path):
+def stage_lock(build, path, *, plan=False):
     record, lookup = read_lock(path)
     sdk = build.sdk_inputs()
     if (record['profile'] != sdk['profile'] or record['target'] != sdk['target'] or
@@ -164,18 +180,36 @@ def stage_lock(build, path):
             archive = build.cache.blob(entry['sha256'])
             if not archive.is_file():
                 raise ValueError('missing locked package: ' + name)
-            if tpkg.file_hash(archive) != entry['sha256']:
-                raise ValueError('locked archive digest mismatch: ' + name)
             destination = Path(temp) / name
-            destination.mkdir()
-            manifest = tpkg.unpack(archive, destination,
-                lambda item: artifact_record(item, entry['sha256']) == entry and
-                             item['target'] == record['target'], ports.inventory)
+            if plan:
+                manifest = verify_archive(archive, entry)
+            else:
+                if tpkg.file_hash(archive) != entry['sha256']:
+                    raise ValueError('locked archive digest mismatch: ' + name)
+                destination.mkdir()
+                manifest = tpkg.unpack(archive, destination,
+                    lambda item: artifact_record(item, entry['sha256']) == entry, ports.inventory)
+            if manifest['target'] != record['target']:
+                raise ValueError('locked package target mismatch: ' + name)
+            if name in record.get('interfaces', {}):
+                if 'interfaces' in manifest:
+                    raise ValueError('lockfile cannot override an archive interface')
+                manifest['interfaces'] = record['interfaces'][name]
             runtime[name] = (manifest, destination / 'root')
-        build.assemble_payloads(runtime, record['requested'])
+        if plan:
+            build.check_interfaces(runtime)
+            for name in runtime:
+                print(f"LOCKED   {name}  {lookup[name]['sha256']}")
+            print(f'Package plan: LOCKED={len(runtime)}')
+        else:
+            build.assemble_payloads(runtime, record['requested'])
 
 
 def add_commands(commands):
+    index = commands.add_parser('index', help='import pre-existing .tpkg objects into the local cache index')
+    index.add_argument('--cache-dir', type=Path, default=DEFAULT_CACHE)
+    index.set_defaults(host_action='index')
+
     build = commands.add_parser('build', help='cross-build packages from reviewed source recipes')
     options(build, features=True, recipes=True)
     build.add_argument('ports', nargs='+')
@@ -188,6 +222,11 @@ def add_commands(commands):
     sync = source_commands.add_parser('sync', help='fetch and prepare selected pinned sources')
     options(sync, recipes=True)
     sync.add_argument('ports', nargs='+')
+    plan = source_commands.add_parser('plan', help='explain reuse and misses without compiling')
+    options(plan, features=True, recipes=True)
+    plan.add_argument('--exact', action='store_true')
+    plan.add_argument('--binary-only', action='store_true')
+    plan.add_argument('ports', nargs='+')
     sources.set_defaults(host_action='ports')
 
     lock = commands.add_parser('lock', help='create or replay an exact artifact selection')
@@ -195,6 +234,8 @@ def add_commands(commands):
     create = lock_commands.add_parser('create')
     options(create, features=True, recipes=True)
     create.add_argument('--binary-only', action='store_true')
+    create.add_argument('--exact', action='store_true', help='require exact build inputs')
+    create.add_argument('--runtime-only', action='store_true', help='lock only the installable closure')
     create.add_argument('file', type=Path)
     create.add_argument('ports', nargs='+')
     export = lock_commands.add_parser('export', help='save an independent binary-only lock bundle')
@@ -203,9 +244,10 @@ def add_commands(commands):
     export.add_argument('file', type=Path)
     show = lock_commands.add_parser('show')
     show.add_argument('file', type=Path)
-    stage = lock_commands.add_parser('stage')
-    options(stage)
-    stage.add_argument('file', type=Path)
+    for name in ('stage', 'plan'):
+        stage = lock_commands.add_parser(name)
+        options(stage)
+        stage.add_argument('file', type=Path)
     lock.set_defaults(host_action='lock')
 
     repo = commands.add_parser('repo', help='publish signed binary repositories')
@@ -220,14 +262,19 @@ def add_commands(commands):
 
 
 def run(args):
-    if args.host_action == 'build':
+    if args.host_action == 'index':
+        count = tpkg.Cache(args.cache_dir).index.refresh()
+        print(f'Indexed {count} additional package archives')
+    elif args.host_action == 'build':
         with workspace(args) as build:
             build.execute('build', args.ports)
     elif args.host_action == 'ports':
-        with workspace(args, sdk=False) as build:
+        with workspace(args, sdk=args.sources_action == 'plan') as build:
             if args.sources_action == 'list':
                 for name in build.names():
                     print(name)
+            elif args.sources_action == 'plan':
+                build.execute('plan', args.ports, binary_only=args.binary_only, exact=args.exact)
             else:
                 build.execute('fetch', args.ports)
     elif args.host_action == 'lock':
@@ -240,9 +287,10 @@ def run(args):
                 if args.lock_action == 'create':
                     write_lock(build, args)
                 else:
-                    stage_lock(build, args.file)
+                    stage_lock(build, args.file, plan=args.lock_action == 'plan')
     else:
         archives = args.archives
+        supplements = {}
         if bool(archives) == bool(args.lock):
             raise ValueError('select either a lockfile or archive paths')
         if args.lock:
@@ -254,4 +302,6 @@ def run(args):
                 archive = cache.blob(entry['sha256'])
                 verify_archive(archive, entry)
                 archives.append(archive)
-        tpkg_repo.publish(args.directory, args.key, archives)
+                if name in record.get('interfaces', {}):
+                    supplements[entry['sha256']] = record['interfaces'][name]
+        tpkg_repo.publish(args.directory, args.key, archives, supplements)

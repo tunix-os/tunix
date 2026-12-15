@@ -76,7 +76,7 @@ int main(int argc, char **argv)
                 int fd = open(argv[i], O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
                 struct stat status;
                 io_check(fd >= 0 && !fstat(fd, &status) && S_ISREG(status.st_mode), "open local archive");
-                transaction_add(&tx, fd, 1, replace, NULL);
+                transaction_add(&tx, fd, 1, replace, NULL, NULL);
                 close(fd);
             }
             transaction_commit(&tx);

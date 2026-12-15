@@ -1,5 +1,6 @@
 #include <archive.h>
 #include <archive_entry.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <solv/pool.h>
 #include <solv/repo.h>
@@ -157,6 +158,14 @@ static void solver_test(void)
 
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "call-consumer")) {
+        void *module = dlopen("/usr/lib/libtpkgconsumer.so.1", RTLD_NOW | RTLD_LOCAL);
+        require(module != NULL, "load installed ABI consumer");
+        int (*invoke)(void) = dlsym(module, "invoke");
+        require(invoke != NULL, "resolve consumer entry");
+        printf("%d\n", invoke());
+        return dlclose(module) != 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "forget-image-inventory")) {
         // The disposable fixture models an older root with identical files.
         sqlite3 *db = connect_db("/var/lib/tpkg/installed.db");

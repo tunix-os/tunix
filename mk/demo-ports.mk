@@ -13,12 +13,13 @@ DEMO_PREBUILTS ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/tunix/prebuilts/de
 .PHONY: demo-prebuilts demo-offline
 demo-prebuilts:
 	+$(MAKE) boot-checkers BUILD_DIR="$(DEMO_BUILD_DIR)" $(DEMO_BUILD_OPTIONS)
-	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(PYTHON) tools/tpkg.py lock create --build-dir "$(DEMO_BUILD_DIR)" --sdk "$(abspath $(DEMO_BUILD_DIR))/sdk" "$(DEMO_BUILD_DIR)/demo.lock" $(DEMO_PORTS)
+	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(PYTHON) tools/tpkg.py lock create --runtime-only $(TPKG_SELECTION_FLAGS) \
+	  --build-dir "$(DEMO_BUILD_DIR)" --sdk "$(abspath $(DEMO_BUILD_DIR))/sdk" "$(DEMO_BUILD_DIR)/demo.lock" $(DEMO_PORTS)
 	$(PYTHON) tools/tpkg.py lock export --directory "$(DEMO_PREBUILTS)" "$(DEMO_BUILD_DIR)/demo.lock"
 	$(PYTHON) tools/tpkg.py lock export --directory "$(DEMO_PREBUILTS)" "$(DEMO_BUILD_DIR)/boot-checkers/boot-checkers.lock"
 
 demo-offline:
-	+$(MAKE) demo TPKG_CACHE_DIR="$(DEMO_PREBUILTS)" TPKG_LOCK="$(DEMO_PREBUILTS)/demo.lock" BOOT_CHECKERS_LOCK="$(DEMO_PREBUILTS)/boot-checkers.lock"
+	+$(MAKE) demo TPKG_BINARY_ONLY=1 TPKG_CACHE_DIR="$(DEMO_PREBUILTS)" TPKG_LOCK="$(DEMO_PREBUILTS)/demo.lock" BOOT_CHECKERS_LOCK="$(DEMO_PREBUILTS)/boot-checkers.lock"
 
 .PHONY: test-htop test-htop-uefi
 test-htop test-htop-uefi: sdk

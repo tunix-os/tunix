@@ -169,6 +169,17 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     sdk_value = json.loads(sdk_meta.read_text())
     sdk_value['tpkg_target'] = json.loads((ROOT / 'tools/tpkg-target.json').read_text())
     sdk_meta.write_text(json.dumps(sdk_value))
+
+    # user-srv links a port before the disk staging rule runs. An empty
+    # private cache must stop that Make rule as well, without fetching source.
+    crypt = base / 'embedded'
+    result = subprocess.run(['make', '-o', 'sdk', str(crypt / 'packages/libcrypt-dev/root/usr/lib/libcrypt.a'),
+                             'TPKG_BINARY_ONLY=1', 'BUILD_DIR=' + str(crypt), 'SDK_DIR=' + str(sdk),
+                             'TPKG_CACHE_DIR=' + str(crypt / 'empty-cache')],
+                            cwd=ROOT, capture_output=True, text=True, close_fds=False)
+    assert result.returncode and 'no compatible binary package for libcrypt-dev' in result.stderr, result
+    assert not (crypt / 'ports/sources').exists()
+
     cache = base / 'tpkg'
     producer = Ports(base / 'producer', sdk, recipes, cache=cache)
     producer.execute('build', ['binary'])
@@ -477,10 +488,14 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
                     '--directory', bundle, lockfile], check=True)
     offline = [*script, 'lock', 'stage', '--sdk', sdk, '--cache-dir', bundle,
                '--build-dir', base / 'offline-stage', bundle / lockfile.name]
+    check = [*script, 'lock', 'plan', *offline[len(script) + 2:]]
+    assert 'LOCKED' in subprocess.check_output(check, text=True)
+    assert not (base / 'offline-stage/ports-root').exists()
     subprocess.run(offline, check=True)
     (bundle / 'objects' / (lookup['feature']['sha256'] + '.tpkg')).unlink()
     missing = subprocess.run(offline, capture_output=True, text=True)
     assert missing.returncode and 'missing locked package: feature' in missing.stderr
+    assert subprocess.run(check, capture_output=True).returncode
     replay = [*script, 'lock', 'stage', *opts, '--build-dir', restored, lockfile]
     subprocess.run(replay, check=True)
     output = restored / 'ports-root'

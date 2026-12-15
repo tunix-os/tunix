@@ -30,7 +30,9 @@ make check-tools
 make -j"$(nproc)" demo
 ```
 
-Graphics ports can build from source when their recipes or dependencies change.
+After exporting the demo SDK, use `make ports-plan` to see which packages
+would rebuild. `make demo TPKG_BINARY_ONLY=1` refuses missing prebuilt ports.
+See [package reuse and offline snapshots](docs/tpkg.md).
 Use the [host Wayland scanner and Python setup](docs/ports.md#wayland-packages)
 when refreshing those packages.
 

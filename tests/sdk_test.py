@@ -69,6 +69,9 @@ int header_check(double x) { return isfinite(x) && EOPNOTSUPP == ENOTSUP; }
     subprocess.run([cc, '-Werror', '-c', str(headers), '-o', str(directory / 'headers.o')], check=True)
     for flags, dynamic in (([], True), (['-static-pie'], False)):
         output = directory / ('dynamic' if dynamic else 'static')
+        # Match the link probes used by zstd and other upstream Makefiles.
+        subprocess.run([cc, *flags, '-x', 'c', '-Werror', '-', '-lc', '-o', str(output)],
+                       input=b'int main(void) { return 0; }\n', check=True, timeout=30)
         subprocess.run([cc, *flags, str(source), *(['-lc', '-lpthread', '-ldl'] if not dynamic else []),
                         '-o', str(output)], check=True, env=environment)
         report = subprocess.check_output(['readelf', '-hlndW', str(output)], text=True)

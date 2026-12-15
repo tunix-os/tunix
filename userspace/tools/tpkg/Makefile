@@ -3,7 +3,7 @@ PREFIX ?= /usr
 .PHONY: all install
 all: tpkg capctl profile-run
 
-SOURCES = main.c database.c transaction.c profiles.c package.c support.c planner.c catalog.c register.c
+SOURCES = main.c database.c transaction.c profiles.c package.c support.c planner.c interfaces.c catalog.c register.c
 
 elf.o: elf.cpp
 	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -g -fno-exceptions -fno-rtti -c -o $@ $<
@@ -14,7 +14,7 @@ schema.h: schema.sql
 	printf '%s\n' ';' >> $@.tmp
 	mv $@.tmp $@
 
-tpkg: schema.h elf.o $(SOURCES) database.h transaction.h planner.h catalog.h
+tpkg: schema.h elf.o $(SOURCES) database.h transaction.h planner.h interfaces.h catalog.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -g -Wall -Wextra -Werror $(LDFLAGS) \
 	  -o $@ $(SOURCES) elf.o -lsqlite3 -larchive -lzstd -lcrypto -lsolv -lz -lcurl -pthread
 

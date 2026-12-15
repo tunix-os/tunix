@@ -25,6 +25,7 @@ help:
 	  'make userspace        Build bundled static userspace ELF programs and libc' \
 	  'make sdk              Export the native static/shared C SDK under BUILD_DIR/sdk' \
 	  'make ports-list       List native package recipes' \
+	  'make ports-plan       Explain demo package reuse and rebuilds without compiling' \
 	  'make port-build PORT=bash  Build/stage a package and its dependencies' \
 	  'make port-test PORT=bash   Execute its declared Tunix guest qualification' \
 	  'make demo PORTS="bash"    Add selected packages to the fresh ext2 root' \

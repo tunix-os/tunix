@@ -1,4 +1,5 @@
 #include "planner.h"
+#include "interfaces.h"
 #include "catalog.h"
 
 #include <solv/evr.h>
@@ -10,7 +11,7 @@
 #include <string.h>
 
 struct candidate {
-    char *manifest, *digest;
+    char *manifest, *digest, *supplement;
     sqlite3_int64 size;
     FILE *download;
     int manual, held, installed;
@@ -44,51 +45,83 @@ static char *copy(const char *text)
     return result;
 }
 
-// Relations are package or capability names followed by an optional operator
-// and EVR. An alternative is a pipe-separated list of those relations.
-static Id relation(Pool *pool, const char *text, int allow_alt)
+// An alternative is one candidate name with zero or more bounds. REL_WITH
+// intersects provider IDs so the same package must satisfy every bound.
+// REL_AND would allow different packages to supply opposite ends of a range.
+enum relation_kind { SIMPLE, REQUIREMENT, OFFER, CONFLICT };
+
+static Id unversioned(Pool *pool, const char *name)
+{
+    // RPM comparison normally lets bare Provides satisfy versioned requests.
+    // Keep bare virtual offers separate, reachable only by bare requests.
+    return pool_str2id(pool, pool_tmpjoin(pool, "@bare/", name, NULL), 1);
+}
+
+static Id relation(Pool *pool, const char *text, enum relation_kind kind)
 {
     Id previous = 0;
-    do {
+    for (;;) {
         char name[129], version[300];
-        size_t length = strcspn(text, "<=>|");
-        if (length >= sizeof(name))
-            fail("dependency name too long");
+        text += strspn(text, " \t");
+        size_t length = strcspn(text, "<=>|, \t");
+        if (!length || length >= sizeof(name))
+            fail("invalid dependency name length");
         memcpy(name, text, length);
         name[length] = 0;
         if (!valid_name(name))
             fail("invalid dependency name");
         text += length;
-        Id current = pool_str2id(pool, name, 1);
-        int flags = 0;
-        if (*text == '<' || *text == '>')
-            flags = *text++ == '<' ? REL_LT : REL_GT;
-        if (*text == '=') {
-            ++text;
-            flags |= REL_EQ;
+        text += strspn(text, " \t");
+        Id key = pool_str2id(pool, name, 1);
+        Id current = 0;
+        if (!*text || *text == '|') {
+            current = key;
+            if (kind == OFFER)
+                current = unversioned(pool, name);
+            else if (kind == REQUIREMENT || kind == CONFLICT)
+                current = pool_rel2id(pool, key, unversioned(pool, name), REL_OR, 1);
         }
-        if (flags) {
-            length = strcspn(text, "|");
-            if (!length || length >= sizeof(version) ||
-                strspn(text, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.+_~:-") < length)
+        while (!current || *text == ',') {
+            if (current) {
+                if (kind != REQUIREMENT && kind != CONFLICT)
+                    fail("range not permitted in this relation");
+                ++text;
+                text += strspn(text, " \t");
+            }
+            int flags = 0;
+            if (*text == '<' || *text == '>')
+                flags = *text++ == '<' ? REL_LT : REL_GT;
+            if (*text == '=') {
+                ++text;
+                flags |= REL_EQ;
+            }
+            if (!flags || (kind == OFFER && flags != REL_EQ))
+                fail("invalid dependency operator");
+            text += strspn(text, " \t");
+            length = strcspn(text, "|, \t");
+            const char *digits = text + strspn(text, "0123456789");
+            const char *upstream = *digits == ':' ? digits + 1 : text;
+            if (digits == text || *upstream < '0' || *upstream > '9' || length >= sizeof(version) ||
+                upstream + strspn(upstream, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz.+_~-")
+                    != text + length)
                 fail("invalid dependency version");
             memcpy(version, text, length);
             version[length] = 0;
             text += length;
-            current = pool_rel2id(pool, current, pool_str2id(pool, version, 1), flags, 1);
+            text += strspn(text, " \t");
+            Id bound = pool_rel2id(pool, key, pool_str2id(pool, version, 1), flags, 1);
+            current = current ? pool_rel2id(pool, current, bound, REL_WITH, 1) : bound;
         }
         previous = previous ? pool_rel2id(pool, previous, current, REL_OR, 1) : current;
         if (!*text)
             return previous;
-        if (!allow_alt || *text++ != '|')
+        if (kind != REQUIREMENT || *text++ != '|')
             fail("invalid dependency relation");
-    } while (*text);
-    fail("empty dependency alternative");
-    return 0;
+    }
 }
 
 static Offset metadata_relations(sqlite3 *db, Repo *repo, const char *manifest, const char *field,
-                                 Offset offset, int allow_alt)
+                                 Offset offset, enum relation_kind kind)
 {
     sqlite3_stmt *rows = statement(db, "SELECT value,type FROM json_each(?,?)");
     bind_text(rows, 1, manifest);
@@ -96,7 +129,15 @@ static Offset metadata_relations(sqlite3 *db, Repo *repo, const char *manifest, 
     while (row(rows)) {
         if (strcmp(column(rows, 1), "text"))
             fail("invalid dependency metadata");
-        Id id = relation(repo->pool, column(rows, 0), allow_alt);
+        Id id = relation(repo->pool, column(rows, 0), kind);
+        // REL_WITH intersects package IDs. Two different versions of the
+        // same capability on a single ID would defeat that intersection.
+        if (kind == OFFER && ISRELDEP(id) && offset) {
+            for (Id *old = repo->idarraydata + offset; *old; ++old)
+                if (ISRELDEP(*old) && *old != id &&
+                    GETRELDEP(repo->pool, *old)->name == GETRELDEP(repo->pool, id)->name)
+                    fail("ambiguous capability version");
+        }
         offset = repo_addid_dep(repo, offset, id, 0);
     }
     finish(rows);
@@ -128,7 +169,7 @@ void transaction_prepare_transfers(sqlite3 *db)
     while (row(rules)) {
         Solvable old = {.name = pool_str2id(pool, column(rules, 5), 1),
                         .evr = package_evr(pool, rules, 1)};
-        if (!pool_match_nevr(pool, &old, relation(pool, column(rules, 0), 0)))
+        if (!pool_match_nevr(pool, &old, relation(pool, column(rules, 0), SIMPLE)))
             continue;
         bind_text(allow, 1, column(rules, 4));
         bind_text(allow, 2, column(rules, 5));
@@ -141,7 +182,8 @@ void transaction_prepare_transfers(sqlite3 *db)
 }
 
 static Id add_candidate(sqlite3 *db, struct universe *u, const char *manifest,
-                        int installed, int manual, int held, const char *digest, sqlite3_int64 size)
+                        int installed, int manual, int held, const char *digest, sqlite3_int64 size,
+                        const char *supplement)
 {
     check_manifest(db, manifest);
     sqlite3_stmt *metadata = statement(db, "SELECT json_extract(?1,'$.name'),"
@@ -157,11 +199,12 @@ static Id add_candidate(sqlite3 *db, struct universe *u, const char *manifest,
     item->arch = ARCH_NOARCH; // Every archive already passed the native target check.
     finish(metadata);
     item->provides = repo_addid_dep(repo, 0, pool_rel2id(u->pool, item->name, item->evr, REL_EQ, 1), 0);
-    item->provides = metadata_relations(db, repo, manifest, "$.provides", item->provides, 0);
-    item->requires = metadata_relations(db, repo, manifest, "$.runtime_dependencies", 0, 1);
-    item->conflicts = metadata_relations(db, repo, manifest, "$.conflicts", 0, 0);
-    item->conflicts = metadata_relations(db, repo, manifest, "$.breaks", item->conflicts, 0);
-    item->obsoletes = metadata_relations(db, repo, manifest, "$.replaces", 0, 0);
+    item->provides = metadata_relations(db, repo, manifest, "$.provides", item->provides, OFFER);
+    item->requires = metadata_relations(db, repo, manifest, "$.runtime_dependencies", 0, REQUIREMENT);
+    item->conflicts = metadata_relations(db, repo, manifest, "$.conflicts", 0, CONFLICT);
+    item->conflicts = metadata_relations(db, repo, manifest, "$.breaks", item->conflicts, CONFLICT);
+    item->obsoletes = metadata_relations(db, repo, manifest, "$.replaces", 0, SIMPLE);
+    solver_interfaces(db, repo, item, manifest, supplement);
     if ((size_t)id >= u->capacity) {
         size_t next = u->capacity ? u->capacity * 2 : 64;
         struct candidate *entries = realloc(u->entries, next * sizeof(*entries));
@@ -172,7 +215,8 @@ static Id add_candidate(sqlite3 *db, struct universe *u, const char *manifest,
         u->capacity = next;
     }
     u->entries[id] = (struct candidate){copy(manifest), digest ? copy(digest) : NULL,
-                                        size, NULL, manual, held, installed};
+                                        supplement ? copy(supplement) : NULL, size, NULL,
+                                        manual, held, installed};
     return id;
 }
 
@@ -184,7 +228,7 @@ static void installed_candidates(sqlite3 *db, struct universe *u, int projected)
         : "SELECT manifest,manual,held FROM packages");
     while (row(list)) {
         int manual = sqlite3_column_int(list, 1), held = sqlite3_column_int(list, 2);
-        Id id = add_candidate(db, u, column(list, 0), 1, manual, held, NULL, 0);
+        Id id = add_candidate(db, u, column(list, 0), 1, manual, held, NULL, 0, NULL);
         if (held || projected)
             queue_push2(&u->jobs, SOLVER_LOCK | SOLVER_SOLVABLE, id);
         if (manual || held)
@@ -209,6 +253,7 @@ static void universe_free(struct universe *u, Solver *solver)
     for (size_t i = 0; i < u->capacity; ++i) {
         free(u->entries[i].manifest);
         free(u->entries[i].digest);
+        free(u->entries[i].supplement);
     }
     free(u->entries);
     pool_free(u->pool);
@@ -267,7 +312,7 @@ static sqlite3_int64 database_generation(sqlite3 *db)
 static void mark_requests(struct universe *u, Solver *solver, int count, char **names)
 {
     for (int i = 0; i < count; ++i) {
-        Id dependency = relation(u->pool, names[i], 1);
+        Id dependency = relation(u->pool, names[i], REQUIREMENT);
         for (Id *provider = pool_whatprovides_ptr(u->pool, dependency); *provider; ++provider) {
             if (solver_get_decisionlevel(solver, *provider) > 0) {
                 u->entries[*provider].manual = 1;
@@ -298,20 +343,28 @@ void install_repository(struct transaction *tx, const char *source, const char *
     universe_init(&u);
     installed_candidates(tx->db, &u, 0);
     sqlite3_stmt *packages = statement(tx->db, "SELECT json_extract(value,'$.manifest'),"
-        "json_extract(value,'$.sha256'),json_extract(value,'$.size') FROM json_each(?,'$.packages')");
+        "json_extract(value,'$.sha256'),json_extract(value,'$.size'),"
+        "json_extract(value,'$.interfaces'),json_type(value,'$.interfaces')"
+        " FROM json_each(?,'$.packages')");
     bind_text(packages, 1, catalog);
     while (row(packages)) {
         if (sqlite3_column_type(packages, 2) != SQLITE_INTEGER)
             fail("invalid archive length in catalog");
+        const char *supplement = NULL;
+        if (sqlite3_column_type(packages, 4) != SQLITE_NULL) {
+            if (strcmp(column(packages, 4), "object"))
+                fail("invalid catalog interface");
+            supplement = column(packages, 3);
+        }
         add_candidate(tx->db, &u, column(packages, 0), 0, 0, 0,
-                      column(packages, 1), sqlite3_column_int64(packages, 2));
+                      column(packages, 1), sqlite3_column_int64(packages, 2), supplement);
     }
     finish(packages);
     free(catalog);
     if (upgrading)
         queue_push2(&u.jobs, SOLVER_UPDATE | SOLVER_SOLVABLE_ALL, 0);
     for (int i = 0; i < count; ++i)
-        queue_push2(&u.jobs, SOLVER_INSTALL | SOLVER_SOLVABLE_PROVIDES, relation(u.pool, names[i], 1));
+        queue_push2(&u.jobs, SOLVER_INSTALL | SOLVER_SOLVABLE_PROVIDES, relation(u.pool, names[i], REQUIREMENT));
     Solver *solver = solve(&u);
 
     mark_requests(&u, solver, count, names);
@@ -345,7 +398,8 @@ void install_repository(struct transaction *tx, const char *source, const char *
         for (Id id = 2; id < u.pool->nsolvables; ++id) {
             struct candidate *entry = u.entries + id;
             if (entry->download) {
-                transaction_add(tx, fileno(entry->download), entry->manual, 1, entry->manifest);
+                transaction_add(tx, fileno(entry->download), entry->manual, 1,
+                                entry->manifest, entry->supplement);
                 sqlite3_stmt *origin = statement(tx->db,
                     "INSERT INTO incoming_origin VALUES(?,?,?)");
                 bind_text(origin, 1, pool_id2str(u.pool, pool_id2solvable(u.pool, id)->name));

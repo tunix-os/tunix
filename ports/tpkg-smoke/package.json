@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_version": "0.1.0",
   "name": "tpkg-smoke",
   "source": {
     "kind": "local",
@@ -21,7 +22,7 @@
   ],
   "runtime_dependencies": [
     "openssl",
-    "tpkg",
+    "tpkg>=0.1.0",
     "libssl3t64",
     "zlib1g",
     "libcurl4t64"

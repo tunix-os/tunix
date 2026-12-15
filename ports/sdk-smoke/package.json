@@ -1,5 +1,6 @@
 {
   "version": 1,
+  "package_version": "0.1.0",
   "name": "sdk-smoke",
   "source": {"kind": "local", "path": "tests/ports/sdk-smoke"},
   "build_system": "make",

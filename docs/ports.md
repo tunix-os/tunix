@@ -14,6 +14,7 @@ The package contains no host executables. [IANA Time Zone Database](https://www.
 ```
 make -j32 sdk
 make ports-list
+make ports-plan BUILD_DIR=build PORT=bash
 make port-fetch PORT=bash
 make -j32 port-build PORT=bash
 make -j32 port-test PORT=bash
@@ -112,8 +113,9 @@ Recipes live at `ports/<name>/package.json`, with schema version 1 and a matchin
 * `gcc-product`: a split output of the GNU cross and native compiler builds.
   GCC, libgcc and libstdc++ have independent package ownership and use the same
   pinned target port. The [native toolchain](native-toolchain.md) describes the seed.
-* `local`: repository-relative source for native fixtures. Content edits are
-  fingerprinted, and builds operate on prepared copies.
+* `local`: repository-relative source for native ports. Content edits are
+  fingerprinted, and builds operate on prepared copies. Use `source.files`
+  with `repo_path` and a destination `path` to pin additional repository files.
 
 The default for new third-party ports is a release archive with Tunix patches.
 Keep forks/submodules for substantial active adaptations. Bash's source entry
@@ -133,7 +135,10 @@ Other recipe fields:
 
 | Field | Meaning |
 | --- | --- |
-| `build_dependencies`, `runtime_dependencies` | Development inputs for the private SDK and binary packages required on the guest |
+| `package_version` | Upstream release, independent of recipe schema `version`. Split packages inherit it. |
+| `package_epoch`, `package_revision` | Optional integer ordering override and packaging revision. Both default to zero. |
+| `build_dependencies`, `runtime_dependencies` | Build inputs and guest requirements. Both accept [version relations](tpkg.md#dependency-versions) including ranges and alternatives such as `tool>=3.0,<5.0 \| alternate`. |
+| `abi_revision` | Nonnegative integer for incompatible changes beyond ELF symbols. Defaults to zero. Split outputs can override the inherited revision. |
 | `dependencies` | Legacy shorthand for the same build and runtime dependencies |
 | `host_tools` | Required executables already installed on the build host |
 | `host_cflags` | Flags for host generators, separate from target flags |
@@ -221,12 +226,18 @@ has a `root` payload and `manifest.json` recording resolved source provenance,
 build key, recipe, host tools, file hashes, modes, symlinks and hard links.
 
 The [tpkg artifact cache](tpkg.md) keeps verified binary packages across build
-directories. Compatible staging uses the shared cache selection so workspaces
-agree on the byte hashes that identify downstream dependencies. A workspace
-reuses its local copy when it already holds the selected artifact. Source builds
-and port tests use exact build keys. Each port snapshots the base SDK and its
-dependency closure into a private sysroot view so later packages cannot
-contaminate an earlier build.
+directories. `make ports-plan` explains the current demo selection. Staging
+checks the producer request, imported symbols and consumed build files.
+A change to a library's implementation can leave its dynamic clients intact.
+Source builds and port tests use exact build keys.
+
+Each source build snapshots the SDK and selected inputs into a private sysroot.
+Linux inotify watches record files opened there, including the compiler's
+headers, the linker's archives and inputs to host generators. Keep all such
+inputs in the declared graph. Ambient host files, conditional probes for
+absent files and changes to source-level semantics need explicit recipe or
+ABI revision updates.
+
 SDK publication and port snapshots synchronize through an SDK lock; builds in
 one workspace serialize through its workflow lock. Upstream Make compilation
 uses the inherited jobserver without Tunix's command-line variable overrides.
@@ -240,13 +251,15 @@ or versioned/COPY-relocation conventions.
 
 Fresh root assembly merges this payload with the base inventory and verifies
 the formatted ext2 files against the complete staging tree. Recovery contents
-must remain present. Configuration collisions are explicit; there is no live
-upgrade/uninstall manager or automatic modification of an existing installation.
+must remain present. Use [native tpkg transactions](tpkg.md) to update an
+existing installation.
 
 ## Qualification
 
 `test-ports` exercises archive checksums, patches, dependency cycles, cache
 invalidation, source preservation, reassembly and conflicting/link destinations.
+Its ELF fixtures compare static and dynamic links, provider changes, optional
+build inputs, cached alternatives, saved products and legacy archive migration.
 `test-sdk-tools` copies the SDK outside the checkout and checks real compilation,
 ELF properties, partial links, host-path rejection and pkg-config isolation.
 

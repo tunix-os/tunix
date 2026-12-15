@@ -9,8 +9,14 @@ trap 'rm -rf -- "$TMPDIR"' EXIT
 # Both substitutions run across exec, with enough bytes to fill the pipe.
 printf -v block '%040000d' 7
 [[ $(/bin/cat <(printf %s "$block")) == "$block" ]]
-/bin/cat <(printf %s "$block") > >(/bin/cat >"$TMPDIR/out")
-wait "$!"
+# With both substitutions on the external command the parent shell's $!
+# can be the producer. Capture the writer in this shell and wait for it to
+# see EOF before checking its output, even if the pipe holds the whole block.
+exec {sink}> >(/bin/cat >"$TMPDIR/out")
+writer=$!
+/bin/cat <(printf %s "$block") >&"$sink"
+exec {sink}>&-
+wait "$writer"
 [[ $(<"$TMPDIR/out") == "$block" ]]
 rm "$TMPDIR/out"
 if [[ -x /tmp/gnu-make ]]; then

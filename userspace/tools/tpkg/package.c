@@ -97,7 +97,8 @@ static void write_payload(struct transaction *tx, struct archive *reader, const 
     io_check(!fchmod(fd, mode) && !fsync(fd) && !close(fd), "sync staged payload");
 }
 
-void transaction_add(struct transaction *tx, int fd, int manual, int upgrade, const char *expected)
+void transaction_add(struct transaction *tx, int fd, int manual, int upgrade, const char *expected,
+                     const char *supplement)
 {
     struct archive *reader = archive_read_new();
     struct archive_entry *header;
@@ -142,7 +143,13 @@ void transaction_add(struct transaction *tx, int fd, int manual, int upgrade, co
         transaction_remove(tx, name, 0);
     }
     finish(previous);
-    sqlite3_stmt *pkg = statement(db, "INSERT INTO incoming VALUES(?,?,?)");
+    // Verify the untouched archive against the signed catalog above. Only
+    // its separate legacy interface supplement enters the installed record.
+    sqlite3_stmt *pkg = statement(db,
+        "INSERT INTO incoming VALUES(?1,CASE WHEN ?4 IS NULL THEN ?2"
+        " ELSE json_insert(?2,'$.interfaces',json(?4)) END,?3)");
+    if (supplement)
+        bind_text(pkg, 4, supplement);
     bind_text(pkg, 1, name);
     bind_text(pkg, 2, manifest);
     sqlite3_bind_int(pkg, 3, manual);

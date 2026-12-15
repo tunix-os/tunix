@@ -3,9 +3,11 @@
 
 import argparse
 import fcntl
+from functools import cached_property
 import hashlib
 import io
 import json
+import operator
 import os
 from pathlib import Path, PurePosixPath
 import re
@@ -46,16 +48,142 @@ def identity(recipe):
                 package_revision=revision, package_epoch=epoch)
 
 
-def dependencies(recipe, kind):
+# Parse individual comparisons separately from the range and choice syntax.
+RELATION = re.compile(r'([a-z0-9][a-z0-9+_.-]*)(?:(>=|<=|=|<|>)((?:[0-9]+:)?[0-9][A-Za-z0-9.+_~-]*))?')
+
+
+def relation(text):
+    match = RELATION.fullmatch(text) if isinstance(text, str) else None
+    if not match or len(match[1]) >= 129 or len(match[3] or '') >= 300:
+        raise ValueError(f'invalid dependency relation: {text!r}')
+    return match.groups()
+
+
+def _segments(version):
+    """RPM-style ordering used by the guest solver. Tilde precedes even EOF."""
+    for part in re.findall(r'~|[0-9]+|[A-Za-z]+', version):
+        if part == '~':
+            yield (-1,)
+        elif part.isdigit():
+            digits = part.lstrip('0')
+            yield (2, len(digits), digits)
+        else:
+            yield (1, part)
+    yield (0,)
+
+
+COMPARE = {'=': operator.eq, '<': operator.lt, '>': operator.gt,
+           '<=': operator.le, '>=': operator.ge}
+
+
+def split_version(version):
+    epoch, _, upstream = version.rpartition(':')
+    release = re.search(r'-(\d+)$', upstream)
+    return (int(epoch or 0), upstream[:release.start()] if release else upstream,
+            int(release[1]) if release else None)
+
+
+def require_version(owner, text, provider):
+    """Compare the epoch and upstream version, plus revision when specified."""
+    _, op, wanted = relation(text)
+    if not op:
+        return
+    info = identity(provider)
+    epoch, upstream, release = split_version(wanted)
+    actual = (info['package_epoch'], list(_segments(info['package_version'])))
+    required = (epoch, list(_segments(upstream)))
+    if release is not None:
+        actual += (info['package_revision'],)
+        required += (release,)
+    if not COMPARE[op](actual, required):
+        found = "{package_epoch}:{package_version}-{package_revision}".format(**info)
+        raise ValueError(f'{owner} requires {text}, found {found}')
+
+
+def alternatives(text):
+    """An entry is a disjunction of names, each with its own conjunctive bounds."""
+    if not isinstance(text, str):
+        raise ValueError(f'invalid dependency relation: {text!r}')
+    for branch in text.split('|'):
+        first, *rest = re.split(r'[ \t]*,[ \t]*', branch.strip(' \t'))
+        name, op, version = relation(first)
+        bounds = [op + version] if op else []
+        for suffix in rest:
+            if not op or not suffix.startswith(('<', '>', '=')):
+                raise ValueError(f'invalid dependency range: {text}')
+            relation(name + suffix)
+            bounds.append(suffix)
+        yield name, ','.join(bounds)
+
+
+def providers(records):
+    """Index concrete packages and offers. Bare offers carry no implicit version."""
+    index = {}
+    for name, record in sorted(records.items()):
+        index[name] = [(name, record)]
+    for name, record in sorted(records.items()):
+        seen = {name}
+        for offer in record.get('provides', []):
+            virtual, op, version = relation(offer)
+            if op and op != '=':
+                raise ValueError(f'{name}: provides needs an exact version: {offer}')
+            identity = None
+            if version:
+                if virtual in seen:
+                    raise ValueError(f'{name}: ambiguous capability version for {virtual}')
+                seen.add(virtual)
+                epoch, upstream, revision = split_version(version)
+                identity = dict(name=virtual, package_version=upstream,
+                                package_epoch=epoch, package_revision=revision or 0)
+            index.setdefault(virtual, []).append((name, identity))
+    return index
+
+
+def resolve(owner, text, index):
+    """Prefer the first eligible alternative, then concrete over virtual offers."""
+    failures = []
+    for name, bounds in list(alternatives(text)):
+        for package, info in index.get(name, ()):
+            if bounds:
+                if info is None:
+                    continue
+                try:
+                    for bound in bounds.split(','):
+                        require_version(owner, name + bound, info)
+                except ValueError as error:
+                    failures.append(str(error))
+                    continue
+            return package
+    if len(failures) == 1 and '|' not in text and ',' not in text:
+        raise ValueError(failures[0])
+    detail = ' (' + ', '.join(failures) + ')' if failures else ''
+    raise ValueError(f'{owner} requires {text}: no matching provider{detail}')
+
+
+def check_versions(records):
+    """Validate the selected image with no dependency on the current ports tree."""
+    index = providers(records)
+    for name, record in records.items():
+        for text in record.get('runtime_dependencies', []):
+            resolve(name, text, index)
+
+
+def relations(recipe, kind):
     if 'dependencies' in recipe and kind != 'test_dependencies':
         if 'build_dependencies' in recipe or 'runtime_dependencies' in recipe:
             raise ValueError('legacy dependencies cannot be combined with split dependencies')
         kind = 'dependencies'
     values = recipe.get(kind, [])
-    if not isinstance(values, list) or any(not isinstance(name, str) or
-                                           not TOKEN.fullmatch(name) for name in values):
+    if not isinstance(values, list):
         raise ValueError('invalid ' + kind)
+    for value in values:
+        list(alternatives(value))
     return list(dict.fromkeys(values))
+
+
+def preferred_names(recipe, kind):
+    """First stated names for comparison with legacy cache keys, before selection."""
+    return list(dict.fromkeys(next(alternatives(item))[0] for item in relations(recipe, kind)))
 
 
 def payload_entries(manifest):
@@ -189,6 +317,11 @@ class Cache:
     def __init__(self, directory):
         self.directory = Path(directory).resolve()
 
+    @cached_property
+    def index(self):
+        from tpkg_index import Index
+        return Index(self)
+
     def blob(self, digest):
         return self.directory / 'objects' / (digest + '.tpkg')
 
@@ -214,6 +347,7 @@ class Cache:
             digest = file_hash(archive)
             archive.replace(self.blob(digest))
         self._write_reference('build', manifest['build_key'], digest)
+        self.index.remember(digest, manifest)
         if compatible:
             # Give new workspaces a stable default even when an exact rebuild
             # publishes a different artifact for the same compatible inputs.

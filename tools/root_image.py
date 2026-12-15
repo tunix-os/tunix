@@ -62,7 +62,14 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
         inventory[f'lib/firmware/i915/{name}'] = ('DATA', f'third_party/i915/{name}')
     for destination, (kind, source) in inventory.items():
         target = tree / destination
-        target.parent.mkdir(parents=True, exist_ok=True)
+        # A group-writable host umask must not make new inventory ancestors
+        # (for example /lib/firmware) ineligible for native tpkg ownership.
+        # Leave explicit modes such as /root and /tmp alone.
+        for parent in reversed(Path(destination).parents):
+            directory = tree / parent
+            if not directory.exists():
+                directory.mkdir()
+                directory.chmod(0o755)
         if kind == 'LINK':
             target.symlink_to(source)
         elif kind == 'TEXT':

@@ -37,7 +37,8 @@ void transaction_lock(struct transaction *tx, int acquire);
 void transaction_begin(struct transaction *tx);
 void transaction_commit(struct transaction *tx);
 void transaction_recover(struct transaction *tx);
-void transaction_add(struct transaction *tx, int fd, int manual, int upgrade, const char *expected);
+void transaction_add(struct transaction *tx, int fd, int manual, int upgrade, const char *expected,
+                     const char *supplement);
 void register_image(struct transaction *tx, const char *path);
 void migrate_image_base(struct transaction *tx, const char *path);
 int image_managed_package(const char *name);

@@ -17,6 +17,7 @@ import time
 
 import ports
 import tpkg
+import tpkg_abi as abi
 import tpkg_repo
 from httpget_fixture import guest_command
 from iommu_test import qmp_commands
@@ -85,14 +86,62 @@ def registration_seeds(seed, destination, system_packages, vm):
     (destination / 'wrong-registration.json').write_text(json.dumps(record))
     ip['hash'] = original
     system = {'tunix-core', 'tunix-drivers-base', 'tunix-tools'}
+    # On the original single-package layout, the base owned libc too.
+    runtime = next(entry['manifest']['interfaces'] for entry in record['packages']
+                   if entry['manifest']['name'] == 'tunix-core')
     record['packages'] = [entry for entry in record['packages']
                           if entry['manifest']['name'] not in system]
     base = next(entry for entry in record['packages'] if entry['manifest']['name'] == 'tunix-base')
-    base['manifest'].update(package_version='1', runtime_dependencies=[])
+    base['manifest'].update(package_version='1', runtime_dependencies=[], interfaces=runtime)
     for row in record['owned']:
         if row['name'] in system:
             row['name'] = 'tunix-base'
     (destination / 'legacy-registration.json').write_text(json.dumps(record))
+
+
+def interface_fixtures(work, fixtures, key, package):
+    """Use real, freestanding DSOs and let the guest loader call the consumer."""
+    def library(soname, code, *inputs, revision=0):
+        root = work / 'elf'
+        output = root / 'usr/lib' / soname
+        output.parent.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['gcc', '-fPIC', '-shared', '-nostdlib', '-Wl,--hash-style=sysv,-z,now,-z,shstk',
+                        '-Wl,-soname,' + soname, '-x', 'c', '-', '-x', 'none', *inputs, '-o', output],
+                       check=True, text=True, input=code)
+        files = {'usr/lib/' + soname: {'kind': 'file'}}
+        images = abi.scan(root, files)
+        return output, images, abi.public_interface(images, revision)
+
+    provider = 'libtpkgapi.so.1'
+    installed = 'usr/lib/' + provider
+    client = 'usr/lib/libtpkgconsumer.so.1'
+    first, _, contract = library(provider, 'int api(void) { return 1; } int retired(void) { return 0; }')
+    original = package('abi-lib', 1, {installed: first.read_bytes()}, interfaces=contract)
+    package('abi-shadow', 1, {'lib/' + provider: first.read_bytes()}, interfaces=contract)
+    impossible = abi.public_interface([])
+    impossible['requires']['libc.so.1'] = {'tpkg_never_exported': 'FUNC'}
+    package('abi-unsupported', 1, {'usr/share/abi-unsupported': 'test'}, interfaces=impossible)
+    module, images, required = library('libtpkgconsumer.so.1',
+        'int api(void); int invoke(void) { return api(); }', first)
+    abi.bind('abi-app', images, {'abi-lib': contract, 'abi-app': required}, ['abi-lib'])
+    assert required['requires'] == {provider: {'api': 'FUNC'}}
+    # The original client predates in-archive interfaces. It gets its exact
+    # requirements from the signed catalog, even after a later local upgrade.
+    application = package('abi-app', 1, {client: module.read_bytes()}, ['abi-lib'])
+    tpkg_repo.publish(fixtures / 'abi-initial', key, [application, original],
+                      {tpkg.file_hash(application): required})
+    packages = []
+    for version, code, revision in [
+            (2, 'int api(void) { return 2; } int added(void) { return 3; }', 0),
+            (3, 'int renamed(void) { return 3; }', 0),
+            (4, 'int api;', 0),
+            (5, 'int api(void) { return 5; }', 1)]:
+        image, _, interface = library(provider, code, revision=revision)
+        packages.append(package('abi-lib', version, {installed: image.read_bytes()}, interfaces=interface))
+    tpkg_repo.publish(fixtures / 'abi-upgrade', key, packages)
+    required['dependencies']['abi-lib'] = 1
+    updated = package('abi-app', 2, {client: module.read_bytes()}, ['abi-lib'], interfaces=required)
+    tpkg_repo.publish(fixtures / 'abi-next', key, [updated, packages[-1]])
 
 
 def prepare(work, overlay):
@@ -143,11 +192,19 @@ def prepare(work, overlay):
     native = (overlay / 'usr/bin/tpkg-interrupt').read_bytes()
     app1 = package('app', 1, {'usr/share/tpkg-app/value': 'version1', 'etc/tpkg-test.conf': 'vendor1',
                                'usr/share/tpkg-app/probe': native},
-                   ['example>=1'], [('usr/share/tpkg-app/alias', 'value')])
+                   ['missing>=1 | example>=1,<2'], [('usr/share/tpkg-app/alias', 'value')])
     app2 = package('app', 2, {'usr/share/tpkg-app/value': 'version2', 'etc/tpkg-test.conf': 'vendor2',
                                'usr/share/tpkg-app/probe': native},
-                   ['example>=1'])
+                   ['missing>=1 | example>=1,<2'])
     dependency = package('example', 1, {'usr/share/tpkg-example/value': 'library'})
+    package('low', 1, {'usr/share/low': 'low'}, provides=['api=2.9', 'bare'])
+    package('high', 1, {'usr/share/high': 'high'}, provides=['api=5.0'])
+    package('middle', 1, {'usr/share/middle': 'middle'}, provides=['api=3.1'])
+    package('other-api', 2, {'usr/share/other-api': 'alternate'})
+    package('double-api', 1, {'usr/share/double-api': 'invalid'}, provides=['api=2.9', 'api=5.0'])
+    package('range-test', 1, {'usr/share/range-test': 'ok'},
+            ['other-api>=2,<=4 | api>=3.0,<5.0', 'bare'])
+    package('bare-test', 1, {'usr/share/bare-test': 'bad'}, ['bare>=1'])
     package('interrupted', 1, {f'usr/share/tpkg-interrupted/{i:03d}': 'replayed'
                                for i in range(192)})
     package('foreign', 1, {'usr/share/tpkg-foreign/program': b'\x7fELF'})
@@ -159,11 +216,12 @@ def prepare(work, overlay):
     subprocess.run(['openssl', 'genpkey', '-algorithm', 'ED25519', '-out', key], check=True)
     subprocess.run(['openssl', 'pkey', '-in', key, '-pubout', '-out', public], check=True)
     tpkg_repo.publish(fixtures / 'repo', key, [app1, app2, dependency])
+    interface_fixtures(work, fixtures, key, package)
     split_file = 'usr/share/tpkg-layout/library'
     split_config = 'etc/tpkg-layout.conf'
-    old_layout = package('layout', 1, {split_file: 'original', split_config: 'vendor'})
+    package('layout', 1, {split_file: 'original', split_config: 'vendor'})
     new_layout = package('layout', 2, {split_config: 'updated'}, ['liblayout1'])
-    old_name = package('rename-old', 1, {'usr/share/tpkg-layout/renamed': 'old'})
+    package('rename-old', 1, {'usr/share/tpkg-layout/renamed': 'old'})
     new_name = package('rename-new', 2, {'usr/share/tpkg-layout/renamed': 'new'},
                        provides=['rename-old'], replaces=['rename-old<0:2-0'])
     denied_layout = package('liblayout1', 1, {split_file: 'denied'},
@@ -239,6 +297,19 @@ ip link | grep 'lo'
 [ "$(tpkg owner /usr/bin/tpkg)" = tpkg ]
 tpkg add --replace tpkg-1.tpkg
 [ "$(tpkg info tpkg)" = 'tpkg 1-0' ]
+tpkg add double-api-1.tpkg && exit 74
+tpkg add low-1.tpkg high-1.tpkg
+tpkg add range-test-1.tpkg && exit 71
+tpkg add bare-test-1.tpkg && exit 72
+tpkg add range-test-1.tpkg middle-1.tpkg
+tpkg remove middle && exit 73
+tpkg add other-api-2.tpkg
+tpkg remove middle
+tpkg remove other-api && exit 75
+tpkg remove range-test
+tpkg remove other-api
+tpkg remove low
+tpkg remove high
 tpkg add app-1.tpkg && exit 2
 tpkg add app-1.tpkg example-1.tpkg
 [ "$(tpkg owner /usr/share/tpkg-app/value)" = app ]
@@ -286,6 +357,21 @@ tpkg remove app
 tpkg autoremove
 [ ! -e /usr/share/tpkg-example/value ]
 tpkg purge app
+tpkg install abi-initial repo.pem abi-app
+tpkg add abi-shadow-1.tpkg && exit 49
+tpkg add abi-unsupported-1.tpkg && exit 50
+[ "$(tpkg-smoke call-consumer)" = 1 ]
+tpkg upgrade abi-upgrade repo.pem
+[ "$(tpkg-smoke call-consumer)" = 2 ]
+for version in 3 4 5; do
+    tpkg add --replace abi-lib-$version.tpkg && exit 48
+    [ "$(tpkg-smoke call-consumer)" = 2 ]
+done
+tpkg upgrade abi-next repo.pem
+[ "$(tpkg-smoke call-consumer)" = 5 ]
+tpkg remove abi-app
+tpkg remove abi-lib
+echo "tpkg: compatible ELF update and coordinated ABI migration passed"
 tpkg add layout-1.tpkg rename-old-1.tpkg
 echo locally-edited > /etc/tpkg-layout.conf
 tpkg upgrade layout-denied repo.pem && exit 41
