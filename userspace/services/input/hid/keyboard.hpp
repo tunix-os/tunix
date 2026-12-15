@@ -24,12 +24,13 @@ struct Keys {
 enum class Result { changed, unchanged, rollover, unrelated, malformed };
 
 struct PointerReport {
-    int32_t x = 0, y = 0, wheel = 0;
+    int32_t x = 0, y = 0, wheel = 0, pan = 0;
+    /// Absolute axes span [0, INT32_MAX]. -1 means absent from this report.
+    int32_t absolute_x = -1, absolute_y = -1;
     uint8_t buttons = 0;
 };
 
-// Bounded HID report interpreter for keyboard usage page 7. Other collections
-// remain opaque; no descriptor-provided offset is trusted before bit bounds.
+/// Bounded HID interpreter for keyboard inputs and Mouse collections.
 class Keyboard {
 public:
     Keyboard() = default;
@@ -81,12 +82,13 @@ private:
     size_t state_count_ = 0, state_capacity_ = 0;
     Keys combined_{};
 
-    // One descriptor may contain both mouse and keyboard collections. Only
-    // relative Mouse application collections reach the pointer path.
+    enum class PointerUsage : uint8_t { button, x, y, absolute_x, absolute_y, wheel, pan };
+
     struct PointerField {
         uint32_t offset;
         int32_t minimum, maximum;
-        uint8_t bits, id, usage;
+        PointerUsage usage;
+        uint8_t bits, id, button;
     };
     PointerField* pointer_ = nullptr;
     size_t pointer_count_ = 0, pointer_capacity_ = 0;

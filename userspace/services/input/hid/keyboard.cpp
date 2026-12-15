@@ -142,7 +142,7 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
             if (tag <= 2) {
                 const uint32_t page = size == 4 ? value >> 16 : global.page;
                 const uint32_t usage = value & 0xffff;
-                if (page != global.page || usage > 255)
+                if (page != global.page || (page == 7 && usage > 255))
                     return false;
                 if (tag == 0) {
                     if (!reserve_next(local.usages, local.capacity, local.count))
@@ -206,7 +206,6 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                     }
                 }
                 if (mouse && (value == 2 || value == 6) &&
-                    (global.page == 1 || global.page == 9) &&
                     local.range == local.have_maximum &&
                     (!local.range || (!local.count && local.maximum >= local.minimum))) {
                     for (unsigned i = 0; i < global.count; ++i) {
@@ -217,14 +216,22 @@ bool Keyboard::parse(const uint8_t* data, size_t bytes) {
                         const bool button = global.page == 9 && value == 2 &&
                             global.size == 1 && global.minimum == 0 && global.maximum == 1 &&
                             usage >= 1 && usage <= 8;
-                        const bool axis = global.page == 1 && value == 6 && global.minimum < 0 &&
-                            global.maximum > 0 && (usage == 0x30 || usage == 0x31 || usage == 0x38);
-                        if (!axis && !button)
+                        const bool axis = global.page == 1 && (usage == 0x30 || usage == 0x31) &&
+                            global.maximum > global.minimum;
+                        const bool scroll = value == 6 && global.minimum < 0 && global.maximum > 0;
+                        const bool wheel = scroll && global.page == 1 && usage == 0x38;
+                        const bool pan = scroll && global.page == 0x0c && usage == 0x238;
+                        if (!axis && !button && !wheel && !pan)
                             continue;
                         if (!reserve_next(pointer_, pointer_capacity_, pointer_count_))
                             return false;
+                        const auto kind = button ? PointerUsage::button :
+                            wheel ? PointerUsage::wheel : pan ? PointerUsage::pan :
+                            usage == 0x30 ? (value == 6 ? PointerUsage::x : PointerUsage::absolute_x) :
+                                            (value == 6 ? PointerUsage::y : PointerUsage::absolute_y);
                         pointer_[pointer_count_++] = {offset + i * global.size, global.minimum,
-                            global.maximum, uint8_t(global.size), global.id, uint8_t(usage)};
+                            global.maximum, kind, uint8_t(global.size), global.id,
+                            uint8_t(button ? usage - 1 : 0)};
                     }
                 }
                 offset = end;
@@ -367,14 +374,24 @@ Result Keyboard::pointer(const uint8_t* data, size_t bytes, PointerReport& outpu
         const auto value = field.minimum < 0 ? int32_t(raw << shift) >> shift : int32_t(raw);
         if (value < field.minimum || value > field.maximum)
             return Result::malformed;
-        if (field.usage == 0x30)
-            next.x = add(next.x, value);
-        else if (field.usage == 0x31)
-            next.y = add(next.y, value);
-        else if (field.usage == 0x38)
-            next.wheel = add(next.wheel, value);
-        else if (value)
-            next.buttons |= 1u << (field.usage - 1);
+        switch (field.usage) {
+        case PointerUsage::x: next.x = add(next.x, value); break;
+        case PointerUsage::y: next.y = add(next.y, value); break;
+        case PointerUsage::wheel: next.wheel = add(next.wheel, value); break;
+        case PointerUsage::pan: next.pan = add(next.pan, value); break;
+        case PointerUsage::button:
+            if (value)
+                next.buttons |= 1u << field.button;
+            break;
+        case PointerUsage::absolute_x:
+        case PointerUsage::absolute_y: {
+            // Scale without ever narrowing a signed range or multiplying in 32 bits.
+            const auto range = int64_t(field.maximum) - field.minimum;
+            const auto position = (int64_t(value) - field.minimum) * INT32_MAX / range;
+            (field.usage == PointerUsage::absolute_x ? next.absolute_x : next.absolute_y) = position;
+            break;
+        }
+        }
     }
     if (!relevant)
         return Result::unrelated;

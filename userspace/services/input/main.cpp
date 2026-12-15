@@ -209,10 +209,13 @@ void pointer_report(Device& device, const uint8_t* report, unsigned bytes, bool 
     if (result != input::hid::Result::changed)
         return;
     const auto time = now();
+    if (deliver && (event.absolute_x >= 0 || event.absolute_y >= 0))
+        seat_link.emit(TU_SEAT_MOTION_ABSOLUTE, time / 1000000, event.absolute_x, event.absolute_y);
     if (deliver && (event.x || event.y))
         seat_link.emit(TU_SEAT_MOTION, time / 1000000, event.x, event.y);
-    if (deliver && event.wheel)
-        seat_link.emit(TU_SEAT_SCROLL, time / 1000000, 0, event.wheel == INT32_MIN ? INT32_MAX : -event.wheel);
+    if (deliver && (event.pan || event.wheel))
+        seat_link.emit(TU_SEAT_SCROLL, time / 1000000, event.pan,
+                       event.wheel == INT32_MIN ? INT32_MAX : -event.wheel);
     device.buttons = event.buttons;
     if (event.buttons != buttons)
         merge_pointer(time, deliver);

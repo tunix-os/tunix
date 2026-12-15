@@ -162,6 +162,37 @@ int main() {
     assert(keyboard->pointer(motion, sizeof(motion), pointer) == Result::malformed);
     motion[0] = 8;
     assert(keyboard->pointer(motion, sizeof(motion), pointer) == Result::unrelated);
+
+    // Linkr exposes two Mouse collections. Both declare Consumer AC Pan
+    // (usage 0x0238), including when the other axes live on Generic Desktop.
+    constexpr uint8_t linkr_relative[]{
+        0x05, 1, 0x09, 2, 0xa1, 1, 0x09, 1, 0xa1, 0, 0x05, 9, 0x19, 1, 0x29, 8,
+        0x15, 0, 0x25, 1, 0x95, 8, 0x75, 1, 0x81, 2, 0x05, 1, 0x09, 0x30, 0x09, 0x31,
+        0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 8, 0x95, 3, 0x81, 6, 0x05, 0x0c, 0x0a, 0x38,
+        0x02, 0x15, 0x81, 0x25, 0x7f, 0x75, 8, 0x95, 1, 0x81, 6, 0xc0, 0xc0,
+    };
+    constexpr uint8_t linkr_absolute[]{
+        0x05, 1, 0x09, 2, 0xa1, 1, 0x05, 9, 0x19, 1, 0x29, 8, 0x15, 0, 0x25, 1,
+        0x95, 8, 0x75, 1, 0x81, 2, 0x05, 1, 0x09, 0x30, 0x09, 0x31, 0x16, 0, 0, 0x26,
+        0xff, 0x7f, 0x75, 0x10, 0x95, 2, 0x81, 2, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 8,
+        0x95, 1, 0x81, 6, 0x05, 0x0c, 0x0a, 0x38, 2, 0x15, 0x81, 0x25, 0x7f, 0x75, 8, 0x95,
+        1, 0x81, 6, 0xc0,
+    };
+    assert(keyboard->parse(linkr_relative, sizeof(linkr_relative)) && keyboard->has_pointer());
+    const uint8_t relative_report[]{0x80, 0x13, 0xfd, 1, 0xfe};
+    assert(keyboard->pointer(relative_report, sizeof(relative_report), pointer) == Result::changed);
+    assert(pointer.x == 19 && pointer.y == -3 && pointer.pan == -2 && pointer.wheel == 1 &&
+           pointer.absolute_x == -1 && pointer.absolute_y == -1 && pointer.buttons == 0x80);
+
+    assert(keyboard->parse(linkr_absolute, sizeof(linkr_absolute)) && keyboard->has_pointer());
+    uint8_t absolute_report[]{1, 0xff, 0x7f, 0, 0, 0xff, 2};
+    assert(keyboard->pointer(absolute_report, sizeof(absolute_report), pointer) == Result::changed);
+    assert(pointer.absolute_x == INT32_MAX && pointer.absolute_y == 0 &&
+           !pointer.x && !pointer.y && pointer.wheel == -1 && pointer.pan == 2 && pointer.buttons == 1);
+    absolute_report[2] = 0x80;
+    assert(keyboard->pointer(absolute_report, sizeof(absolute_report), pointer) == Result::malformed);
+    assert(pointer.absolute_x == INT32_MAX && pointer.buttons == 1);
+
     // Every one-byte mutation must remain bounded even when it is valid HID.
     for (unsigned i = 0; i < sizeof(boot); ++i)
         for (unsigned value = 0; value < 256; ++value) {

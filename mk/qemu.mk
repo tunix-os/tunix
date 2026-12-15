@@ -146,7 +146,7 @@ QEMU_USB_FLAGS := -device pcie-root-port,id=usbrp,bus=pcie.0,addr=6,chassis=6,ho
   -device qemu-xhci,id=usb,bus=usbrp,addr=0,msi=on,msix=off
 QEMU_NIC_SETUP += --usb
 ifeq ($(QEMU_USB_MOUSE),1)
-QEMU_USB_FLAGS += -device usb-mouse,bus=usb.0
+QEMU_USB_FLAGS += -device $(or $(QEMU_USB_POINTER),usb-mouse),bus=usb.0
 endif
 endif
 QEMU_COMMON := -machine $(QEMU_MACHINE_FLAGS) $(QEMU_IOMMU_FLAGS) $(QEMU_NIC_FLAGS) $(QEMU_USB_FLAGS) $(QEMU_STORAGE_FLAGS) -accel $(QEMU_ACCEL) -m $(QEMU_MEMORY) -cpu $(QEMU_CPU)$(QEMU_WAIT_CPU) $(QEMU_WAIT_FLAGS) -smp $(QEMU_CPUS) -no-reboot -no-shutdown -nic none
@@ -205,7 +205,9 @@ DEMO_DHCP ?= 1
 # Provision the guest daemon independently of host forwarding.
 DEMO_SSH ?= 1
 DEMO_SSH_PORT ?= 2222
-# Normal interactive demos expose a USB mouse alongside the PS/2 keyboard.
+# Absolute coordinates let GTK forward motion without grabbing or warping
+# the host pointer, including on Wayland desktops.
+demo: QEMU_USB_POINTER ?= usb-tablet
 # Honor an explicit USB_BOOT override for launch and diagnostic comparisons.
 DEMO_USB_BOOT ?= $(if $(filter-out file undefined,$(origin USB_BOOT)),$(USB_BOOT),$(if $(filter none,$(QEMU_IOMMU_PROFILE)),0,1))
 DEMO_ROOT_IMAGE ?= $(abspath $(DEMO_BUILD_DIR)/data/root.img)
@@ -216,6 +218,7 @@ DEMO_BUILD_OPTIONS = LTO_DEFAULT=1 ROOT_DISK=1 ROOT_BOOT_TEST=0 BUSYBOX=1 BASH=0
 .PHONY: demo
 demo:
 	$(MAKE) run-uefi BUILD_DIR="$(DEMO_BUILD_DIR)" ROOT_IMAGE="$(DEMO_ROOT_IMAGE)" \
+	  QEMU_USB_POINTER="$(QEMU_USB_POINTER)" \
 	  PORTS="$(PORTS)" TPKG_LOCK="$(TPKG_LOCK)" GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" \
 	  QEMU_GPU="$(QEMU_GPU)" QEMU_VIRGL="$(QEMU_VIRGL)" MESA_VIRGL="$(MESA_VIRGL)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" \
 	  QEMU_SSH_PORT="$(if $(filter 1,$(DEMO_SSH)),$(DEMO_SSH_PORT))" ROOT_DEMO_SSH="$(DEMO_SSH)" \

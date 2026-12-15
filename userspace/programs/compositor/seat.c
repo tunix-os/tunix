@@ -199,9 +199,19 @@ static int position(int previous, int32_t delta, unsigned limit) {
     return absolute < 0 ? 0 : absolute >= limit ? (int)limit - 1 : (int)absolute;
 }
 
+static int absolute_position(int previous, int32_t value, unsigned limit) {
+    if (value < 0 || !limit)
+        return previous;
+    return (int)((uint64_t)value * (limit - 1) / INT32_MAX);
+}
+
 static void motion(struct Seat *seat, const struct tunix_seat_event *event) {
-    seat->x = position(seat->x, event->a, seat->scene->output->width);
-    seat->y = position(seat->y, event->b, seat->scene->output->height);
+    const bool absolute = event->kind == TU_SEAT_MOTION_ABSOLUTE;
+    if (absolute && (event->a < -1 || event->b < -1))
+        return;
+    const unsigned width = seat->scene->output->width, height = seat->scene->output->height;
+    seat->x = absolute ? absolute_position(seat->x, event->a, width) : position(seat->x, event->a, width);
+    seat->y = absolute ? absolute_position(seat->y, event->b, height) : position(seat->y, event->b, height);
     scene_cursor(seat->scene, seat->x, seat->y, !seat->pointer_hidden);
     seat_scene_changed(seat);
     if (!seat->pointer)
@@ -272,6 +282,7 @@ static void consume(struct Seat *seat, const struct tunix_seat_event *event) {
             key(seat, event->time, event->a, event->b);
         break;
     case TU_SEAT_MOTION:
+    case TU_SEAT_MOTION_ABSOLUTE:
         motion(seat, event);
         break;
     case TU_SEAT_BUTTON:

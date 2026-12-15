@@ -428,8 +428,9 @@ input stays live. Physical xHCI enrollment still follows the reviewed platform
 handoff policy.
 
 Read docs/usb.md before extending USB transport, HID interpretation or input
-service authority. The demo enables USB_BOOT and attaches an emulated relative
-HID mouse. Q35 and the reviewed N100 network profile support independently
+service authority. The demo enables USB_BOOT and attaches an absolute USB
+tablet. Use `QEMU_USB_POINTER=usb-mouse` for relative motion tests.
+Q35 and the reviewed N100 network profile support independently
 admitted NIC and USB domains. Kernel xHCI workers retain DMA/IRQ ownership; hard IRQ only acknowledges
 and wakes. Unknown completion or uncertain retirement retains controller backing.
 The signed input role (ID 5) receives copied reports and bounded Output requests,

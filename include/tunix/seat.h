@@ -52,7 +52,8 @@ enum {
     TU_SEAT_KEY,      /**< a is the key code. b is 1 for down or 0 for up. */
     TU_SEAT_MOTION,   /**< a and b are relative horizontal and vertical pixels. */
     TU_SEAT_BUTTON,   /**< a is the button code. b is 1 for down or 0 for up. */
-    TU_SEAT_SCROLL    /**< a and b are horizontal and vertical wheel steps. */
+    TU_SEAT_SCROLL,   /**< a and b are horizontal and vertical wheel steps. */
+    TU_SEAT_MOTION_ABSOLUTE /**< Axes range from zero to INT32_MAX. -1 keeps the current axis. */
 };
 
 #ifdef __cplusplus

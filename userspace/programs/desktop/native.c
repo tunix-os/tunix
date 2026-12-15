@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -495,6 +496,17 @@ static void consume_input(struct NativeDesktop *native, const struct tunix_seat_
     case TU_SEAT_MOTION: {
         struct wlr_pointer_motion_event motion = {pointer, event->time, event->a, event->b, event->a, event->b};
         wl_signal_emit_mutable(&pointer->events.motion, &motion);
+        break;
+    }
+    case TU_SEAT_MOTION_ABSOLUTE: {
+        if (event->a < -1 || event->b < -1)
+            return;
+        struct wlr_pointer_motion_absolute_event motion = {
+            .pointer = pointer, .time_msec = event->time,
+            .x = event->a < 0 ? NAN : (double)event->a / INT32_MAX,
+            .y = event->b < 0 ? NAN : (double)event->b / INT32_MAX,
+        };
+        wl_signal_emit_mutable(&pointer->events.motion_absolute, &motion);
         break;
     }
     case TU_SEAT_BUTTON: {

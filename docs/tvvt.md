@@ -40,8 +40,8 @@ RGB values survive scrolling, selection, reverse video and alternate-screen
 switches. Palette overrides apply to indexed colors. The physical text VT
 retains its existing palette.
 
-QEMU demo attaches a USB HID mouse by default. Physical boots with USB
-enabled route standard relative HID mice through the same input service.
+In `make demo`, move the host pointer over the QEMU display to control TVVT.
+The emulated USB tablet and physical relative mice use the same input service.
 See the [USB guide](usb.md) for the device path.
 
 ## Appearance

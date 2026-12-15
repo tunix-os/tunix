@@ -14,17 +14,29 @@ provider masks and disables MSI-X when present. The driver uses one MSI vector
 after verifying that the competing interrupt mode is disabled.
 
 Ordinary Q35 launches can use a delegated NIC alongside the kernel-owned
-xHCI controller. The demo enables xHCI and attaches a relative USB HID mouse
-through QEMU. Set `USB_BOOT=0` to omit USB from an AHCI or NVMe demo, or
-`QEMU_USB_MOUSE=0` to keep the controller without the emulated mouse.
+xHCI controller. The demo attaches QEMU's absolute USB HID tablet so GTK can
+forward pointer coordinates without a grab or cursor warping on the host.
+Use `make demo QEMU_USB_POINTER=usb-mouse` to exercise relative motion.
+Set `USB_BOOT=0` to omit USB from an AHCI or NVMe demo, or
+`QEMU_USB_MOUSE=0` to keep the controller without the emulated pointer.
 The N100's reviewed Realtek NIC also runs alongside kernel-owned USB and NVMe.
 See [native NIC support](rtl8169.md) and [hardware delegation](hardware-delegation.md).
 
-The input service decodes standard HID relative motion, buttons and vertical
-wheel reports in Mouse application collections. It merges button state across
-devices and sends events to the active graphical seat. The compositor
-forwards them to the focused application, where [tvvt](tvvt.md) implements
-selection, scrollback and terminal mouse reporting.
+The input service decodes standard HID relative and absolute motion, buttons,
+the vertical wheel, and Consumer AC Pan in Mouse application collections.
+It normalizes absolute axes from their descriptor's logical range. The
+compositor maps those axes to the live output layout. It preserves an axis
+when a report omits it. The service merges button state across devices and
+sends events to the active graphical seat. Applications receive ordinary
+Wayland pointer events. [HID report descriptors](https://docs.kernel.org/hid/hidintro.html),
+[USB HID Usage Tables](https://usb.org/hid)
+
+Linkr exposes relative and absolute Mouse interfaces alongside its keyboard.
+Both pointer interfaces declare AC Pan with a 16-bit usage ID. They use the
+same descriptor interpreter as other USB mice. On the N100, Linkr absolute
+motion and click opened Appearance in Waybar. Relative motion and click
+closed it, and the vertical wheel moved TVVT's scrollback.
+[Terminal mouse behavior](tvvt.md)
 
 The separate [hardware observation inventory](hardware-observation.md) copies device
 metadata for `lsusb`, including hubs and devices without supported class drivers.
@@ -77,7 +89,7 @@ and 256 for control requests. Disconnect lets the service collect the outcome
 even after it has discarded its keyboard state.
 [Linux HID definitions](https://github.com/torvalds/linux/blob/v6.12/include/linux/hid.h).
 
-The input service allocates keyboard and relative-mouse fields as it discovers
+The input service allocates keyboard and mouse fields as it discovers
 them on each interface. The parser follows Linux's 16 KiB report-size bound
 and uses full-width field offsets. Raw input events keep small payloads inline
 and allocate larger reports at their exact size.
