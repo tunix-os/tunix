@@ -398,7 +398,7 @@ $(BUILD_DIR)/userspace/input-srv.elf: $(addprefix $(BUILD_DIR)/userspace/service
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(addprefix $(BUILD_DIR)/userspace/services/input/,main.d layout.d hid/keyboard.d)
 
-$(BUILD_DIR)/userspace/display-srv.elf: $(BUILD_DIR)/userspace/services/display/policy/main.o $(USER_COMMON)
+$(BUILD_DIR)/userspace/display-srv.elf: $(BUILD_DIR)/userspace/services/display/policy/main.o $(BUILD_DIR)/userspace/services/user/client.o $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/display/policy/main.d
 

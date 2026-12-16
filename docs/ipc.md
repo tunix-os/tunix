@@ -407,9 +407,11 @@ with MSG_CMSG_CLOEXEC available; shared open-file flags/offsets remain shared.
 
 ### Descriptor receive outcomes
 
-Namespace-backed files, [PTY endpoints](pty.md), shared memory, Internet
-sockets and other reviewed leaf descriptions can travel through `SCM_RIGHTS`.
-Local IPC endpoints, listeners and scope FDs return `ENOTSUP` to prevent
+Namespace-backed files, [PTY endpoints](pty.md), anonymous pipes, shared memory,
+Internet sockets and other reviewed leaf descriptions can travel through
+`SCM_RIGHTS`. Pipe queues can hold bytes only. A clipboard recipient can
+therefore send a writer to the source and read until the last copy closes.
+Local sockets, listeners and scope FDs return `ENOTSUP` to prevent
 reference cycles. Shared-memory objects hold no outgoing file references.
 
 | Receive or teardown | What happens to queued references |

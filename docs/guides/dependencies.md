@@ -6,6 +6,7 @@ not include the upstream implementations in the API reference.
 - @subpage md_third__party_2lz4_2README_8tunix "LZ4 block codec"
 - @subpage md_third__party_2uacpi_2README_8tunix "uACPI in tunix"
 - @subpage md_third__party_2monocypher_2README_8tunix "Monocypher integration"
+- @subpage md_third__party_2i915_2README_8tunix "Intel display firmware provenance"
 - @subpage md_third__party_2rtl8169_2README_8tunix "Realtek firmware provenance"
 - @subpage md_qemu_2README_8tunix "Tunix development patches"
 

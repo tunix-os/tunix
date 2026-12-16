@@ -91,9 +91,11 @@ Decision Authenticator::authenticate(const Database& db, const Context& context,
                                      int64_t day, RecentAuthentication* recent) {
     Decision decision{};
     decision.revision = db.revision;
-    const bool remote = purpose == Purpose::remote_login;
-    const bool login = purpose == Purpose::login || remote;
-    if (!context.connection || (!remote && (!context.terminal || !context.generation)) ||
+    // A guarded login has already been identified by the seat. Like an SSH
+    // conversation, the signed peer has no tty and must verify even uid 0.
+    const bool delegated = purpose == Purpose::remote_login || purpose == Purpose::unlock;
+    const bool login = purpose == Purpose::login || delegated;
+    if (!context.connection || (!delegated && (!context.terminal || !context.generation)) ||
         (purpose == Purpose::login && (context.uid != 0 || !context.privileged_login_worker)) ||
         (!login && !context.login)) {
         decision.error = EPERM;

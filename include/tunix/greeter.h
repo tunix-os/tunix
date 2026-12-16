@@ -1,6 +1,18 @@
 #pragma once
 #include <stdint.h>
 
+/** Session lock appearance, confined to trusted layouts. The requester
+ * may choose the accent in 0x00RRGGBB. Labels, text contrast, credential
+ * input and the unlock decision remain with the native login components. */
+enum { TU_LOCK_CONSOLE, TU_LOCK_NIGHT, TU_LOCK_LIGHT };
+struct tunix_lock_request {
+    uint32_t operation; /* 'L'. A single 'L' byte requests console style. */
+    uint32_t layout, accent;
+};
+static inline int tunix_lock_style_valid(const struct tunix_lock_request* style) {
+    return style->operation == 'L' && style->layout <= TU_LOCK_LIGHT && style->accent <= 0xffffff;
+}
+
 /** Private login-worker conversation on the physical boot VT. A prompt packet
  * is followed by one response packet including its terminating NUL. NOTICE
  * updates the status line without requesting a reply. FINISH is

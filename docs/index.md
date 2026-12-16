@@ -12,6 +12,7 @@ For a first build, open **Start here**. For a design change, consult the [owners
 - @subpage guide_storage "Filesystems and storage"
 - @subpage guide_devices "Devices and firmware"
 - @subpage guide_tools "Terminals, commands and observation"
+- @subpage guide_desktop "Graphics and TVVT"
 - @subpage guide_validation "Hardware validation and diagnostics"
 - @subpage guide_roadmap "Future work and history"
 - @subpage guide_dependencies "Upstream integration"

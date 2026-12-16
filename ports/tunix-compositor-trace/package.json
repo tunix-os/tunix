@@ -2,6 +2,7 @@
   "version": 1,
   "name": "tunix-compositor-trace",
   "package_version": "0.1",
+  "package_revision": 2,
   "source": {
     "kind": "local",
     "path": "userspace/programs/compositor"
@@ -27,14 +28,17 @@
     "libegl-mesa0",
     "libgles2"
   ],
+  "install_commands": [
+    ["ln", "-s", "twc-trace", "{destdir}/usr/bin/tunix-compositor-trace"]
+  ],
   "install_files": [
     {
-      "from": "tunix-compositor-trace",
-      "to": "usr/bin/tunix-compositor-trace",
+      "from": "twc-trace",
+      "to": "usr/bin/twc-trace",
       "mode": "755"
     }
   ],
   "make_args": [
-    "tunix-compositor-trace"
+    "twc-trace"
   ]
 }

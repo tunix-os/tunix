@@ -299,6 +299,8 @@ long call(tunix_terminal_message& message, uint64_t expected_incarnation) {
 }
 
 long rebind_display(int scope) {
+    if (usb::seat::protected_login())
+        return -TU_EACCES;
     user::Process* recipient;
     uint64_t generation;
     {

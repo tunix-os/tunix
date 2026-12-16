@@ -8,7 +8,10 @@ The kernel retains PCI, DMA isolation, IRQs, descriptor rights and device retire
 
 Init delegates the output for the rendering and software-window fixtures. In production, display-srv coordinates seat and output handoff between the console and the foreground graphical session. Drivers and input-srv enforce the grants locally. User-srv establishes session identity. Terminal-srv owns text VTs, PTYs and canonical cells. The compositor runs as a session process and owns window state, focus and composition.
 
-An ordinary frame goes from client Mesa to the GPU driver. The application commits a buffer reference over Wayland. The compositor submits its own rendering and presents under its output lease. Init, user-srv and display-srv take no per-frame calls.
+The application submits work through Mesa and commits a buffer reference
+over Wayland. The compositor presents under the target monitor's lease.
+It can submit an eligible fullscreen buffer directly or render a composed
+image. Init, user-srv and display-srv stay out of the per-frame path.
 
 ## Rendering track
 
@@ -37,7 +40,7 @@ Keep render completion, safe buffer reuse, presentation submission and measured 
 | --- | --- |
 | Client or its Mesa | Close admission and remove its windows. Retain accepted work and imported buffers through retirement without requiring an acknowledgement from the dead process. Another client keeps animating and accepting input. |
 | Invalid or hung GPU workload | Reject unauthorized references. Budget work per client and monitor progress. Attempt context recovery only with proven isolation; escalate an engine-wide stall to device recovery. |
-| Compositor | Revoke input and presentation locally. Restore a text VT or start a fresh session compositor. Clients lose their connections and must reconstruct windows if they support reconnect. |
+| Compositor | Revoke input and presentation. For an unlocked login, restore a text VT or start a fresh session. Clients must reconnect to reconstruct windows. |
 | Display policy service | Healthy grants keep working. Pause new grants, then reconcile provider-owned session, incarnation and lease generation after restart. Kill the service at each step of a VT switch. Verify pixels and the actual keystroke recipient. |
 | Input or terminal service | Fresh input enrollment clears held keys, repeat, buttons and grabs. A terminal process crash can lose its cells and hang up PTYs; an independently leased graphical session should survive. |
 | GPU driver | Wake clients with device loss, retain uncertain backing and establish quiescence before reuse. Re-enroll under a fresh incarnation; restore console pixels from surviving terminal state. Inject death during upload, rendering, readback and scanout. |
@@ -162,7 +165,7 @@ environment for the server and client. Install `tunix-compositor` and
 ```sh
 export XDG_RUNTIME_DIR="$(mktemp -d /tmp/tunix-wayland.XXXXXX)"
 export WAYLAND_DISPLAY=wayland-0
-tunix-compositor --socket "$WAYLAND_DISPLAY" &
+twc --socket "$WAYLAND_DISPLAY" &
 weston-simple-shm
 ```
 
@@ -234,6 +237,11 @@ checks the live login leader, foreground process group and selected physical
 VT. A new foreground job or a switch away and back invalidates an outstanding
 invitation. Background jobs and remote PTYs cannot claim the seat.
 
+An active [session lock](tvvt-session.md#lock-authority-and-recovery)
+overrides ordinary VT and process recovery. The kernel retains the guard
+across replacement of display-srv. The trusted greeter must authenticate
+the original login before either text or graphical access resumes.
+
 The control connection carries setup, switching and teardown. Input-srv sends
 input directly to the compositor, and the compositor presents directly to
 the GPU driver. The kernel withdraws stale scanout connections when returning
@@ -251,7 +259,7 @@ checks exercise the VirtIO GPU on QEMU/KVM.
 types first-account and login responses, checks a rejected password and verifies
 the fresh greeter after graphical logout. It then exercises a text-VT login.
 The fullscreen terminal and its PTY latency checks are described in the
-[Tunix Virtual VT guide](tvvt.md).
+[terminal guide](tvvtt.md) and [validation report](tvvt-validation.md).
 
 ## Accelerated EGL windows
 
@@ -325,7 +333,7 @@ Driver reply includes the scoped presentation RPC and fenced output work.
 Physical input-to-light measurement belongs with native display qualification.
 
 For the wlroots desktop with Waybar and TVVT, use
-[`benchmark-tvvt-interactive`](tvvt.md#desktop-interactivity-benchmark).
+[`benchmark-tvvt-interactive`](tvvt-validation.md#desktop-interactivity-benchmark).
 It exercises the production Pixman and VirGL renderers with both idle and
 CPU-loaded GUI and terminal redraws.
 
@@ -445,7 +453,7 @@ affinity reports under `TVVT_NATIVE_RESULTS`.
 | Setting | Measurement |
 | --- | --- |
 | `TVVT_W9_LOADS="idle cpu io gpu"` | Idle control, one arithmetic worker per vCPU, ext2 overwrites with `fdatasync`, and offscreen GLES rendering with a fence every four draws. |
-| `TVVT_W9_TRACE=1` | Join the GUI client's sample sequence with desktop dispatch, upload, composition, snapshot export and driver reply. Use an untraced run for external latency comparisons. |
+| `TVVT_W9_TRACE=1` | Join GUI commits and terminal PTY reads with desktop dispatch, upload, composition, snapshot export and driver reply. Keep traced results separate from external latency comparisons. |
 | `TVVT_W9_ANIMATION=240` | Record visible GLFW EGL swap intervals and application CPU time at windowed and fullscreen sizes. |
 | `TVVT_W9_TUNING="kern.sched.request_ns=1000000"` | Apply runtime tuning to the disposable guest before timing. Use distinct result directories for each trial. |
 

@@ -43,7 +43,8 @@ enum tunix_user_operation {
         // principal. This reply is bound to the conversation, never a bearer cap.
     TU_USER_REMOTE_SESSION = 18, ///< Verify a password and authorize one account-bound session fork.
     TU_USER_SSH_KEY_CHECK = 19, ///< Check the account and key policy. No credential decision.
-    TU_USER_SSH_KEY_VERIFIED = 20 ///< Approved monitor verified the signature and connection binding.
+    TU_USER_SSH_KEY_VERIFIED = 20, ///< Approved monitor verified the signature and connection binding.
+    TU_USER_UNLOCK = 21 ///< Display policy only. Revision carries the physical seat lock serial.
 };
 
 enum tunix_user_status { TU_USER_DEGRADED = 1, TU_USER_NEEDS_SETUP = 2 };

@@ -5,6 +5,7 @@
 
 #include "tvvt_config.h"
 #include "tunix-appearance-v1-client.h"
+#include "tvvt-shell-v1-client.h"
 
 enum { MIB = 1024 * 1024 };
 
@@ -12,7 +13,7 @@ struct Window {
     GtkWidget *window, *pages, *status, *preview;
     GtkWidget *panel, *decoration, *font, *pixels, *foreground, *background;
     GtkWidget *bold, *bold_bright, *history, *cursor, *blink;
-    GtkWidget *frame_style, *accent, *antialias;
+    GtkWidget *frame_style, *accent, *antialias, *big_terminal, *shadows, *reduced_motion;
     size_t history_bytes;
     uint32_t preview_bright;
 };
@@ -26,12 +27,17 @@ static const char appearance_style[] =
     ".appearance-error { color: #ae271c; font-weight: bold; }"
     ".terminal-preview { border-radius: 6px; }";
 
+struct Request {
+    const struct wl_interface* interface;
+    void* object;
+};
+
 static void registry_global(void* data, struct wl_registry* registry, uint32_t name,
                             const char* interface, uint32_t version) {
     (void)version;
-    struct tunix_appearance_v1** appearance = data;
-    if (!*appearance && !strcmp(interface, tunix_appearance_v1_interface.name))
-        *appearance = wl_registry_bind(registry, name, &tunix_appearance_v1_interface, 1);
+    struct Request* request = data;
+    if (!request->object && !strcmp(interface, request->interface->name))
+        request->object = wl_registry_bind(registry, name, request->interface, 1);
 }
 
 static void registry_removed(void* data, struct wl_registry* registry, uint32_t name) {
@@ -42,7 +48,7 @@ static void registry_removed(void* data, struct wl_registry* registry, uint32_t 
 
 /** Borrow GTK's session connection so an application cannot accidentally
  * reload a different display selected by an environment change. */
-static bool notify_session(GtkWidget* widget) {
+static bool notify_session(GtkWidget* widget, bool share) {
     GdkDisplay* gdk = gtk_widget_get_display(widget);
     if (!GDK_IS_WAYLAND_DISPLAY(gdk))
         return false;
@@ -51,17 +57,21 @@ static bool notify_session(GtkWidget* widget) {
     if (!queue)
         return false;
     static const struct wl_registry_listener listener = {registry_global, registry_removed};
-    struct tunix_appearance_v1* appearance = NULL;
+    struct Request request = {.interface = share ? &tvvt_settings_v1_interface : &tunix_appearance_v1_interface};
     struct wl_registry* registry = wl_display_get_registry(display);
     if (registry) {
         wl_proxy_set_queue((struct wl_proxy*)registry, queue);
-        wl_registry_add_listener(registry, &listener, &appearance);
+        wl_registry_add_listener(registry, &listener, &request);
     }
-    bool sent = registry && wl_display_roundtrip_queue(display, queue) >= 0 && appearance;
-    if (appearance) {
+    bool sent = registry && wl_display_roundtrip_queue(display, queue) >= 0 && request.object;
+    if (request.object && share) {
         if (sent)
-            tunix_appearance_v1_reload(appearance);
-        tunix_appearance_v1_destroy(appearance);
+            tvvt_settings_v1_review_sharing(request.object);
+        tvvt_settings_v1_destroy(request.object);
+    } else if (request.object) {
+        if (sent)
+            tunix_appearance_v1_reload(request.object);
+        tunix_appearance_v1_destroy(request.object);
     }
     if (registry)
         wl_registry_destroy(registry);
@@ -172,6 +182,13 @@ static void update_status(struct Window* ui, const char* text, bool error) {
         gtk_style_context_remove_class(context, "appearance-error");
 }
 
+static void review_sharing(GtkButton* button, gpointer data) {
+    (void)button;
+    struct Window* ui = data;
+    if (!notify_session(ui->window, true))
+        update_status(ui, "This session does not support screen sharing.", true);
+}
+
 static void read_controls(struct Window* ui, bool defaults) {
     struct tvvt_config config = {0};
     struct appearance_themes themes = appearance_defaults();
@@ -183,6 +200,9 @@ static void read_controls(struct Window* ui, bool defaults) {
     }
     gtk_combo_box_set_active(GTK_COMBO_BOX(ui->panel), themes.panel);
     gtk_combo_box_set_active(GTK_COMBO_BOX(ui->decoration), themes.frame);
+    gtk_switch_set_active(GTK_SWITCH(ui->big_terminal), themes.big_terminal);
+    gtk_switch_set_active(GTK_SWITCH(ui->shadows), themes.shadows);
+    gtk_switch_set_active(GTK_SWITCH(ui->reduced_motion), themes.reduced_motion);
     gtk_combo_box_set_active(GTK_COMBO_BOX(ui->frame_style), themes.style);
     set_color(ui->accent, themes.accent);
     gtk_combo_box_set_active(GTK_COMBO_BOX(ui->antialias), config.antialias);
@@ -298,6 +318,9 @@ static void apply(GtkButton* button, gpointer data) {
     appearance_read(path, "", remember_value, settings);
     remember_value(settings, "waybar", gtk_combo_box_get_active_id(GTK_COMBO_BOX(ui->panel)));
     remember_value(settings, "decorations", gtk_combo_box_get_active_id(GTK_COMBO_BOX(ui->decoration)));
+    remember_value(settings, "shadows", gtk_switch_get_active(GTK_SWITCH(ui->shadows)) ? "on" : "off");
+    remember_value(settings, "reduced_motion", gtk_switch_get_active(GTK_SWITCH(ui->reduced_motion)) ? "on" : "off");
+    remember_value(settings, "big_terminal", gtk_switch_get_active(GTK_SWITCH(ui->big_terminal)) ? "on" : "off");
     remember_value(settings, "frame_style", gtk_combo_box_get_active_id(GTK_COMBO_BOX(ui->frame_style)));
     store_color(settings, "accent", ui->accent);
     remember_value(settings, "terminal.antialias", gtk_combo_box_get_active_id(GTK_COMBO_BOX(ui->antialias)));
@@ -329,7 +352,7 @@ static void apply(GtkButton* button, gpointer data) {
     if (!saved) {
         update_status(ui, error->message, true);
         g_error_free(error);
-    } else if (notify_session(ui->window))
+    } else if (notify_session(ui->window, false))
         update_status(ui, "Appearance settings saved. Desktop refresh requested.", false);
     else
         update_status(ui, "Settings saved for the next TVVT desktop session.", false);
@@ -347,11 +370,19 @@ static gboolean window_key(GtkWidget* widget, GdkEventKey* event, gpointer data)
         return FALSE;
     if (event->keyval == GDK_KEY_w)
         gtk_window_close(GTK_WINDOW(widget));
-    else if (event->keyval == GDK_KEY_Page_Down)
-        gtk_stack_set_visible_child_name(GTK_STACK(ui->pages), "terminal");
-    else if (event->keyval == GDK_KEY_Page_Up)
-        gtk_stack_set_visible_child_name(GTK_STACK(ui->pages), "desktop");
-    else
+    else if (event->keyval == GDK_KEY_Page_Down || event->keyval == GDK_KEY_Page_Up) {
+        // Keep keyboard traversal in the same order as the header switcher.
+        GtkStack* stack = GTK_STACK(ui->pages);
+        GList* pages = gtk_container_get_children(GTK_CONTAINER(stack));
+        GList* at = g_list_find(pages, gtk_stack_get_visible_child(stack));
+        if (at) {
+            GList* next = event->keyval == GDK_KEY_Page_Down
+                              ? (at->next ? at->next : pages)
+                              : (at->prev ? at->prev : g_list_last(pages));
+            gtk_stack_set_visible_child(stack, GTK_WIDGET(next->data));
+        }
+        g_list_free(pages);
+    } else
         return FALSE;
     return TRUE;
 }
@@ -412,8 +443,19 @@ int main(int argc, char** argv) {
     row(themes, 1, "Title bar _palette", ui.decoration);
     row(themes, 2, "_Frame style", ui.frame_style);
     row(themes, 3, "A_ccent color", ui.accent);
+    ui.shadows = gtk_switch_new();
+    ui.reduced_motion = gtk_switch_new();
+    gtk_widget_set_halign(ui.shadows, GTK_ALIGN_START);
+    gtk_widget_set_halign(ui.reduced_motion, GTK_ALIGN_START);
+    row(themes, 4, "Window sha_dows", ui.shadows);
+    row(themes, 5, "Reduce _motion", ui.reduced_motion);
 
     GtkWidget* terminal = page(stack, "terminal", "Terminal");
+    GtkWidget* wallpaper = card(terminal, "Desktop background",
+                                "Keep a terminal on each monitor. Turning it off hides running shells.");
+    ui.big_terminal = gtk_switch_new();
+    gtk_widget_set_halign(ui.big_terminal, GTK_ALIGN_START);
+    row(wallpaper, 0, "Show the Big _Terminal", ui.big_terminal);
     GtkWidget* text = card(terminal, "Text and colors",
                             "Set the font and colors of the desktop terminal. Applications can still choose their own colors.");
     GtkWidget* font_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
@@ -469,6 +511,14 @@ int main(int argc, char** argv) {
     ui.history = gtk_spin_button_new_with_range(0, (double)(SIZE_MAX / MIB), 1);
     row(behavior, 2, "Sc_rollback (MiB)", ui.history);
     g_signal_connect(ui.history, "value-changed", G_CALLBACK(history_changed), &ui);
+
+    GtkWidget* sharing = page(stack, "sharing", "Sharing");
+    GtkWidget* permissions = card(sharing, "Screen sharing",
+        "TVVT asks before sharing a monitor. Choose one frame or a stream. "
+        "Locking the desktop stops every share.");
+    GtkWidget* review = gtk_button_new_with_mnemonic("Re_view shares…");
+    g_signal_connect(review, "clicked", G_CALLBACK(review_sharing), &ui);
+    row(permissions, 0, "Active permissions", review);
 
     GtkWidget* footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
     gtk_widget_set_margin_start(footer, 18);

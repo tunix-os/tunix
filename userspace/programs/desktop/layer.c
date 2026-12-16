@@ -1,0 +1,300 @@
+#include "desktop.h"
+
+static void retire_popup_watch(struct PendingPopup *pending) {
+    wl_list_remove(&pending->commit.link);
+    wl_list_remove(&pending->destroy.link);
+    free(pending);
+}
+
+static void discard_popup(struct wl_listener *listener, void *data) {
+    (void)data;
+    struct PendingPopup *pending = wl_container_of(listener, pending, destroy);
+    retire_popup_watch(pending);
+}
+
+static void configure_popup(struct wl_listener *listener, void *data) {
+    (void)data;
+    struct PendingPopup *pending = wl_container_of(listener, pending, commit);
+    struct wlr_xdg_popup *popup = pending->popup;
+    if (!popup->base->initial_commit)
+        return;
+    retire_popup_watch(pending);
+
+    // A layer-shell client can assign the parent after get_popup. By the
+    // initial commit, the XDG role is initialized and that parent is known.
+    struct wlr_xdg_surface *parent =
+        popup->parent ? wlr_xdg_surface_try_from_wlr_surface(popup->parent) : NULL;
+    struct wlr_scene_tree *tree = parent ? parent->data : NULL;
+    struct wlr_surface *root = popup->parent;
+    while (root) {
+        struct wlr_xdg_popup *ancestor = wlr_xdg_popup_try_from_wlr_surface(root);
+        if (!ancestor)
+            break;
+        root = ancestor->parent;
+    }
+    struct wlr_layer_surface_v1 *layer =
+        root ? wlr_layer_surface_v1_try_from_wlr_surface(root) : NULL;
+    struct Panel *panel = layer ? layer->data : NULL;
+    struct wlr_xdg_surface *xdg = root ? wlr_xdg_surface_try_from_wlr_surface(root) : NULL;
+    struct wlr_scene_tree *base = panel ? panel->scene->tree : xdg ? xdg->data : NULL;
+    if (!tree && panel && popup->parent == root)
+        tree = base;
+    // XDG constrains even a nested popup in the root parent's coordinates.
+    if (base && (panel || base->node.data)) {
+        struct Output *output = panel ? panel->output : view_output(base->node.data);
+        int x, y;
+        wlr_scene_node_coords(&base->node, &x, &y);
+        struct wlr_box box = output->bounds;
+        box.x = output->root->node.x - x;
+        box.y = output->root->node.y - y;
+        wlr_xdg_popup_unconstrain_from_box(popup, &box);
+    }
+    if (!tree) {
+        wlr_xdg_popup_destroy(popup);
+        return;
+    }
+    popup->base->data = wlr_scene_xdg_surface_create(tree, popup->base);
+    if (!popup->base->data) {
+        wl_resource_post_no_memory(popup->resource);
+        return;
+    }
+    wlr_xdg_surface_schedule_configure(popup->base);
+}
+
+void new_popup(struct wl_listener *listener, void *data) {
+    struct Desktop *desktop = wl_container_of(listener, desktop, popup);
+    struct wlr_xdg_popup *popup = data;
+    struct PendingPopup *pending = calloc(1, sizeof(*pending));
+    if (!pending) {
+        wl_resource_post_no_memory(popup->resource);
+        return;
+    }
+    pending->desktop = desktop;
+    pending->popup = popup;
+    subscribe(&popup->base->surface->events.commit, &pending->commit, configure_popup);
+    subscribe(&popup->events.destroy, &pending->destroy, discard_popup);
+}
+
+// Keep the last activated window while a launcher owns keyboard input. Closing
+// the layer then restores the surviving focus without saving a stale pointer.
+static bool accepts_keys(const struct Panel *panel) {
+    return panel && panel->mapped && panel->scene->tree->node.parent->node.enabled &&
+           panel->surface->current.keyboard_interactive !=
+               ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE;
+}
+
+void keyboard_focus(struct Desktop *desktop, struct Panel *clicked) {
+    struct Input *input = &desktop->input;
+    struct Panel *choice = accepts_keys(clicked) ? clicked : NULL;
+    struct Output *output = desktop->current;
+    if (output) {
+        struct Panel *panel;
+        int highest = ZWLR_LAYER_SHELL_V1_LAYER_TOP;
+        wl_list_for_each(panel, &output->panels, link) {
+            const struct wlr_layer_surface_v1_state *state = &panel->surface->current;
+            if ((int)state->layer >= highest && accepts_keys(panel) &&
+                state->keyboard_interactive ==
+                    ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE) {
+                highest = state->layer;
+                choice = panel;
+            }
+        }
+    }
+    input->layer_focus = choice;
+    if (desktop->overview || desktop->prompt || desktop->region || desktop->idle.parked ||
+        desktop->idle.locking)
+        return;
+    struct wlr_surface *target = choice         ? choice->surface->surface
+                                 : input->focus ? input->focus->toplevel->base->surface
+                                                : NULL;
+    if (target == input->seat->keyboard_state.focused_surface)
+        return;
+    struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(input->seat);
+    if (keyboard && target && target->mapped)
+        enter_keyboard(desktop, target);
+    else
+        wlr_seat_keyboard_notify_clear_focus(input->seat);
+}
+
+void focus_panel_at(struct Desktop *desktop, struct wlr_scene_node *node) {
+    while (node) {
+        struct Output *output;
+        wl_list_for_each(output, &desktop->outputs, link) {
+            struct Panel *panel;
+            wl_list_for_each(panel, &output->panels, link) {
+                if (node == &panel->scene->tree->node) {
+                    if (accepts_keys(panel)) {
+                        desktop->current = output;
+                        keyboard_focus(desktop, panel);
+                    }
+                    return;
+                }
+            }
+        }
+        node = node->parent ? &node->parent->node : NULL;
+    }
+    keyboard_focus(desktop, NULL);
+}
+
+// Layer requests and margins are wire-sized. Use wide arithmetic and intersect
+// with the monitor so conflicting struts cannot wrap a terminal's geometry.
+static int within(int64_t value, int low, int high) {
+    return value < low ? low : value > high ? high : (int)value;
+}
+
+static int place(int extent, int32_t before, int32_t after, bool start, bool end,
+                 unsigned requested, int *size) {
+    const int64_t available = (int64_t)extent - before - after;
+    *size = within(requested ? (int64_t)requested : available, 1, extent);
+    if (start == end)
+        return requested ? (extent - *size) / 2 : within(before, 0, extent - *size);
+    return within(start ? (int64_t)before : (int64_t)extent - after - *size, 0, extent - *size);
+}
+
+static void layout_panel(struct Panel *panel, struct wlr_box *usable) {
+    struct wlr_layer_surface_v1 *surface = panel->surface;
+    const struct wlr_layer_surface_v1_state *state = &surface->current;
+    struct wlr_box bounds = state->exclusive_zone < 0 ? panel->output->bounds : *usable;
+    int width, height;
+    const int x =
+        place(bounds.width, state->margin.left, state->margin.right,
+              state->anchor & ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT,
+              state->anchor & ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT, state->desired_width, &width);
+    const int y =
+        place(bounds.height, state->margin.top, state->margin.bottom,
+              state->anchor & ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP,
+              state->anchor & ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM, state->desired_height, &height);
+    struct wlr_scene_node *node = &panel->scene->tree->node;
+    struct wlr_scene_tree *plane = panel->output->planes[state->layer];
+    if (node->parent != plane)
+        wlr_scene_node_reparent(node, plane);
+    wlr_scene_node_set_position(node, bounds.x + x, bounds.y + y);
+    if (width != panel->width || height != panel->height) {
+        wlr_layer_surface_v1_configure(surface, width, height);
+        panel->width = width;
+        panel->height = height;
+    }
+    if (!panel->mapped || state->exclusive_zone <= 0 || !plane->node.enabled)
+        return;
+    const int64_t zone = state->exclusive_zone;
+    switch (wlr_layer_surface_v1_get_exclusive_edge(surface)) {
+    case WLR_EDGE_TOP: {
+        int used = within(zone + state->margin.top, 0, usable->height - 1);
+        usable->y += used;
+        usable->height -= used;
+        break;
+    }
+    case WLR_EDGE_BOTTOM:
+        usable->height -= within(zone + state->margin.bottom, 0, usable->height - 1);
+        break;
+    case WLR_EDGE_LEFT: {
+        int used = within(zone + state->margin.left, 0, usable->width - 1);
+        usable->x += used;
+        usable->width -= used;
+        break;
+    }
+    case WLR_EDGE_RIGHT:
+        usable->width -= within(zone + state->margin.right, 0, usable->width - 1);
+        break;
+    default:
+        break;
+    }
+}
+
+void arrange_layers(struct Output *output) {
+    wlr_scene_node_set_enabled(&output->planes[ZWLR_LAYER_SHELL_V1_LAYER_TOP]->node,
+                               !output->active->full);
+    struct wlr_box usable = output->bounds;
+    // Compute struts first, then place ordinary surfaces in the final work area.
+    for (int exclusive = 1; exclusive >= 0; --exclusive) {
+        for (int plane = ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY; plane >= 0; --plane) {
+            struct Panel *panel;
+            wl_list_for_each(panel, &output->panels, link) {
+                const struct wlr_layer_surface_v1_state *state = &panel->surface->current;
+                if (panel->surface->initialized && (int)state->layer == plane &&
+                    (state->exclusive_zone > 0) == exclusive)
+                    layout_panel(panel, &usable);
+            }
+        }
+    }
+    output->usable = usable;
+    if (output == output->desktop->current)
+        keyboard_focus(output->desktop, output->desktop->input.layer_focus);
+}
+
+static void panel_commit(struct wl_listener *listener, void *data) {
+    (void)data;
+    struct Panel *panel = wl_container_of(listener, panel, commit);
+    if (panel->surface->initial_commit || panel->surface->current.committed)
+        arrange(panel->output);
+}
+
+static void panel_map(struct wl_listener *listener, void *data) {
+    (void)data;
+    struct Panel *panel = wl_container_of(listener, panel, map);
+    panel->mapped = true;
+    arrange(panel->output);
+}
+
+static void panel_unmap(struct wl_listener *listener, void *data) {
+    (void)data;
+    struct Panel *panel = wl_container_of(listener, panel, unmap);
+    panel->mapped = false;
+    arrange(panel->output);
+    panel->width = panel->height = 0;
+}
+
+static void panel_destroy(struct wl_listener *listener, void *data) {
+    (void)data;
+    struct Panel *panel = wl_container_of(listener, panel, destroy);
+    struct Output *output = panel->output;
+    wl_list_remove(&panel->commit.link);
+    wl_list_remove(&panel->map.link);
+    wl_list_remove(&panel->unmap.link);
+    wl_list_remove(&panel->destroy.link);
+    wl_list_remove(&panel->link);
+    panel->surface->data = NULL;
+    if (output->desktop->input.layer_focus == panel)
+        output->desktop->input.layer_focus = NULL;
+    free(panel);
+    arrange(output);
+}
+
+void new_panel(struct wl_listener *listener, void *data) {
+    struct Desktop *desktop = wl_container_of(listener, desktop, layer);
+    struct wlr_layer_surface_v1 *surface = data;
+    struct Output *output = desktop->current;
+    if (surface->output)
+        output = surface->output->data;
+    if (!output || !output->wlr) {
+        wlr_layer_surface_v1_destroy(surface);
+        return;
+    }
+    struct Panel *panel = calloc(1, sizeof(*panel));
+    if (panel)
+        panel->scene =
+            wlr_scene_layer_surface_v1_create(output->planes[surface->pending.layer], surface);
+    if (!panel || !panel->scene) {
+        free(panel);
+        wl_resource_post_no_memory(surface->resource);
+        return;
+    }
+    panel->output = output;
+    panel->surface = surface;
+    surface->data = panel;
+    surface->output = output->wlr;
+    wl_list_insert(output->panels.prev, &panel->link);
+    subscribe(&surface->surface->events.commit, &panel->commit, panel_commit);
+    subscribe(&surface->surface->events.map, &panel->map, panel_map);
+    subscribe(&surface->surface->events.unmap, &panel->unmap, panel_unmap);
+    subscribe(&surface->events.destroy, &panel->destroy, panel_destroy);
+}
+
+bool visible_global(const struct wl_client *client, const struct wl_global *global, void *data) {
+    const struct Desktop *desktop = data;
+    if (private_lock(desktop, global) || global == desktop->shell_api ||
+        global == desktop->spaces->global || global == desktop->layer_shell->global ||
+        global == desktop->tasks->global)
+        return client == desktop->panel_child.connection;
+    return true;
+}

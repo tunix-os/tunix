@@ -323,9 +323,11 @@ dialogs. Its port uses the host's `glib-compile-schemas` to prepare that cache.
 GTK gives preference to schemas available in the system and user search paths.
 
 Build `libwayland-dev` for headers, the client and server libraries, and native
-developer tools. `wayland-protocols` installs the XML. The `tunix-compositor`
-and `weston-simple-shm` opt-in packages provide a runnable software window
-example. `libxkbcommon0` and `xkb-data` supply seat mapping. `weston-simple-egl`
+developer tools. `wayland-protocols` installs the standard XML and
+`tunix-wayland-protocols` supplies the TVVT shell extensions. The default
+desktop includes `tunix-compositor` (`twc` and `tvvtt`) and `tunix-desktop`
+(`tvvt-wc`). Install `weston-simple-shm` to try a software window.
+`libxkbcommon0` and `xkb-data` supply seat mapping. `weston-simple-egl`
 adds an accelerated example for the native Mesa Wayland platform.
 See the [Wayland implementation and commands](graphics-render-plan.md#wayland-software-window-implementation).
 

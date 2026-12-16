@@ -40,14 +40,18 @@ when refreshing those packages.
 `DEMO_ROOT_IMAGE` points to another file. Log in as `root` with an empty
 password at the graphical greeter to open the TVVT desktop with Waybar and
 zsh. Open **Appearance** from Waybar to customize the panel, window frames, and
-terminal. Run `shutdown` in the guest for an orderly power-off.
+terminal. Press **Super+Space** to run a command or **Super+W** for the
+overview. Run `shutdown` in the guest for an orderly power-off.
 
 Use `make -j"$(nproc)" demo DEMO_LOGIN_POLICY=demo` for a text login or
 `DEMO_LOGIN_POLICY=graphical` to try first-administrator setup at the graphical
-greeter. See the [Tunix Virtual VT guide](docs/tvvt.md).
+greeter. See the [TVVT desktop guide](docs/tvvt.md).
 
 - **Display.** The VM prefers 1920×1080. Use `displayctl list` to inspect modes
   and `displayctl set 1280x720` as root to resize the console and GTK window.
+  For two monitors, run `make -j"$(nproc)" demo QEMU_GPU_OUTPUTS=1920x1080,1280x800`.
+  Click the viewer to capture the mouse. **Super+Shift+Arrow** moves a window
+  between monitors.
 - **Doom.** Play the bundled Freedoom campaign from the TVVT terminal:
 
   ```sh

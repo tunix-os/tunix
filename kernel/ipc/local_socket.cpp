@@ -472,6 +472,7 @@ long connect_stream(vfs::File& file, const Address& address) {
             else {
                 auto& accepted = of(*child);
                 accepted.accepted = true;
+                accepted.connecting_image = __atomic_load_n(&caller().image_epoch, __ATOMIC_ACQUIRE);
                 accepted.uid = listener.listening_identity.uid;
                 accepted.gid = listener.listening_identity.gid;
                 accepted.address = listener.address;
@@ -774,6 +775,18 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
     return (!size || user::copy_to(space, value, &state, size)) &&
                    user::copy_to(space, length, &size, sizeof(size))
                ? 0 : -TU_EFAULT;
+}
+
+long stream_peer(int fd, tunix_login_peer& peer, uint64_t& image) {
+    Pin pin;
+    if (auto error = pin.get(fd, TU_RIGHT_SOCKET_CONTROL))
+        return error;
+    auto& socket = pin.socket();
+    if (!socket.accepted || socket.type != TU_SOCK_STREAM)
+        return -TU_EPERM;
+    peer = ipc::transport_login_peer(*socket.lane);
+    image = socket.connecting_image;
+    return 0;
 }
 
 vfs::File* pin_login_connection(int fd, tunix_login_peer& peer) {

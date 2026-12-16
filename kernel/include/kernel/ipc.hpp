@@ -12,6 +12,8 @@ struct Space;
 }
 
 namespace kernel::ipc {
+/// Acquire or consume one login-, requester- and output-bound sharing grant.
+long capture_control(user::Process&, int descriptor, uintptr_t source, bool deliver);
 struct PosixQueueNotification;
 extern const vfs::Operations fifo_operations;
 long pipe_capacity(vfs::File&, bool resize, uint64_t bytes, bool privileged);
@@ -122,6 +124,8 @@ long create_service_scope(user::Process& publisher, vfs::File*& publication,
 // Trusted launch only: snapshot an original supervisor's NIC scope for one
 // unpublished network recipient. No authority to publish, restart or redelegate.
 bool snapshot_service_peer(const vfs::File&, tunix_login_peer&, tunix_service_peer&);
+/** Discovery for one signed unlock supervisor, pinned to the current account publisher. */
+long create_unlock_delegation(user::Process&, vfs::File*& result);
 long create_gpu_delegation(user::Process&, int source, vfs::File*& result);
 long create_display_policy_delegation(user::Process&, int source, vfs::File*& result);
 long create_compositor_delegation(user::Process&, int source, vfs::File*& result);

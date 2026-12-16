@@ -10,7 +10,13 @@ namespace kernel::usb::seat {
 long watch_login(user::Process& controller, user::Process& compositor, vfs::File& channel);
 void end_login(user::Process& controller, vfs::File& channel);
 // The caller pins the target process and excludes replacement of its image.
-long prepare(user::Process& controller, user::Process& compositor, bool session_bound, bool prelogin);
+long prepare(user::Process& controller, user::Process& compositor, bool session_bound,
+             bool prelogin, bool unlocking);
+/** The physical login guard outlives both the compositor and the supervisor. */
+bool protected_login();
+/** Return zero unless the caller is the active, unlocked physical login compositor. */
+uint64_t capture_epoch(const user::Process&);
+long guard_control(user::Process&, unsigned operation, uintptr_t request);
 /** Cold path after a credential, VT or job-control change. */
 void revalidate_login(int32_t changed_process = 0);
 long activate(user::Process& controller, user::Process& compositor);

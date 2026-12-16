@@ -192,6 +192,65 @@ extern "C" uint64_t tunix_render_selected() {
     return selected_render_provider;
 }
 
+extern "C" tunix_display_inventory* tunix_display_snapshot(int scope) {
+    const int fd = tunix_service_connect(scope, "display", SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (fd < 0)
+        return nullptr;
+    tunix_display_inventory* packet = nullptr;
+    const int error = [&]() -> int {
+        if (!readable(fd))
+            return errno;
+        tunix_display_inventory header{};
+        const auto bytes = recv(fd, &header, sizeof(header), MSG_PEEK | MSG_TRUNC);
+        if (bytes < 0)
+            return errno;
+        if (!header.provider || header.version != 1 ||
+            size_t(bytes) != sizeof(header) + size_t(header.count) * sizeof(tunix_display_connector))
+            return EPROTO;
+        packet = static_cast<tunix_display_inventory*>(malloc(bytes));
+        if (!packet)
+            return ENOMEM;
+        const auto read = recv(fd, packet, bytes, MSG_TRUNC);
+        if (read < 0)
+            return errno;
+        return read == bytes && !memcmp(packet, &header, sizeof(header)) ? 0 : EPROTO;
+    }();
+    close(fd);
+    if (error) {
+        free(packet);
+        errno = error;
+        return nullptr;
+    }
+    return packet;
+}
+
+extern "C" int tunix_display_watch_outputs(int scope, uint64_t provider, uint64_t revision) {
+    if (!provider || !revision)
+        return fail(EINVAL);
+    const int fd = tunix_service_connect(scope, "display", SOCK_NONBLOCK | SOCK_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    tunix_display_inventory header{};
+    const tunix_display_notice request{TU_DISPLAY_WATCH_OUTPUTS, 0, revision};
+    int error = 0;
+    if (!readable(fd))
+        error = errno;
+    else {
+        const auto bytes = recv(fd, &header, sizeof(header), MSG_TRUNC);
+        if (bytes < ssize_t(sizeof(header)) || header.version != 1 ||
+            size_t(bytes) != sizeof(header) + size_t(header.count) * sizeof(tunix_display_connector))
+            error = EPROTO;
+        else if (header.provider != provider)
+            error = ESTALE;
+        else if (service::control::send(fd, &request, sizeof(request)) != sizeof(request))
+            error = errno;
+    }
+    if (!error)
+        return fd;
+    close(fd);
+    return fail(error);
+}
+
 extern "C" int tunix_display_query_output(int scope, const tunix_display_query* query,
                                          tunix_display_metadata* result) {
     if (!query || !result || query->version != TU_DISPLAY_QUERY_METADATA || query->reserved)

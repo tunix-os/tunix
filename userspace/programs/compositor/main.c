@@ -184,7 +184,7 @@ int main(int argc, char **argv) {
                 return 2;
             connector = (unsigned)selected;
         } else {
-            fprintf(stderr, "usage: tunix-compositor [--socket NAME] [--size WIDTHxHEIGHT] "
+            fprintf(stderr, "usage: twc [--socket NAME] [--size WIDTHxHEIGHT] "
                     "[--display-fd FD | --supervisor-fd FD] [--seat-fd FD | --managed-seat | --local-session] "
                     "[--connector N] [--terminal] [--gpu | --capture PATH]\n");
             return 2;
@@ -192,7 +192,7 @@ int main(int argc, char **argv) {
     }
 
     if (!private_runtime()) {
-        fputs("tunix-compositor: XDG_RUNTIME_DIR must be a private directory owned by this user\n", stderr);
+        fputs("twc: XDG_RUNTIME_DIR must be a private directory owned by this user\n", stderr);
         return 1;
     }
     if (local_session) {
@@ -200,7 +200,7 @@ int main(int argc, char **argv) {
             return 2;
         managed_seat = true;
         if ((bootstrap = request_session()) < 0) {
-            perror("tunix-compositor: local seat");
+            perror("twc: local seat");
             return 1;
         }
     }
@@ -211,7 +211,7 @@ int main(int argc, char **argv) {
             return 2;
         if ((scope = negotiate(bootstrap, managed_seat ? &seat_fd : NULL, !local_session)) < 0 ||
             (managed_seat && seat_fd < 0)) {
-            perror("tunix-compositor: scope donation");
+            perror("twc: scope donation");
             return 1;
         }
     }
@@ -235,7 +235,7 @@ int main(int argc, char **argv) {
     const bool opened = accelerated ? graphics_start(&output, scope, connector)
                                     : output_start(&output, &backend, scope, connector);
     if (!opened || !scene_start(&scene, display, &output)) {
-        perror("tunix-compositor: output");
+        perror("twc: output");
         if (output.gpu)
             graphics_stop(&output);
         else if (output.pixels)
@@ -265,7 +265,7 @@ int main(int argc, char **argv) {
     if (seat_fd >= 0) {
         scene.seat = seat_start(&scene, seat_fd, managed_seat);
         if (!scene.seat)
-            perror("tunix-compositor: seat");
+            perror("twc: seat");
     }
     if (socket && interrupt && terminate && (!client_argv || child) && (!managed_seat || supervisor) && (seat_fd < 0 || scene.seat) &&
         (bootstrap < 0 || scene_present_initial(&scene)) &&
@@ -306,6 +306,6 @@ int main(int argc, char **argv) {
     wl_display_destroy(display);
     const int closed = accelerated ? graphics_stop(&output) : output_stop(&output, &backend);
     if (closed)
-        perror("tunix-compositor: output retirement");
+        perror("twc: output retirement");
     return closed ? 1 : status;
 }

@@ -1572,6 +1572,13 @@ public:
             dprintf(1, "init: signed %s service ready; drivers=%u\n", name_, count_);
     }
 
+    // The new output must be reclaimed by the private greeter during
+    // recovery. A driver restart by itself never authorizes text fallback.
+    static bool guarded_display() {
+        tunix_seat_guard state{};
+        return !tunix_seat_guard_control(TU_GUARD_INSPECT, &state) || errno != ENOENT;
+    }
+
     bool recover_primary_display() {
         if (role_ != TU_ROLE_GPU || primary_ < 0) return false;
         if (!primary_restarted_) {
@@ -1580,7 +1587,7 @@ public:
                 scopes_[primary_] = drivers_[primary_].scope();
                 uint32_t features;
                 if (!tunix_display_bind_seat_features(scopes_[primary_], &features) &&
-                    !tunix_rebind_display_terminal(scopes_[primary_])) {
+                    (guarded_display() || !tunix_rebind_display_terminal(scopes_[primary_]))) {
                     primary_features_ = features;
                     return true;
                 }
@@ -1593,7 +1600,8 @@ public:
         for (unsigned i = 0; i < count_; ++i) {
             if (int(i) == previous || drivers_[i].pid() <= 0) continue;
             uint32_t features;
-            if (tunix_display_bind_seat_features(scopes_[i], &features) || tunix_rebind_display_terminal(scopes_[i]))
+            if (tunix_display_bind_seat_features(scopes_[i], &features) ||
+                (!guarded_display() && tunix_rebind_display_terminal(scopes_[i])))
                 continue;
             primary_ = i;
             primary_features_ = features;
@@ -2468,7 +2476,9 @@ extern "C" int main(int argc, char** argv, char**) {
                     kill(display_policy, SIGKILL);
 #endif
                 if (primary && graphics.recover_primary_display())
-                    print("init: terminal attached to replacement GPU\n");
+                    print(graphics.guarded_display()
+                              ? "init: replacement GPU reserved for protected login\n"
+                              : "init: terminal attached to replacement GPU\n");
                 else
                     print("init: GPU service exited\n");
             }
@@ -2503,7 +2513,13 @@ extern "C" int main(int argc, char** argv, char**) {
                     const int current_scope = graphics.primary_scope();
                     // The kernel revokes the old output and input at owner exit.
                     // Wait for driver retirement and terminal repaint before routing keys.
-                    if (current_scope >= 0 &&
+                    if (current_scope >= 0 && graphics.guarded_display()) {
+                        display_policy = graphics.start_display_policy();
+                        if (display_policy > 0) {
+                            recover_display = false;
+                            print("init: display policy restarted with protected login\n");
+                        }
+                    } else if (current_scope >= 0 &&
                         (!tunix_rebind_display_terminal(current_scope) || errno == EBUSY) &&
                         !tunix_seat_control(TU_SEAT_TEXT, 0)) {
                         recover_display = false;

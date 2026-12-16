@@ -11,6 +11,7 @@
 #include <new>
 #include "surface_arena.hpp"
 #include "presentation.hpp"
+#include "topology.hpp"
 #include "../lane_event.hpp"
 #include "../../control_packet.hpp"
 #include "../../control_runtime.hpp"
@@ -100,6 +101,10 @@ class Driver {
     volatile uint16_t* doorbell_{};
     int irq_{-1};
     bool pending_{};
+    TopologyWatch watch_;
+    DisplayInfo reported_{};
+    bool read_edid_ = false, extend_seat_ = false;
+    size_t usable_bytes_{};
     int command_error_ = EINVAL;
     bool refused_{};
     uint64_t fence_{};
@@ -135,6 +140,7 @@ class Driver {
     } inventory_{};
     uint64_t inventory_revision_ = 1;
     unsigned seat_output_ = UINT32_MAX;
+    tunix_service_peer primary_owner_{};
     struct PhysicalSize { uint32_t width, height; };
     PhysicalSize physical_size_[sizeof(DisplayInfo::outputs) / sizeof(Scanout)]{};
 
@@ -162,6 +168,18 @@ class Driver {
             *doorbell_ = 0;
     }
 
+    // Configuration and controlq use the same routed vector. Only the
+    // queue mutex owner may consume it, even if both threads saw POLLIN.
+    bool rearm() {
+        tunix_device_request r{};
+        r.size = sizeof(r);
+        r.version = TUNIX_DEVICE_VERSION;
+        r.operation = watch_.socket() < 0 ? unsigned(TUNIX_DEVICE_REARM_PENDING) : TUNIX_DEVICE_DISPLAY_REARM;
+        const int result = ioctl(irq_, TUNIX_DEVICE_IOCTL, &r);
+        pending_ = false;
+        return result == 0 || (result == 1 && watch_.mark());
+    }
+
     template<class Consumer>
     bool drain(unsigned remaining, Consumer consume) {
         // Read the clock only when a completion is missing. A batch already
@@ -186,21 +204,29 @@ class Driver {
                 deadline = now + 3000;
             if (now >= deadline)
                 break;
-            if (pending_) {
-                tunix_device_request r;
-                if (!operation(irq_, TUNIX_DEVICE_REARM_PENDING, r))
-                    break;
-                pending_ = false;
-            }
+            if (pending_ && !rearm())
+                break;
             if (!queue_.arm_interrupts())
                 continue;
             pollfd event{irq_, POLLIN, 0};
-            const auto ready = poll(&event, 1, int(deadline - now));
-            if (ready < 0 && errno == EINTR)
-                continue;
+            auto until = now;
+            int ready;
+            do {
+                ready = poll(&event, 1, int(deadline - until));
+                if (ready >= 0 || errno != EINTR)
+                    break;
+                // A signal may have raced IRQ publication. Retry the wait
+                // before collecting another response or returning to idle.
+                until = milliseconds();
+            } while (until >= 0 && until < deadline);
             if (ready != 1 || event.revents != POLLIN)
                 break;
             pending_ = true;
+            // The standby dispatcher was not woken for this event. Consume
+            // configuration changes and re-enable hotplug even if the next
+            // collection completes the last command in this batch.
+            if (watch_.socket() >= 0 && !rearm())
+                break;
         }
         if (!remaining)
             return true;
@@ -490,6 +516,82 @@ public:
 
 
 
+    // GET_DISPLAY_INFO describes the viewer, whereas the v1 inventory
+    // describes drawable fronts. Do not undo a text VT modeset on a
+    // redundant notification, or lose the console when the viewer leaves.
+    bool describe(unsigned i, const Scanout& request, tunix_display_connector& connector,
+                  PhysicalSize& physical) {
+        size_t length = 0;
+        physical = {};
+        if (read_edid_) {
+            Edid data;
+            if (!query(get_edid(i, ++fence_), 0x1104, data))
+                return false;
+            length = edid_bytes(data, sizeof(data), fence_);
+            // One zero component can encode aspect ratio alone. A physical
+            // size requires both EDID base-block lengths, in centimeters.
+            if (length && data.data[21] && data.data[22])
+                physical = {unsigned(data.data[21]) * 10, unsigned(data.data[22]) * 10};
+        }
+        const unsigned software = TUNIX_TEST_RETAIN_FRONT ? 0u :
+            TU_DISPLAY_LINEAR_AVAILABLE | TU_DISPLAY_PITCH_AVAILABLE | TU_DISPLAY_CUSTOM_SIZE;
+        connector = {1u | TU_DISPLAY_POLICY_SELECT | TU_DISPLAY_POOL_AVAILABLE |
+                         software | TU_DISPLAY_HAS_METADATA, request.width, request.height,
+                     static_cast<uint32_t>(length)};
+        return true;
+    }
+
+    bool refresh_outputs() {
+        DisplayInfo next{};
+        const auto count = inventory_.header.count;
+        if (!query(get_display_info(++fence_), 0x1101, next) ||
+            !valid_display_info(next, sizeof(next), count, fence_))
+            return false;
+        auto proposed = inventory_;
+        decltype(physical_size_) physical;
+        memcpy(physical, physical_size_, sizeof(physical));
+        bool changed = false;
+        for (unsigned i = 0; i < count; ++i) {
+            const auto& old = reported_.outputs[i];
+            const auto& out = next.outputs[i];
+            if (old.enabled == out.enabled && old.width == out.width && old.height == out.height)
+                continue;
+            auto& connector = proposed.connectors[i];
+            if (!out.enabled) {
+                if (!(connector.enabled & 1))
+                    continue;
+                connector.enabled |= TU_DISPLAY_DETACHED;
+            } else {
+                // Untrusted UI suggestions are neither a hardware maximum
+                // nor permission to overrun a texture or the DMA aperture.
+                if (out.width > INT32_MAX / 4 || out.height > INT32_MAX ||
+                    uint64_t(out.width) * out.height > usable_bytes_ / 4 ||
+                    (texture_limit_ && (out.width > texture_limit_ || out.height > texture_limit_))) {
+                    dprintf(2, "virtio-gpu: ignoring unrepresentable scanout=%u size=%ux%u\n",
+                            i, out.width, out.height);
+                    continue;
+                }
+                if (!describe(i, out, connector, physical[i]))
+                    return false;
+                if (i == seat_output_)
+                    connector.enabled |= TU_DISPLAY_SEAT_OUTPUT;
+                else if (extend_seat_)
+                    connector.enabled |= TU_DISPLAY_SEAT_MEMBER;
+            }
+            changed = true;
+        }
+        if (changed) {
+            if (inventory_revision_ == UINT64_MAX)
+                return false;
+            // The header is immutable and read lock-free by render admission.
+            memcpy(inventory_.connectors, proposed.connectors, sizeof(inventory_.connectors));
+            memcpy(physical_size_, physical, sizeof(physical));
+            ++inventory_revision_;
+        }
+        reported_ = next;
+        return true;
+    }
+
     bool start(uint64_t instance) {
         tunix_device_request grant, r;
         if (!operation(0, TUNIX_DEVICE_PREPARE, grant) ||
@@ -508,7 +610,7 @@ public:
         doorbell_ = reinterpret_cast<volatile uint16_t*>(notify.mapping[0] + r.sequence);
         const unsigned depth = r.argument;
         const unsigned outputs = r.bytes;
-        const bool edid = r.flags & 1;
+        read_edid_ = r.flags & 1;
         const auto private_bytes = tunix::virtio_gpu::private_bytes(depth, r.mapping[1] != 0);
         inventory_.header = {1, outputs, instance};
         const uint32_t capsets = r.mapping[1];
@@ -517,6 +619,7 @@ public:
                                        grant.bytes, &arena_))
             return false;
 #endif
+        usable_bytes_ = r.mapping[0] - grant.bytes;
         if (!arena_.initialize(grant.bytes, r.mapping[0]) || !queue_.initialize(reinterpret_cast<void*>(grant.mapping[1]), grant.argument,
                                grant.bytes, depth, private_bytes - (r.mapping[1] ? 4096 : 0) - ControlQueue::arena_bytes(depth)) || !operation(0, TUNIX_DEVICE_START_IO, r))
             return false;
@@ -524,6 +627,7 @@ public:
         if (!query(get_display_info(++fence_), 0x1101, info) ||
             !valid_display_info(info, sizeof(info), outputs, fence_))
             return false;
+        reported_ = info;
         bool virgl = false;
         for (uint32_t i = 0; i < capsets; ++i) {
             const GetCapsetInfo cmd{request(0x0108, ++fence_), i, 0};
@@ -605,24 +709,10 @@ public:
         for (unsigned i = 0; i < outputs; ++i) {
             if (!info.outputs[i].enabled)
                 continue;
-            size_t length = 0;
-            if (edid) {
-                Edid data;
-                if (!query(get_edid(i, ++fence_), 0x1104, data))
-                    return false;
-                length = edid_bytes(data, sizeof(data), fence_);
-                // A zero component can encode aspect ratio alone. Only a pair
-                // of nonzero EDID base-block lengths describes physical size.
-                if (length && data.data[21] && data.data[22])
-                    physical_size_[i] = {unsigned(data.data[21]) * 10, unsigned(data.data[22]) * 10};
-            }
-            const unsigned software = TUNIX_TEST_RETAIN_FRONT ? 0u :
-                TU_DISPLAY_LINEAR_AVAILABLE | TU_DISPLAY_PITCH_AVAILABLE | TU_DISPLAY_CUSTOM_SIZE;
-            inventory_.connectors[i] = {1u | TU_DISPLAY_POLICY_SELECT | TU_DISPLAY_POOL_AVAILABLE |
-                                        software | TU_DISPLAY_HAS_METADATA, info.outputs[i].width, info.outputs[i].height,
-                                        static_cast<uint32_t>(length)};
-            dprintf(2, "virtio-gpu: scanout=%u size=%ux%u EDID=%zu bytes\n",
-                    i, info.outputs[i].width, info.outputs[i].height, length);
+            if (!describe(i, info.outputs[i], inventory_.connectors[i], physical_size_[i]))
+                return false;
+            dprintf(2, "virtio-gpu: scanout=%u size=%ux%u EDID=%u bytes\n",
+                    i, info.outputs[i].width, info.outputs[i].height, inventory_.connectors[i].edid_bytes);
 #if TUNIX_SELF_TESTS
             if (first_enabled == outputs)
                 first_enabled = i;
@@ -1024,7 +1114,11 @@ public:
 #endif
                 m.width = c.width;
                 m.height = c.height;
-                m.flags = TU_DISPLAY_CONNECTED;
+                // All presentation paths fence SET_SCANOUT(resource=0) on
+                // retirement. This says nothing about physical panel power.
+                m.flags = TU_DISPLAY_CONNECTED | TU_DISPLAY_RETIRE_BLANKS;
+                if (query.connector == seat_output_ && extend_seat_)
+                    m.flags |= TU_DISPLAY_REPORTS_CHANGES;
                 if (m.timing == current_timing(query.connector)) m.flags |= TU_DISPLAY_CURRENT_MODE;
                 if (c.enabled & TU_DISPLAY_CUSTOM_SIZE) m.flags |= TU_DISPLAY_CUSTOM_MODE;
                 if (render_scratch_) {
@@ -1054,6 +1148,19 @@ public:
             }
             return false; // A query connection never reserves an output.
         }
+        if (version == TU_DISPLAY_WATCH_OUTPUTS) {
+            tunix_display_notice request{};
+            tunix_service_peer peer{};
+            socklen_t size = sizeof(peer);
+            if (recv(fd, &request, sizeof(request), MSG_TRUNC) != sizeof(request) ||
+                request.error || getsockopt(fd, SOL_SOCKET, TUNIX_SO_SERVICE_PEER, &peer, &size) ||
+                size != sizeof(peer) || peer.role != TU_ROLE_NONE || peer.flags != TUNIX_SERVICE_PEER_DISPLAY)
+                return false;
+            QueueLock lock(queue_lock_);
+            return extend_seat_ && occupied_[seat_output_] && peer.incarnation == primary_owner_.incarnation &&
+                   peer.image == primary_owner_.image && request.revision <= inventory_revision_ &&
+                   watch_.subscribe(fd, peer, request.revision);
+        }
         if (version == TU_DISPLAY_BIND_SEAT) {
             tunix_display_seat_selection seat{};
             tunix_service_peer peer{};
@@ -1074,13 +1181,30 @@ public:
                 else if (seat_output_ != UINT32_MAX && seat_output_ != seat.connector &&
                          (occupied_[seat_output_] || (inventory_.connectors[seat_output_].enabled & 1)))
                     status = EBUSY;
-                else if (seat_output_ != seat.connector) {
-                    if (inventory_revision_ == UINT64_MAX) return false;
-                    if (seat_output_ != UINT32_MAX)
-                        inventory_.connectors[seat_output_].enabled &= ~TU_DISPLAY_SEAT_OUTPUT;
+                else {
+                    // These scanouts are independent, all on the same seat.
+                    // Only signed display policy may extend its bootstrap seat.
+                    // Text mode retains its single nominated connector.
+                    if (inventory_revision_ == UINT64_MAX)
+                        return false;
+                    bool changed = false;
+                    for (unsigned i = 0; i < inventory_.header.count; ++i) {
+                        auto& flags = inventory_.connectors[i].enabled;
+                        const auto before = flags;
+                        if (i == seat.connector)
+                            flags = (flags | TU_DISPLAY_SEAT_OUTPUT) & ~TU_DISPLAY_SEAT_MEMBER;
+                        else {
+                            flags &= ~TU_DISPLAY_SEAT_OUTPUT;
+                            if (peer.role == TU_ROLE_DISPLAY_POLICY && (flags & 1))
+                                flags |= TU_DISPLAY_SEAT_MEMBER;
+                        }
+                        changed |= flags != before;
+                    }
                     seat_output_ = seat.connector;
-                    inventory_.connectors[seat.connector].enabled |= TU_DISPLAY_SEAT_OUTPUT;
-                    ++inventory_revision_;
+                    if (peer.role == TU_ROLE_DISPLAY_POLICY)
+                        extend_seat_ = true;
+                    if (changed)
+                        ++inventory_revision_;
                 }
             }
             ::service::control::send(fd, &status, sizeof(status));
@@ -1145,14 +1269,22 @@ public:
             if (checked.version && (checked.revision != inventory_revision_ ||
                 checked.output != uint64_t(open.connector) + 1 || checked.timing != current_timing(open.connector)))
                 refusal = ESTALE;
-            else if ((may_modeset || compositor) && seat_output_ != UINT32_MAX && open.connector != seat_output_)
+            else if ((may_modeset || compositor) && seat_output_ != UINT32_MAX &&
+                     open.connector != seat_output_ &&
+                     (!compositor || !checked.version || !(c.enabled & TU_DISPLAY_SEAT_MEMBER) ||
+                      (!occupied_[seat_output_] && !watch_.owns(peer)) ||
+                      primary_owner_.incarnation != peer.incarnation ||
+                      primary_owner_.image != peer.image))
                 refusal = EACCES;
             else if (!fixture && (!(c.enabled & 1) || c.width != open.width || c.height != open.height))
                 refusal = EINVAL;
             else if (occupied_[open.connector])
                 refusal = EBUSY;
-            else
+            else {
                 occupied_[open.connector] = true;
+                if (open.connector == seat_output_)
+                    primary_owner_ = peer;
+            }
         }
         if (refusal) {
             free(connection);
@@ -1186,7 +1318,10 @@ public:
         ::service::control::PollArray sockets;
         sockets.data[0] = {4, POLLIN, 0};
         sockets.data[1] = {listener, POLLIN, 0};
-        size_t count = 2;
+        if (!watch_.initialize())
+            return false;
+        constexpr size_t clients = 5;
+        size_t count = clients;
         int64_t accept_after = 0;
         for (;;) {
             int timeout = -1;
@@ -1200,12 +1335,33 @@ public:
                     timeout = int(accept_after - now);
                 }
             }
+            sockets.data[2] = {watch_.socket(), POLLIN, 0};
+            // The operating descriptor is the idle side of the shared IRQ.
+            // The queue waiter has priority. Recheck under queue_lock_ in
+            // case it already handled an event that woke this poll.
+            sockets.data[3] = {watch_.socket() >= 0 ? 0 : -1, POLLIN, 0};
+            sockets.data[4] = {watch_.changes(), POLLIN, 0};
             if (poll(sockets.data, count, timeout) < 0) {
                 if (errno == EINTR) continue;
                 return false;
             }
             if (sockets.data[0].revents) return true;
-            for (size_t i = count; i-- > 2;) {
+            if (sockets.data[2].revents || sockets.data[3].revents || sockets.data[4].revents) {
+                QueueLock lock(queue_lock_);
+                if (sockets.data[2].revents)
+                    watch_.acknowledge();
+                if (watch_.socket() >= 0 && sockets.data[3].revents) {
+                    pollfd irq{irq_, POLLIN, 0};
+                    if (poll(&irq, 1, 0) == 1 && (irq.revents != POLLIN || !rearm()))
+                        return false;
+                }
+                if (watch_.changes() >= 0 && sockets.data[4].revents) {
+                    if (!watch_.take() || !refresh_outputs())
+                        return false;
+                    watch_.notify(inventory_revision_);
+                }
+            }
+            for (size_t i = count; i-- > clients;) {
                 if (!sockets.data[i].revents) continue;
                 const int fd = sockets.data[i].fd;
                 if (!(sockets.data[i].revents & POLLIN) || !dispatch_session(fd)) close(fd);

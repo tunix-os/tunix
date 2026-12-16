@@ -21,6 +21,8 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
 /** Immutable connecting principal on an accepted local packet transport.
  * Used only during signed display-policy admission. */
 vfs::File* pin_login_connection(int fd, tunix_login_peer&);
+/// Return the connecting process and image on an accepted AF_UNIX stream.
+long stream_peer(int fd, tunix_login_peer&, uint64_t& image);
 long shutdown(int fd, int how);
 long buffer(int fd, uintptr_t address, size_t size, unsigned flags, bool send,
             uintptr_t peer, uintptr_t peer_length);

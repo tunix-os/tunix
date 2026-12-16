@@ -121,10 +121,24 @@ void describe_gpu(const QueueGeometry& geometry, tunix_device_request& request) 
     request.mapping[0] = gpu::virtio_policy.limits.dma_bytes;
 }
 
+// Virtio GPU device configuration, events_read and events_clear. This
+// BAR also contains transport state so only the kernel touches it. The
+// userspace driver owns GET_DISPLAY_INFO and all connector decisions.
+bool take_display_change(volatile uint32_t* bar, const QueueGeometry& geometry) {
+    const auto& transport = *static_cast<const Transport*>(geometry.transport);
+    auto* events = bar + transport.layout.device.offset / sizeof(uint32_t);
+    constexpr uint32_t display = 1; // VIRTIO_GPU_EVENT_DISPLAY
+    if (!(events[0] & display))
+        return false;
+    events[1] = display;
+    return true;
+}
+
 const Provider provider{DriverClass::graphics, "/usr/libexec/drivers/virtio-gpu-drv", &gpu::virtio_policy, 16384, 4, idle, readback, drain, sanitize,
                         noop, noop, ack, pending, ack, start, nullptr, 2, true, true, true,
                         0, discover, true, nullptr, validate_transport, describe_gpu, sizeof(Transport), alignof(Transport),
-                        display::virtio_vga::requested, display::virtio_vga::acquire};
+                        display::virtio_vga::requested, display::virtio_vga::acquire,
+                        false, false, nullptr, nullptr, take_display_change};
 }
 const Provider& virtio_gpu_provider() { return provider; }
 }

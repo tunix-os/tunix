@@ -33,6 +33,11 @@ public:
         unsigned usage = 0;
         if (extended) {
             switch (code) {
+            case 0x7c:
+                // Print Screen may be wrapped in synthetic E0 12 Shift
+                // transitions. Ignore those, preserving real modifier state.
+                usage = 70;
+                break;
             case 0x14:
                 usage = 0xe4;
                 break;
@@ -91,7 +96,8 @@ public:
                 0x26, 0x25, 0x2e, 0x36, 0x3d, 0x3e, 0x46, 0x45, 0x5a, 0x76, 0x66, 0x0d, 0x29, 0x4e,
                 0x55, 0x54, 0x5b, 0x5d, 0,    0x4c, 0x52, 0x0e, 0x41, 0x49, 0x4a, 0x58,
                 // F1..F12 retain HID usages 58..69. VT policy stays in input-srv.
-                0x05, 0x06, 0x04, 0x0c, 0x03, 0x0b, 0x83, 0x0a, 0x01, 0x09, 0x78, 0x07};
+                0x05, 0x06, 0x04, 0x0c, 0x03, 0x0b, 0x83, 0x0a, 0x01, 0x09, 0x78, 0x07,
+                0x84}; // SysRq (Alt + Print Screen)
             for (unsigned i = 0; i < sizeof(codes); ++i)
                 if (codes[i] && codes[i] == code) {
                     usage = i + 4;

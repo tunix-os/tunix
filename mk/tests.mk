@@ -3118,9 +3118,9 @@ $(BUILD_DIR)/tests/pitched-display-drv: tests/driver-sdk/pitched-display.cpp dat
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -Iinclude -Idata/driver-sdk/include "$<" -o "$@"
 
-$(BUILD_DIR)/tests/display_portability_test: tests/display_portability_test.cpp include/tunix/display_metadata.h userspace/libc/display_selection.hpp include/tunix/display_selection.h include/tunix/display_layout.h include/tunix/display_inventory.h
+$(BUILD_DIR)/tests/display_portability_test: tests/display_portability_test.cpp userspace/programs/desktop/native_topology.h include/tunix/display_metadata.h userspace/libc/display_selection.hpp include/tunix/display_selection.h include/tunix/display_layout.h include/tunix/display_inventory.h
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -Iuserspace/libc -Iinclude "$<" -o "$@"
+	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -Iuserspace/libc -Iinclude -Iuserspace/programs/desktop "$<" -o "$@"
 
 .PHONY: test-display-handoff
 test: test-display-handoff
@@ -3273,6 +3273,13 @@ test-tvvt-desktop: check-qemu
 	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk-uefi root-reset BUILD_DIR="$(BUILD_DIR)/wlroots" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wlroots/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PORTS=tvvt-desktop-probe
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product tvvt-desktop --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wlroots/root.img" --disk "$(BUILD_DIR)/wlroots/images/tunix-uefi.img" --executables "$(BUILD_DIR)/wlroots/userspace" --output "$(BUILD_DIR)/wlroots/desktop-results"
 
+.PHONY: test-tvvt-upgrade
+test-tvvt-upgrade: check-qemu
+	@test -n "$(TVVT_UPGRADE_FROM)" || { echo "Set TVVT_UPGRADE_FROM to a directory of pre-WC archives"; exit 1; }
+	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk-uefi ports-stage BUILD_DIR="$(BUILD_DIR)/wlroots" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wlroots/upgrade.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 PORTS="tvvt-desktop-probe tpkg"
+	$(PYTHON) tools/tvvt_upgrade.py "$(BUILD_DIR)/wlroots" "$(TVVT_UPGRADE_FROM)"
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product tvvt-upgrade --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wlroots/upgrade.img" --disk "$(BUILD_DIR)/wlroots/images/tunix-uefi.img" --executables "$(BUILD_DIR)/wlroots/userspace" --output "$(BUILD_DIR)/wlroots/upgrade-results"
+
 TVVT_NATIVE_RENDERER ?= pixman
 TVVT_NATIVE_PANEL ?= none
 TVVT_NATIVE_LATENCY ?= 0
@@ -3284,6 +3291,7 @@ TVVT_KEY_POINTER ?= 0
 TVVT_SYNC_PRESENT ?= 0
 TVVT_W9_TUNING ?=
 TVVT_W9_ANIMATION ?= 0
+TVVT_FORCE_COMPOSE ?= 0
 TVVT_KEY_PATTERN ?=
 TVVT_KEY_SEED ?= 1
 TVVT_NATIVE_DIR := $(BUILD_DIR)/tvvt-native
@@ -3319,10 +3327,45 @@ benchmark-desktop-doom:
 	  TVVT_NATIVE_RESULTS="$(if $(filter file,$(origin TVVT_NATIVE_RESULTS)),$(BUILD_DIR)/p23/doom-$(DOOM_LOAD),$(TVVT_NATIVE_RESULTS))"
 
 benchmark-wayland-keys:
-	+$(MAKE) benchmark-wayland-w9 TVVT_NATIVE_DIR="$(BUILD_DIR)/wayland-keys" \
+	+$(MAKE) benchmark-wayland-w9 TVVT_NATIVE_DIR="$(if $(filter command line,$(origin TVVT_NATIVE_DIR)),$(TVVT_NATIVE_DIR),$(BUILD_DIR)/wayland-keys)" \
 	  TVVT_KEY_PATTERN="$(or $(TVVT_KEY_PATTERN),paced)" \
 	  TVVT_INTERACTIVE_SAMPLES=$(or $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),1024) \
 	  TVVT_NATIVE_RESULTS="$(if $(filter file,$(origin TVVT_NATIVE_RESULTS)),$(BUILD_DIR)/wayland-keys/results,$(TVVT_NATIVE_RESULTS))"
+
+# Separate recipes keep guests sequential even with a parallel outer make.
+# Compare the uninstrumented RFB path and guest IRQ timestamps separately.
+WC_BUILD_DIR ?= $(BUILD_DIR)/wc
+WC_RESULTS ?= $(WC_BUILD_DIR)/run
+.PHONY: test-tvvt-tools benchmark-tvvt-wc
+test: test-tvvt-tools
+test-tvvt-tools:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/tvvt_tools_test.py
+
+benchmark-tvvt-wc: test-tvvt-tools
+	+$(MAKE) benchmark-wayland-w9 TVVT_NATIVE_DIR="$(WC_BUILD_DIR)/egl" \
+	  TVVT_NATIVE_RESULTS="$(WC_RESULTS)-egl" TVVT_W9_LOADS="idle cpu" \
+	  TVVT_W9_ANIMATION=120 TVVT_INTERACTIVE_SAMPLES=160
+	+$(MAKE) benchmark-tvvt-interactive TVVT_NATIVE_DIR="$(WC_BUILD_DIR)/pixman" \
+	  TVVT_NATIVE_RESULTS="$(WC_RESULTS)-pixman-latency" TVVT_W9_LOADS="idle cpu" \
+	  TVVT_NATIVE_RENDERER=pixman TVVT_INTERACTIVE_SAMPLES=160
+	+$(MAKE) test-tvvt-native LTO_DEFAULT=1 TVVT_NATIVE_DIR="$(WC_BUILD_DIR)/pixman" \
+	  TVVT_NATIVE_RESULTS="$(WC_RESULTS)-pixman" TVVT_NATIVE_RENDERER=pixman \
+	  TVVT_NATIVE_PANEL=waybar TVVT_TEST_APPS=1
+	+$(MAKE) benchmark-wayland-keys TVVT_NATIVE_DIR="$(WC_BUILD_DIR)/keys" \
+	  TVVT_NATIVE_RESULTS="$(WC_RESULTS)-keys" TVVT_W9_LOADS="idle cpu" \
+	  TVVT_INTERACTIVE_SAMPLES=512
+	$(PYTHON) tools/tvvt_wc_report.py --pixman "$(WC_RESULTS)"
+
+# Use identical workloads and one VM at a time. The comparison changes only
+# wlroots' direct presentation eligibility, including in the fullscreen pass.
+.PHONY: benchmark-tvvt-scanout
+benchmark-tvvt-scanout:
+	+$(MAKE) benchmark-wayland-w9 TVVT_NATIVE_DIR="$(WC_BUILD_DIR)/egl" \
+	  TVVT_NATIVE_RESULTS="$(WC_RESULTS)-compose" TVVT_W9_LOADS=idle TVVT_FORCE_COMPOSE=1 \
+	  TVVT_W9_ANIMATION=120 TVVT_INTERACTIVE_SAMPLES=64
+	+$(MAKE) benchmark-wayland-w9 TVVT_NATIVE_DIR="$(WC_BUILD_DIR)/egl" \
+	  TVVT_NATIVE_RESULTS="$(WC_RESULTS)-direct" TVVT_W9_LOADS=idle TVVT_FORCE_COMPOSE=0 \
+	  TVVT_W9_ANIMATION=120 TVVT_INTERACTIVE_SAMPLES=64
 
 benchmark-wayland-w9:
 	+$(MAKE) benchmark-tvvt-interactive TVVT_NATIVE_RENDERER=egl \
@@ -3350,11 +3393,24 @@ tvvt-native-images: check-qemu
 	$(PYTHON) tools/make_uefi.py --kernel "$(TVVT_NATIVE_DIR)/kernel/tunix.elf" \
 	  --output "$(TVVT_NATIVE_DIR)/images/tvvt-native.img" --virtio-gpu
 
+.PHONY: test-tvvt-capture
+test-tvvt-capture:
+	+$(MAKE) test-tvvt-native TVVT_CAPTURE_TEST=1 TVVT_EXTENDED=1 TVVT_HOTPLUG=1 LTO_DEFAULT=1
+
+.PHONY: test-tvvt-hotplug
+test-tvvt-hotplug:
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=waybar TVVT_HOTPLUG=1 TVVT_EXTENDED=1 LTO_DEFAULT=1
+
+.PHONY: test-tvvt-guard
+test-tvvt-guard:
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_LOGIN=demo TVVT_GUARD_TEST=1 LTO_DEFAULT=1
+
 test-tvvt-native: tvvt-native-images
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture \
-	  --wayland-login --tvvt-native "$(TVVT_NATIVE_RENDERER)" --tvvt-native-panel "$(TVVT_NATIVE_PANEL)" \
+	  --wayland-login $(if $(filter 1,$(TVVT_CAPTURE_TEST)),--tvvt-capture) $(if $(filter 1,$(TVVT_GUARD_TEST)),--tvvt-guard) $(if $(filter 1,$(TVVT_EXTENDED)),--tvvt-extended) $(if $(filter 1,$(TVVT_HOTPLUG)),--tvvt-hotplug) --tvvt-native "$(TVVT_NATIVE_RENDERER)" --tvvt-native-panel "$(TVVT_NATIVE_PANEL)" \
 	  $(if $(filter 1,$(TVVT_TEST_APPS)),--tvvt-apps) \
 	  $(foreach load,$(TVVT_W9_LOADS),--tvvt-w9-load "$(load)") $(if $(filter 1,$(TVVT_W9_TRACE)),--tvvt-w9-trace) \
+	  $(if $(filter 1,$(TVVT_FORCE_COMPOSE)),--tvvt-force-compose) \
 	  $(if $(filter-out 0,$(TVVT_W9_ANIMATION)),--tvvt-w9-animation "$(TVVT_W9_ANIMATION)") \
 	  $(if $(TVVT_KEY_PATTERN),--tvvt-key-latency "$(TVVT_KEY_PATTERN)" --key-seed "$(TVVT_KEY_SEED)") $(if $(filter 1,$(TVVT_KEY_FLUSH)),--tvvt-key-flush) \
 	  $(if $(filter 1,$(TVVT_KEY_POINTER)),--tvvt-key-pointer) \

@@ -7,6 +7,7 @@
 #include <kernel/storage_faults.hpp>
 #include <kernel/device_contract.hpp>
 #include <kernel/device_event.hpp>
+#include <tunix/display_metadata.h>
 #include <kernel/device_message.hpp>
 #include <kernel/edu_policy.hpp>
 #include <kernel/device_provider.hpp>
@@ -80,7 +81,9 @@ struct DisplayBacking {
 
 struct Grant {
     explicit Grant(uint64_t generation, unsigned index)
-        : lifecycle({generation, 1}), device(index), generation(generation) {}
+        : lifecycle({generation, 1}), device(index), generation(generation) {
+        queue_events.waiter_counter(&queue_waiters);
+    }
 
     unsigned references = 1;
     unsigned reason = TUNIX_DEVICE_REASON_NONE;
@@ -113,6 +116,25 @@ struct Grant {
     bool event_active = false;
     Event event;
     ipc::PollSource events;
+    // On a shared display vector the queue owner waits on the IRQ fd. The
+    // dispatcher polls the operating fd only as a standby when that queue
+    // is idle. Both observe the very same level and rearm under one mutex.
+    ipc::PollSource queue_events;
+    uint32_t queue_waiters{};
+
+    void notify_irq(bool shared_display) {
+        // poll enrolls before checking readiness. After publication a new
+        // waiter observes the pending level without needing this wakeup.
+        if (shared_display && __atomic_load_n(&queue_waiters, __ATOMIC_ACQUIRE))
+            queue_events.notify();
+        else
+            events.notify();
+    }
+
+    void notify_lifecycle() {
+        events.notify();
+        queue_events.notify();
+    }
 };
 enum class Kind { bootstrap, manager, supervisor, ticket, operating, interrupt };
 
@@ -196,7 +218,7 @@ void revoke(Grant& g, unsigned reason = TUNIX_DEVICE_REASON_REVOKED) {
         // lock as ARM guarantees no later ARM can enable a retiring source.
         g.event_active = false;
     }
-    g.events.notify();
+    g.notify_lifecycle();
     auto& d = devices[g.device];
     __atomic_store_n(&d.cleanup_pending, true, __ATOMIC_RELEASE);
     d.cleanup_queue.wake_one();
@@ -633,7 +655,7 @@ void interrupt(void* context) {
             mask(d);
             g->event.publish();
         }
-        g->events.notify();
+        g->notify_irq(d.provider->take_display_change != nullptr);
     } else {
         mask(d);
         if (latched) d.provider->ack(regs(d));
@@ -852,7 +874,7 @@ void cleanup(Grant& g) {
             g.status_bytes = 0;
             g.status_phase = TUNIX_DEVICE_RETIRED;
         }
-        g.events.notify();
+        g.notify_lifecycle();
         put(&g); // Membership pin; caller retains its own pin.
     } else {
         const bool unit_fault = __atomic_load_n(&c.failed, __ATOMIC_ACQUIRE);
@@ -869,7 +891,7 @@ void cleanup(Grant& g) {
                         : writes_retired
                             ? "device: quarantined busy EDU; arena and lease retained\n"
                             : "device: quarantined missing readback; arena and lease retained\n");
-        g.events.notify();
+        g.notify_lifecycle();
     }
 }
 
@@ -977,7 +999,10 @@ unsigned ready(vfs::File& file) {
 }
 
 ipc::PollSource* source(vfs::File& file) {
-    auto* g = static_cast<Handle*>(file.context)->grant;
+    auto& h = *static_cast<Handle*>(file.context);
+    auto* g = h.grant;
+    if (g && h.kind == Kind::interrupt && devices[g->device].provider->take_display_change)
+        return &g->queue_events;
     return g ? &g->events : nullptr;
 }
 
@@ -1826,8 +1851,11 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 g.io_started = true;
                 return 0;
             }
+            const bool display = request.operation == TUNIX_DEVICE_DISPLAY_REARM &&
+                                 devices[g.device].provider->take_display_change;
             if (h.kind == Kind::interrupt && (request.operation == TUNIX_DEVICE_ARM ||
-                                              request.operation == TUNIX_DEVICE_REARM_PENDING)) {
+                                              request.operation == TUNIX_DEVICE_REARM_PENDING ||
+                                              display)) {
                 auto& d = devices[g.device];
                 LockedIrq guard(g.event_lock);
                 if (!g.event_active || __atomic_load_n(&g.revoked, __ATOMIC_ACQUIRE)) {
@@ -1840,13 +1868,14 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 if (!g.event.acknowledge(observed)) {
                     return -TU_EINVAL;
                 }
+                const bool changed = display && d.provider->take_display_change(regs(d), d.queues);
                 // For a controller that latches causes while masked, hand a fresh
                 // burst back to the queue owner without toggling PCI MSI or
                 // unmasking the MAC between two immediately runnable scans.
                 if (d.provider->latched_irq && d.provider->pending(regs(d))) {
                     g.event.publish();
-                    g.events.notify();
-                    return 0;
+                    g.notify_irq(d.provider->take_display_change != nullptr);
+                    return changed;
                 }
                 if (!d.message_registers.arm())
                     uncertain();
@@ -1854,9 +1883,9 @@ long ioctl(vfs::File& file, uint64_t command, vfs::Transfer& transfer, uint64_t)
                 if (d.provider->pending(regs(d))) {
                     mask(d);
                     g.event.publish();
-                    g.events.notify();
+                    g.notify_irq(d.provider->take_display_change != nullptr);
                 }
-                return 0;
+                return changed;
             }
             return -TU_EPERM;
         }

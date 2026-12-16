@@ -5,3 +5,4 @@
 0005-share-readonly-keymap.patch
 0006-copy-shm-damage.patch
 0007-snapshot-pixman-textures.patch
+0008-scene-capture.patch

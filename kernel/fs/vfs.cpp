@@ -1322,7 +1322,7 @@ long get_transfer(Files& files, int fd, Descriptor& result) {
     if (!(entry.rights & TU_RIGHT_TRANSFER))
         return -TU_EPERM;
     // Immutable namespace files and audited leaf objects cannot form FD cycles.
-    // Anonymous IPC endpoints would introduce cycles requiring a collector.
+    // Transports able to queue descriptors would need a cycle collector.
     if (!entry.file->node && !entry.file->operations->transferable)
         return -TU_ENOTSUP;
     if (!add_slot(*entry.file))

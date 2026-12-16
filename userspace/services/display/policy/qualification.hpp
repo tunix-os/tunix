@@ -80,15 +80,15 @@ bool qualify_wayland_output(int scope, unsigned uid = 65534, bool crash = false)
         char fd[16];
         snprintf(fd, sizeof(fd), "%d", channel[1]);
 #if TUNIX_WAYLAND_OUTPUT_TEST == 2 || TUNIX_WAYLAND_OUTPUT_TEST == 4
-        const char *program = TUNIX_WAYLAND_OUTPUT_TEST == 4 && !access("/usr/bin/tunix-compositor-trace", X_OK)
-                              ? "/usr/bin/tunix-compositor-trace" : "/usr/bin/tunix-compositor";
-        execl(program, "tunix-compositor", "--socket", "scene-test",
+        const char *program = TUNIX_WAYLAND_OUTPUT_TEST == 4 && !access("/usr/bin/twc-trace", X_OK)
+                              ? "/usr/bin/twc-trace" : "/usr/bin/twc";
+        execl(program, "twc", "--socket", "scene-test",
               "--gpu", "--managed-seat", "--supervisor-fd", fd, nullptr);
 #elif TUNIX_WAYLAND_OUTPUT_TEST == 3
-        execl("/usr/bin/tunix-compositor", "tunix-compositor", "--socket", "scene-test",
+        execl("/usr/bin/twc", "twc", "--socket", "scene-test",
               "--capture", capture, "--managed-seat", "--supervisor-fd", fd, nullptr);
 #else
-        execl("/usr/bin/tunix-compositor", "tunix-compositor", "--socket", "scene-test",
+        execl("/usr/bin/twc", "twc", "--socket", "scene-test",
               "--capture", capture, "--supervisor-fd", fd, nullptr);
 #endif
         _exit(127);
@@ -126,7 +126,7 @@ bool qualify_wayland_output(int scope, unsigned uid = 65534, bool crash = false)
                 _exit(127);
             }
             if (TUNIX_WAYLAND_OUTPUT_TEST == 4) {
-                if (!access("/usr/bin/tunix-compositor-trace", X_OK))
+                if (!access("/usr/bin/twc-trace", X_OK))
                     setenv("TUNIX_LATENCY_TRACE", "1", 1);
                 execl("/usr/bin/wayland-latency", "wayland-latency", nullptr);
                 _exit(127);

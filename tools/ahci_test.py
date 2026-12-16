@@ -184,8 +184,10 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         commands = [('wayland-scene-test', 'Wayland scene qualification passed')]
     elif native_product == 'wlroots':
         commands = [('wlroots-smoke', 'wlroots nested outputs and independent resize passed')]
-    elif native_product == 'tvvt-desktop':
+    elif native_product in ('tvvt-desktop', 'tvvt-upgrade'):
         commands = [('test-tvvt-desktop', 'TVVT nested terminal, decorations, panel taskbar and fullscreen passed')]
+        if native_product == 'tvvt-upgrade':
+            commands.insert(0, ('test-tvvt-upgrade', 'TVVT native package upgrade passed'))
     elif native_product == 'driver-sdk':
         commands = [('native-build', 'Native driver SDK qualification passed')]
     elif native_product:
@@ -219,7 +221,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             key = {'/': 'slash', '-': 'minus', ' ': 'spc', '\n': 'ret'}.get(char, char)
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
-        long_native = native_product and native_product not in ('mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop')
+        long_native = native_product and native_product not in ('mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade')
         deadline = time.monotonic() + (14400 if native_product == "cmake" else 3600 if long_native else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
         cursor = start
         transcript = bytearray()
@@ -410,7 +412,7 @@ def run(args):
         from wayland_latency import renderer_helpers
         args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
     clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa',
-                                               'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop')
+                                               'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade')
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
     if args.wayland_greeter:
@@ -507,10 +509,22 @@ def run(args):
                    '-device', ('intel-iommu,id=vi,intremap=on' if args.vendor == 'intel' else
                                'amd-iommu,id=vi,dma-remap=on,intremap=on,xtsup=on,device-iotlb=off'),
                    *uefi.flags(args, work)]
+        def graphics_device(driver, resolution):
+            if not args.tvvt_extended:
+                return f'{driver},bus=gpurp,iommu_platform=on,{resolution}'
+            # Distinct modes catch coordinate, buffer-size and ownership mixups.
+            return json.dumps({'driver': driver, 'bus': 'gpurp', 'id': 'testdisplay',
+                               'iommu_platform': True, 'max_outputs': 3 if args.tvvt_hotplug else 2,
+                               'outputs': [{'name': 'Primary', 'xres': 1920, 'yres': 1080},
+                                           {'name': 'Side', 'xres': 1280, 'yres': 800}]})
+
         if args.wayland_output or args.wayland_seat or (args.wayland_login and args.tvvt_native != 'egl'):
             resolution = 'xres=1920,yres=1080' if args.wayland_login else 'xres=1280,yres=800'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
-                        '-device', 'virtio-vga,bus=gpurp,iommu_platform=on,' + resolution]
+                        '-device', graphics_device('virtio-vga', resolution)]
+        if args.tvvt_hotplug and args.tvvt_native == 'pixman':
+            command += ['-vnc', f'unix:{work}/graphics.sock',
+                        '-vnc', f'unix:{work}/side.sock,display=testdisplay,head=1']
         if args.wayland_second_gpu:
             if not args.wayland_login:
                 raise ValueError('second display GPU requires graphical login')
@@ -523,18 +537,24 @@ def run(args):
         if args.mesa_virgl or args.wayland_egl or args.wayland_latency or args.tvvt_native == 'egl':
             command[command.index('-display') + 1] = 'egl-headless'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
-                        '-device', 'virtio-vga-gl,bus=gpurp,iommu_platform=on,xres=1920,yres=1080',
+                        '-device', graphics_device('virtio-vga-gl', 'xres=1920,yres=1080'),
                         *([] if args.wayland_latency or args.tvvt_native_latency else [
                             '-trace', 'enable=virtio_gpu_cmd_ctx_submit',
                             '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_2d',
                             '-trace', 'enable=virtio_gpu_cmd_res_xfer_toh_3d',
                             '-trace', 'enable=virtio_gpu_cmd_res_xfer_fromh_3d']),
                         '-vnc', f'unix:{work}/graphics.sock']
+            if args.tvvt_extended:
+                command += ['-vnc', f'unix:{work}/side.sock,display=testdisplay,head=1']
         elif args.tvvt_interactive_samples:
             # Keep the same frontend clock as VirGL. VNC alone backs off to
             # idle polling and would bury isolated 2D updates behind the host.
             command[command.index('-display') + 1] = 'egl-headless'
             command += ['-vnc', f'unix:{work}/graphics.sock']
+        if args.tvvt_hotplug:
+            if not args.tvvt_extended:
+                raise ValueError('monitor hotplug requires the extended fixture')
+            command += ['-vnc', f'unix:{work}/late.sock,display=testdisplay,head=2']
         if args.multi_controller:
             command += ['-device', 'pcie-root-port,id=secondport,bus=pcie.0,addr=6,chassis=6',
                         '-device', 'ich9-ahci,id=second,bus=secondport,addr=0']
@@ -664,7 +684,8 @@ def run(args):
                                                      key_latency=args.tvvt_key_latency, key_flush=args.tvvt_key_flush,
                                                      game=args.tvvt_game, game_delay=args.tvvt_game_delay,
                                                      geany=args.tvvt_geany, doom=args.tvvt_doom,
-                                                     sync_present=args.tvvt_sync_present,
+                                                     force_compose=args.tvvt_force_compose,
+                                                     sync_present=args.tvvt_sync_present, extended=args.tvvt_extended, hotplug=args.tvvt_hotplug, guard=args.tvvt_guard, capture=args.tvvt_capture,
                                                      profile_trace=args.tvvt_profile_trace)
                     elif args.wayland_greeter:
                         login = BootGreeterFixture(qmp, serial, args.uefi, apps=args.tvvt_apps)
@@ -875,7 +896,7 @@ def run(args):
                             # covers SCI delivery and clean power transitions.
                             if args.shell:
                                 input_prompt_count = shell_prompt_count(text)
-                                authenticated = login and (not args.tvvt_w9_load or
+                                authenticated = login and not args.tvvt_guard and (not args.tvvt_w9_load or
                                                             (args.tvvt_geany and not args.sysctl))
                                 destination = '/home/tester/shellroot' if authenticated else '/var/shellroot'
                                 keys = ['spc' if c == ' ' else 'shift-dot' if c == '>' else
@@ -1173,6 +1194,8 @@ def run(args):
                                 shutil.copyfile(path, args.output / (label + '.data.img'))
                             if login:
                                 assert login.done
+                                if args.tvvt_capture:
+                                    login.verify_screenshots(raw)
                                 if args.wayland_disk_driver:
                                     assert "authenticated disk image /usr/libexec/drivers/virtio-gpu-drv" in text
                                 if args.wayland_second_gpu:
@@ -1341,6 +1364,11 @@ if __name__ == '__main__':
     parser.add_argument('--wayland-disk-driver', action='store_true')
     parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
     parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar'), default='none')
+    parser.add_argument('--tvvt-guard', action='store_true')
+    parser.add_argument('--tvvt-capture', action='store_true')
+    parser.add_argument('--tvvt-extended', action='store_true')
+    parser.add_argument('--tvvt-hotplug', action='store_true')
+    parser.add_argument('--tvvt-force-compose', action='store_true')
     parser.add_argument('--tvvt-native-latency', action='store_true')
     parser.add_argument('--tvvt-interactive-samples', type=int, default=0,
                         help='run desktop GUI and terminal latency cases with and without CPU load')
@@ -1386,7 +1414,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop'))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade'))
     parser.add_argument('--wayland-output', action='store_true')
     parser.add_argument('--wayland-seat', action='store_true')
     parser.add_argument('--wayland-latency-trace', action='store_true')
@@ -1470,6 +1498,8 @@ if __name__ == '__main__':
         parser.error('select distinct W9 load cases with native latency and VirGL for GPU load')
     if 'glmark' in args.tvvt_w9_load and not args.tvvt_key_latency:
         parser.error('the glmark load requires the key latency profile')
+    if args.tvvt_force_compose and not (args.tvvt_native == 'egl' and args.tvvt_w9_animation):
+        parser.error('the composition comparison needs an EGL animation')
     if args.tvvt_sync_present and not args.tvvt_native:
         parser.error('synchronous presentation requires the native desktop')
     if args.tvvt_w9_trace and not args.tvvt_w9_load:

@@ -34,6 +34,13 @@ help:
 	  'make test-userland-tools[-uefi]  Test native archive/compression/text tools' \
 	  'make benchmark-userland        Time codecs/timers with verified VM placement' \
 	  'make benchmark-tvvt-interactive  Measure desktop keyboard-to-pixel latency under CPU load' \
+	  'make test-tvvt-desktop   Check nested Wayland window management, clipboard and shell controls' \
+	  'make test-tvvt-upgrade TVVT_UPGRADE_FROM=DIR   Check migration from earlier packages' \
+	  'make test-tvvt-guard     Test lock, authentication and compositor recovery' \
+	  'make test-tvvt-capture   Test screensharing consent, delivery and revocation' \
+	  'make test-tvvt-hotplug   Exercise live multi-monitor changes in QEMU' \
+	  'make benchmark-tvvt-scanout  Compare eligible fullscreen presentation and composition' \
+	  'make benchmark-tvvt-wc   Replay desktop input, presentation, idle and recovery checks' \
 	  'make benchmark-wayland-w9  Measure TVVT latency and competing CPU, storage and GPU work' \
 	  'make benchmark-wayland-keys  Measure PS/2 driver entry to Wayland key callback' \
 	  'make lto-info         Show effective USER_LTO/KERNEL_LTO settings (auto/0/1)' \
@@ -55,7 +62,8 @@ help:
 	  'make test-keyboard-uefi  Validate PS/2 input and rendered framebuffer pixels' \
 	  'make test-login[-uefi]  Type first-boot setup, password changes and four VT logins' \
 	  'make test-user-service[-uefi]  Check native account/auth/store lifecycle' \
-	  'make demo             Production userland/ext2 experience, explicit root autologin' \
+	  'make demo             Fresh ext2 desktop with graphical login (root, empty password)' \
+	  'make demo QEMU_GPU_OUTPUTS=1920x1080,1280x800   Try two virtual monitors' \
 	  'make run              Boot with host CPU features and KVM; serial in terminal' \
 	  'make run ROOT_DISK=1   Boot with a persistent separate ext2 root and recovery' \
 	  'make root-check / root-repair  Check or explicitly repair an offline root image' \

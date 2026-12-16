@@ -47,7 +47,9 @@ extern "C" int main(int argc, char** argv) {
     // connector can be skipped without reconnecting to a different incarnation.
     for (int scope = 0; fcntl(scope, F_GETFD) >= 0; scope = scope ? scope + 1 : 3) {
         if (tunix_display_bind_seat(scope)) continue;
-        if (scope && tunix_rebind_display_terminal(scope)) continue;
+        tunix_seat_guard guard{};
+        if (scope && tunix_seat_guard_control(TU_GUARD_INSPECT, &guard) &&
+            (errno != ENOENT || tunix_rebind_display_terminal(scope))) continue;
         return tunix::display::policy::serve(scope);
     }
     return 1;

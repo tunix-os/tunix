@@ -5,6 +5,8 @@
 #include "config.hpp"
 #include "sessions.hpp"
 #include <tunix/network_service.h>
+#include <tunix/seat.h>
+#include <tunix/display_inventory.h>
 #include <tunix/storage.h>
 #include <tunix/cap_profile.h>
 #include <sys/ioctl.h>
@@ -311,6 +313,11 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
     // A remote rendezvous admits only the reviewed authentication methods. Console
     // autologin, setup, session registration and account mutation have separate
     // authority even when the daemon happens to run as uid zero.
+    const bool display = client.service_peer.role == TU_ROLE_DISPLAY_POLICY;
+    if (display != (request.operation == TU_USER_UNLOCK)) {
+        reply.error = EPERM;
+        return;
+    }
     const bool remote = client.service_peer.flags & TUNIX_SERVICE_PEER_REMOTE_AUTH;
     const bool monitor = remote && (client.service_peer.flags & TUNIX_SERVICE_PEER_SESSION_MONITOR);
     const bool key = request.operation == TU_USER_SSH_KEY_CHECK ||
@@ -346,6 +353,37 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
     pin.version->retain();
     runtime.unlock();
     const auto& published = pin.version->data;
+    if (display) {
+        tunix_seat_guard seat{};
+        const auto& peer = client.service_peer;
+        if (degraded || request.flags || request.purpose ||
+            peer.flags != TUNIX_SERVICE_PEER_DELEGATED || peer.provider != runtime.incarnation ||
+            !peer.image || peer.incarnation != client.peer.process ||
+            tunix_seat_guard_control(TU_GUARD_INSPECT, &seat) ||
+            seat.supervisor != peer.incarnation || seat.serial != request.revision) {
+            reply.error = EPERM;
+            return;
+        }
+
+        // The supplied password is the only client-selected input. Resolve
+        // the login itself from the kernel, check both account name and uid,
+        // and never mint a login session or a cached privilege elevation.
+        const auto check = auth.authenticate(published, client.context, Purpose::unlock,
+                                             seat.login.name, request.password, now(), utc_day(), nullptr);
+        if (check.error || check.subject != seat.login.uid) {
+            reply.error = EACCES;
+            return;
+        }
+        Lock commit(runtime.publication);
+        runtime.lock();
+        const bool valid = !runtime.degraded && runtime.current->data.revision == published.revision;
+        runtime.unlock();
+        if (!valid || tunix_seat_guard_control(TU_GUARD_APPROVE, &seat))
+            reply.error = ESTALE;
+        else
+            reply.session = seat.serial;
+        return;
+    }
     if (request.operation == TU_USER_STORAGE_AUTHORIZE) {
         tunix_login_peer principal{};
         if (degraded || request.flags || request.purpose ||
@@ -807,7 +845,7 @@ bool dispatch(Runtime& runtime, Conversation& client, short event) {
         const bool broker = operation == TU_USER_STORAGE_AUTHORIZE &&
                             storage_requester(runtime, client, requester);
         const auto rate_uid = broker ? requester.uid : client.peer.uid;
-        const bool costly = operation == TU_USER_AUTHENTICATE ||
+        const bool costly = operation == TU_USER_AUTHENTICATE || operation == TU_USER_UNLOCK ||
                             operation == TU_USER_REMOTE_SESSION ||
                             operation == TU_USER_SSH_KEY_CHECK ||
                             operation == TU_USER_SSH_KEY_VERIFIED ||

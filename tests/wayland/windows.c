@@ -530,7 +530,7 @@ int main(int argc, char **argv) {
         char fd[16];
         CHECK(!fcntl(channel[1], F_SETFD, 0));
         CHECK(snprintf(fd, sizeof(fd), "%d", channel[1]) < (int)sizeof(fd));
-        execl("/usr/bin/tunix-compositor", "tunix-compositor", "--socket", "scene-test", "--size", "320x240",
+        execl("/usr/bin/twc", "twc", "--socket", "scene-test", "--size", "320x240",
               "--capture", capture, "--seat-fd", fd, NULL);
         _exit(127);
     }

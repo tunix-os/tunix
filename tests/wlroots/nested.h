@@ -73,7 +73,7 @@ static void nested_outputs(void) {
     const pid_t parent = fork();
     require_nested(parent >= 0, "fork parent compositor");
     if (!parent) {
-        execl("/usr/bin/tunix-compositor", "tunix-compositor", "--socket", "parent", "--size",
+        execl("/usr/bin/twc", "twc", "--socket", "parent", "--size",
               "320x240", "--capture", capture, NULL);
         _exit(127);
     }

@@ -1,0 +1,54 @@
+--- a/include/wlr/types/wlr_scene.h
++++ b/include/wlr/types/wlr_scene.h
+@@ -631,6 +631,14 @@
+ 	struct wlr_output_state *state, const struct wlr_scene_output_state_options *options);
+ 
+ /**
++ * Tunix image capture. The caller can sample the composed buffer, then
++ * paint software cursors in a second pass before committing to scanout.
++ * The normal build path and struct layouts remain unchanged.
++ */
++bool wlr_tunix_scene_without_cursors(struct wlr_scene_output *scene_output,
++	struct wlr_output_state *state);
++
++/**
+  * Retrieve the duration in nanoseconds between the last wlr_scene_output_commit() call and the end
+  * of its operations, including those on the GPU that may have finished after the call returned.
+  *
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -2310,8 +2310,23 @@
+ 	return result;
+ }
+ 
++static bool scene_build(struct wlr_scene_output *scene_output,
++		struct wlr_output_state *state, const struct wlr_scene_output_state_options *options,
++		bool cursors);
++
++bool wlr_tunix_scene_without_cursors(struct wlr_scene_output *scene_output,
++		struct wlr_output_state *state) {
++	return scene_build(scene_output, state, NULL, false);
++}
++
+ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 		struct wlr_output_state *state, const struct wlr_scene_output_state_options *options) {
++	return scene_build(scene_output, state, options, true);
++}
++
++static bool scene_build(struct wlr_scene_output *scene_output,
++		struct wlr_output_state *state, const struct wlr_scene_output_state_options *options,
++		bool cursors) {
+ 	struct wlr_scene_output_state_options default_options = {0};
+ 	if (!options) {
+ 		options = &default_options;
+@@ -2616,7 +2631,9 @@
+ 		}
+ 	}
+ 
+-	wlr_output_add_software_cursors_to_render_pass(output, render_pass, &render_data.damage);
++	if (cursors) {
++		wlr_output_add_software_cursors_to_render_pass(output, render_pass, &render_data.damage);
++	}
+ 	pixman_region32_fini(&render_data.damage);
+ 
+ 	if (!wlr_render_pass_submit(render_pass)) {

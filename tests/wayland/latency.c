@@ -160,7 +160,11 @@ static void run_latency_window(unsigned last, const char *app_id, FILE *report) 
     }
 }
 
-static void run_latency_terminal(unsigned last) {
+static void run_latency_terminal(unsigned last, const char *app_id, FILE *report) {
+    // Only the traced profile timestamps the PTY read. Defer file I/O
+    // until the final color has been observed and the tty is restored.
+    uint64_t *received = report ? calloc(last, sizeof(*received)) : NULL;
+    CHECK(!report || received);
     struct termios saved;
     CHECK(!tcgetattr(STDIN_FILENO, &saved));
     struct termios raw = saved;
@@ -176,11 +180,18 @@ static void run_latency_terminal(unsigned last) {
             complete = false;
             break;
         }
+        if (received && sequence < last)
+            received[sequence] = latency_clock(CLOCK_MONOTONIC);
     }
     fputs("\033[?1049l\033[?25h", stdout);
     fflush(stdout);
     CHECK(!tcsetattr(STDIN_FILENO, TCSANOW, &saved));
     CHECK(complete);
+    if (received) {
+        for (unsigned i = 0; i < last; ++i)
+            fprintf(report, "W9READ %s %u %llu\n", app_id, i + 1, (unsigned long long)received[i]);
+        free(received);
+    }
 }
 
 static void start_workers(pid_t *pids, size_t count) {
@@ -272,7 +283,7 @@ int main(int argc, char **argv) {
         if (keys)
             run_key_window(samples + 64, name, report);
         else if (!strcmp(argv[1], "terminal"))
-            run_latency_terminal(samples + 64);
+            run_latency_terminal(samples + 64, id, getenv("LATENCY_GUEST_TRACE") ? report : NULL);
         else
             run_latency_window(samples + 64, id, getenv("LATENCY_GUEST_TRACE") ? report : NULL);
         for (size_t i = 0; i < workers; ++i) {
@@ -294,7 +305,7 @@ int main(int argc, char **argv) {
         start_workers(pids, workers);
     }
     if (!strcmp(argv[1], "terminal"))
-        run_latency_terminal(samples + 64);
+        run_latency_terminal(samples + 64, NULL, NULL);
     else
         run_latency_window(samples + 64, NULL, NULL);
     for (unsigned long i = 0; i < workers; ++i)

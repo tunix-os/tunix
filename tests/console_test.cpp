@@ -2,6 +2,7 @@
 #include <kernel/format.hpp>
 #include <kernel/console.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/diagnostic.hpp>
 #include <kernel/cpu.hpp>
 #include <kernel/preempt.hpp>
 #include <cassert>
@@ -59,6 +60,13 @@ void disable() {
 void enable() {
     assert(pins);
     --pins;
+}
+}
+
+namespace kernel::diagnostic {
+// The hosted console has no emergency framebuffer or sealed boot transcript.
+bool fatal(const char*, const char*) {
+    return false;
 }
 }
 

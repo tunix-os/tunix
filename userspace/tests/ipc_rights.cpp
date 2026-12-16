@@ -111,6 +111,22 @@ extern "C" void ipc_rights_tests() {
     check(waitpid(child, &status, 0) == child && status == 0, "receiver completion");
 
     check(send_rights(pair[0], pair, 1) == -1 && errno == ENOTSUP, "reject endpoint cycle");
+    int channel[2];
+    check(!pipe(channel) && send_rights(pair[0], &channel[1], 1) == 4, "pass pipe writer");
+    close(channel[1]);
+    Receive clipboard;
+    check(recvmsg(pair[1], &clipboard.message, MSG_CMSG_CLOEXEC) == 4 &&
+              clipboard.descriptors(descriptors) == 1,
+          "receive pipe writer");
+    check(send_rights(descriptors[0], &source, 1) == -1 && errno == ENOTSOCK,
+          "pipe cannot own descriptors");
+    check(write(descriptors[0], "x", 1) == 1, "write delegated pipe");
+    close(descriptors[0]);
+    char byte;
+    check(read(channel[0], &byte, 1) == 1 && byte == 'x' && read(channel[0], &byte, 1) == 0,
+          "last delegated writer publishes EOF");
+    close(channel[0]);
+
     int repeated[4]{source, source, source, source};
     check(send_rights(pair[0], repeated, 4) == 4, "multiple descriptors");
     Receive short_control(1);

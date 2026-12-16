@@ -3,6 +3,7 @@
 #include <tunix/device_launch.h>
 #include <tunix/display_selection.h>
 #include <tunix/seat.h>
+#include <tunix/capture.h>
 #include <tunix/scheduling.h>
 #include <tunix/workload.h>
 #include <unistd.h>
@@ -1865,6 +1866,18 @@ extern "C" int tunix_delegate_display(int scope, int32_t child) {
 
 extern "C" int tunix_seat_control(unsigned operation, int32_t child) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_SEAT_CONTROL, child, 0, operation));
+}
+
+extern "C" int tunix_capture_grant(int socket, const tunix_capture_source* source) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_CAPTURE, socket, uintptr_t(source), 0));
+}
+
+extern "C" int tunix_capture_deliver(int grant, const tunix_capture_source* source) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_CAPTURE, grant, uintptr_t(source), 1));
+}
+
+extern "C" int tunix_seat_guard_control(unsigned operation, tunix_seat_guard* state) {
+    return int(call(TU_SERVICE_CONTROL, TU_SERVICE_SEAT_GUARD, operation, uintptr_t(state)));
 }
 
 extern "C" int tunix_offer_seat(tunix_seat_offer* ticket) {

@@ -2,7 +2,7 @@
 #include "database.hpp"
 
 namespace service::users {
-enum class Purpose : uint32_t { login = 1, switch_user, elevate, change_password, remote_login };
+enum class Purpose : uint32_t { login = 1, switch_user, elevate, change_password, remote_login, unlock };
 
 /** Kernel-attested connection context, assembled by the dispatcher. Never
  * populate this from request payloads. Terminal/session values come from pinned

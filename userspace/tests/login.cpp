@@ -63,8 +63,7 @@ void login_workloads() {
             char byte;
             check(write(prepared[1], "r", 1) == 1 && read(release[0], &byte, 1) == 1,
                   "keep login workload visible");
-            close(slave);
-            close(master);
+            // Keep the controlling master open until exit to avoid a live SIGHUP.
             _exit(0);
         }
     }
@@ -184,8 +183,9 @@ extern "C" void login_identity_tests() {
         check(waitpid(inherited, &status, 0) == inherited && WIFEXITED(status) &&
                   !WEXITSTATUS(status),
               "fork/exec identity collection");
-        close(slave);
-        close(master);
+        // This process is also the foreground session leader. Closing its own
+        // master here races SIGHUP from the PTY retirement worker against exit.
+        // Leave the pair to process teardown. The PTY suite tests live hangups.
         _exit(0);
     }
     int status;

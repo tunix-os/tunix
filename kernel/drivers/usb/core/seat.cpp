@@ -25,7 +25,7 @@ constinit Seat seat;
 constinit thread::Mutex gate;
 uint64_t published_generation = 1;
 uint64_t published_controller, published_consumer, published_input;
-uint64_t published_grant;
+uint64_t published_grant, active_capture;
 int32_t published_session;
 uint64_t watched_controller;
 bool watching_boot_vt;
@@ -35,8 +35,15 @@ struct LoginWatch {
     vfs::File* channel = nullptr;
     uint64_t consumer = 0;
     user::SeatEpoch epoch{};
+    tunix_login_identity principal{};
 };
 LoginWatch login;
+
+// Protected independently of the short-lived output and input transports.
+// Authorization never follows a service restart, PID reuse or a later lock.
+tunix_seat_guard locked;
+uint64_t last_serial, approval;
+bool published_lock;
 
 
 struct Guard {
@@ -56,6 +63,7 @@ void publish() {
 // Revoke both ends explicitly even if fork or descriptor duplication kept
 // references. A subsequent reader always receives a distinct transport.
 void reset(Route next) {
+    __atomic_store_n(&active_capture, uint64_t(0), __ATOMIC_RELEASE);
     __atomic_store_n(&published_grant, uint64_t(0), __ATOMIC_RELEASE);
     if (seat.read) {
         ipc::revoke_private_transport(*seat.read);
@@ -76,12 +84,113 @@ bool controlled_by(const user::Process& controller) {
 }
 }
 
-long prepare(user::Process& controller, user::Process& compositor, bool session_bound, bool prelogin) {
+bool protected_login() {
+    return __atomic_load_n(&published_lock, __ATOMIC_ACQUIRE);
+}
+
+uint64_t capture_epoch(const user::Process& caller) {
+    const auto epoch = __atomic_load_n(&active_capture, __ATOMIC_ACQUIRE);
+    if (!epoch || __atomic_load_n(&published_session, __ATOMIC_ACQUIRE) != caller.pid ||
+        __atomic_load_n(&published_consumer, __ATOMIC_ACQUIRE) != caller.incarnation ||
+        protected_login())
+        return 0;
+    return epoch == __atomic_load_n(&active_capture, __ATOMIC_ACQUIRE) ? epoch : 0;
+}
+
+long guard_control(user::Process& caller, unsigned op, uintptr_t request) {
+    using service_image::Role;
+    const auto role = user::active_service_role(caller);
+    const bool policy = role == Role::display_policy;
+    if (!policy && !(role == Role::init && op == TU_GUARD_INSPECT) &&
+        !(role == Role::users && (op == TU_GUARD_INSPECT || op == TU_GUARD_APPROVE)))
+        return -TU_EPERM;
+
+    tunix_seat_guard state{};
+    if (op >= TU_GUARD_AUTH &&
+        !user::copy_from(*caller.space, &state, request, sizeof(state)))
+        return -TU_EFAULT;
+    {
+        Guard guard;
+        if (!guard.owns)
+            return -TU_EINTR;
+        if (op == TU_GUARD_BEGIN || op == TU_GUARD_RECOVER) {
+            if (request || last_serial == UINT64_MAX)
+                return request ? -TU_EINVAL : -TU_EOVERFLOW;
+            if (op == TU_GUARD_BEGIN) {
+                if (locked.serial || seat.route != Route::active || !login.channel ||
+                    seat.controller != caller.incarnation || seat.consumer != login.consumer ||
+                    watched_controller != caller.incarnation || !login.principal.identity)
+                    return -TU_ESTALE;
+                locked.login = login.principal;
+                __atomic_store_n(&published_lock, true, __ATOMIC_RELEASE);
+                // End input and invalidate outstanding display grants before
+                // any message to the old compositor can be delayed or lost.
+                reset(Route::paused);
+            } else {
+                if (!locked.serial || seat.controller || seat.route != Route::paused)
+                    return -TU_EBUSY;
+                seat.controller = caller.incarnation;
+                seat.supervisor = caller.pid;
+                publish();
+            }
+            locked.serial = ++last_serial;
+            locked.supervisor = caller.incarnation;
+            approval = 0;
+            return 0;
+        }
+        if (!locked.serial)
+            return -TU_ENOENT;
+        if (op == TU_GUARD_INSPECT) {
+            state = locked;
+        } else {
+            if (state.serial != locked.serial || state.supervisor != locked.supervisor ||
+                state.login.identity != locked.login.identity ||
+                seat.controller != locked.supervisor ||
+                (policy && caller.incarnation != locked.supervisor))
+                return -TU_ESTALE;
+            if (op == TU_GUARD_RELEASE) {
+                if (!approval || approval != ipc::account_incarnation() ||
+                    seat.route != Route::paused)
+                    return -TU_EPERM;
+                locked = {};
+                approval = 0;
+                __atomic_store_n(&published_lock, false, __ATOMIC_RELEASE);
+                return 0;
+            }
+            if (seat.route != Route::active)
+                return -TU_ESTALE;
+            if (op == TU_GUARD_APPROVE) {
+                if (role != Role::users || caller.incarnation != ipc::account_incarnation())
+                    return -TU_EPERM;
+                approval = caller.incarnation;
+                return 0;
+            }
+            if (op != TU_GUARD_AUTH)
+                return -TU_EINVAL;
+        }
+    }
+    // Copyout and descriptor installation may fault. Neither consumes a grant.
+    if (op == TU_GUARD_INSPECT)
+        return user::copy_to(*caller.space, request, &state, sizeof(state)) ? 0 : -TU_EFAULT;
+    vfs::File* file = nullptr;
+    if (auto error = ipc::create_unlock_delegation(caller, file))
+        return error;
+    const auto descriptor =
+        vfs::install_reference(*caller.files, *file, true, TU_RIGHT_LOOKUP | TU_RIGHT_STAT);
+    vfs::put(file);
+    return descriptor;
+}
+
+long prepare(user::Process& controller, user::Process& compositor, bool session_bound,
+             bool prelogin, bool unlocking) {
     Guard guard;
     if (!guard.owns)
         return -TU_EINTR;
     if (!controlled_by(controller) || seat.route == Route::prepared || seat.route == Route::active)
         return -TU_EBUSY;
+    if (unlocking != bool(locked.serial) ||
+        (unlocking && locked.supervisor != controller.incarnation))
+        return -TU_EPERM;
     if (seat.generation >= UINT64_MAX - 2)
         return -TU_EOVERFLOW;
     if (session_bound && (!login.channel || login.consumer != compositor.incarnation ||
@@ -123,6 +232,7 @@ long prepare(user::Process& controller, user::Process& compositor, bool session_
 static vfs::File* detach_login_locked() {
     auto* channel = login.channel;
     login = {};
+    __atomic_store_n(&active_capture, uint64_t(0), __ATOMIC_RELEASE);
     __atomic_store_n(&published_session, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&watched_controller, uint64_t(0), __ATOMIC_RELEASE);
     return channel;
@@ -142,7 +252,7 @@ long watch_login(user::Process& controller, user::Process& compositor, vfs::File
     Guard guard;
     if (!guard.owns)
         return -TU_EINTR;
-    if (login.channel)
+    if (login.channel || locked.serial)
         return -TU_EBUSY;
     // Publish interest before sampling authority. Concurrent edits either
     // precede the snapshot or revalidate after this gate is released.
@@ -158,6 +268,10 @@ long watch_login(user::Process& controller, user::Process& compositor, vfs::File
     }
     __atomic_add_fetch(&channel.references, 1u, __ATOMIC_RELAXED);
     login = {&channel, compositor.incarnation, epoch};
+    {
+        LockedIrq principal(compositor.authority_lock);
+        login.principal = compositor.login;
+    }
     return 0;
 }
 
@@ -199,7 +313,9 @@ void revalidate_login(int32_t changed_process) {
             user::put(*process);
         if (valid)
             return;
-        if (seat.route != Route::text)
+        // A suspended compositor can exit while the trusted greeter owns
+        // the hardware. Retire its control channel only in that case.
+        if (!locked.serial && seat.route != Route::text)
             reset(Route::paused);
         retired.channel = detach_login_locked();
     }
@@ -219,6 +335,8 @@ long activate(user::Process& controller, user::Process& compositor) {
     seat.route = Route::active;
     ++seat.generation;
     publish();
+    if (login.channel && login.consumer == compositor.incarnation && !locked.serial)
+        __atomic_store_n(&active_capture, seat.display_grant, __ATOMIC_RELEASE);
     return 0;
 }
 
@@ -226,7 +344,7 @@ long set_idle(user::Process& controller, bool text) {
     Guard guard;
     if (!guard.owns)
         return -TU_EINTR;
-    if (!controlled_by(controller))
+    if ((text && locked.serial) || !controlled_by(controller))
         return -TU_EPERM;
     const auto next = text ? Route::text : Route::paused;
     if (seat.route != next) {
@@ -260,7 +378,7 @@ long request_switch() {
         Guard guard;
         if (!guard.owns)
             return -TU_EINTR;
-        if (seat.route != Route::active && seat.route != Route::text)
+        if (locked.serial || (seat.route != Route::active && seat.route != Route::text))
             return -TU_EAGAIN;
         supervisor = seat.supervisor;
         incarnation = seat.controller;

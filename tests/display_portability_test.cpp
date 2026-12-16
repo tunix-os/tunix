@@ -1,4 +1,5 @@
 #include "display_selection.hpp"
+#include "native_topology.h"
 #include <stdlib.h>
 #include <string.h>
 #include <tunix/display_layout.h>
@@ -9,9 +10,50 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+// A watcher can see suppressed, reordered and new connectors. Ordinals
+// are valid within one revision only. Retain only matching output leases.
+static void topology_changes() {
+    auto* t = static_cast<NativeTopology*>(calloc(1, sizeof(NativeTopology) + 3 * sizeof(NativeTarget)));
+    assert(t);
+    assert(index_targets(t) && !find_target(t, 9));
+    const uint64_t outputs[] = {UINT64_MAX, 9, 0x100000009ull};
+    for (unsigned i = 0; i < 3; ++i) {
+        auto& target = t->targets[t->count++];
+        target.mode.output = outputs[i];
+        target.mode.provider = 23;
+        target.mode.revision = 1;
+        target.mode.timing = 899;
+        target.mode.width = 1440;
+        target.mode.height = 900;
+        target.connector = i;
+    }
+    assert(index_targets(t));
+    assert(find_target(t, outputs[0])->connector == 0);
+    assert(find_target(t, outputs[1])->connector == 1);
+    assert(find_target(t, outputs[2])->connector == 2);
+    auto lease = find_target(t, outputs[1])->mode;
+    t->count = 2;
+    for (unsigned i = 0; i < t->count; ++i) {
+        t->targets[i].connector = i;
+        ++t->targets[i].mode.revision;
+    }
+    assert(index_targets(t) && !find_target(t, outputs[0]));
+    auto* retained = find_target(t, outputs[1]);
+    assert(retained->connector == 0 && same_target(&lease, &retained->mode));
+    ++retained->mode.provider;
+    assert(!same_target(&lease, &retained->mode));
+    retained->mode = lease;
+    ++retained->mode.timing;
+    assert(!same_target(&lease, &retained->mode));
+    t->targets[1].mode.output = lease.output;
+    assert(!index_targets(t));
+    free(t);
+}
+
 // The display fixture is a separate executable built from published headers.
 int main(int argc, char** argv) {
     assert(argc == 2);
+    topology_changes();
     tunix_display_connector ordered[]{{1, 1440, 900, 0}, {1 | TU_DISPLAY_SEAT_OUTPUT, 800, 600, 0}};
     unsigned seat = TU_DISPLAY_CONNECTED_OUTPUT;
     assert(tunix::display::choose_connector(ordered, 2, seat) && seat == 1);

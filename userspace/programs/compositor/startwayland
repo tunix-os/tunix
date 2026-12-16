@@ -9,22 +9,25 @@ cleanup() {
     rmdir "$runtime" 2>/dev/null || :
 }
 trap cleanup EXIT
+# The terminal package may be upgraded before the optional desktop package.
+desktop=/usr/bin/tvvt-wc
+[ -x "$desktop" ] || desktop=/usr/bin/tunix-desktop
 if [ "${1-}" = "--desktop" ]; then
     shift
-    /usr/bin/tunix-desktop --local-session --socket "$WAYLAND_DISPLAY" "$@"
+    "$desktop" --local-session --socket "$WAYLAND_DISPLAY" "$@"
     exit
 fi
 if [ "${1-}" = "--terminal-only" ]; then
     shift
-    set -- "$@" --terminal -- /usr/bin/tvvt
+    set -- "$@" --terminal -- /usr/bin/tvvtt
 elif [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = "--gpu" ]; }; then
-    if [ -x /usr/bin/tunix-desktop ]; then
+    if [ -x "$desktop" ]; then
         if [ -x /usr/bin/waybar ]; then
             set -- "$@" --panel /usr/bin/waybar
         fi
-        /usr/bin/tunix-desktop --local-session --socket "$WAYLAND_DISPLAY" "$@"
+        "$desktop" --local-session --socket "$WAYLAND_DISPLAY" "$@"
         exit
     fi
-    set -- "$@" --terminal -- /usr/bin/tvvt
+    set -- "$@" --terminal -- /usr/bin/tvvtt
 fi
-/usr/bin/tunix-compositor --local-session --socket "$WAYLAND_DISPLAY" "$@"
+/usr/bin/twc --local-session --socket "$WAYLAND_DISPLAY" "$@"

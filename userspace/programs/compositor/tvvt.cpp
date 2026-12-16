@@ -2,6 +2,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <signal.h>
 #include <pty.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,7 +19,11 @@
 #include "shared/services/terminal/cursor.hpp"
 
 #include "xdg-shell-client.h"
+#include "decoration-client.h"
+#include "viewport-client.h"
+#include "scale-client.h"
 #include "tunix-appearance-v1-client.h"
+#include "tvvt_clipboard.hpp"
 #include "tvvt_compose.hpp"
 #include "tvvt_config.h"
 #include "tvvt_font.hpp"
@@ -40,10 +45,18 @@ public:
     wl_compositor* compositor{};
     wl_shm* shm{};
     wl_surface* surface{};
+    wp_viewporter* viewporter{};
+    wp_viewport* viewport{};
+    wp_fractional_scale_manager_v1* scales{};
     xdg_wm_base* shell{};
+    zxdg_decoration_manager_v1* decorations{};
     tunix_appearance_v1* appearance{};
     wl_seat* seat{};
     wl_keyboard* keyboard{};
+    TerminalClipboard clipboard;
+    bool paste_started{}, paste_bracket{};
+    unsigned utf8_needed{}, utf8_length{};
+    char utf8_pending[4]{};
     wl_pointer* pointer{};
     unsigned mouse_x{}, mouse_y{}, buttons{};
     bool selecting{}, shift{}, alt{}, ctrl{};
@@ -81,7 +94,11 @@ public:
     TerminalFont font;
     Screen screen{};
     terminal_service::CursorBlink blink;
+    // PTY dimensions and damage use buffer pixels. XDG configure and
+    // pointer events use logical coordinates, even at a fractional scale.
     unsigned width{}, height{}, next_width{}, next_height{};
+    unsigned logical_width{}, logical_height{}, next_logical_width{}, next_logical_height{};
+    unsigned scale{120}, next_scale{120};
     unsigned old_cursor = UINT_MAX, old_shape = TU_CURSOR_NONE;
     bool configured{}, full_damage{}, closed{}, ended{}, failed{};
     int master = -1;
@@ -117,10 +134,17 @@ public:
     bool buffers_busy() const {
         return frames[recent].busy && (!desktop_background || frames[recent ^ 1].busy);
     }
-    bool desktop_background{}, reload_pending{};
+    bool desktop_background{}, windowed{}, reload_pending{};
     void reload_appearance();
     bool start_shell();
     bool resize();
+    bool apply_geometry();
+    void damage(unsigned x, unsigned y, unsigned w, unsigned h) {
+        if (wl_surface_get_version(surface) >= WL_SURFACE_DAMAGE_BUFFER_SINCE_VERSION)
+            wl_surface_damage_buffer(surface, x, y, w, h);
+        else
+            wl_surface_damage(surface, x, y, w, h);
+    }
     bool render(uint64_t now);
     int run();
 
@@ -148,11 +172,13 @@ public:
     }
 
     Cell visible_cell(unsigned row, unsigned col) const;
-    void select();
-    void paste();
+    void select(uint32_t serial);
+    void paste(bool primary);
+    void drain_paste();
+    void finish_paste();
     void mouse_report(unsigned button, bool release);
     void motion(int x, int y);
-    void button(unsigned button, bool down);
+    void button(unsigned button, bool down, uint32_t serial);
     void wheel(int steps);
     void scroll_history(int rows);
 
@@ -184,6 +210,7 @@ void keymap(void* data, wl_keyboard*, uint32_t format, int fd, uint32_t bytes) {
 void send_key(Terminal& terminal, uint32_t code) {
     if (!terminal.keys)
         return;
+    terminal.finish_paste();
     code += 8; // Wayland reports evdev codes, XKB starts eight positions later.
     const auto symbol = xkb_state_key_get_one_sym(terminal.keys, code);
     if (terminal.ctrl && terminal.shift && !terminal.alt &&
@@ -219,10 +246,6 @@ void send_key(Terminal& terminal, uint32_t code) {
     case XKB_KEY_BackSpace: sequence = "\177"; break;
     default: break;
     }
-    if (terminal.ctrl && terminal.shift && symbol == XKB_KEY_V) {
-        terminal.paste();
-        return;
-    }
     if (terminal.history.view) {
         terminal.history.view = nullptr;
         terminal.full_damage = true;
@@ -239,12 +262,25 @@ void send_key(Terminal& terminal, uint32_t code) {
         terminal.queue(bytes, count);
 }
 
-void key(void* data, wl_keyboard*, uint32_t, uint32_t, uint32_t code, uint32_t state) {
+void key(void* data, wl_keyboard*, uint32_t serial, uint32_t, uint32_t code, uint32_t state) {
     auto& terminal = *static_cast<Terminal*>(data);
     if (state != WL_KEYBOARD_KEY_STATE_PRESSED) {
         if (terminal.repeating == code)
             terminal.repeat_at = UINT64_MAX;
         return;
+    }
+    // A real event serial grants ownership. Key repeats never re-publish
+    // the selection or queue extra copies of a running paste.
+    if (terminal.ctrl && terminal.shift && !terminal.alt && terminal.keys) {
+        const auto sym = xkb_keysym_to_lower(xkb_state_key_get_one_sym(terminal.keys, code + 8));
+        if (sym == XKB_KEY_c) {
+            terminal.clipboard.publish(false, serial, terminal.selection, terminal.selection_size);
+            return;
+        }
+        if (sym == XKB_KEY_v) {
+            terminal.paste(false);
+            return;
+        }
     }
     send_key(terminal, code);
     if (terminal.keys && terminal.repeat_rate > 0 && terminal.repeat_delay >= 0 &&
@@ -258,7 +294,10 @@ const wl_keyboard_listener keyboard_events{
     keymap,
     [](void*, wl_keyboard*, uint32_t, wl_surface*, wl_array*) {},
     [](void* data, wl_keyboard*, uint32_t, wl_surface*) {
-        static_cast<Terminal*>(data)->repeat_at = UINT64_MAX;
+        auto& terminal = *static_cast<Terminal*>(data);
+        terminal.repeat_at = UINT64_MAX;
+        terminal.finish_paste();
+        terminal.clipboard.leave();
     },
     key,
     [](void* data, wl_keyboard*, uint32_t, uint32_t depressed, uint32_t latched,
@@ -292,10 +331,10 @@ const wl_pointer_listener pointer_events{
     [](void* data, wl_pointer*, uint32_t, wl_fixed_t x, wl_fixed_t y) {
         static_cast<Terminal*>(data)->motion(wl_fixed_to_int(x), wl_fixed_to_int(y));
     },
-    [](void* data, wl_pointer*, uint32_t, uint32_t, uint32_t code, uint32_t state) {
+    [](void* data, wl_pointer*, uint32_t serial, uint32_t, uint32_t code, uint32_t state) {
         if (code >= 272 && code <= 274)
             static_cast<Terminal*>(data)->button(code == 273 ? 2 : code == 274 ? 1 : 0,
-                                                 state == WL_POINTER_BUTTON_STATE_PRESSED);
+                                                 state == WL_POINTER_BUTTON_STATE_PRESSED, serial);
     },
     [](void*, wl_pointer*, uint32_t, uint32_t, wl_fixed_t) {},
     [](void*, wl_pointer*) {},
@@ -342,9 +381,18 @@ const wl_registry_listener registry_events{
     [](void* data, wl_registry* registry, uint32_t id, const char* name, uint32_t version) {
         auto& terminal = *static_cast<Terminal*>(data);
         if (!strcmp(name, wl_compositor_interface.name))
-            terminal.compositor = static_cast<wl_compositor*>(wl_registry_bind(registry, id, &wl_compositor_interface, 1));
+            terminal.compositor = static_cast<wl_compositor*>(wl_registry_bind(registry, id, &wl_compositor_interface, version >= 4 ? 4 : 1));
+        else if (!strcmp(name, wp_viewporter_interface.name))
+            terminal.viewporter = static_cast<wp_viewporter*>(
+                wl_registry_bind(registry, id, &wp_viewporter_interface, 1));
+        else if (!strcmp(name, wp_fractional_scale_manager_v1_interface.name))
+            terminal.scales = static_cast<wp_fractional_scale_manager_v1*>(
+                wl_registry_bind(registry, id, &wp_fractional_scale_manager_v1_interface, 1));
         else if (!strcmp(name, wl_shm_interface.name))
             terminal.shm = static_cast<wl_shm*>(wl_registry_bind(registry, id, &wl_shm_interface, 1));
+        else if (terminal.windowed && !strcmp(name, zxdg_decoration_manager_v1_interface.name))
+            terminal.decorations = static_cast<zxdg_decoration_manager_v1*>(
+                wl_registry_bind(registry, id, &zxdg_decoration_manager_v1_interface, 1));
         else if (!strcmp(name, xdg_wm_base_interface.name))
             terminal.shell = static_cast<xdg_wm_base*>(wl_registry_bind(registry, id, &xdg_wm_base_interface, 1));
         else if (terminal.desktop_background && !strcmp(name, tunix_appearance_v1_interface.name)) {
@@ -355,7 +403,8 @@ const wl_registry_listener registry_events{
         } else if (!strcmp(name, wl_seat_interface.name) && version >= 5) {
             terminal.seat = static_cast<wl_seat*>(wl_registry_bind(registry, id, &wl_seat_interface, 5));
             wl_seat_add_listener(terminal.seat, &seat_events, data);
-        }
+        } else
+            terminal.clipboard.advertise(registry, id, name);
     },
     [](void*, wl_registry*, uint32_t) {},
 };
@@ -373,8 +422,8 @@ const xdg_toplevel_listener toplevel_events{
     [](void* data, xdg_toplevel*, int32_t width, int32_t height, wl_array*) {
         auto& terminal = *static_cast<Terminal*>(data);
         if (width > 0 && height > 0) {
-            terminal.next_width = width;
-            terminal.next_height = height;
+            terminal.next_logical_width = width;
+            terminal.next_logical_height = height;
         }
     },
     [](void* data, xdg_toplevel*) { static_cast<Terminal*>(data)->closed = true; },
@@ -411,7 +460,7 @@ unsigned utf8(char* bytes, uint32_t scalar) {
     return count;
 }
 
-void Terminal::select() {
+void Terminal::select(uint32_t serial) {
     unsigned first = selection_start < selection_end ? selection_start : selection_end;
     unsigned last = selection_start < selection_end ? selection_end : selection_start;
     if (first == last)
@@ -452,15 +501,78 @@ void Terminal::select() {
     free(selection);
     selection = copy;
     selection_size = used;
+    clipboard.publish(true, serial, selection, used);
 }
 
-void Terminal::paste() {
-    if (!selection_size)
+void Terminal::finish_paste() {
+    clipboard.stop_reading();
+    if (paste_started && paste_bracket)
+        queue("\033[201~", 6);
+    paste_started = paste_bracket = false;
+    utf8_length = utf8_needed = 0;
+}
+
+// Bound scratch space by a read quantum, not by total selection length.
+// Accept valid UTF-8 text, tabs and line breaks. In particular a remote
+// source cannot forge ESC [ 201 ~ to end bracketed paste before we do.
+void Terminal::drain_paste() {
+    char bytes[4096];
+    const ssize_t size = clipboard.receive(bytes, sizeof(bytes));
+    if (size <= 0) {
+        if (size == 0)
+            finish_paste();
         return;
+    }
+    char clean[sizeof(bytes) + 3];
+    size_t count = 0;
+    for (ssize_t i = 0; i < size; ++i) {
+        const unsigned char c = bytes[i];
+        if (utf8_needed && (c & 0xc0) == 0x80) {
+            utf8_pending[utf8_length++] = c;
+            if (--utf8_needed)
+                continue;
+            const unsigned char lead = utf8_pending[0], next = utf8_pending[1];
+            if (!(lead == 0xc2 && next < 0xa0) && !(lead == 0xe0 && next < 0xa0) &&
+                !(lead == 0xed && next >= 0xa0) && !(lead == 0xf0 && next < 0x90) &&
+                !(lead == 0xf4 && next >= 0x90)) {
+                memcpy(clean + count, utf8_pending, utf8_length);
+                count += utf8_length;
+            }
+            utf8_length = 0;
+            continue;
+        }
+        utf8_needed = utf8_length = 0;
+        if ((c >= ' ' && c < 0x7f) || c == '\n' || c == '\r' || c == '\t')
+            clean[count++] = c;
+        else if (c >= 0xc2 && c <= 0xf4) {
+            utf8_pending[utf8_length++] = c;
+            utf8_needed = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
+        }
+    }
+    if (!count)
+        return;
+    if (!paste_started) {
+        paste_started = true;
+        paste_bracket = screen.bracketed_paste;
+        if (paste_bracket)
+            queue("\033[200~", 6);
+    }
+    queue(clean, count);
+}
+
+void Terminal::paste(bool primary) {
+    finish_paste();
     if (history.view) {
         history.view = nullptr;
         full_damage = true;
     }
+    if (clipboard.supported(primary)) {
+        clipboard.request(primary);
+        return;
+    }
+    // twc has no selection manager. Keep paste local to its one terminal.
+    if (!selection_size)
+        return;
     if (screen.bracketed_paste)
         queue("\033[200~", 6);
     // Text copied from terminal cells cannot contain an embedded CSI delimiter.
@@ -470,6 +582,13 @@ void Terminal::paste() {
 }
 
 void Terminal::mouse_report(unsigned button, bool release) {
+    // Never insert an application mouse sequence between bracketed-paste
+    // delimiters. Ignore incidental motion and finish before click reports.
+    if (paste_started) {
+        if (button & 32)
+            return;
+        finish_paste();
+    }
     unsigned flags = (shift ? 4 : 0) | (alt ? 8 : 0) | (ctrl ? 16 : 0);
     if (screen.sgr_mouse) {
         char message[64];
@@ -487,8 +606,8 @@ void Terminal::mouse_report(unsigned button, bool release) {
 void Terminal::motion(int x, int y) {
     if (!screen.width || !screen.height)
         return;
-    const unsigned col = x < 0 ? 0 : unsigned(x) / font.width;
-    const unsigned row = y < 0 ? 0 : unsigned(y) / font.height;
+    const unsigned col = x < 0 ? 0 : uint64_t(x) * width / logical_width / font.width;
+    const unsigned row = y < 0 ? 0 : uint64_t(y) * height / logical_height / font.height;
     const unsigned next_x = col < screen.width ? col : screen.width - 1;
     const unsigned next_y = row < screen.height ? row : screen.height - 1;
     if (next_x == mouse_x && next_y == mouse_y)
@@ -505,7 +624,7 @@ void Terminal::motion(int x, int y) {
     }
 }
 
-void Terminal::button(unsigned button, bool down) {
+void Terminal::button(unsigned button, bool down, uint32_t serial) {
     if (!screen.width || !screen.height)
         return;
     const unsigned bit = 1u << button;
@@ -521,13 +640,13 @@ void Terminal::button(unsigned button, bool down) {
         return;
     }
     if (button == 1 && down)
-        paste();
+        paste(true);
     if (button == 0) {
         if (down) {
             selection_start = selection_end = mouse_y * screen.width + mouse_x;
             selecting = true;
         } else if (selecting) {
-            select();
+            select(serial);
             selecting = false;
         }
         full_damage = true;
@@ -583,10 +702,24 @@ bool Terminal::start_window() {
     wl_registry_add_listener(registry, &registry_events, this);
     if (wl_display_roundtrip(display) < 0 || !compositor || !shm || !shell || !seat)
         return false;
+    if (!clipboard.connect(seat))
+        return false;
     xdg_wm_base_add_listener(shell, &shell_events, this);
     surface = wl_compositor_create_surface(compositor);
     if (!surface)
         return false;
+    if (scales && viewporter && wl_surface_get_version(surface) >= 4) {
+        static const wp_fractional_scale_v1_listener events{
+            [](void* data, wp_fractional_scale_v1*, uint32_t preferred) {
+                if (preferred)
+                    static_cast<Terminal*>(data)->next_scale = preferred;
+            },
+        };
+        viewport = wp_viewporter_get_viewport(viewporter, surface);
+        auto* preferred = wp_fractional_scale_manager_v1_get_fractional_scale(scales, surface);
+        if (!viewport || !preferred || wp_fractional_scale_v1_add_listener(preferred, &events, this))
+            return false;
+    }
     auto* role = xdg_wm_base_get_xdg_surface(shell, surface);
     if (!role)
         return false;
@@ -595,15 +728,20 @@ bool Terminal::start_window() {
     if (!toplevel)
         return false;
     xdg_toplevel_add_listener(toplevel, &toplevel_events, this);
-    xdg_toplevel_set_title(toplevel, "Tunix Virtual VT");
-    xdg_toplevel_set_app_id(toplevel, "tvvt");
-    if (!desktop_background)
+    xdg_toplevel_set_title(toplevel, "TVVT Terminal");
+    xdg_toplevel_set_app_id(toplevel, "tvvtt");
+    if (decorations) {
+        auto* frame = zxdg_decoration_manager_v1_get_toplevel_decoration(decorations, toplevel);
+        if (frame)
+            zxdg_toplevel_decoration_v1_set_mode(frame, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    }
+    if (!desktop_background && !windowed)
         xdg_toplevel_set_fullscreen(toplevel, nullptr);
     wl_surface_commit(surface);
     while (!configured && !closed)
         if (wl_display_dispatch(display) < 0)
             return false;
-    return !closed && resize();
+    return !closed && apply_geometry();
 }
 
 bool Terminal::allocate_frame(Frame& frame, unsigned cols, unsigned rows, size_t bytes) {
@@ -629,6 +767,37 @@ bool Terminal::allocate_frame(Frame& frame, unsigned cols, unsigned rows, size_t
         return false;
     for (size_t i = 0; i < bytes / sizeof(uint32_t); ++i)
         frame.pixels[i] = config.colors[0];
+    return true;
+}
+
+bool Terminal::apply_geometry() {
+    if (scale == next_scale && logical_width == next_logical_width &&
+        logical_height == next_logical_height && width)
+        return true;
+    const auto w = (uint64_t(next_logical_width) * next_scale + 60) / 120;
+    const auto h = (uint64_t(next_logical_height) * next_scale + 60) / 120;
+    if (!w || !h || w > USHRT_MAX || h > USHRT_MAX)
+        return false;
+    next_width = w;
+    next_height = h;
+    TerminalFont replacement;
+    if (scale != next_scale) {
+        const unsigned pixels = (uint64_t(config.pixels) * next_scale + 60) / 120;
+        if (!replacement.open(config.font, config.fallback, config.emoji, pixels) &&
+            !replacement.open(TerminalFont::primary, TerminalFont::fallback, config.emoji, pixels))
+            return false;
+        font.swap(replacement);
+    }
+    if (!resize()) {
+        if (scale != next_scale)
+            font.swap(replacement);
+        return false;
+    }
+    logical_width = next_logical_width;
+    logical_height = next_logical_height;
+    scale = next_scale;
+    if (viewport)
+        wp_viewport_set_destination(viewport, logical_width, logical_height);
     return true;
 }
 
@@ -703,8 +872,8 @@ void Terminal::reload_appearance() {
         return;
     if (font_changed) {
         TerminalFont candidate;
-        if (!candidate.open(next.font, next.fallback, next.emoji, next.pixels)) {
-            fputs("tvvt: could not load the selected font\n", stderr);
+        if (!candidate.open(next.font, next.fallback, next.emoji, (uint64_t(next.pixels) * scale + 60) / 120)) {
+            fputs("tvvtt: could not load the selected font\n", stderr);
             return;
         }
         const auto previous = config;
@@ -713,7 +882,7 @@ void Terminal::reload_appearance() {
         if (!resize()) {
             font.swap(candidate);
             config = previous;
-            perror("tvvt: could not resize for new font");
+            perror("tvvtt: could not resize for new font");
             return;
         }
     }
@@ -750,7 +919,7 @@ bool Terminal::start_shell() {
         // The shell opens its own Wayland connection through the desktop socket.
         close(wl_display_get_fd(display));
         unsetenv("WAYLAND_SOCKET");
-        if (!desktop_background) {
+        if (!desktop_background && !windowed) {
             unsetenv("WAYLAND_DISPLAY");
             unsetenv("XDG_RUNTIME_DIR");
         }
@@ -759,7 +928,7 @@ bool Terminal::start_shell() {
             char* argv[]{login, nullptr};
             execv(program, argv);
         }
-        perror("tvvt: login shell");
+        perror("tvvtt: login shell");
         _exit(127);
     }
     free(login);
@@ -771,7 +940,7 @@ bool Terminal::render(uint64_t now) {
         return true;
     if (reload_pending)
         reload_appearance();
-    if ((width != next_width || height != next_height) && !resize())
+    if (!apply_geometry())
         return false;
     unsigned active_cursor = blink.position(screen, now);
     if (screen.continued(active_cursor))
@@ -868,7 +1037,7 @@ bool Terminal::render(uint64_t now) {
             // the last committed surface, independently of buffer repair.
             const auto damage = slot == recent ? Span{begin, end} : changes_from(frames[recent]);
             if (damage.begin != damage.end) {
-                wl_surface_damage(surface, damage.begin * font.width, row * font.height,
+                this->damage(damage.begin * font.width, row * font.height,
                                   (damage.end - damage.begin) * font.width, font.height);
                 changed = true;
             }
@@ -925,7 +1094,7 @@ bool Terminal::render(uint64_t now) {
             for (unsigned x = start; x < width; ++x)
                 frame.pixels[size_t(y) * width + x] = config.colors[0];
         }
-        wl_surface_damage(surface, 0, 0, width, height);
+        damage(0, 0, width, height);
     }
     full_damage = frame.fresh = false;
     old_cursor = frame.cursor = cursor;
@@ -940,6 +1109,11 @@ bool Terminal::render(uint64_t now) {
 }
 
 int Terminal::run() {
+    // A recipient can close its transfer pipe at any time. Install this
+    // after forkpty so the shell retains its own SIGPIPE behavior.
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
+        return 1;
+    bool writable = true;
     while (!closed) {
         if (wl_display_dispatch_pending(display) < 0)
             return 1;
@@ -947,6 +1121,19 @@ int Terminal::run() {
         if (now >= repeat_at && repeat_rate > 0) {
             send_key(*this, repeating);
             repeat_at = now + 1000000000u / unsigned(repeat_rate) + 1;
+        }
+        // Batch the keys from this dispatch into one nonblocking write.
+        // Ordinary typing can use the shared PTY directly. Only ask poll
+        // for a writable notification after a short or blocked write.
+        if (writable && !ended && input_size) {
+            const auto written = write(master, input, input_size);
+            if (written > 0) {
+                input_size -= written;
+                if (input_size)
+                    memmove(input, input + written, input_size);
+            } else if (written < 0 && errno != EAGAIN && errno != EINTR && errno != EIO)
+                return 1;
+            writable = !input_size;
         }
         if (!render(now))
             return 1;
@@ -961,14 +1148,13 @@ int Terminal::run() {
             wl_display_cancel_read(display);
             break;
         }
-        pollfd fds[]{
-            {wl_display_get_fd(display), short(POLLIN | (flush_blocked ? POLLOUT : 0)), 0},
-            {ended ? -1 : master, short(POLLIN | (input_size ? POLLOUT : 0)), 0},
-        };
+        pollfd* fds = clipboard.prepare(!ended && !input_size);
+        fds[0] = {wl_display_get_fd(display), short(POLLIN | (flush_blocked ? POLLOUT : 0)), 0};
+        fds[1] = {ended ? -1 : master, short(POLLIN | (input_size ? POLLOUT : 0)), 0};
         const uint64_t deadline = !buffers_busy() && blink.next_phase < repeat_at ? blink.next_phase : repeat_at;
         const int timeout = deadline == UINT64_MAX ? -1 :
                             deadline <= now ? 0 : (deadline - now + 999999) / 1000000;
-        const int ready = poll(fds, 2, timeout);
+        const int ready = poll(fds, clipboard.descriptors(), timeout);
         const int error = errno;
         if (ready > 0 && (fds[0].revents & POLLIN)) {
             if (wl_display_read_events(display) < 0)
@@ -977,6 +1163,11 @@ int Terminal::run() {
             wl_display_cancel_read(display);
         if (ready < 0 && error != EINTR)
             return 1;
+        if (ready <= 0)
+            continue;
+        clipboard.flush();
+        if (!ended)
+            drain_paste();
         if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL))
             return 1;
         if (fds[1].revents & POLLNVAL)
@@ -998,14 +1189,8 @@ int Terminal::run() {
             else if (errno != EAGAIN && errno != EINTR)
                 return 1;
         }
-        if (!ended && (fds[1].revents & POLLOUT)) {
-            const auto written = write(master, input, input_size);
-            if (written > 0) {
-                input_size -= written;
-                memmove(input, input + written, input_size);
-            } else if (written < 0 && errno != EAGAIN && errno != EINTR && errno != EIO)
-                return 1;
-        }
+        if (fds[1].revents & POLLOUT)
+            writable = true;
     }
     if (!ended)
         return failed ? 1 : 0;
@@ -1023,12 +1208,13 @@ int Terminal::run() {
 int main(int argc, char** argv) {
     Terminal terminal;
     terminal.desktop_background = argc == 2 && !strcmp(argv[1], "--desktop-background");
-    if (argc != 1 && !terminal.desktop_background) {
-        fputs("usage: tvvt [--desktop-background]\n", stderr);
+    terminal.windowed = argc == 2 && !strcmp(argv[1], "--window");
+    if (argc != 1 && !terminal.desktop_background && !terminal.windowed) {
+        fputs("usage: tvvtt [--desktop-background | --window]\n", stderr);
         return 2;
     }
     if (!terminal.start_window() || !terminal.start_shell()) {
-        perror("tvvt");
+        perror("tvvtt");
         return 1;
     }
     return terminal.run();

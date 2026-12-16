@@ -47,27 +47,38 @@ public:
     bool launch(pid_t child, bool prelogin = false) {
         child_ = child;
         int grants[2];
-        return grant(grants, prelogin) && send(control_, grants, sizeof(grants), MSG_NOSIGNAL) == sizeof(grants) &&
+        return grant(grants, prelogin ? TU_SEAT_PREPARE_BOOT_VT : TU_SEAT_PREPARE) && send(control_, grants, sizeof(grants), MSG_NOSIGNAL) == sizeof(grants) &&
                commit();
     }
 
-    bool toggle() {
-        if (visible_) {
-            if (tunix_seat_control(TU_SEAT_PAUSE, 0))
-                return false;
-            const tunix_seat_transition command{TU_SEAT_SUSPEND_OUTPUT, 0, -1, -1};
-            if (!submit(command) || !expect('p'))
-                return false;
-            visible_ = false;
-            return restore_text();
-        }
-
+    // A lock borrows the already parked text seat. Only the original
+    // handoff owes terminal-srv an eventual repaint.
+    bool launch_unlock(pid_t child) {
+        child_ = child;
         int grants[2];
-        if (!grant(grants))
-            return false;
-        const tunix_seat_transition command{TU_SEAT_RESUME_OUTPUT, 0, grants[0], grants[1]};
-        return submit(command) && commit();
+        return grant(grants, TU_SEAT_PREPARE_UNLOCK, true) &&
+               send(control_, grants, sizeof(grants), MSG_NOSIGNAL) == sizeof(grants) && commit();
     }
+
+    bool suspend() {
+        if (!visible_ || tunix_seat_control(TU_SEAT_PAUSE, 0) ||
+            !submit({TU_SEAT_SUSPEND_OUTPUT, 0, -1, -1}) || !expect('p'))
+            return false;
+        visible_ = false;
+        return true;
+    }
+
+    bool resume(bool from_lock) {
+        int grants[2];
+        return grant(grants, TU_SEAT_PREPARE, from_lock) &&
+               submit({TU_SEAT_RESUME_OUTPUT, 0, grants[0], grants[1]}) && commit();
+    }
+
+    bool covered() const { return submit({TU_SEAT_LOCKED, 0, -1, -1}); }
+
+    bool toggle() { return visible_ ? suspend() && restore_text() : resume(false); }
+
+    void recover_text() { text_route_pending_ = text_output_pending_ = true; }
 
     void stop_delivery() {
         if (text_route_pending_)
@@ -100,15 +111,15 @@ private:
         return send(control_, &command, sizeof(command), MSG_NOSIGNAL) == sizeof(command);
     }
 
-    bool grant(int (&fds)[2], bool prelogin = false) {
+    bool grant(int (&fds)[2], unsigned operation, bool text_parked = false) {
         if (tunix_seat_control(TU_SEAT_PAUSE, 0))
             return false;
         text_route_pending_ = true;
         // PARK can drop the terminal connection even on a retirement error.
         text_output_pending_ = true;
-        if (tunix_park_display_terminal())
+        if (!text_parked && tunix_park_display_terminal())
             return false;
-        fds[1] = tunix_seat_control(prelogin ? TU_SEAT_PREPARE_BOOT_VT : TU_SEAT_PREPARE, child_);
+        fds[1] = tunix_seat_control(operation, child_);
         if (fds[1] < 0)
             return false;
         fds[0] = tunix_delegate_display(gpu_, child_);

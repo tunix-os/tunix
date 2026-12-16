@@ -416,7 +416,33 @@ long create_nic_delegation(user::Process& recipient, int descriptor, vfs::File*&
                              service_image::Role::nic_driver, &device);
 }
 
+long create_unlock_delegation(user::Process& caller, vfs::File*& result) {
+    if (user::active_service_role(caller) != service_image::Role::display_policy)
+        return -TU_EPERM;
+    vfs::File* snapshot;
+    {
+        LockedIrq guard(account_lock);
+        if (!account_scope)
+            return -TU_ECONNREFUSED;
+        snapshot = account_scope;
+        __atomic_add_fetch(&snapshot->references, 1u, __ATOMIC_RELAXED);
+    }
+    if (auto error = make_directory(delegation_operations, result)) {
+        vfs::put(snapshot);
+        return error;
+    }
+    auto& directory = *static_cast<Directory*>(result->context);
+    directory.current = snapshot;
+    directory.recipient = caller.pid;
+    directory.recipient_role = service_image::Role::display_policy;
+    directory.recipient_incarnation = caller.incarnation;
+    directory.recipient_image = caller.image_epoch;
+    return 0;
+}
+
 long create_gpu_delegation(user::Process& recipient, int descriptor, vfs::File*& result) {
+    if (usb::seat::protected_login())
+        return -TU_EACCES;
     return create_delegation(recipient, descriptor, result, service_image::Role::terminal,
                              service_image::Role::gpu_driver, nullptr);
 }

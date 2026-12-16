@@ -5,6 +5,7 @@
 #include <tunix/device_launch.h>
 #include <tunix/display_selection.h>
 #include <tunix/seat.h>
+#include <tunix/capture.h>
 #include <kernel/usb/seat.hpp>
 #include <kernel/cap_profile.hpp>
 #include <kernel/random.hpp>
@@ -2629,6 +2630,26 @@ long service_startup_files(Process& parent, Process& child, uintptr_t output,
 
 long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint64_t scope) {
     using service_image::Role;
+    if (operation == TU_SERVICE_CAPTURE) {
+        if (target >= vfs::max_descriptors || scope > 1)
+            return -TU_EINVAL;
+        auto& caller = *current_task()->process;
+        ImageGuard image(caller);
+        if (!image)
+            return -TU_EAGAIN;
+        return ipc::capture_control(caller, int(target), output, scope != 0);
+    }
+    if (operation == TU_SERVICE_SEAT_GUARD) {
+        if (scope || target > TU_GUARD_RELEASE)
+            return -TU_EINVAL;
+        auto& caller = *current_task()->process;
+        ImageGuard image(caller);
+        if (!image)
+            return -TU_EAGAIN;
+        if (capability_mode(caller))
+            return -TU_EPERM;
+        return usb::seat::guard_control(caller, unsigned(target), output);
+    }
     if (operation == TU_SERVICE_SEAT_OFFER || operation == TU_SERVICE_SEAT_REDEEM ||
         operation == TU_SERVICE_SEAT_RELEASE) {
         if (scope || (operation == TU_SERVICE_SEAT_OFFER ? target != 0 : target >= vfs::max_descriptors))
@@ -2759,7 +2780,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             return -TU_EPERM;
         if (seat_control && !target && (scope == TU_SEAT_PAUSE || scope == TU_SEAT_TEXT))
             return usb::seat::set_idle(caller, scope == TU_SEAT_TEXT);
-        if (seat_control && (!target || (scope != TU_SEAT_PREPARE && scope != TU_SEAT_PREPARE_BOOT_VT && scope != TU_SEAT_ACTIVATE)))
+        if (seat_control && (!target || (scope != TU_SEAT_PREPARE && scope != TU_SEAT_PREPARE_BOOT_VT &&
+                                          scope != TU_SEAT_PREPARE_UNLOCK && scope != TU_SEAT_ACTIVATE)))
             return -TU_EINVAL;
         struct Pin {
             Process* process;
@@ -2792,9 +2814,10 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             if (scope == TU_SEAT_ACTIVATE)
                 return usb::seat::activate(caller, recipient);
             const bool prelogin = scope == TU_SEAT_PREPARE_BOOT_VT;
-            if (prelogin && (parent.process != &caller || role != Role::display_policy))
+            const bool unlocking = scope == TU_SEAT_PREPARE_UNLOCK;
+            if ((prelogin || unlocking) && (parent.process != &caller || role != Role::display_policy))
                 return -TU_EPERM;
-            return usb::seat::prepare(caller, recipient, parent.process != &caller, prelogin);
+            return usb::seat::prepare(caller, recipient, parent.process != &caller, prelogin, unlocking);
         }
         vfs::File* file = nullptr;
         if (auto error = ipc::create_compositor_delegation(recipient, int(scope), file))

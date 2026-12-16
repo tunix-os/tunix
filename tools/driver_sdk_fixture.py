@@ -39,6 +39,7 @@ def run(root, vm, package):
                (Path('tests/driver-sdk/pitched-display.cpp'), 'tmp/pitched-display.cpp'),
                (Path('tests/display_portability_test.cpp'), 'tmp/display-client.cpp'),
                (Path('userspace/libc/display_selection.hpp'), 'tmp/display_selection.hpp'),
+               (Path('userspace/programs/desktop/native_topology.h'), 'tmp/native_topology.h'),
                (Path('tests/driver-sdk/native-build'), 'usr/bin/native-build')])
         subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root',
                         '--shell', '--shell-kind', 'busybox', '--one-disk', '--sdk-smoke',

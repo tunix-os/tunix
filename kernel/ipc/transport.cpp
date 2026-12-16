@@ -1027,11 +1027,16 @@ long deliver_message(vfs::Transfer& transfer, const Payload& payload, SocketRigh
 }
 
 const vfs::Operations operations{read, write, nullptr, release, ready, source, stat, true};
+// A pipe can carry bytes only. Its page queue cannot own a descriptor,
+// so passing one end (e.g. a Wayland clipboard sink) cannot form a cycle.
+// Keep sockets and service channels on their separate, nontransferable ops.
+const vfs::Operations pipe_operations{read, write, nullptr, release, ready, source, stat, true, true};
 const vfs::Operations service_operations{read, write, nullptr, release, ready, source,
                                          stat, true,  false,   nullptr, true};
 
 bool transport_file(const vfs::File& file) {
-    return file.operations == &operations || file.operations == &service_operations;
+    return file.operations == &operations || file.operations == &service_operations ||
+           file.operations == &pipe_operations;
 }
 }
 
@@ -1405,7 +1410,7 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
         if (!buffer)
             break;
         files[i] = new (buffer) vfs::File{};
-        files[i]->operations = &operations;
+        files[i]->operations = pipe ? &pipe_operations : &operations;
         files[i]->context = &transport.endpoints[i];
         files[i]->flags =
             (flags & TU_O_NONBLOCK) | (pipe ? (i ? TU_O_WRONLY : TU_O_RDONLY) : TU_O_RDWR);

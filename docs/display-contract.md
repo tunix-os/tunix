@@ -6,6 +6,12 @@ use a legacy reusable surface or enroll a pool of independently released
 sources. The [portability qualification](display-portability-audit.md) covers
 both lifetimes, multi-device selection and driver replacement.
 
+The presentation wire format remains at v1. Drivers that implement this
+interface use revision 3 of the `display` [driver SDK](tpkg.md#userspace-driver-packages)
+for the seat group, output watch and shared interrupt rearm operations.
+Rebuild and endorse external display drivers against the updated SDK. An
+older display driver cannot enroll on this core.
+
 The transport uses authenticated control endpoints for discovery and setup,
 shared ordinary pixel pages for rendering and one producer per presentation
 lane. The provider consumes a private snapshot of each command. No command
@@ -231,16 +237,16 @@ compositor retirement and opens the regular text VT. For a logged-in session, di
 
 ## Negotiating the output at enrollment
 
-The first packet describes the scoped provider and its connectors. Libc resolves
-the connected-output selector inside that inventory. During bootstrap, init chooses a working text output. When the driver advertises
-`TU_DISPLAY_POLICY_SELECT`, init gives the signed display-srv independently
-delegated candidate scopes, with the bootstrap output first. Display-srv can
-nominate a connected output and rebind the terminal before opening a graphical
-session. Older drivers receive the original single-scope handoff. A supporting driver binds
-that choice to its incarnation and rejects other connectors on delegated VT
-and compositor sessions. Restart requires a fresh selection. The terminal also checks
-that its font and grid fit. Optional metadata queries use the setup connection
-authority and run outside the presentation loop.
+The first packet describes a provider and its connectors. During bootstrap,
+init chooses a usable text output. With `TU_DISPLAY_POLICY_SELECT`, signed
+display-srv can inspect delegated candidates and rebind the terminal to a
+connected output. The terminal checks its font and grid before accepting.
+A provider restart requires a fresh selection.
+
+The text VT remains bound to its selected output. A desktop may open additional
+outputs on the selected provider only when display policy delegated the group.
+Older drivers keep their single-output handoff. Query metadata during setup
+and on inventory changes, outside the ordinary presentation path.
 
 | Wire value | Meaning |
 | --- | --- |
@@ -258,6 +264,27 @@ ticket from a different submission returns `ESTALE`. The synchronous
 `tunix_display_present` wrapper performs both operations. On the current
 virtio path, release confirms that the device finished reading the source.
 Scanout presentation time is a separate measurement.
+
+### Connecting and disconnecting monitors
+
+| Stage | Contract |
+| --- | --- |
+| Discover | `tunix_display_snapshot` returns a caller-owned copy. Match provider and opaque output identity. Connector numbers can change between snapshots. |
+| Enroll | Open the selected `TU_DISPLAY_SEAT_OUTPUT` first. A `TU_DISPLAY_SEAT_MEMBER` indication allows a checked request from that same admitted image. Each lease still needs its own successful open. |
+| Subscribe | If the primary advertises `TU_DISPLAY_REPORTS_CHANGES`, call `tunix_display_watch_outputs`. A separate nonblocking descriptor supplies a first notification even when the revision appears unchanged. |
+| Reconcile | Read a notice. Validate the entire referenced snapshot before changing leases. Keep unaffected outputs alive, stop submitting changed sources and wait for retirement before replacing them. Echo the exact notice to acknowledge it. |
+| Coalesce | The driver holds the revision until the reply and combines additional changes behind it. On malformed replies or connection loss, abandon that subscription. VT resume starts a new one. |
+| Detach | `TU_DISPLAY_DETACHED` excludes a withdrawn virtual viewer from the desktop. A provider can retain a drawable fallback for text. The slot's PTY can survive without a monitor lease. |
+| Blank | `TU_DISPLAY_RETIRE_BLANKS` means retiring the front stops scanout. A compositor can release graphics while retaining the input needed for wake. Other providers need a black frame. |
+
+The virtio GPU shares a vector for queue completions and connector changes.
+While a queue owner waits on its interrupt descriptor, it handles both
+causes. Otherwise the operating descriptor wakes the idle dispatcher.
+Both paths recheck the pending level under the queue mutex. The kernel
+reads and acknowledges protected configuration bits during rearm.
+The driver coalesces any change into a single notification for the dispatcher,
+which queries display information and publishes the new inventory revision.
+The [session compositor](tvvt-session.md) handles migration, scaling and layout.
 
 ### Multiple writable sources on one output
 

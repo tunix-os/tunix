@@ -1,7 +1,7 @@
 # Native display bring-up
 
 The first client is the physical text console. Target Q35/OVMF with the 2D
-virtio-vga device. The @subpage graphics_render_plan "VirGL, EGL and Wayland implementation plan" records the subsequent QEMU work.
+virtio-vga device. The [VirGL, EGL and Wayland guide](graphics-render-plan.md) records the subsequent QEMU work.
 The [display portability cleanup](display-portability-audit.md) precedes G4/G5.
 
 | Stage | Deliverable | Gate |

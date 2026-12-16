@@ -211,7 +211,7 @@ static int paint(void *opaque) {
     }
     return 0;
 failed:
-    perror("tunix-compositor: repaint");
+    perror("twc: repaint");
     scene->failed = true;
     wl_display_terminate(scene->display);
     return 0;

@@ -84,6 +84,10 @@ struct Provider {
     /// acquisition uses its own proof and never invokes this callback.
     bool (*emulator_bars)(void*, const pci::Function&, pci::Bar*, size_t&) = nullptr;
 
+    /// Harvest and acknowledge a topology event under the IRQ rearm lock.
+    /// Must be bounded, allocation-free and leave queue completions intact.
+    bool (*take_display_change)(volatile uint32_t*, const QueueGeometry&) = nullptr;
+
     /** Decode only the policy-selected BAR shape. Acquisition still has to prove
      * the complete resource claim and config ownership before mapping it. */
     bool register_address(const pci::Function& function, uint64_t& output) const {

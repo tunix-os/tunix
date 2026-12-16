@@ -2,7 +2,7 @@
   "version": 1,
   "name": "wlroots",
   "package_version": "0.20.2",
-  "package_revision": 1,
+  "package_revision": 2,
   "source": {
     "kind": "archive",
     "url": "https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/0.20.2/wlroots-0.20.2.tar.bz2",

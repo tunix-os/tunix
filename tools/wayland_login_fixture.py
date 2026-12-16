@@ -498,7 +498,7 @@ class BootGreeterFixture(GraphicalLoginFixture):
             if self.apps and not {'tvvt-vim-ok', 'tvvt-htop-ok'} <= set(text[self.after:].splitlines()):
                 raise RuntimeError('Vim mouse or htop function-key check failed: ' + text[self.after:])
             self.after = len(text)
-            self.keyboard.type_text('startwayland -- /usr/bin/tvvt\n')
+            self.keyboard.type_text('startwayland -- /usr/bin/tvvtt\n')
             self.stage += 1
         elif (self.stage == 13 and 'Tunix Wayland compositor ready' in text[self.after:] and
               self.terminal_ink()):

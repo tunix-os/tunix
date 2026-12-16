@@ -195,6 +195,8 @@ static void animate(GLFWmonitor *monitor, const GLFWvidmode *mode, const char *s
     require_virgl();
     glfwSwapInterval(1);
     int width, height;
+    if (full)
+        glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_HIDDEN);
     // Run through initial configure, shader preparation, and buffer reuse.
     for (unsigned i = 0; i < 12; ++i) {
         glfwPollEvents();
@@ -282,6 +284,8 @@ int main(int argc, char **argv) {
     require(resized && width == expected_width && height == expected_height,
             "fullscreen configure updates the framebuffer");
     present(window, width, height, 19.f / 255, 149.f / 255, 223.f / 255);
+    if (managed_window)
+        glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_HIDDEN);
     puts("GLFW Wayland fullscreen ready");
     fflush(stdout);
     double redraw = glfwGetTime() + 0.1;

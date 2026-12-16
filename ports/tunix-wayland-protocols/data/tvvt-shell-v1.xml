@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="tvvt_shell_v1">
+  <interface name="tvvt_shell_v1" version="1">
+    <description summary="TVVT private desktop shell">
+      Only the compositor-launched shell can bind this interface. Ordinary
+      clients use xdg-shell, activation and data-device protocols. A shell
+      connection has no credential or capture privileges.
+
+      A monitor id names a logical slot in this compositor lifetime. A
+      disconnected slot may keep a terminal. Output names apply only to the
+      current physical or nested incarnation. Use standard wl_output objects
+      for layer surfaces and ext-workspace-v1 for workspace management.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <request name="enumerate">
+      <description summary="request a complete monitor snapshot">
+        Zero or more monitor events followed by done. Discard older snapshots.
+      </description>
+    </request>
+    <request name="attach">
+      <description summary="add a virtual display to a nested session">
+        An empty slot requests a new monitor. A detached id reconnects its
+        terminal. Use a zero cadence to follow the parent frame clock. This
+        request cannot grant access to hardware.
+      </description>
+      <arg name="slot" type="string"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+      <arg name="millihertz" type="uint"/>
+    </request>
+    <request name="detach">
+      <description summary="remove a nested display and preserve its PTY"/>
+      <arg name="output" type="object" interface="wl_output"/>
+    </request>
+    <request name="retire">
+      <description summary="close a detached terminal after user confirmation"/>
+      <arg name="slot" type="string"/>
+    </request>
+    <request name="action">
+      <description summary="invoke a compositor desktop action">
+        Arguments are data. This interface does not execute shell commands.
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="argument" type="string"/>
+    </request>
+    <event name="monitor">
+      <arg name="slot" type="string"/>
+      <arg name="name" type="string" summary="wl_output name, empty while detached"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int" summary="logical pixels"/>
+      <arg name="height" type="int" summary="logical pixels"/>
+      <arg name="millihertz" type="uint" summary="frame pacing or zero if unknown"/>
+      <arg name="terminal" type="uint" summary="one if a background PTY is attached"/>
+    </event>
+    <event name="done"/>
+    <event name="result">
+      <description summary="one reply per modifying request in request order"/>
+      <arg name="error" type="int" summary="zero or native errno"/>
+    </event>
+    <event name="changed">
+      <description summary="request a fresh snapshot if needed"/>
+    </event>
+  </interface>
+  <interface name="tvvt_action_manager_v1" version="1">
+    <description summary="application activation by a configured action name">
+      Request from a focused surface using an input serial. Users assign
+      names in their shortcut config and approve one owner at a time.
+      No key sequences, injection or shell connection are exposed.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <request name="subscribe">
+      <arg name="id" type="new_id" interface="tvvt_action_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="serial" type="uint"/>
+      <arg name="name" type="string"/>
+    </request>
+  </interface>
+  <interface name="tvvt_action_v1" version="1">
+    <description summary="one surface lifetime registration">
+      State zero is terminal (denied or revoked). Destroy the object to
+      cancel or release it. State one is approved until revoked.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <event name="state"><arg name="approved" type="uint"/></event>
+    <event name="activated"/>
+  </interface>
+  <interface name="tvvt_settings_v1" version="1">
+    <description summary="request a compositor-owned settings dialog">
+      A focused application may open a dialog. It cannot enumerate grants,
+      receive the contents of the dialog or respond on behalf of the user.
+    </description>
+    <request name="destroy" type="destructor"/>
+    <request name="review_sharing"/>
+  </interface>
+</protocol>

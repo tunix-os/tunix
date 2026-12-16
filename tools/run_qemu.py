@@ -5,6 +5,7 @@ import fcntl
 from contextlib import ExitStack
 import json
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -13,12 +14,27 @@ from qemu_affinity import Qmp
 import uefi
 
 
+def display_device(model, modes):
+    """Describe one GPU. QEMU validates its model-specific scanout limit."""
+    outputs = []
+    for index, mode in enumerate(modes.split(','), 1):
+        match = re.fullmatch(r'([1-9][0-9]*)x([1-9][0-9]*)', mode.strip())
+        if not match:
+            raise ValueError(f'expected WIDTHxHEIGHT in QEMU_GPU_OUTPUTS, got {mode!r}')
+        width, height = map(int, match.groups())
+        outputs.append(dict(name=f'Screen {index}', xres=width, yres=height))
+    return json.dumps(dict(driver=model, bus='gpurp', id='display0', iommu_platform=True,
+                           max_outputs=len(outputs), outputs=outputs))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     uefi.arguments(parser)
     parser.add_argument('--storage', type=Path, help='exclusive persistent root data image')
     parser.add_argument('--usb-storage', action='store_true', help='root disk is on xHCI')
     parser.add_argument('--gpu', action='store_true')
+    parser.add_argument('--gpu-outputs', nargs=2, metavar=('MODEL', 'MODES'),
+                        help='virtio GPU and comma-separated WIDTHxHEIGHT modes')
     parser.add_argument('--usb', action='store_true')
     parser.add_argument('--nic', action='store_true')
     parser.add_argument('--hold', action='store_true', help='leave vCPUs stopped for GDB')
@@ -31,6 +47,13 @@ def main():
     ) if present)
     if not command:
         parser.error('provide the QEMU command after --')
+    if args.gpu_outputs:
+        if not args.gpu:
+            parser.error('--gpu-outputs requires --gpu')
+        try:
+            command += ['-device', display_device(*args.gpu_outputs)]
+        except ValueError as error:
+            parser.error(str(error))
     with ExitStack() as stack, tempfile.TemporaryDirectory(prefix='tunix-run-') as work:
         if args.storage:
             from root_image import regular

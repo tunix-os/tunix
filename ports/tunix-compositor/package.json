@@ -2,6 +2,7 @@
   "version": 1,
   "name": "tunix-compositor",
   "package_version": "0.1",
+  "package_revision": 2,
   "source": {
     "kind": "local",
     "path": "userspace/programs/compositor",
@@ -16,10 +17,14 @@
   "build_system": "make",
   "build_dependencies": ["libwayland-dev", "wayland-protocols", "libpixman-1-dev", "libxkbcommon-dev", "mesa-dev", "libfreetype-dev", "tunix-wayland-protocols", "tunix-appearance-protocol"],
   "runtime_dependencies": ["libwayland-server0", "libwayland-client0", "libfreetype6", "fonts-firacode", "fonts-unifont", "fonts-noto-color-emoji", "ncurses-base", "libpixman-1-0", "libxkbcommon0", "libegl-mesa0", "libgles2", "coreutils"],
+  "install_commands": [
+    ["ln", "-s", "twc", "{destdir}/usr/bin/tunix-compositor"],
+    ["ln", "-s", "tvvtt", "{destdir}/usr/bin/tvvt"]
+  ],
   "install_files": [
-    {"from": "tvvt", "to": "usr/bin/tvvt", "mode": "755"},
+    {"from": "tvvtt", "to": "usr/bin/tvvtt", "mode": "755"},
     {"from": "tunix-greeter", "to": "usr/libexec/tunix-greeter", "mode": "755"},
     {"from": "startwayland", "source": true, "to": "usr/bin/startwayland", "mode": "755"},
-    {"from": "tunix-compositor", "to": "usr/bin/tunix-compositor", "mode": "755"}
+    {"from": "twc", "to": "usr/bin/twc", "mode": "755"}
   ]
 }

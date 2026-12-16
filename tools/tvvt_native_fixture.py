@@ -16,10 +16,14 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                  interactive_samples=0, workers=0, loads=(), w9_trace=False,
                  tuning=(), results=None, animation=0, key_latency=False, key_flush=False,
                  game=None, game_delay=False, geany=None, doom=None, profile_trace=False,
-                 sync_present=False):
+                 sync_present=False, force_compose=False, extended=False, guard=False, capture=False, hotplug=False):
         super().__init__(qmp, serial, uefi)
         self.work = work
         self.renderer = renderer
+        self.guard = guard
+        self.capture = capture
+        self.failures = []
+        self.shell_verified = False
         self.panel = panel
         self.measure = measure
         self.interactive_samples = interactive_samples
@@ -36,26 +40,301 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.geany = geany
         self.doom = doom
         self.profile_trace = profile_trace
+        self.extended = extended
+        self.hotplug = hotplug
+        self.lock_style = 'night' if renderer == 'pixman' else 'light'
+        self.withdrawn = set()
+        self.placeholder = None
         self.sync_present = sync_present
+        self.force_compose = force_compose
         self.damage_uploads = None
+        self.frame_stats = {}
+        self.delay_followers = extended and not sync_present
         self.replay_error = None
         self.apps = apps
         self.htop_cycles = 0
         self.capture_path = serial.with_suffix('.desktop-failed.ppm')
         self.latency = {}
         self.idle_presents = None
+        self.static_presents = None
         self.appearance = False
 
-    def frame(self):
+    def check_static_session(self):
+        # No clients, blink timers or clock updates. Even the output with a
+        # delayed sibling should stop submitting once the first repaint lands.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            width, height, pixels = self.frame()
+            shade = pixels[:3]
+            if shade != bytes(3) and pixels.count(shade) > width * height * .98:
+                break
+            time.sleep(.05)
+        else:
+            raise RuntimeError('missing static desktop background')
+        time.sleep(.35)
+        marker = b'Native output present'
+        before = self.serial.read_bytes().count(marker)
+        time.sleep(1)
+        self.static_presents = self.serial.read_bytes().count(marker) - before
+        if self.static_presents:
+            raise RuntimeError(f'unrequested repaint on quiescent desktop: {self.static_presents}')
+
+        # Both optional components are absent. The launcher must be able
+        # to create an independent application with a working, focused PTY.
+        self.keyboard.key('meta_l-spc')
+        time.sleep(.2)
+        self.keyboard.type_text('tvvtt --window\n')
+        self.expect((62, 32, 76) if self.appearance else (0, 0, 0), minimum=20000)
+
+    def collect_frames(self, observed):
+        for name, values in re.findall(r'^WCFRAME (\S+) (.+)$', observed, re.MULTILINE):
+            self.frame_stats[name] = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', values)}
+        outputs = list(self.frame_stats.values())
+        expected = 3 if self.hotplug else 2 if self.extended else 1
+        if len(outputs) != expected or not all(h.get('frames') for h in outputs):
+            raise RuntimeError(f'missing per-output statistics: {self.frame_stats}')
+        if not any(h['partial'] and h['damaged'] < h['area'] for h in outputs):
+            raise RuntimeError(f'every frame reported full damage: {self.frame_stats}')
+        direct = sum(h["direct"] for h in outputs)
+        if (self.force_compose or self.renderer == 'pixman') and direct:
+            raise RuntimeError(f'unexpected direct scanout: {self.frame_stats}')
+        if self.renderer == 'egl' and not self.force_compose:
+            if self.animation and direct < self.animation // 2:
+                raise RuntimeError(f'no sustained fullscreen scanout: {self.frame_stats}')
+            if not self.interactive_samples and not direct:
+                raise RuntimeError(f'fullscreen snapshot never reached scanout: {self.frame_stats}')
+        if self.delay_followers and not self.interactive_samples:
+            if not any(h['delayed'] and h['peer_frames'] > 0 for h in outputs):
+                raise RuntimeError(f'primary made no progress during slow present: {self.frame_stats}')
+
+    @staticmethod
+    def inactive_glyphs(width, pixels):
+        # qemu/ui/console.c draws a gray "Display output is not active."
+        # in the host frontend. Compare the actual glyphs across mode sizes.
+        if not pixels or pixels.translate(None, b'\0\xaa'):
+            return None
+        row = width * 3
+        mask = [pixels[i:i+row].strip(b'\0') for i in range(0, len(pixels), row)]
+        return tuple(line for line in mask if line)
+
+    def expect_protected(self, denied=False, prompt_head=0):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if self.hotplug and not self.capture:
+                text = bytes.fromhex('132538' if self.lock_style == 'light' else 'ffffff')
+                present = True
+                for head in range(3):
+                    width, height, pixels = self.frame(secondary=head)
+                    if head != prompt_head:
+                        present &= not any(pixels) or (head in self.withdrawn and bool(self.placeholder) and
+                                                       self.inactive_glyphs(width, pixels) == self.placeholder)
+                        continue
+                    # The shell can choose the trusted night panel and accent.
+                    # No desktop pixels may be visible outside the panel.
+                    y = height // 2
+                    label = pixels[3 * width * (y - 16):3 * width * y]
+                    notice = pixels[3 * width * y:3 * width * (y + 16)]
+                    present &= (pixels.count(bytes.fromhex('c061cb')) > 128 and
+                                not any(pixels[:3 * width * (y - 32)]) and
+                                not any(pixels[3 * width * (y + 32):]) and
+                                label.count(text) > 80 and
+                                (not denied or notice.count(text) > 80))
+                if present:
+                    return
+                time.sleep(.05)
+                continue
+            width, _, pixels = self.frame()
+            label, notice = pixels[:48*width], pixels[48*width:96*width]
+            if (label.count(b'\xff'*3) > 80 and not any(pixels[96*width:])
+                    and (not denied or notice.count(b'\xff'*3) > 80)):
+                if self.extended and any(self.frame(secondary=True)[2]):
+                    raise RuntimeError('uncovered secondary display during lock')
+                return
+            time.sleep(.05)
+        if self.hotplug:
+            for head in range(3):
+                w, h, pixels = self.frame(secondary=head)
+                self.serial.with_suffix(f'.guard-{head}.ppm').write_bytes(f'P6\n{w} {h}\n255\n'.encode() + pixels)
+        raise RuntimeError(f'trusted unlock prompt was not presented on the covered seat {prompt_head=} {denied=}')
+
+    def await_resume(self, earlier):
+        # The seat stays paused while even one output still has its first
+        # frame in flight. A visible primary alone is insufficient.
+        deadline = time.monotonic() + 6
+        while time.monotonic() < deadline:
+            if self.serial.read_bytes().count(b'All native outputs ready') > earlier:
+                return
+            time.sleep(.03)
+        raise RuntimeError('the resumed seat did not finish preparing all outputs')
+
+    def check_lock(self, window):
+        earlier = self.serial.read_bytes().count(b'All native outputs ready')
+        self.keyboard.key('meta_l-l')
+        self.expect_protected()
+        if self.hotplug:
+            self.keyboard.type_text('partial')
+            self.change_viewer(0, 0, 0, None)
+            self.expect_protected(prompt_head=1)
+            self.change_viewer(1, 0, 0, None)
+            self.expect_protected(prompt_head=None)
+            self.keyboard.type_text(self.password + '\n')
+            time.sleep(.3)
+            self.change_viewer(1, 1280, 800, None)
+            self.expect_protected(prompt_head=1)
+            self.change_viewer(0, 1920, 1080, None)
+            self.expect_protected()
+            # Return a different set of active outputs to the desktop.
+            # The greeter covers the new arrival before accepting secrets.
+            self.change_viewer(2, 960, 720, None)
+            self.expect_protected()
+            self.change_viewer(1, 0, 0, None)
+            self.expect_protected()
+        self.keyboard.key('ctrl-alt-f12')
+        self.keyboard.type_text('incorrect\n')
+        self.expect_protected(denied=True)
+        self.keyboard.type_text(self.password + '\n')
+        self.expect(window)
+        self.await_resume(earlier)
+        if self.hotplug:
+            width, height, pixels = self.frame(secondary=2)
+            if (width, height) != (960, 720) or not any(pixels):
+                raise RuntimeError('the resumed desktop did not adopt the new display')
+            self.change_viewer(1, 1280, 800, rb'Monitor .* logical=1280x800')
+            self.change_viewer(2, 0, 0, rb'Disconnected TUNIX-')
+            self.check_extension()
+        if self.password in self.serial.read_text(errors='replace'):
+            raise RuntimeError('unlock password reached the serial console')
+
+    def check_extension(self):
+        expected = ('logical=1920x1080 origin=0,0', 'logical=1280x800 origin=1920,0')
+        logs = self.serial.read_text(errors='replace')
+        if not all(entry in logs for entry in expected):
+            raise RuntimeError('missing secondary output or incorrect extended layout')
+        # The QMP console selector works independently of the active head.
+        for _ in range(100):
+            width, height, pixels = self.frame(secondary=True)
+            bg = bytes.fromhex('3e204c') if self.appearance else bytes(3)
+            body = pixels[1280 * 3 * 36:]
+            if (width, height) == (1280, 800) and body.count(bg) > 50000 and body != bg * (len(body) // 3):
+                return
+            time.sleep(.05)
+        self.capture_path.write_bytes(f'P6\n{width} {height}\n255\n'.encode() + pixels)
+        raise RuntimeError('secondary output did not present its own terminal')
+
+    def check_terminal_focus(self):
+        # Click across the seam in each direction. With one PTY per output,
+        # only the activated terminal can print the matching color patch.
+        width, _, _ = self.frame()
+        for head, color in ((1, (91, 57, 225)), (0, (121, 27, 154))):
+            self.move_to(width * head + 400, 320)
+            self.button('left')
+            shade = ';'.join(map(str, color))
+            self.keyboard.type_text(f"printf '\\033[48;2;{shade}m            \\033[0m\\n'\n")
+            until = time.monotonic() + 5
+            while self.frame(secondary=head)[2].count(bytes(color)) < 128:
+                if time.monotonic() >= until:
+                    raise RuntimeError(f'failed to focus the terminal on head {head}')
+                time.sleep(.025)
+            if self.frame(secondary=1 - head)[2].count(bytes(color)) >= 128:
+                raise RuntimeError('mirrored output or shared terminal input')
+
+    def change_viewer(self, head, width, height, expected):
+        # RFB SetDesktopSize changes QEMU's UI info for this connector. It
+        # goes through the actual device config IRQ, not a compositor hook.
+        import socket
+        from wayland_latency import Rfb
+
+        if width:
+            self.withdrawn.discard(head)
+        else:
+            self.withdrawn.add(head)
+        start = self.serial.stat().st_size
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(5)
+            sock.connect(str(self.work / ('graphics.sock', 'side.sock', 'late.sock')[head]))
+            peer = Rfb(sock)
+            peer.send("BBHHBB", 251, 0, width, height, 0, 0)
+            # Require QEMU's ExtendedDesktopSize reply before closing.
+            # A socket close can race delivery of the framebuffer request.
+            if peer.receive(8) != bytes.fromhex("0000000100010004"):
+                raise RuntimeError(f'viewer did not forward {width}x{height} head={head}')
+            peer.receive(28)
+            if expected is None:
+                return
+            for _ in range(150):
+                if re.search(expected, self.serial.read_bytes()[start:]):
+                    break
+                time.sleep(.05)
+            else:
+                raise RuntimeError(f'viewer did not apply {width}x{height} head={head}')
+        if width:
+            for _ in range(100):
+                w, h, pixels = self.frame(secondary=head)
+                if (width, height) == (w, h) and any(pixels):
+                    return
+                time.sleep(.05)
+            raise RuntimeError(f'no visible {width}x{height} frame after topology change')
+
+    def check_hotplug(self, window):
+        # The probe fits on the smaller display, but keeping its old origin
+        # would clip both its right edge and its bottom. Count the actual
+        # client pixels on both moves, allowing for a pointer over the window.
+        color = bytes(window)
+        width, height, _ = self.frame()
+        self.expect(window, minimum=width * height // 3)
+        original = self.frame()[2].count(color)
+        for head, direction in ((1, 'right'), (0, 'left')):
+            self.keyboard.key('meta_l-shift-' + direction)
+            until = time.monotonic() + 6
+            while self.frame(secondary=head)[2].count(color) < original * .99:
+                if time.monotonic() >= until:
+                    raise RuntimeError(f'floating window clipped on head {head}')
+                time.sleep(.03)
+            if head:
+                self.expect(window, visible=False)
+
+        # Advertised at boot but never enabled. This needs a new lease,
+        # frame clock and terminal, with no resize or restart on either peer.
+        self.change_viewer(2, 800, 600, rb'Monitor .* logical=800x600')
+        before = self.serial.read_bytes()
+        if before.count(b'Big Terminal launched') != 3:
+            raise RuntimeError('missing independent terminal on the new connector')
+        self.change_viewer(2, 0, 0, rb'Disconnected TUNIX-')
+        for _ in range(20):
+            width, _, pixels = self.frame(secondary=2)
+            self.placeholder = self.inactive_glyphs(width, pixels)
+            if self.placeholder or not any(pixels):
+                break
+            time.sleep(.05)
+        else:
+            raise RuntimeError('disconnected connector retained guest pixels')
+        # A non-zero update establishes UI state even on a previously
+        # unconfigured viewer. Remove the primary, then the final monitor.
+        self.change_viewer(1, 1024, 768, rb'Resized .* to 1024x768')
+        self.change_viewer(0, 1440, 900, rb'Resized .* to 1440x900')
+        self.change_viewer(0, 0, 0, rb'Disconnected TUNIX-')
+        self.change_viewer(1, 0, 0, rb'Disconnected TUNIX-')
+        self.change_viewer(0, 1920, 1080, rb'Monitor .* logical=1920x1080')
+        self.change_viewer(1, 1280, 800, rb'Monitor .* logical=1280x800')
+        self.check_extension()
+        after = self.serial.read_bytes()[len(before):]
+        if b'Desktop compositor launched' in after or b'Big Terminal launched' in after:
+            raise RuntimeError('monitor swap replaced the session or an existing terminal')
+        self.expect(window)
+
+    def frame(self, secondary=False):
         if self.renderer == 'egl':
             capture = self.work / 'desktop-native.png'
             subprocess.run(['vncdo', '-t', '5', '--nocursor', '-s',
-                            str(self.work / 'graphics.sock'), 'capture', str(capture)],
+                            str(self.work / ('graphics.sock', 'side.sock', 'late.sock')[secondary]), 'capture', str(capture)],
                            check=True, stdout=subprocess.DEVNULL)
             ppm = subprocess.check_output(['convert', str(capture), '-depth', '8', 'ppm:-'])
         else:
             capture = self.work / 'desktop-native.ppm'
-            qmp_commands(self.qmp, [('screendump', {'filename': str(capture)})])
+            options = {'filename': str(capture)}
+            if secondary:
+                options.update(device='testdisplay', head=int(secondary))
+            qmp_commands(self.qmp, [('screendump', options)])
             ppm = capture.read_bytes()
         _, size, _, pixels = ppm.split(b'\n', 3)
         width, height = map(int, size.split())
@@ -133,6 +412,12 @@ class NativeDesktopFixture(GraphicalLoginFixture):
 
     def move_to(self, x, y):
         width, height, _ = self.frame()
+        if self.extended:
+            # The pointer may be on either monitor of this horizontal fixture.
+            side_width, side_height, _ = self.frame(secondary=True)
+            width += side_width
+            height = max(height, side_height)
+
         def move(dx, dy):
             events = [{'type': 'rel', 'data': {'axis': axis, 'value': value}}
                       for axis, value in (('x', dx), ('y', dy)) if value]
@@ -186,7 +471,20 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.button('left')
         self.expect(background, timeout=15)
         self.expect((16, 25, 34), minimum=1000, rows=(100, 400))
+        # The third GTK page opens the compositor's protected review prompt.
+        # Its accent rule must cover three quarters of the output even when
+        # there are no shares. Escape restores keyboard focus to Appearance.
+        self.keyboard.key('ctrl-pgup')
+        self.keyboard.key('alt-v')
+        self.expect((104, 220, 236), minimum=3200, rows=(240, 260))
+        self.keyboard.key('esc')
+        self.expect((104, 220, 236), visible=False, minimum=3200, rows=(240, 260))
+        self.keyboard.key('ctrl-pgdn')
         self.choose_accent(accent)
+        # Exercise the software renderer with both optional effects disabled.
+        if self.extended and self.renderer == 'pixman':
+            self.keyboard.key('alt-d')
+            self.keyboard.key('alt-m')
         self.keyboard.key('alt-f')
         self.keyboard.key('down')
         self.keyboard.key('alt-w')
@@ -214,6 +512,14 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.keyboard.type_text('2')
         self.keyboard.key('alt-a')
         self.expect(default, panel=True)
+        # The switch hides the desktop terminal without closing its PTY.
+        self.expect((62, 32, 76))
+        self.keyboard.key('alt-t')
+        self.keyboard.key('alt-a')
+        self.expect((62, 32, 76), visible=False)
+        self.keyboard.key('alt-t')
+        self.keyboard.key('alt-a')
+        self.expect((62, 32, 76))
         self.keyboard.key('ctrl-w')
         self.expect(background, visible=False)
         self.expect((62, 32, 76))
@@ -225,6 +531,51 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.keyboard.type_text(
             'echo "$appearance_shell" > ~/.appearance-shell; /usr/bin/tvvt-desktop-probe --terminal-size > ~/.appearance-after\n')
         self.appearance = True
+
+    def check_overview(self, window):
+        # The probe is a solid-color XDG client. A scaled preview should
+        # cover the center of the overview, including the lower third.
+        def preview(secondary=False):
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline:
+                width, height, frame = self.frame(secondary=secondary)
+                if (frame.count(bytes(window)) > width * height // 4 and
+                        frame[(height - 146)*width*3:(height - 95)*width*3].count(bytes(window)) > width):
+                    return
+                time.sleep(.03)
+            self.capture_path.write_bytes(f'P6\n{width} {height}\n255\n'.encode() + frame)
+            raise RuntimeError(f'overview preview missing, secondary={secondary}')
+
+        self.keyboard.key('meta_l-w')
+        preview()
+        # Drag from the window to the trailing empty workspace and open the
+        # moved item. Its previous workspace may subsequently be collected.
+        self.move_to(724, 400)
+        def button(down):
+            event = {'type': 'btn', 'data': {'button': 'left', 'down': down}}
+            qmp_commands(self.qmp, [('input-send-event', {'events': [event]})])
+            time.sleep(.08)
+        button(True)
+        self.move_to(382, 65)
+        button(False)
+        preview()
+        self.keyboard.key('left')
+        self.expect(window, visible=False)
+        self.keyboard.key('right')
+        preview()
+        if self.extended:
+            self.keyboard.key('shift-pgdn')
+            preview(secondary=True)
+            self.expect(window, visible=False)
+            self.keyboard.key('shift-pgup')
+            preview()
+        self.keyboard.key('ret')
+        self.expect(window)
+        # Repeated toggles interrupt the opening transition.
+        for _ in range(2):
+            self.keyboard.key('meta_l-w')
+            self.keyboard.key('esc')
+        self.expect(window)
 
     def check_waybar(self, window):
         # The taskbar follows the Appearance launcher.
@@ -310,10 +661,90 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 self.keyboard.type_text("printf '\\033[2J\\033[H'\n")
                 self.expect((22, 77, 144), visible=False, minimum=128)
 
+    def shell_lock_test(self, text, observed):
+        """A private panel may request a lock but never authorize dismissal."""
+        if 'desktop probe failed at' in observed:
+            raise RuntimeError(observed[-520:])
+        if self.stage == 5 and has_shell_prompt(observed):
+            self.after = len(text)
+            gpu = ' --gpu' if self.renderer == 'egl' else ''
+            self.keyboard.type_text(
+                f'TVVT_SHELL_CHECK=1 TVVT_BLANK_SECONDS=1 TUNIX_DESKTOP_DEBUG=1 '
+                f'startwayland --desktop{gpu} --no-terminal --panel /usr/bin/tvvt-desktop-probe; '
+                'echo shell-policy:$?\n')
+            self.stage = 51
+        elif self.stage == 51 and 'TVVT hidden inhibitor idled' in observed:
+            if 'TVVT visible inhibitor active' not in observed or 'retired for idle' in observed:
+                raise RuntimeError('visible idle inhibitor did not protect the presentation')
+            self.keyboard.key('shift')
+            self.stage = 52
+        elif self.stage == 52 and 'TVVT panel restarted on protected seat' in observed:
+            if 'TVVT shell requested unlock without credentials' not in observed:
+                raise RuntimeError('panel restarted without confirming coverage')
+            self.expect_protected()
+            self.keyboard.type_text('denied\n')
+            self.expect_protected(denied=True)
+            self.keyboard.key('ret')
+            self.stage = 53
+        elif self.stage == 53 and observed.count('All native outputs ready') >= 2:
+            self.keyboard.key('ctrl-alt-backspace')
+            self.stage = 54
+        elif self.stage == 54 and has_shell_prompt(observed):
+            if 'shell-policy:0' not in observed.splitlines():
+                raise RuntimeError('shell lock qualification failed: ' + observed[-440:])
+            self.shell_verified = True
+            self.stage = 5
+
+    def guard_test(self, text):
+        targets = ('user-srv', 'tvvt-wc', 'tunix-greeter', 'display-srv', 'virtio-gpu-drv')
+        observed = text[self.after:].replace('\r', '')
+        if not self.shell_verified:
+            return self.shell_lock_test(text, observed)
+        target = targets[len(self.failures)]
+        if self.stage == 5 and has_shell_prompt(observed):
+            self.after = len(text)
+            gpu = ' --gpu' if self.renderer == 'egl' else ''
+            self.keyboard.type_text(
+                f'tvvt-desktop-probe --crash-guard {target} & TVVT_BLANK_SECONDS=1 TVVT_LOCK_SECONDS=2 '
+                f'TUNIX_DESKTOP_DEBUG=1 startwayland --desktop{gpu}; echo protected-exit:$?\n')
+            self.stage = 6
+        elif self.stage == 6 and 'All seat scanouts retired for idle' in observed:
+            if target == 'user-srv':
+                self.keyboard.key('shift')
+                self.stage = 60
+                return
+            self.expect_protected()
+            self.stage = 7
+        elif self.stage == 60 and observed.count('All seat scanouts retired for idle') >= 2:
+            self.expect_protected()
+            self.stage = 7
+        elif self.stage == 7 and f'protected crash: {target}' in observed:
+            if target in ('tunix-greeter', 'display-srv', 'virtio-gpu-drv') and 'restarted with protected login' not in observed:
+                return
+            if target == 'user-srv' and 'signed account service ready' not in observed:
+                return
+            time.sleep(.4)
+            self.expect_protected()
+            self.keyboard.key('ctrl-alt-f12')
+            self.keyboard.type_text('denied\n')
+            self.expect_protected(denied=True)
+            self.keyboard.key('ret')
+            time.sleep(.55)
+            if target == 'user-srv':
+                self.keyboard.key('ctrl-alt-backspace')
+            self.keyboard.type_text('echo guard-recovered\n')
+            self.stage = 8
+        elif self.stage == 8 and 'guard-recovered' in observed.splitlines() and has_shell_prompt(observed):
+            self.failures.append(target)
+            self.done = len(self.failures) == len(targets)
+            self.stage = 5
+
     def tick(self, text):
         if self.done:
             return
-        if self.loads and (not self.geany or self.tuning) and self.stage < 5:
+        if self.guard and self.stage >= 5:
+            return self.guard_test(text)
+        if (self.guard or (self.loads and (not self.geany or self.tuning))) and self.stage < 5:
             # W9 uses a disposable demo account so runtime tuning can run
             # before the session under the usual machine-admin authority.
             if self.stage == 0:
@@ -338,13 +769,19 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             self.tick_interactive(text, observed)
             return
         sync = 'TUNIX_SYNC_PRESENT=1 ' if self.sync_present else ''
+        if self.capture:
+            self.capture_test(text, observed)
+            return
         if self.stage == 5 and has_shell_prompt(observed):
             self.after = len(text)
             gpu = ' --gpu' if self.renderer == 'egl' else ''
             desktop = '' if self.panel == 'waybar' else ' --desktop'
             panel = ' --panel ' + self.panels['gtk'][0] if self.panel == 'gtk' else ''
+            delay = 'TUNIX_TEST_SLOW_FOLLOWERS=1 ' if self.delay_followers else ''
+            if self.hotplug:
+                delay += f'TVVT_LOCK_STYLE={self.lock_style} '
             self.keyboard.type_text(
-                f'{sync}TUNIX_DESKTOP_DEBUG=1 startwayland{desktop}{gpu}{panel}; echo desktop-exit:$?\n')
+                f'{sync}{delay}TUNIX_DESKTOP_PROFILE=1 TUNIX_DESKTOP_DEBUG=1 startwayland{desktop}{gpu}{panel}; echo desktop-exit:$?\n')
             self.stage += 1
         elif self.stage == 6 and 'Tunix native desktop ready' in observed:
             # The compositor publishes its socket before the TVVT PTY maps.
@@ -354,6 +791,9 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 self.expect(self.panels[self.panel][1], panel=True, timeout=15)
             if self.panel == 'waybar':
                 self.expect_clock()
+            if self.extended:
+                self.check_extension()
+                self.check_terminal_focus()
             if self.apps:
                 self.check_terminal_damage()
                 self.check_htop()
@@ -364,10 +804,16 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             if self.appearance:
                 self.expect((220, 233, 251), minimum=1800)
                 self.expect((192, 97, 203), minimum=700, rows=(150, 750))
+            self.check_overview(window)
+            if self.hotplug:
+                self.check_hotplug(window)
+            earlier = self.serial.read_bytes().count(b'All native outputs ready')
             self.keyboard.key('ctrl-alt-f12')
             self.expect(window, visible=False)
             self.keyboard.key('ctrl-alt-f12')
             self.expect(window)
+            self.await_resume(earlier)
+            self.check_lock(window)
             if self.panel == 'waybar':
                 self.check_waybar(window)
             if self.panel == 'gtk':
@@ -402,6 +848,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         elif self.stage == 7 and has_shell_prompt(observed):
             if 'desktop-exit:0' not in observed.splitlines():
                 raise RuntimeError('native TVVT session failed: ' + observed)
+            self.collect_frames(observed)
             self.expect(window, visible=False)
             self.after = len(text)
             gpu = ' --gpu' if self.renderer == 'egl' else ''
@@ -410,12 +857,15 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                  'echo appearance-shell:$(cat ~/.appearance-shell); '
                  'echo appearance-grid:$(cat ~/.appearance-before):$(cat ~/.appearance-after); '
                  if self.appearance else '') +
-                f'{sync}TUNIX_DESKTOP_DEBUG=1 startwayland --desktop{gpu}; echo desktop-exit:$?\n')
+                f'{sync}TUNIX_DESKTOP_DEBUG=1 startwayland --desktop --no-terminal{gpu}; echo desktop-exit:$?\n')
             self.stage += 1
         elif self.stage == 8 and 'Tunix native desktop ready' in observed:
             if self.appearance:
                 grid = re.search(r'^appearance-grid:(\d+ \d+):(\d+ \d+)$', observed, re.MULTILINE)
-                for value in ('waybar=default', 'decorations=light', 'frame_style=vector', 'accent=#c061cb',
+                reduced = self.extended and self.renderer == 'pixman'
+                for value in ('shadows=off' if reduced else 'shadows=on',
+                              'reduced_motion=on' if reduced else 'reduced_motion=off',
+                              'big_terminal=on', 'waybar=default', 'decorations=light', 'frame_style=vector', 'accent=#c061cb',
                               'terminal.antialias=mono', 'terminal.pixels=16', 'terminal.bold=0', 'terminal.bold_bright=0',
                               'terminal.history_bytes=2097152', 'terminal.background=#3e204c',
                               'terminal.foreground=#e0e1ff', 'appearance-shell:alive'):
@@ -424,6 +874,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 if not grid or grid[1] == grid[2]:
                     raise RuntimeError(f'TVVT did not resize its running PTY: {observed}')
             pid = re.findall(r'Desktop compositor launched pid=(\d+)', observed)[-1]
+            self.check_static_session()
             time.sleep(.35)
             self.keyboard.type_text('kill -KILL ' + pid + '\n')
             self.stage += 1
@@ -440,8 +891,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 self.done = True
         elif self.stage == 10 and 'Tunix native desktop ready' in observed:
             self.measure_client()
-            # This session's only PTY job is the benchmark. Its clean exit
-            # retires the terminal and returns control to the text shell.
+            # A terminal exit leaves the session running. Retire it explicitly.
+            self.keyboard.key('ctrl-alt-backspace')
             self.stage += 1
         elif self.stage == 11 and has_shell_prompt(observed):
             if 'latency-exit:0' not in observed.splitlines():
@@ -453,6 +904,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             self.after = len(text)
             gpu = ' --gpu' if self.renderer == 'egl' else ''
             sync = 'TUNIX_SYNC_PRESENT=1 ' if self.sync_present else ''
+            if self.force_compose:
+                sync += 'WLR_SCENE_DISABLE_DIRECT_SCANOUT=1 '
             command = f'{sync}TUNIX_DESKTOP_PROFILE=1 startwayland{gpu}; echo benchmark-desktop:$?'
             if self.loads:
                 settings = ''.join(f'sysctl {variable} && ' for variable in self.tuning)
@@ -493,6 +946,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         elif self.stage == 7 and has_shell_prompt(observed):
             if 'benchmark-desktop:0' not in observed.splitlines():
                 raise RuntimeError('interactive desktop did not close cleanly: ' + observed)
+            self.collect_frames(observed)
             damage = re.search(r'Desktop SHM damage: uploads=(\d+) copied=(\d+) whole=(\d+)', observed)
             if damage:
                 self.damage_uploads = dict(zip(('uploads', 'copied_bytes', 'whole_buffer_bytes'),
@@ -520,16 +974,131 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                         self.workers, self.w9_trace, self.animation)
             self.done = True
 
+    def capture_test(self, text, observed):
+        if 'desktop probe failed' in observed:
+            raise RuntimeError(observed[-1400:])
+        if self.stage == 5 and has_shell_prompt(observed):
+            self.after = len(text)
+            gpu = ' --gpu' if self.renderer == 'egl' else ''
+            self.keyboard.type_text(
+                'mkdir -p ~/.config/tvvt-wc; echo Super+F9 = rotate 90 > ~/.config/tvvt-wc/shortcuts.conf; '
+                f'TUNIX_DESKTOP_DEBUG=1 startwayland --desktop{gpu}; echo capture-exit:$?\n')
+            self.stage = 6
+        elif self.stage == 6 and 'Tunix native desktop ready' in observed:
+            self.check_extension()
+            time.sleep(.25)
+            self.keyboard.key('print')
+            time.sleep(.65)
+            self.move_to(60, 72)
+            self.keyboard.key('meta_l-shift-s')
+            time.sleep(.15)
+            for down in (True, False):
+                events = [{'type': 'btn', 'data': {'down': down, 'button': 'left'}}]
+                qmp_commands(self.qmp, [('input-send-event', {'events': events})])
+                if down:
+                    time.sleep(.06)
+                    events = [{'type': 'rel', 'data': {'axis': a, 'value': n}}
+                              for a, n in [('x', 92), ('y', 44)]]
+                    qmp_commands(self.qmp, [('input-send-event', {'events': events})])
+                time.sleep(.1)
+            self.keyboard.key('meta_l-spc')
+            time.sleep(.2)
+            if self.hotplug:
+                # Establish the original UI info before exercising removal.
+                self.change_viewer(1, 1280, 800, None)
+            self.keyboard.type_text('tvvt-desktop-probe --capture' + ('-unplug' if self.hotplug else '') + '\n')
+            self.stage = 7
+        elif self.stage in (7, 8, 9, 11, 13):
+            case, key = {7: ('deny', 'esc'), 8: ('still', 'alt-y'),
+                         9: ('stream', 'alt-s'), 11: ('rotate', 'alt-s'), 13: ('lock', 'alt-s')}[self.stage]
+            if f'capture request {case} ' in observed:
+                time.sleep(.3)
+                self.keyboard.key(key)
+                self.stage += 1
+        elif self.stage == 10 and 'capture waiting stream' in observed:
+            # No further frame request. The stalled client must not block
+            # a visible change or the compositor-owned permissions dialog.
+            self.keyboard.type_text('echo running\n')
+            self.keyboard.key('meta_l-shift-p')
+            time.sleep(.35)
+            self.keyboard.key('alt-y')
+            self.stage = 17 if self.hotplug else 11
+        elif self.stage == 17 and 'capture request unplug ' in observed:
+            time.sleep(.3)
+            self.keyboard.key('alt-s')
+            self.stage = 18
+        elif self.stage == 18 and 'capture waiting unplug' in observed:
+            self.change_viewer(1, 0, 0, rb'Disconnected TUNIX-')
+            self.stage = 19
+        elif self.stage == 19 and 'capture stopped unplug' in observed:
+            # Reconnect the same slot. An old approval cannot follow it.
+            self.change_viewer(1, 1280, 800, rb'Monitor .* logical=1280x800')
+            self.stage = 11
+        elif self.stage == 12 and 'capture waiting rotate' in observed:
+            self.keyboard.key('meta_l-f9')
+            self.stage = 13
+        elif self.stage == 14 and 'capture waiting lock' in observed:
+            self.keyboard.key('meta_l-l')
+            self.expect_protected()
+            self.keyboard.type_text(self.password + '\n')
+            self.stage = 15
+        elif self.stage == 15 and 'capture qualified' in observed:
+            time.sleep(.65)
+            self.keyboard.key('print')
+            time.sleep(.65)
+            self.keyboard.key('ctrl-alt-backspace')
+            self.stage = 16
+        elif self.stage == 16 and 'capture-exit:0' in observed and has_shell_prompt(observed):
+            self.done = True
+
+    def verify_screenshots(self, raw):
+        import zlib
+        directory = '/home/tester/Pictures'
+        def debugfs(cmd):
+            return subprocess.check_output(['debugfs', '-R', cmd, str(raw)])
+        names = re.findall(r'Screenshot-[\d-]+\.png', debugfs('ls -p ' + directory).decode())
+        self.dimensions = []
+        for name in names:
+            png = debugfs(f'cat {directory}/{name}')
+            assert png.startswith(b'\x89PNG\r\n\x1a\n')
+            pixels, offset = bytearray(), 8
+            while offset < len(png):
+                size = int.from_bytes(png[offset:offset + 4], 'big')
+                chunk = png[offset + 4:offset + 8 + size]
+                offset += 12 + size
+                assert zlib.crc32(chunk) == int.from_bytes(png[offset - 4:offset], 'big')
+                if chunk.startswith(b'IHDR'):
+                    assert chunk[12:14] == b'\x08\x02'
+                    width = int.from_bytes(chunk[4:8], 'big')
+                    height = int.from_bytes(chunk[8:12], 'big')
+                elif chunk.startswith(b'IDAT'):
+                    pixels += chunk[4:]
+            assert chunk == b'IEND' and len(zlib.decompress(pixels)) == (3 * width + 1) * height
+            self.dimensions.append((width, height))
+        if sorted(self.dimensions) != [(93, 45), (1080, 1920), (1920, 1080)]:
+            raise RuntimeError(f'unexpected full or selected screenshot: {self.dimensions}')
+
     def report(self):
+        if self.capture:
+            return dict(renderer=self.renderer, screenshots=self.dimensions, extended=self.extended,
+                        denied=True, one_shot=True, revoked=True, stalled=True, rotated=True, revoked_by_lock=True,
+                        revoked_by_unplug=self.hotplug)
+
+        if self.guard:
+            return dict(reprotected=self.failures, private_panel=self.shell_verified, wrong_password_denied=True, vt_locked=True,
+                        extended=self.extended, renderer=self.renderer)
         if self.interactive_samples:
-            return dict(renderer=self.renderer, panel=self.panel, samples_per_case=self.interactive_samples,
+            return dict(renderer=self.renderer, extended=self.extended, panel=self.panel, samples_per_case=self.interactive_samples,
                         loaded_workers=self.workers, loads=self.loads, tuning=self.tuning,
                         synchronous_present=self.sync_present, damage_uploads=self.damage_uploads,
+                        output_frames=self.frame_stats, force_compose=self.force_compose,
                         text_restored=True)
-        return dict(renderer=self.renderer, authenticated_user='tester', terminal_wayland_launch=True,
-                    native_scanout=True, vt_roundtrip=True, text_restored=True,
+        return dict(renderer=self.renderer, extended=self.extended, hotplug=self.hotplug, authenticated_user='tester', terminal_wayland_launch=True,
+                    terminal_focus_checked=self.extended, output_frames=self.frame_stats,
+                    native_scanout=True, vt_roundtrip=True, protected_unlock=True, overview=True, text_restored=True,
                     synchronous_present=self.sync_present,
                     accelerated_client=self.renderer == 'egl', panel=self.panel,
                     taskbar_observed_ms=self.latency, idle_presents_per_second=self.idle_presents,
+                    static_presents_per_second=self.static_presents, launcher_without_panel=True,
                     htop_alt_screen_cycles=self.htop_cycles, compositor_crash_recovered=True,
                     appearance_live_panel=self.appearance)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "handoff.hpp"
+#include "unlock.hpp"
 #include "../../control_runtime.hpp"
 #include <fcntl.h>
 #include <limits.h>
@@ -102,8 +103,21 @@ bool serve_session(int scope, int channel, pid_t pid, int switches, int listener
                 continue;
             break;
         }
-        if (events[0].revents)
-            break; // EOF after compositor retirement, or an unexpected message.
+        if (events[0].revents) {
+            tunix_lock_request request{};
+            const auto n = recv(channel, &request, sizeof(request), MSG_DONTWAIT | MSG_TRUNC);
+            if (n < 0 && (errno == EAGAIN || errno == EINTR))
+                continue;
+            if ((n != 1 && n != sizeof(request)) || !tunix_lock_style_valid(&request) ||
+                !handoff.visible())
+                break;
+            if (!unlock_login(scope, &handoff, request))
+                return false;
+            char stale[64];
+            while (read(switches, stale, sizeof(stale)) > 0) {}
+            live = handoff.resume(true);
+            continue;
+        }
         if (events[2].revents & POLLIN) {
             const int waiting = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
             if (waiting >= 0) {
@@ -130,18 +144,7 @@ bool serve_greeter(int scope, int worker, int conversation, int switches) {
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, pair))
         return true;
-    const auto child = fork();
-    if (!child) {
-        const int policy = fcntl(pair[1], F_DUPFD_CLOEXEC, 8);
-        const int dialog = fcntl(conversation, F_DUPFD_CLOEXEC, 8);
-        if (policy < 0 || dialog < 0 || dup2(policy, 3) != 3 || dup2(dialog, 4) != 4 ||
-            close_range(5, UINT32_MAX, 0) || close_range(0, 2, 0) ||
-            setgroups(0, nullptr) || setresgid(65534, 65534, 65534) ||
-            setresuid(65534, 65534, 65534))
-            _exit(1);
-        execl("/usr/libexec/tunix-greeter", "tunix-greeter", nullptr);
-        _exit(1);
-    }
+    const auto child = launch_greeter(pair[1], conversation);
     close(pair[1]);
     Handoff handoff(scope, pair[0]);
     int status = -1;
@@ -180,6 +183,15 @@ inline int serve(int scope) {
     const int listener = open_listener();
     if (listener < 0)
         return 1;
+    tunix_seat_guard guard{};
+    if (!tunix_seat_guard_control(TU_GUARD_INSPECT, &guard)) {
+        Handoff recovery(scope, -1);
+        recovery.recover_text();
+        if (!unlock_login(scope, nullptr) || !restore(recovery))
+            return 1;
+    } else if (errno != ENOENT) {
+        return 1;
+    }
     ::service::control::PollArray peers;
     Pending* pending = nullptr;
     int64_t accept_after = 0;
@@ -255,7 +267,7 @@ inline int serve(int scope) {
             *link = p->next;
             free(p);
             if (bytes == sizeof(offer) && !tunix_redeem_seat(fd, &offer)) {
-                // This seat has one active output. Reply to other queued
+                // This seat has one active login. Reply to other queued
                 // conversations before sleeping for the session lifetime.
                 while (pending) {
                     auto* other = pending;

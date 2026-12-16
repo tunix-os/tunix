@@ -2,9 +2,11 @@
   "version": 1,
   "name": "tunix-wayland-protocols",
   "package_version": "1.0",
+  "package_revision": 2,
   "source": {"kind": "local", "path": "ports/tunix-wayland-protocols/data"},
   "build_system": "data",
   "install_files": [
+    {"source": true, "from": "tvvt-shell-v1.xml", "to": "usr/share/tunix-wayland/tvvt-shell-v1.xml", "mode": "644"},
     {"source": true, "from": "tunix-buffer-v1.xml", "to": "usr/share/tunix-wayland/tunix-buffer-v1.xml", "mode": "644"},
     {"source": true, "from": "tunix-wayland-protocols.pc", "to": "usr/lib/pkgconfig/tunix-wayland-protocols.pc", "mode": "644"}
   ]

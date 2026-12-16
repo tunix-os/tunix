@@ -16,14 +16,27 @@
 #include <tunix/capability.h>
 #include <tunix/ipc.h>
 #include <tunix/seat.h>
+#include <tunix/process_info.h>
 #include <unistd.h>
 
 #include <wayland-client.h>
 #include "decoration.h"
 #include "layer.h"
+#include "inhibit.h"
+#include "constraints.h"
+#include "relative.h"
+#include "scale.h"
+#include "presentation.h"
+#include "viewport.h"
+#include "shell.h"
+#include "workspace.h"
 #include "output.h"
 #include "tasks.h"
 #include "xdg.h"
+#include "activation.h"
+#include "idle.h"
+#include "ext-session-lock-v1.h"
+#include "ext-idle-notify-v1.h"
 
 static FILE *log_file;
 static const char *directory;
@@ -36,20 +49,43 @@ static const char *directory;
     } \
 } while (0)
 
+struct Spaces;
 struct Probe {
+    struct Spaces *spaces;
+    struct xdg_activation_v1 *activation;
+    struct zwp_idle_inhibit_manager_v1 *inhibit_idle;
+    struct ext_idle_notifier_v1 *idle;
+    struct ext_session_lock_manager_v1 *locks;
     struct wl_display *display;
     struct wl_compositor *compositor;
     struct wl_shm *shm;
     struct xdg_wm_base *shell;
     struct zxdg_decoration_manager_v1 *decorations;
     struct zwlr_layer_shell_v1 *layer;
+    struct tvvt_shell_v1 *control;
     struct zwlr_foreign_toplevel_manager_v1 *tasks;
+    struct tvvt_action_manager_v1 *actions;
+    struct zwp_keyboard_shortcuts_inhibit_manager_v1 *inhibitors;
+    unsigned approved, fired, shortcut, serial;
+    bool inhibited, entered;
+    struct wl_data_device_manager *clipboard;
+    struct zwp_relative_pointer_manager_v1 *relative;
+    struct zwp_pointer_constraints_v1 *constraints;
+    uint32_t button;
+    bool locked, motion, hover, left;
+    struct wl_data_offer *selection, *destination;
+    bool dropped;
+    struct wp_viewporter *viewporter;
+    struct wp_fractional_scale_manager_v1 *fractional;
+    struct wp_presentation *feedback;
+    unsigned scale;
+    bool presented;
     struct wl_seat *seat;
     struct wl_output *output;
     struct zxdg_output_manager_v1 *outputs;
     struct wl_surface *surface;
     unsigned width, height, decoration_mode;
-    bool configured, activated, fullscreen, maximized, closing, keymap, keypress;
+    bool configured, activated, fullscreen, maximized, resizing, closing, keymap, keypress;
 };
 
 static void output_geometry(void *data, struct wl_output *output, int32_t x, int32_t y,
@@ -64,6 +100,8 @@ static void output_mode(void *data, struct wl_output *output, uint32_t flags, in
     (void)data; (void)output; (void)flags; (void)width; (void)height; (void)refresh;
 }
 
+#include "spaces.h"
+
 static void global(void *data, struct wl_registry *registry, uint32_t id,
                    const char *interface, uint32_t version) {
     struct Probe *probe = data;
@@ -73,14 +111,45 @@ static void global(void *data, struct wl_registry *registry, uint32_t id,
         probe->shm = wl_registry_bind(registry, id, &wl_shm_interface, 1);
     else if (!strcmp(interface, "xdg_wm_base"))
         probe->shell = wl_registry_bind(registry, id, &xdg_wm_base_interface, 1);
+    else if (!strcmp(interface, "xdg_activation_v1"))
+        probe->activation = wl_registry_bind(registry, id, &xdg_activation_v1_interface, 1);
+    else if (!strcmp(interface, "ext_session_lock_manager_v1"))
+        probe->locks = wl_registry_bind(registry, id, &ext_session_lock_manager_v1_interface, 1);
+    else if (!strcmp(interface, "ext_idle_notifier_v1"))
+        probe->idle = wl_registry_bind(registry, id, &ext_idle_notifier_v1_interface, 1);
+    else if (!strcmp(interface, "zwp_idle_inhibit_manager_v1"))
+        probe->inhibit_idle = wl_registry_bind(registry, id, &zwp_idle_inhibit_manager_v1_interface, 1);
+    else if (!strcmp(interface, "ext_workspace_manager_v1")) {
+        if (probe->spaces)
+            watch_spaces(probe->spaces, registry, id);
+        else
+            CHECK(!getenv("TVVT_VIRTUAL"));
+    } else if (!strcmp(interface, "tvvt_shell_v1"))
+        probe->control = wl_registry_bind(registry, id, &tvvt_shell_v1_interface, 1);
     else if (!strcmp(interface, "zwlr_layer_shell_v1"))
         probe->layer = wl_registry_bind(registry, id, &zwlr_layer_shell_v1_interface, 1);
     else if (!strcmp(interface, "zxdg_decoration_manager_v1"))
         probe->decorations = wl_registry_bind(registry, id, &zxdg_decoration_manager_v1_interface, 1);
     else if (!strcmp(interface, "zxdg_output_manager_v1") && version >= 2)
         probe->outputs = wl_registry_bind(registry, id, &zxdg_output_manager_v1_interface, 2);
-    else if (!strcmp(interface, "zwlr_foreign_toplevel_manager_v1"))
+    else if (!getenv("TVVT_VIRTUAL") && !strcmp(interface, "zwlr_foreign_toplevel_manager_v1"))
         probe->tasks = wl_registry_bind(registry, id, &zwlr_foreign_toplevel_manager_v1_interface, 2);
+    else if (!strcmp(interface, "tvvt_action_manager_v1"))
+        probe->actions = wl_registry_bind(registry, id, &tvvt_action_manager_v1_interface, 1);
+    else if (!strcmp(interface, "zwp_keyboard_shortcuts_inhibit_manager_v1"))
+        probe->inhibitors = wl_registry_bind(registry, id, &zwp_keyboard_shortcuts_inhibit_manager_v1_interface, 1);
+    else if (!strcmp(interface, "wl_data_device_manager"))
+        probe->clipboard = wl_registry_bind(registry, id, &wl_data_device_manager_interface, 1);
+    else if (!strcmp(interface, "zwp_relative_pointer_manager_v1"))
+        probe->relative = wl_registry_bind(registry, id, &zwp_relative_pointer_manager_v1_interface, 1);
+    else if (!strcmp(interface, "zwp_pointer_constraints_v1"))
+        probe->constraints = wl_registry_bind(registry, id, &zwp_pointer_constraints_v1_interface, 1);
+    else if (!strcmp(interface, "wp_viewporter"))
+        probe->viewporter = wl_registry_bind(registry, id, &wp_viewporter_interface, 1);
+    else if (!strcmp(interface, "wp_fractional_scale_manager_v1"))
+        probe->fractional = wl_registry_bind(registry, id, &wp_fractional_scale_manager_v1_interface, 1);
+    else if (!strcmp(interface, "wp_presentation"))
+        probe->feedback = wl_registry_bind(registry, id, &wp_presentation_interface, 1);
     else if (!strcmp(interface, "wl_seat"))
         probe->seat = wl_registry_bind(registry, id, &wl_seat_interface, version >= 7 ? 7 : version);
     else if (!strcmp(interface, "wl_output")) {
@@ -166,8 +235,10 @@ static void task_app(void *data, struct zwlr_foreign_toplevel_handle_v1 *handle,
     (void)handle;
     struct Task *task = data;
     // The terminal never contributes a handle. An app using its app ID does.
-    CHECK(!strcmp(app, "tvvt") || !strcmp(app, "fixture.second"));
-    task->record = !strcmp(app, "tvvt") ? "task-first" : "task-second";
+    CHECK(!strcmp(app, "tvvtt") || !strcmp(app, "fixture.second") ||
+          !strcmp(app, "fixture.third"));
+    task->record = !strcmp(app, "tvvtt") ? "task-first" :
+                   !strcmp(app, "fixture.third") ? "task-third" : "task-second";
 }
 
 static void task_output(void *data, struct zwlr_foreign_toplevel_handle_v1 *handle,
@@ -298,6 +369,25 @@ static int panel(void) {
     while (!probe.configured)
         CHECK(wl_display_dispatch(probe.display) >= 0);
     paint(&probe, 0x28a040);
+    // A second layer negotiates the space below the top bar and gives it
+    // back on exit. Also exercises a panel requesting an explicit wl_output.
+    struct Probe side = probe;
+    side.surface = wl_compositor_create_surface(probe.compositor);
+    side.configured = false;
+    struct zwlr_layer_surface_v1 *dock = zwlr_layer_shell_v1_get_layer_surface(
+        probe.layer, side.surface, probe.output, ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM, "dock");
+    CHECK(dock && !zwlr_layer_surface_v1_add_listener(dock, &listener, &side));
+    zwlr_layer_surface_v1_set_anchor(dock, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
+        ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT);
+    zwlr_layer_surface_v1_set_size(dock, 42, 0);
+    zwlr_layer_surface_v1_set_exclusive_zone(dock, 42);
+    wl_surface_commit(side.surface);
+    CHECK(wl_display_roundtrip(probe.display) >= 0);
+    CHECK(side.configured && side.width == 42 && side.height == 600 - 36);
+    paint(&side, 0x192234);
+    zwlr_layer_surface_v1_destroy(dock);
+    wl_surface_destroy(side.surface);
+    CHECK(wl_display_roundtrip(probe.display) >= 0);
     char path[256];
     snprintf(path, sizeof(path), "%s/panel", directory);
     FILE *pid = fopen(path, "w");
@@ -323,11 +413,12 @@ static void window_configure(void *data, struct xdg_toplevel *top, int32_t width
         probe->height = height;
     }
     probe->fullscreen = probe->activated = false;
-    probe->maximized = false;
+    probe->maximized = probe->resizing = false;
     uint32_t *state;
     wl_array_for_each(state, states) {
         probe->fullscreen |= *state == XDG_TOPLEVEL_STATE_FULLSCREEN;
         probe->activated |= *state == XDG_TOPLEVEL_STATE_ACTIVATED;
+        probe->resizing |= *state == XDG_TOPLEVEL_STATE_RESIZING;
         probe->maximized |= *state == XDG_TOPLEVEL_STATE_MAXIMIZED;
     }
 }
@@ -385,17 +476,26 @@ static void keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t f
 
 static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial,
                            struct wl_surface *surface, struct wl_array *keys) {
-    (void)data; (void)keyboard; (void)serial; (void)surface; (void)keys;
+    (void)keyboard; (void)surface;
+    struct Probe *probe = data;
+    probe->serial = serial;
+    probe->entered = true;
+    uint32_t *key;
+    wl_array_for_each(key, keys)
+        CHECK(*key != 15 && *key != 21); // no Tab or Y held after a compositor action
 }
 
 static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t serial, struct wl_surface *surface) {
-    (void)data; (void)keyboard; (void)serial; (void)surface;
+    (void)keyboard; (void)serial; (void)surface;
+    ((struct Probe *)data)->entered = false;
 }
 
 static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t serial, uint32_t time,
                          uint32_t code, uint32_t state) {
     (void)keyboard; (void)serial; (void)time;
     struct Probe *probe = data;
+    if (code == 65)
+        ++probe->shortcut;
     if (probe->keymap && code == 30 && state == WL_KEYBOARD_KEY_STATE_PRESSED)
         probe->keypress = true;
 }
@@ -426,7 +526,7 @@ static void seat_name(void *data, struct wl_seat *seat, const char *name) {
 
 static struct xdg_toplevel *open_window(struct Probe *probe, bool frame, const char *app, const char *title) {
     connect_display(probe);
-    CHECK(!probe->layer && !probe->tasks && probe->decorations);
+    CHECK(!probe->layer && !probe->tasks && !probe->control && probe->decorations);
     static const struct wl_seat_listener seat_events = {.capabilities = seat_caps, .name = seat_name};
     CHECK(probe->seat && !wl_seat_add_listener(probe->seat, &seat_events, probe));
     static const struct xdg_surface_listener surface_events = {xdg_configure};
@@ -489,6 +589,11 @@ static void expect_pixel(const char *capture, unsigned x, unsigned y, uint32_t c
     CHECK(false);
 }
 
+#include "authority.h"
+#include "shortcuts.h"
+#include "pointer.h"
+#include "terminal.h"
+
 static void verify(void) {
     char path[256], capture[256];
     snprintf(capture, sizeof(capture), "%s/capture", directory);
@@ -497,7 +602,7 @@ static void verify(void) {
     CHECK(access(path, F_OK) < 0 && errno == ENOENT);
 
     struct Probe probe = {0};
-    struct xdg_toplevel *top = open_window(&probe, true, "tvvt", "Application title");
+    struct xdg_toplevel *top = open_window(&probe, true, "tvvtt", "Application title");
     paint(&probe, 0xd54060);
     CHECK(wl_display_roundtrip(probe.display) >= 0 && probe.activated);
 
@@ -520,6 +625,8 @@ static void verify(void) {
     expect_scene(capture, 0x28a040, 0x936ba5, 0x23364c);
     CHECK(sample(capture, 285, 137) == 0x936ba5);
     expect_task("task-second", "live", active, "Second application");
+    verify_activation(&probe, &second);
+    verify_shortcuts(&probe, &second);
     xdg_toplevel_set_title(second_top, "Minimize");
     CHECK(wl_display_flush(second.display) >= 0);
     expect_task("task-second", "live", hidden, "Minimize");
@@ -540,7 +647,9 @@ static void verify(void) {
     xdg_toplevel_set_title(second_top, "Close");
     while (!second.closing)
         CHECK(wl_display_dispatch(second.display) >= 0);
+    verify_drag(&second);
     wl_display_disconnect(second.display);
+    request_pointer("drop");
     expect_task("task-second", "closed", active | full, "Close");
     expect_scene(capture, 0x28a040, 0xd54060, 0x23364c);
     CHECK(wl_display_roundtrip(probe.display) >= 0 && probe.activated);
@@ -601,6 +710,7 @@ static void verify(void) {
         CHECK(wl_display_dispatch(probe.display) >= 0);
     wl_display_disconnect(probe.display);
     expect_scene(capture, 0x28a040, 0x23364c, 0x23364c);
+    verify_terminal_clipboard();
 }
 
 static bool stop_child(pid_t child) {
@@ -632,16 +742,89 @@ static void inject(int fd, uint32_t kind, int a, int b) {
     CHECK(send(fd, &event, sizeof(event), MSG_NOSIGNAL) == sizeof(event));
 }
 
-static void pointer_step(int fd, unsigned step) {
-    enum { LEFT = 0x110 };
+static void pointer_step(int fd, const char *step) {
+    enum { LEFT = 0x110, MIDDLE = 0x112 };
+    const bool select = !strcmp(step, "terminal-select");
+    if (select || !strcmp(step, "terminal-paste")) {
+        if (select) {
+            inject(fd, TU_SEAT_MOTION, -752, -86);
+            inject(fd, TU_SEAT_BUTTON, LEFT, 1);
+            inject(fd, TU_SEAT_MOTION, 80, 0);
+            inject(fd, TU_SEAT_BUTTON, LEFT, 0);
+        } else {
+            inject(fd, TU_SEAT_KEY, 125, 1); // raise Big Terminal
+            inject(fd, TU_SEAT_KEY, 1, 1);
+            inject(fd, TU_SEAT_KEY, 1, 0);
+            inject(fd, TU_SEAT_KEY, 125, 0);
+        }
+        nanosleep(&(struct timespec){0, 50000000}, NULL);
+        const int key = select ? 46 : 47; // Ctrl+Shift+C or V
+        inject(fd, TU_SEAT_KEY, 29, 1);
+        inject(fd, TU_SEAT_KEY, 42, 1);
+        inject(fd, TU_SEAT_KEY, key, 1);
+        inject(fd, TU_SEAT_KEY, key, 0);
+        inject(fd, TU_SEAT_KEY, 42, 0);
+        inject(fd, TU_SEAT_KEY, 29, 0);
+        if (select) {
+            inject(fd, TU_SEAT_BUTTON, MIDDLE, 1);
+            inject(fd, TU_SEAT_BUTTON, MIDDLE, 0);
+        }
+        return;
+    }
+    if (!strcmp(step, "ctrl-cycle") || !strcmp(step, "ctrl-return")) {
+        inject(fd, TU_SEAT_KEY, 29, 1); // Hold Ctrl through all Tab presses.
+        unsigned count = !strcmp(step, "ctrl-cycle") ? 2 : 1;
+        for (unsigned i = 0; i < count; ++i) {
+            inject(fd, TU_SEAT_KEY, 15, 1);
+            inject(fd, TU_SEAT_KEY, 15, 0);
+        }
+        inject(fd, TU_SEAT_KEY, 29, 0);
+        return;
+    }
+    const bool reverse = !strcmp(step, "alt-tab-back");
+    const bool cycle = !strcmp(step, "alt-tab") || reverse;
+    const bool allow = !strcmp(step, "allow");
+    if (cycle || allow || !strcmp(step, "fire") || !strcmp(step, "inhibit")) {
+        int mod = cycle || allow ? 56 : 0; // Alt
+        int code = cycle ? 15 : allow ? 21 : 65; // Tab, Y or F7
+        if (mod) inject(fd, TU_SEAT_KEY, mod, 1);
+        if (reverse) inject(fd, TU_SEAT_KEY, 42, 1);
+        inject(fd, TU_SEAT_KEY, code, 1);
+        inject(fd, TU_SEAT_KEY, code, 0);
+        if (reverse) inject(fd, TU_SEAT_KEY, 42, 0);
+        if (mod) inject(fd, TU_SEAT_KEY, mod, 0);
+        return;
+    }
+    if (!strcmp(step, "hover") || !strcmp(step, "drag-enter")) {
+        inject(fd, TU_SEAT_MOTION, 1, 0);
+        return;
+    }
+    if (!strcmp(step, "relative")) {
+        inject(fd, TU_SEAT_MOTION, 7, 0);
+        return;
+    }
+    if (!strcmp(step, "press") || !strcmp(step, "drag-begin")) {
+        inject(fd, TU_SEAT_BUTTON, LEFT, 1);
+        return;
+    }
+    if (!strcmp(step, "drag-end")) {
+        inject(fd, TU_SEAT_BUTTON, LEFT, 0);
+        inject(fd, TU_SEAT_MOTION, -1, 0);
+        return;
+    }
+    if (!strcmp(step, "drop")) {
+        inject(fd, TU_SEAT_BUTTON, LEFT, 0);
+        inject(fd, TU_SEAT_MOTION, -8, 0);
+        return;
+    }
     // Start each operation on a different part of the acknowledged frame.
-    if (step == 0) {
+    if (!strcmp(step, "drag")) {
         inject(fd, TU_SEAT_KEY, 30, 1); // evdev KEY_A to the focused window.
         inject(fd, TU_SEAT_KEY, 30, 0);
         inject(fd, TU_SEAT_MOTION, 250, 40); // Title at (350,140).
         inject(fd, TU_SEAT_BUTTON, LEFT, 1);
         inject(fd, TU_SEAT_MOTION, 80, 40);
-    } else if (step == 1) {
+    } else if (!strcmp(step, "resize")) {
         inject(fd, TU_SEAT_MOTION, 448, 140); // Right edge at (878,320).
         inject(fd, TU_SEAT_BUTTON, LEFT, 1);
         inject(fd, TU_SEAT_MOTION, 50, 0);
@@ -651,6 +834,8 @@ static void pointer_step(int fd, unsigned step) {
     }
     inject(fd, TU_SEAT_BUTTON, LEFT, 0);
 }
+
+#include "virtual.h"
 
 static int run_fixture(void) {
     char path[256], capture[256];
@@ -663,7 +848,7 @@ static int run_fixture(void) {
         char fd[16];
         CHECK(!fcntl(seat[1], F_SETFD, 0));
         snprintf(fd, sizeof(fd), "%d", seat[1]);
-        execl("/usr/bin/tunix-compositor", "tunix-compositor", "--socket", "parent", "--size",
+        execl("/usr/bin/twc", "twc", "--socket", "parent", "--size",
               "1024x640", "--capture", capture, "--seat-fd", fd, NULL);
         _exit(127);
     }
@@ -677,18 +862,22 @@ static int run_fixture(void) {
     inject(seat[0], TU_SEAT_MOTION, -412, -220); // Parent starts at (512,320).
     pid_t desktop = fork();
     if (!desktop) {
-        execl("/usr/bin/tunix-desktop", "tunix-desktop", "--socket", "desktop",
+        execl("/usr/bin/tvvt-wc", "tvvt-wc", "--socket", "desktop",
               "--panel", "/usr/bin/tvvt-desktop-probe", NULL);
         _exit(127);
     }
     bool passed = false;
-    static const char *steps[] = {"drag", "resize", "click-close"};
+    static const char *steps[] = {
+        "alt-tab", "alt-tab-back", "ctrl-cycle", "ctrl-return", "inhibit", "allow", "fire", "hover", "relative",
+        "drag-begin", "drag-enter", "drag-end", "press", "drop", "drag", "resize",
+        "click-close", "terminal-select", "terminal-paste",
+    };
     unsigned step = 0;
     for (unsigned tick = 0; desktop > 0 && tick < 500; ++tick) {
         if (step < sizeof(steps) / sizeof(steps[0])) {
             snprintf(path, sizeof(path), "%s/%s", directory, steps[step]);
             if (!stat(path, &info))
-                pointer_step(seat[0], step++);
+                pointer_step(seat[0], steps[step++]);
         }
         snprintf(path, sizeof(path), "%s/result", directory);
         if (!stat(path, &info)) {
@@ -700,11 +889,14 @@ static int run_fixture(void) {
     }
 
     passed &= stop_child(desktop);
+    if (passed)
+        passed = virtual_session(true, seat[0]) && virtual_session(false, seat[0]);
     passed &= stop_child(parent);
     close(seat[0]);
     if (passed) {
         puts("TVVT nested terminal, decorations, panel taskbar and fullscreen passed");
     } else {
+        fprintf(stderr, "Last completed input injection: %u\n", step);
         snprintf(path, sizeof(path), "%s/report", directory);
         FILE *report = fopen(path, "r");
         if (report) {
@@ -717,7 +909,50 @@ static int run_fixture(void) {
     return passed ? 0 : 1;
 }
 
+// Root-only test image. Detect the greeter by process identity and wait for
+// its first frame before failing an owner. This probe has no signed role.
+static pid_t running(const char *name) {
+    struct tunix_process_query query = {.version = TU_PROCESS_INFO_VERSION, .bytes = sizeof(query)};
+    while (!tunix_process_query(&query) && query.count) {
+        for (unsigned i = 0; i < query.count; ++i)
+            if (query.records[i].state == TU_PROCESS_LIVE && !strcmp(query.records[i].name, name))
+                return query.records[i].pid;
+    }
+    return -1;
+}
+
+static int crash_guard(const char *target) {
+    struct tunix_seat_guard guard = {0};
+    if (getuid() || tunix_seat_guard_control(TU_GUARD_INSPECT, &guard) != -1 || errno != EPERM ||
+        tunix_seat_guard_control(TU_GUARD_APPROVE, &guard) != -1 || errno != EPERM)
+        return 77;
+    if (strcmp(target, "display-srv") && strcmp(target, "user-srv") &&
+        strcmp(target, "tvvt-wc") && strcmp(target, "tunix-greeter") &&
+        strcmp(target, "virtio-gpu-drv"))
+        return 77;
+    const struct timespec pause = {0, 50000000};
+    for (int i = 0; i < 300; ++i) {
+        pid_t greeter = running("tunix-greeter");
+        if (greeter > 0) {
+            sleep(1);
+            pid_t pid = running(target);
+            if (pid <= 0 || greeter != running("tunix-greeter") || kill(pid, SIGKILL))
+                return 77;
+            printf("protected crash: %s\n", target);
+            return 0;
+        }
+        nanosleep(&pause, NULL);
+    }
+    return 1;
+}
+
+#include "capture.h"
+
 int main(int argc, char **argv) {
+    if (argc == 2 && (!strcmp(argv[1], "--capture") || !strcmp(argv[1], "--capture-unplug")))
+        return capture_test(!strcmp(argv[1], "--capture-unplug"));
+    if (argc == 3 && !strcmp(argv[1], "--crash-guard"))
+        return crash_guard(argv[2]);
     if (argc == 2 && !strcmp(argv[1], "--terminal-size")) {
         struct winsize size;
         CHECK(!ioctl(STDIN_FILENO, TIOCGWINSZ, &size));
@@ -735,19 +970,43 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (getenv("TVVT_SHELL_CHECK"))
+        return qualify_shell();
     directory = getenv("TVVT_TEST_DIR");
     CHECK(directory);
     if (argc == 2 && !strcmp(argv[1], "--run"))
         return run_fixture();
+    if (getenv("TVVT_VIRTUAL")) {
+        if (argv[0][0] == '-')
+            for (;;)
+                pause();
+        return virtual_panel(!strcmp(getenv("TVVT_VIRTUAL"), "wallpaper"));
+    }
     if (argv[0][0] != '-')
         return panel();
 
     char path[256];
+    snprintf(path, sizeof(path), "%s/completed", directory);
+    if (!access(path, F_OK)) {
+        // The original login shell exited. This must be a fresh PTY on the
+        // same desktop, with its panel and display connection still alive.
+        CHECK(isatty(0) && !getenv("WAYLAND_SOCKET") && getenv("WAYLAND_DISPLAY"));
+        char result[256];
+        snprintf(result, sizeof(result), "%s/result", directory);
+        CHECK(!rename(path, result));
+        for (;;)
+            pause();
+    }
     snprintf(path, sizeof(path), "%s/report", directory);
+    if (!access(path, F_OK))
+        for (;;)
+            pause();
     log_file = fopen(path, "w");
     CHECK(log_file && isatty(0) && !getenv("WAYLAND_SOCKET") && getenv("WAYLAND_DISPLAY"));
     fputs("\033[48;2;35;54;76m\033[2J", stdout);
     fflush(stdout);
+    CHECK(getenv("XDG_CURRENT_DESKTOP") && !strcmp(getenv("XDG_CURRENT_DESKTOP"), "TVVT"));
+    CHECK(getenv("XDG_SESSION_TYPE") && !strcmp(getenv("XDG_SESSION_TYPE"), "wayland"));
     verify();
     fputs("TVVT nested pixel and focus checks passed\n", log_file);
     fclose(log_file);
@@ -757,9 +1016,5 @@ int main(int argc, char **argv) {
     CHECK(result);
     fputs("0\n", result);
     CHECK(!fclose(result));
-    char final[256];
-    snprintf(final, sizeof(final), "%s/result", directory);
-    CHECK(!rename(path, final));
-    for (;;)
-        pause();
+    return 0;
 }

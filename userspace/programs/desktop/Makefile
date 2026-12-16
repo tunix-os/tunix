@@ -1,12 +1,26 @@
-PACKAGES = wlroots-0.20 wayland-server wayland-client pixman-1 xkbcommon freetype2 egl glesv2
+.DEFAULT_GOAL := tvvt-wc
+PACKAGES = libpng wlroots-0.20 wayland-server wayland-client pixman-1 xkbcommon freetype2 egl glesv2
 CPPFLAGS += -DWLR_USE_UNSTABLE $(shell $(PKG_CONFIG) --cflags $(PACKAGES))
 LDLIBS += $(shell $(PKG_CONFIG) --libs $(PACKAGES))
 BUFFER_XML := $(shell $(PKG_CONFIG) --variable=pcfiledir wayland-server)/../../share/tunix-wayland/tunix-buffer-v1.xml
 
 APPEARANCE_XML := $(dir $(BUFFER_XML))tunix-appearance-v1.xml
 
-tunix-desktop: desktop.c tunix-appearance-v1-protocol.c tunix-appearance-v1-server.h appearance_config.h native.c accel.c tunix-buffer-v1-protocol.c tunix-buffer-v1-server.h \
-               native.h accel.h graphics_session.h input.h decorations.h taskbar.h
+SOURCES := desktop.c native.c native_monitor.c native_frame.c frame_stats.c accel.c trace.c output.c workspace.c placement.c tiling.c view.c decorations.c taskbar.c \
+           layer.c overview.c effects.c capture.c screenshot.c idle.c input.c pointer.c shortcuts.c prompt.c appearance.c session.c shell.c
+HEADERS := desktop.h native.h native_internal.h native_topology.h frame_stats.h accel.h graphics_session.h appearance_config.h
+SHELL_XML ?= $(dir $(BUFFER_XML))tvvt-shell-v1.xml
+STAGING := $(shell $(PKG_CONFIG) --variable=pkgdatadir wayland-protocols)/staging
+PROTOCOLS := tunix-appearance-v1 tunix-buffer-v1 tvvt-shell-v1 ext-image-capture-source-v1 ext-foreign-toplevel-list-v1
+
+ext-image-capture-source-v1-protocol.c ext-image-capture-source-v1-server.h: $(STAGING)/ext-image-capture-source/ext-image-capture-source-v1.xml
+ext-foreign-toplevel-list-v1-protocol.c ext-foreign-toplevel-list-v1-server.h: $(STAGING)/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml
+ext-%-v1-protocol.c:
+	wayland-scanner private-code $< $@
+ext-%-v1-server.h:
+	wayland-scanner server-header $< $@
+
+tvvt-wc: $(SOURCES) $(HEADERS) $(addsuffix -protocol.c,$(PROTOCOLS)) $(addsuffix -server.h,$(PROTOCOLS))
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Wall -Wextra -Werror $(LDFLAGS) -o $@ $(filter %.c,$^) $(LDLIBS)
 
 tunix-buffer-v1-protocol.c: $(BUFFER_XML)
@@ -19,4 +33,9 @@ tunix-appearance-v1-protocol.c: $(APPEARANCE_XML)
 	wayland-scanner private-code $< $@
 
 tunix-appearance-v1-server.h: $(APPEARANCE_XML)
+	wayland-scanner server-header $< $@
+
+tvvt-shell-v1-protocol.c: $(SHELL_XML)
+	wayland-scanner private-code $< $@
+tvvt-shell-v1-server.h: $(SHELL_XML)
 	wayland-scanner server-header $< $@

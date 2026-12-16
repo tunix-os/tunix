@@ -8,6 +8,7 @@
 #include <GLES2/gl2ext.h>
 #include <drm_fourcc.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,8 +30,7 @@ struct Accel {
     uint64_t provider;
     EGLDisplay display;
     EGLContext context;
-    EGLImage frame;
-    GLuint target, framebuffer, program, vertices;
+    GLuint program, vertices;
     GLint origin, scale, coords, tint, solid, swizzle, opaque, opacity;
     int width, height, texture_limit;
     PFNGLEGLIMAGETARGETTEXTURE2DOESPROC image_target;
@@ -44,6 +44,7 @@ struct Imported {
     struct wl_resource *resource;
     struct wl_listener release;
     GLuint texture;
+    int leaf;
     bool released;
 };
 
@@ -143,35 +144,61 @@ static void configure_texture(void) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
-static void retire_frame(struct Accel *gpu) {
-    if (gpu->frame)
-        eglDestroyImage(gpu->display, gpu->frame);
-    glDeleteFramebuffers(1, &gpu->framebuffer);
-    glDeleteTextures(1, &gpu->target);
-    gpu->framebuffer = gpu->target = 0;
-    gpu->frame = EGL_NO_IMAGE;
+// Keep the EGL image with the wlroots swapchain buffer. Two monitors with
+// equal dimensions still have distinct contents and independent lifetimes.
+struct AccelTarget {
+    struct wlr_addon addon;
+    EGLDisplay display;
+    EGLImage frame;
+    GLuint texture, framebuffer;
+};
+
+static void retire_target(struct wlr_addon *addon) {
+    struct AccelTarget *target = wl_container_of(addon, target, addon);
+    wlr_addon_finish(addon);
+    if (target->frame)
+        eglDestroyImage(target->display, target->frame);
+    glDeleteFramebuffers(1, &target->framebuffer);
+    glDeleteTextures(1, &target->texture);
+    free(target);
 }
 
-static bool prepare_frame(struct Accel *gpu, int width, int height) {
+static const struct wlr_addon_interface target_impl = {
+    .name = "tvvt scanout", .destroy = retire_target,
+};
+
+static struct AccelTarget *find_target(struct Accel *gpu, struct wlr_buffer *buffer) {
+    struct wlr_addon *addon = wlr_addon_find(&buffer->addons, gpu, &target_impl);
+    return addon ? wl_container_of(addon, (struct AccelTarget *)NULL, addon) : NULL;
+}
+
+static struct AccelTarget *prepare_frame(struct Accel *gpu, struct wlr_buffer *buffer) {
+    const int width = buffer->width, height = buffer->height;
+    struct AccelTarget *target = find_target(gpu, buffer);
+    if (target)
+        return target;
     if (width > gpu->texture_limit || height > gpu->texture_limit)
-        return false;
-    if (gpu->frame && width == gpu->width && height == gpu->height)
-        return true;
-    retire_frame(gpu);
-    glGenTextures(1, &gpu->target);
-    glBindTexture(GL_TEXTURE_2D, gpu->target);
+        return NULL;
+    target = calloc(1, sizeof(*target));
+    if (!target)
+        return NULL;
+    wlr_addon_init(&target->addon, &buffer->addons, gpu, &target_impl);
+    target->display = gpu->display;
+    glGenTextures(1, &target->texture);
+    glBindTexture(GL_TEXTURE_2D, target->texture);
     configure_texture();
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glGenFramebuffers(1, &gpu->framebuffer);
-    glBindFramebuffer(GL_FRAMEBUFFER, gpu->framebuffer);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gpu->target, 0);
-    if (glGetError() || glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-        return false;
-    gpu->frame = eglCreateImage(gpu->display, gpu->context, EGL_GL_TEXTURE_2D,
-                               (EGLClientBuffer)(uintptr_t)gpu->target, NULL);
-    gpu->width = width;
-    gpu->height = height;
-    return gpu->frame != EGL_NO_IMAGE;
+    glGenFramebuffers(1, &target->framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, target->framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target->texture, 0);
+    if (!glGetError() && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE)
+        target->frame = eglCreateImage(gpu->display, gpu->context, EGL_GL_TEXTURE_2D,
+                                       (EGLClientBuffer)(uintptr_t)target->texture, NULL);
+    if (!target->frame) {
+        retire_target(&target->addon);
+        return NULL;
+    }
+    return target;
 }
 
 static void notify_release(struct Imported *buffer) {
@@ -192,10 +219,18 @@ static void free_import(struct wlr_buffer *base) {
     wl_list_remove(&buffer->release.link);
     wlr_buffer_finish(base);
     glDeleteTextures(1, &buffer->texture);
+    close(buffer->leaf);
     free(buffer);
 }
 
 static const struct wlr_buffer_impl import_impl = {.destroy = free_import};
+
+int accel_scanout_leaf(struct Accel *gpu, struct wlr_buffer *base) {
+    if (base->impl != &import_impl)
+        return -1;
+    struct Imported *import = wl_container_of(base, import, base);
+    return import->owner == gpu ? import->leaf : -1;
+}
 
 static void close_resource(struct wl_client *client, struct wl_resource *resource) {
     (void)client;
@@ -226,25 +261,30 @@ static void release_resource(struct wl_resource *resource) {
 static void wire_import(struct wl_client *client, struct wl_resource *object, uint32_t id, int fd) {
     struct Accel *gpu = wl_resource_get_user_data(object);
     struct tunix_render_allocation allocation;
-    if (ioctl(fd, TU_RENDER_DESCRIBE, &allocation) || allocation.provider != gpu->provider ||
+    if (fcntl(fd, F_SETFD, FD_CLOEXEC) || ioctl(fd, TU_RENDER_DESCRIBE, &allocation) || allocation.provider != gpu->provider ||
         allocation.layout.rights != TU_RENDER_SAMPLE || !allocation.layout.width ||
         !allocation.layout.height || allocation.layout.width > (unsigned)gpu->texture_limit ||
         allocation.layout.height > (unsigned)gpu->texture_limit) {
         close(fd);
         goto invalid;
     }
+    // Successful EGL import proves the snapshot was sealed by the render
+    // provider. Merely attenuating a writable leaf to SAMPLE is insufficient.
     EGLImage image = eglImportTunixImageTUNIX(gpu->display, fd);
-    close(fd);
-    if (image == EGL_NO_IMAGE)
+    if (image == EGL_NO_IMAGE) {
+        close(fd);
         goto invalid;
+    }
 
     struct Imported *buffer = calloc(1, sizeof(*buffer));
     if (!buffer) {
+        close(fd);
         eglDestroyImage(gpu->display, image);
         wl_client_post_no_memory(client);
         return;
     }
     buffer->owner = gpu;
+    buffer->leaf = fd;
     wlr_buffer_init(&buffer->base, &import_impl, allocation.layout.width, allocation.layout.height);
     buffer->release.notify = release_import;
     wl_signal_add(&buffer->base.events.release, &buffer->release);
@@ -500,14 +540,17 @@ static struct wlr_render_pass *begin_pass(struct wlr_renderer *renderer, struct 
     struct Accel *gpu = wl_container_of(renderer, gpu, renderer);
     if (options && (options->signal_timeline || options->color_transform))
         return NULL;
-    if (!prepare_frame(gpu, buffer->width, buffer->height))
+    struct AccelTarget *target = prepare_frame(gpu, buffer);
+    if (!target)
         return NULL;
     struct Pass *pass = calloc(1, sizeof(*pass));
     if (!pass)
         return NULL;
     wlr_render_pass_init(&pass->base, &pass_impl);
     pass->owner = gpu;
-    glBindFramebuffer(GL_FRAMEBUFFER, gpu->framebuffer);
+    gpu->width = buffer->width;
+    gpu->height = buffer->height;
+    glBindFramebuffer(GL_FRAMEBUFFER, target->framebuffer);
     glViewport(0, 0, gpu->width, gpu->height);
     return &pass->base;
 }
@@ -528,7 +571,6 @@ static void destroy_renderer(struct wlr_renderer *renderer) {
                 (unsigned long long)gpu->damage_uploads, (unsigned long long)gpu->damage_bytes,
                 (unsigned long long)gpu->whole_bytes);
     if (gpu->context) {
-        retire_frame(gpu);
         glDeleteBuffers(1, &gpu->vertices);
         glDeleteProgram(gpu->program);
         eglMakeCurrent(gpu->display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
@@ -585,17 +627,31 @@ struct wlr_renderer *accel_renderer(struct Accel *gpu) {
     return &gpu->renderer;
 }
 
-bool accel_flush(struct Accel *gpu) {
-    if (!gpu->frame)
-        return false;
+struct AccelTarget *accel_flush(struct Accel *gpu, struct wlr_buffer *buffer) {
     glFlush();
-    return glGetError() == GL_NO_ERROR;
+    return glGetError() == GL_NO_ERROR ? find_target(gpu, buffer) : NULL;
 }
 
-bool accel_present(struct Accel *gpu, const struct tunix_gpu_output *lease, uint64_t *exported) {
+bool accel_read_pixels(struct Accel *gpu, struct wlr_buffer *buffer, uint32_t *pixels) {
+    struct AccelTarget *target = find_target(gpu, buffer);
+    if (!target)
+        return false;
+    // Native targets have their scene origin at texture row zero. GLES2
+    // guarantees RGBA/UNSIGNED_BYTE even without BGRA readback extensions.
+    glBindFramebuffer(GL_FRAMEBUFFER, target->framebuffer);
+    glReadPixels(0, 0, buffer->width, buffer->height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    if (glGetError() != GL_NO_ERROR)
+        return false;
+    const size_t count = (size_t)buffer->width * buffer->height;
+    for (size_t i = 0; i < count; ++i)
+        pixels[i] = 0xff000000u | (__builtin_bswap32(pixels[i]) >> 8);
+    return true;
+}
+
+bool accel_present(const struct AccelTarget *target, const struct tunix_gpu_output *lease, uint64_t *exported) {
     // The event-loop thread flushed this image and will not draw into or
     // destroy it until completion. Export does not require a current context.
-    const int fd = eglExportTunixImageTUNIX(gpu->display, gpu->frame);
+    const int fd = eglExportTunixImageTUNIX(target->display, target->frame);
     if (fd < 0)
         return false;
     if (exported) {

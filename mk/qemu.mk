@@ -80,7 +80,14 @@ endif
 ifeq ($(QEMU_GPU),1)
 QEMU_GPU_WIDTH ?= 1920
 QEMU_GPU_HEIGHT ?= 1080
-QEMU_GPU_FLAGS := -vga none -device pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1,hotplug=off -device $(QEMU_GPU_MODEL),bus=gpurp,iommu_platform=on,max_outputs=1,xres=$(QEMU_GPU_WIDTH),yres=$(QEMU_GPU_HEIGHT)
+QEMU_GPU_FLAGS := -vga none -device pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1,hotplug=off
+# The JSON outputs array gives each virtual connector its own mode. Keep the
+# single-viewer GTK resize path unchanged unless the caller supplies a list.
+ifneq ($(strip $(QEMU_GPU_OUTPUTS)),)
+QEMU_GPU_LAYOUT := --gpu-outputs "$(QEMU_GPU_MODEL)" "$(QEMU_GPU_OUTPUTS)"
+else
+QEMU_GPU_FLAGS += -device $(QEMU_GPU_MODEL),bus=gpurp,iommu_platform=on,max_outputs=1,xres=$(QEMU_GPU_WIDTH),yres=$(QEMU_GPU_HEIGHT)
+endif
 endif
 
 # One reviewed NIC; the wrapper enables and reads back port ACS before boot.
@@ -174,7 +181,7 @@ OVMF_VARS ?= /usr/share/OVMF/OVMF_VARS_4M.fd
 run-uefi run-uefi-headless debug-uefi: check-qemu disk-uefi
 
 run-uefi run-uefi-headless debug-uefi:
-	$(PYTHON) tools/run_qemu.py --uefi $(if $(filter 1,$(QEMU_GPU)),--gpu) $(QEMU_NIC_SETUP) $(if $(filter debug-uefi,$@),--hold) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" -- \
+	$(PYTHON) tools/run_qemu.py --uefi $(if $(filter 1,$(QEMU_GPU)),--gpu $(QEMU_GPU_LAYOUT)) $(QEMU_NIC_SETUP) $(if $(filter debug-uefi,$@),--hold) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" -- \
 	  "$(QEMU)" $(QEMU_COMMON) $(QEMU_GPU_FLAGS) -drive file=$(UEFI_IMAGE),format=raw,if=ide,index=0 -boot c \
 	  -serial mon:stdio $(if $(filter run-uefi-headless debug-uefi,$@),-display $(if $(and $(filter 1,$(QEMU_GPU)),$(filter 1,$(QEMU_VIRGL))),egl-headless,none),$(if $(filter 1,$(QEMU_GPU)),-display $(QEMU_GPU_DISPLAY))) \
 	  $(if $(filter debug-uefi,$@),-S -gdb tcp:127.0.0.1:$(GDB_PORT)) $(QEMU_FLAGS)
@@ -205,9 +212,11 @@ DEMO_DHCP ?= 1
 # Provision the guest daemon independently of host forwarding.
 DEMO_SSH ?= 1
 DEMO_SSH_PORT ?= 2222
-# Absolute coordinates let GTK forward motion without grabbing or warping
-# the host pointer, including on Wayland desktops.
-demo: QEMU_USB_POINTER ?= usb-tablet
+# The USB tablet spans the guest desktop. GTK reports absolute coordinates
+# in just one viewer, with no monitor identity in the HID report. Use relative
+# motion across heads and keep ungrabbed tablet motion for a single viewer.
+qemu_comma := ,
+demo: QEMU_USB_POINTER ?= $(if $(word 2,$(subst $(qemu_comma), ,$(QEMU_GPU_OUTPUTS))),usb-mouse,usb-tablet)
 # Honor an explicit USB_BOOT override for launch and diagnostic comparisons.
 DEMO_USB_BOOT ?= $(if $(filter-out file undefined,$(origin USB_BOOT)),$(USB_BOOT),$(if $(filter none,$(QEMU_IOMMU_PROFILE)),0,1))
 DEMO_ROOT_IMAGE ?= $(abspath $(DEMO_BUILD_DIR)/data/root.img)

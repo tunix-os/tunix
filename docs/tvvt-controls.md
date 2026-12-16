@@ -1,0 +1,148 @@
+# Desktop controls and shortcuts {#tvvt_controls}
+
+The native [TVVT desktop](tvvt.md) starts in stacking mode. Each monitor has
+its own panel reservations, active workspace and fullscreen window. The
+optional [Big Terminal](tvvtt.md) stays on that monitor across workspace
+changes. It never fills a workspace or appears in the taskbar.
+
+## Getting around
+
+| Default | Action |
+| --- | --- |
+| Super+Space | Type a command in the launcher, then press Enter. Escape cancels. |
+| Super+Enter | Open a new terminal window. |
+| Super+Escape | Raise or lower this monitor's Big Terminal. |
+| Alt+Tab / Alt+Shift+Tab | Cycle windows in either direction. |
+| Super+1 … 9 | Select a workspace by its current number. Hold Shift to send a window there. |
+| Super+Page Up / Page Down | Go to the adjacent workspace. Hold Shift to send a window. This reaches workspaces beyond 9. |
+| Super+Shift+Arrow | Move the focused window to another monitor. |
+| Super+W | Show or dismiss the overview. |
+| Super+M / Super+H / Super+F | Maximize, minimize or toggle fullscreen. |
+| Alt+F4 | Ask the focused application window to close. |
+| Super+L / Super+Shift+Q | Lock or log out. |
+| Ctrl+Alt+F12 | Switch between graphics and the text VT. At the login prompt this requests text login. |
+| Ctrl+Alt+Backspace | Exit a running desktop even with broken bindings or a missing panel. |
+
+Each monitor keeps an empty workspace at the end. Move a window there to
+create another. Empty workspaces disappear after use unless named or pinned.
+When a monitor disappears, its workspaces move to a surviving monitor.
+Detached Big Terminals keep their own PTYs for reconnection.
+
+The default row runs left to right. For monitors stacked top to bottom, start
+the session with `TVVT_MONITOR_LAYOUT=column startwayland`. Use `row-reverse`
+or `column-reverse` to reverse the order. A shortcut or panel can change it
+while the desktop runs. Origins follow the logical size of each output,
+including rotation and fractional scale.
+
+In the overview, click a window or press Enter to open it. Escape backs out.
+Drag a thumbnail onto a workspace to move the window.
+
+| Overview keys | Select | With Shift |
+| --- | --- | --- |
+| Left / Right | Adjacent workspace | Send window |
+| Page Up / Page Down | Another monitor | Send window |
+| Tab | Next window | Previous window |
+| Up / Down | Previous or next window | Same |
+
+## Arranging windows
+
+Drag a title bar to move a window. Drag an edge or corner to resize it.
+Dragging near an edge shows a snap preview. Maximized and tiled windows
+use the panel-adjusted area. A fullscreen window covers its panel.
+Floating windows fit the new work area when moved to a smaller monitor
+and regain their preferred size when moved back. If an application's minimum
+size exceeds the work area, the top left stays within reach.
+
+| Default | Action |
+| --- | --- |
+| Super+Arrow | Tile to a half of the available area. |
+| Super+Ctrl+Home / Page Up | Top left / top right quarter. |
+| Super+Ctrl+End / Page Down | Bottom left / bottom right quarter. |
+| Super+B | Toggle this workspace between stacking and binary tiling. |
+| Super+V | Toggle split orientation. |
+| Super+minus / Super+equal | Reduce or increase the split by five percentage points. |
+| Super+X | Swap split children. |
+| Super+Shift+F | Toggle a floating exception. |
+
+## Personal bindings
+
+`tvvt-wc --defaults` prints the shipped bindings. Override individual chords in
+`$XDG_CONFIG_HOME/tvvt-wc/shortcuts.conf` or `~/.config/tvvt-wc/shortcuts.conf`.
+Match the unshifted XKB key name with any of `Super`, `Alt`, `Shift` and `Ctrl`.
+Blank lines and lines starting with `#` are ignored.
+
+```text
+Super+h = off
+Super+g = snap 0,0,65,100
+Super+Shift+g = snap restore
+Super+p = pin-workspace
+Super+Shift+n = rename-workspace Projects
+Super+Ctrl+a = exec tunix-appearance
+Super+Ctrl+b = notify bookmarks
+Super+Ctrl+d = restore-defaults
+Super+Ctrl+v = monitor-layout column
+Super+Ctrl+h = monitor-layout row
+```
+
+Run `tvvt-wc --check-config FILE` and press **Super+Shift+R** to reload.
+A duplicate user binding or invalid action rejects the entire replacement.
+`restore-defaults` resets live bindings and leaves the file intact. If startup
+configuration fails, the compositor uses the defaults. The recovery chord
+Ctrl+Alt+Backspace is reserved. Physical VT switching stays outside the keymap.
+
+| Personal bindings | Effect |
+| --- | --- |
+| `off` | Remove the chord, including a built-in one. |
+| `reload`, `restore-defaults` | Re-read the file or restore the built-in map for this session. |
+| `exec` | Run a local command line. Treat this file like a shell startup file. |
+| `notify` | User-defined action name. A focused application can request approval to receive this action. |
+| `revoke-actions` | Withdraw previously approved action subscriptions. Reload also withdraws them. |
+
+The panel can request desktop actions through its [private connection](tvvt-session.md#shell-state).
+Only local bindings can run arbitrary commands or send a named notification.
+
+| Desktop action | Arguments and scope |
+| --- | --- |
+| `terminal`, `toggle-terminal`, `launcher` | Open a terminal window, raise or lower the Big Terminal, or show the launcher. |
+| `cycle`, `cycle-reverse`, `overview` | Navigate windows or toggle the overview. |
+| `close`, `fullscreen`, `maximize`, `minimize` | Act on the focused window. |
+| `workspace`, `move-workspace` | `previous`, `next` or a positive workspace number on this monitor |
+| `move-monitor` | Send a window to the monitor to the `left`, `right`, `up` or `down`. |
+| `monitor-layout` | Arrange monitors in a `row`, `column`, `row-reverse` or `column-reverse` layout. |
+| `pin-workspace`, `rename-workspace` | Toggle pinned status or supply a name. Rename with no argument clears the name. |
+| `layout`, `split` | `stacking` / `binary` or `horizontal` / `vertical`. Both accept `toggle`. |
+| `floating`, `swap` | Toggle a floating exception or swap the two children of the current split. |
+| `ratio` | Percentage from 1 through 99. Prefix with `+` or `-` for a relative change. Client size hints constrain the result. |
+| `snap` | Direction, corner, `restore`, or `x,y,width,height` in whole percentages of the work area |
+| `scale`, `rotate` | Output scale in percent or rotation in degrees (0, 90, 180, 270) |
+| `power` | `off` requests blanking. Input wakes the output. `on` resumes it. |
+| `lock-style` | Pick `console`, `night` or `light` for the next unlock prompt. |
+| `lock`, `logout` | Request the trusted locker or end the session. |
+| `screenshot`, `region`, `sharing` | Save the output, select a rectangle or review capture grants. |
+
+## Lock, blank and resume
+
+The native greeter asks for the current account's password on unlock.
+A default `make demo` image uses an empty root password, so anyone at the
+console can unlock it by pressing Enter. Set a password with `passwd` or
+boot with `DEMO_LOGIN_POLICY=graphical` to create a regular administrator.
+
+Configure idle timeouts in seconds in the environment that starts the desktop.
+Unset timeouts leave manual control. For example, from a local text login run
+`TVVT_BLANK_SECONDS=300 TVVT_LOCK_SECONDS=600 TVVT_LOCK_STYLE=night startwayland`.
+Choose `console`, `night` or `light`. A panel can request a different style
+without seeing credentials. A visible application may inhibit idle actions.
+Manual lock takes precedence.
+
+## Screenshots and sharing
+
+| Control | Result |
+| --- | --- |
+| Print Screen | Save the current output as a PNG under `$HOME/Pictures`. |
+| Super+Shift+S | Select a rectangle. Escape cancels. |
+| Alt+Y / Alt+S / Escape at the capture prompt | Allow one frame, allow a stream or deny the request. |
+| Super+Shift+P or **Appearance → Sharing → Review shares** | Review sharing. Tab advances, Alt+Y stops a grant, Escape closes the dialog. |
+
+Each approval covers one requester and one output configuration. Changing
+the source or locking the session ends access. See the
+[session interfaces](tvvt-session.md) for the protocol and recovery rules.

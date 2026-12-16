@@ -23,7 +23,7 @@ def collect(text, output, loads, count, cpus, trace, animation=0):
     for case in (f'{app}-{load}' for app in ('gui', 'terminal') for load in loads):
         expected = cpus if case.endswith('-cpu') else 0 if case.endswith('-idle') else 1
         work[case] = work_rows(text, case, expected)
-        if trace and case.startswith('gui-'):
+        if trace:
             collect_timing(text, output, case, 'org.tunix.W9.' + case, count)
     (output / 'w9-work.json').write_text(json.dumps(work, indent=2) + '\n')
     if animation:
@@ -50,6 +50,30 @@ def collect_animation(text, output, count):
     (output / 'w9-animation.json').write_text(json.dumps(cases, indent=2) + '\n')
 
 
+def terminal_frames(text, reads):
+    """Join PTY reads to one distinct dispatch and surface commit each.
+
+    Unlike an application window, a terminal outlives the client and also
+    presents command lines. Discard unrelated commits by timestamp, never
+    by skipping a guessed number of typed characters.
+    """
+    frames = iter(re.findall(r'^W9FRAME tty (.*)$', text, re.MULTILINE))
+    result = []
+    for position, (ordinal, received) in enumerate(reads, 1):
+        for line in frames:
+            row = list(map(int, line.split()))
+            _, _, dispatch, commit, *_ = row
+            if commit < received:
+                continue
+            if dispatch > received:
+                break
+            result.append(row)
+            break
+        if len(result) != position:
+            raise RuntimeError(f'no terminal frame for PTY read {ordinal}')
+    return result
+
+
 def collect_timing(text, output, case, name, count):
     def rows(tag):
         lines = re.findall(rf'^{tag} {re.escape(name)} (.*)$', text, re.MULTILINE)
@@ -59,17 +83,25 @@ def collect_timing(text, output, case, name, count):
         return samples[64:]
 
     stages = {}
-    frame, client = rows('W9FRAME'), rows('W9CLIENT')
+    terminal = case.startswith('terminal-')
+    client = rows('W9READ' if terminal else 'W9CLIENT')
+    frame = terminal_frames(text, client) if terminal else rows('W9FRAME')
     for f, c in zip(frame, client, strict=True):
         _, input_ms, dispatch, commit, uploaded, paint, present, export, retired = f
-        _, received, submitted = c
+        if terminal:
+            _, received = c
+            # The shell and both PTY transfers run outside the compositor.
+            stages.setdefault('desktop_to_pty_read', []).append(received - dispatch)
+            stages.setdefault('pty_read_to_commit', []).append(commit - received)
+        else:
+            _, received, submitted = c
+            stages.setdefault('desktop_to_client', []).append(received - dispatch)
+            stages.setdefault('client_commit', []).append(submitted - received)
+            stages.setdefault('client_to_desktop', []).append(commit - submitted)
         # wl_keyboard's modulo-32-bit ms stamp truncates the input clock.
         input_to_seat = ((dispatch // 1000000 - input_ms) & 0xffffffff) * 1000000
         for label, value in (
                 ('input_stamp_to_desktop', input_to_seat),
-                ('desktop_to_client', received - dispatch),
-                ('client_commit', submitted - received),
-                ('client_to_desktop', commit - submitted),
                 ('upload_and_commit', uploaded - commit),
                 ('commit_to_paint', paint - uploaded),
                 ('compose', present - paint),

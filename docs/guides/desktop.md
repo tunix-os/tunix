@@ -1,0 +1,17 @@
+# Graphics and TVVT {#guide_desktop}
+
+## Using and extending TVVT
+
+- @subpage tvvt_terminal "TVVT desktop"
+- @subpage tvvt_controls "Desktop controls and shortcuts"
+- @subpage tvvtt_guide "The Big Terminal and terminal windows"
+- @subpage tvvt_session "Shell, display and session interfaces"
+- @subpage tvvt_validation "TVVT validation and performance"
+
+## Display providers and graphics libraries
+
+- @subpage md_docs_2display-contract "Native display contract"
+- @subpage md_docs_2display-driver-plan "Native display bring-up"
+- @subpage graphics_render_plan "VirGL, EGL and Wayland"
+- [Testing two accelerated GPU providers](../../tests/display/README.md)
+- @subpage md_docs_2intel-display-reference "Intel display resource discovery"

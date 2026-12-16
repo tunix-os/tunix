@@ -70,7 +70,7 @@ static GLuint compile(GLenum type, const char *text) {
     char message[192];
     GLsizei bytes = 0;
     glGetShaderInfoLog(shader, sizeof(message), &bytes, message);
-    fprintf(stderr, "tunix-compositor: shader compile: %.*s\n", (int)bytes, message);
+    fprintf(stderr, "twc: shader compile: %.*s\n", (int)bytes, message);
     glDeleteShader(shader);
     return 0;
 }
@@ -172,7 +172,7 @@ bool graphics_start(struct Output *output, int scope, unsigned connector) {
     return true;
 
 egl_error:
-    fprintf(stderr, "tunix-compositor: GPU composition setup failed (EGL %#x, GL %#x)\n",
+    fprintf(stderr, "twc: GPU composition setup failed (EGL %#x, GL %#x)\n",
             eglGetError(), glGetError());
     errno = EIO;
 fail: {
