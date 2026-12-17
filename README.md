@@ -21,7 +21,7 @@ sudo apt install build-essential libssl-dev binutils openssl grub-common grub-pc
   grub-efi-amd64-bin ovmf dosfstools mtools e2fsprogs python3 python3-venv \
   python3-mako python3-packaging python3-yaml meson ninja-build bison flex \
   curl xz-utils zstd lzip texinfo pkg-config libglib2.0-dev libpixman-1-dev \
-  libgtk-3-dev gettext gperf sassc
+  libgtk-3-dev gettext gperf sassc cmake libwayland-dev libexpat1-dev
 git submodule update --init -- busybox qemu
 make qemu-build
 make check-tools
@@ -38,10 +38,15 @@ when refreshing those packages.
 
 **Demo recreates its 16 GiB ext2 root on every launch**, including when
 `DEMO_ROOT_IMAGE` points to another file. Log in as `root` with an empty
-password at the graphical greeter to open the TVVT desktop with Waybar and
-zsh. Open **Appearance** from Waybar to customize the panel, window frames, and
-terminal. Press **Super+Space** to run a command or **Super+W** for the
-overview. Run `shutdown` in the guest for an orderly power-off.
+password at the graphical greeter. TVVT starts with the [Quickshell
+panel](docs/tvvt-shell.md) and a full-screen zsh terminal behind your windows.
+Click the clock to change layouts or open **Appearance**. Press **Super+Space**
+to run a command or **Super+W** for the overview. Run `shutdown` in the guest
+for an orderly power-off.
+
+Add `QEMU_VIRGL=1` for accelerated rendering on a VirGL-capable host.
+For a minimalist panel, choose Waybar under **Appearance → Desktop → Panel
+at next login** or start the demo with `DEMO_PANEL=waybar`.
 
 Use `make -j"$(nproc)" demo DEMO_LOGIN_POLICY=demo` for a text login or
 `DEMO_LOGIN_POLICY=graphical` to try first-administrator setup at the graphical

@@ -42,18 +42,37 @@ long bytes_io(Backing& backing, uint64_t offset, void* data, size_t bytes, bool 
         offset / sector >= device.geometry.sectors ||
         bytes / sector > device.geometry.sectors - offset / sector)
         return -TU_EINVAL;
-    block::Io request;
-    auto error = block::submit(
-        device,
-        {write ? block::Operation::write : block::Operation::read, offset / sector,
-         uint32_t(bytes / sector), bytes, block::Service::writeback},
-        write ? data : nullptr, request, backing.owner.epoch() ? &backing.owner : nullptr);
-    if (error != block::Error::none)
-        return error == block::Error::busy || error == block::Error::no_memory ? -TU_EAGAIN
-                                                                               : -TU_EIO;
-    error = block::wait(request, write ? nullptr : data, bytes);
-    const auto released = block::release(request);
-    return error == block::Error::none && released ? 0 : -TU_EIO;
+    const auto transfer = [&](block::Service service) -> long {
+        block::Io request;
+        const auto submitted = block::submit(
+            device,
+            {write ? block::Operation::write : block::Operation::read, offset / sector,
+             uint32_t(bytes / sector), bytes, service},
+            write ? data : nullptr, request, backing.owner.epoch() ? &backing.owner : nullptr);
+        if (submitted != block::Error::none)
+            return submitted == block::Error::busy || submitted == block::Error::no_memory
+                       ? -TU_EAGAIN
+                       : -TU_EIO;
+        // EAGAIN always means no ticket. Never retry an accepted request.
+        const auto result = block::wait(request, write ? nullptr : data, bytes);
+        const bool released = block::release(request);
+        return result == block::Error::none && released ? 0 : -TU_EIO;
+    };
+    if (write)
+        return transfer(block::Service::writeback);
+
+    // Cold directory and inode lookups can overlap on many CPUs. Use the
+    // ordinary queue first, just like a parallel file-data read. Only a
+    // refused request borrows prepaid storage, one reader per backing at
+    // a time through ticket release so writeback can still make progress.
+    const auto result = transfer(block::Service::ordinary);
+    if (result != -TU_EAGAIN || bytes > block::Queue::reserve_bytes)
+        return result;
+    if (!backing.readers.lock())
+        return -TU_EINTR;
+    const auto retry = transfer(block::Service::writeback);
+    backing.readers.unlock();
+    return retry;
 }
 
 template<class Write> long writable_runs(Backing& backing, uint64_t page, const void* data,
@@ -247,7 +266,11 @@ long device_read_ranges(Object& object, const block::ReadSpan* spans, unsigned c
     // gather storage on contention; the prepaid buffer guarantees progress
     // when the scratch allocator cannot supply another borrower.
     memory::ScratchAllocation private_buffer;
-    if (!backing.readers.try_lock()) {
+    if (admission == ReadAdmission::progress) {
+        // Share the single prepaid read path with physical cache misses.
+        if (!backing.readers.lock())
+            return -TU_EINTR;
+    } else if (!backing.readers.try_lock()) {
         size_t bytes = 0;
         const auto limit = backing.transfer_pages * page_size;
         for (unsigned i = 0; i < count && bytes < limit; ++i)
@@ -263,7 +286,7 @@ long device_read_ranges(Object& object, const block::ReadSpan* spans, unsigned c
     block::detail::RangeWindow<false, block::ReadSpan> window(
         *backing.device, spans, count, buffer.base, buffer.count * page_size, depth,
         owner ? &backing.owner : nullptr, x86::copy_ram, service,
-        admission != ReadAdmission::parallel);
+        admission != ReadAdmission::parallel && !private_buffer.base);
     const auto result = window.finish();
     if (private_buffer.base)
         memory::release_scratch(private_buffer);

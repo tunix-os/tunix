@@ -4,6 +4,7 @@
 #include <sys/resource.h>
 #include "wait_internal.hpp"
 #include <tunix/sync.h>
+#include <tunix/stack.h>
 #include <tunix/mount_namespace.h>
 #include <tunix/service.h>
 #include <tunix/affinity.h>
@@ -415,6 +416,8 @@ long launch(Control* c, void* top, int (*fn)(void*), const tunix_sched_param* sc
 
 bool allocate_stack(Control* c, const Attribute& a, void*& top) {
     if (a.stack) {
+        c->stack_base = a.stack;
+        c->usable_bytes = a.size;
         top = reinterpret_cast<void*>((uintptr_t(a.stack) + a.size) & ~uintptr_t(15));
         return true;
     }
@@ -427,6 +430,8 @@ bool allocate_stack(Control* c, const Attribute& a, void*& top) {
     const auto bottom = uintptr_t(c->stack_mapping) + guard;
     if (fail_allocation() || raw(TU_MPROTECT, bottom, size, PROT_READ | PROT_WRITE))
         return false;
+    c->stack_base = reinterpret_cast<void*>(bottom);
+    c->usable_bytes = size;
     top = reinterpret_cast<void*>(bottom + size);
     return true;
 }
@@ -973,6 +978,40 @@ int pthread_detach(pthread_t id) {
     if (!error)
         notify_reaper();
     return error;
+}
+
+int pthread_getattr_np(pthread_t id, pthread_attr_t* out) {
+    if (!out)
+        return EINVAL;
+    Attribute value = defaults();
+    registry.lock();
+    const auto* c = lookup(id);
+    if (!c || c->life != Life::running) {
+        registry.unlock();
+        return ESRCH;
+    }
+    value.detached = c->reclaimer == Reclaimer::detached;
+    value.stack = c->stack_base;
+    value.size = c->usable_bytes;
+    value.guard = c->stack_mapping ? c->stack_bytes - value.size : 0;
+    registry.unlock();
+
+    // A moving guard and RLIMIT_STACK determine growth of the initial
+    // thread. Neither the startup argument pointer nor a default size does.
+    if (!value.size) {
+        tunix_stack_extent extent;
+        if (auto result = raw(TU_ARCH_PRCTL, TU_ARCH_MAIN_STACK, uintptr_t(&extent)))
+            return int(-result);
+        value.stack = reinterpret_cast<void*>(extent.base);
+        value.size = extent.bytes;
+    }
+    sched_param param{};
+    if (auto error = pthread_getschedparam(id, &value.scheduling.policy, &param))
+        return error;
+    value.scheduling.priority = param.sched_priority;
+    memset(out, 0, sizeof(*out));
+    memcpy(out, &value, sizeof(value));
+    return 0;
 }
 
 int pthread_attr_init(pthread_attr_t* a) {

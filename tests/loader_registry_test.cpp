@@ -3,7 +3,63 @@
 #include <cstdio>
 using tunix::loader::Registry;
 
+// Both startup relocations and dlopen/dlsym use the same checked SysV table.
+// Force collisions so a match must follow links past undefined and hidden
+// symbols. Treat a corrupt chain as an error, distinct from a normal miss.
+static void symbol_index() {
+    using namespace tunix::loader;
+    uint32_t words[] = {1, 5, 1, 0, 2, 3, 4, 0};
+    Phdr load{};
+    load.type = 1;
+    load.flags = 4;
+    load.memory_bytes = sizeof(words);
+    const Dynamic dynamic[] = {{4, 0}, {0, 0}};
+    Symbol symbols[] = {{}, {1, 16, 0, 0, 0, 0}, {1, 16, 2, 1, 0, 0},
+                        {6, 16, 0, 1, 0, 0}, {1, 16, 0, 1, 0, 0}};
+    const char strings[] = "\0name\0other";
+    Object image{};
+    image.base = reinterpret_cast<uintptr_t>(words);
+    image.phdr = &load;
+    image.count = 1;
+    image.dynamic = dynamic;
+    image.dynamic_count = 2;
+    image.symbols = symbols;
+    image.symbol_count = 5;
+    image.strings = strings;
+    image.string_bytes = sizeof(strings);
+    SymbolTable table;
+    const Symbol* match;
+    const auto lookup = [&](const char* name) {
+        return table.find(image, name, elf_hash(name), match);
+    };
+
+    assert(elf_hash("printf") == 0x77905a6);
+    assert(table.bind(image));
+    assert(lookup("name") && match == &symbols[4]);
+    assert(lookup("other") && match == &symbols[3]);
+    assert(lookup("missing") && !match);
+    words[7] = 1;
+    assert(!lookup("missing"));
+    words[7] = 5;
+    assert(!lookup("missing"));
+    words[7] = 0;
+    --image.string_bytes;
+    assert(!lookup("other"));
+    ++image.string_bytes;
+    symbols[4].name = sizeof(strings);
+    assert(!lookup("name"));
+    --load.memory_bytes;
+    assert(!table.bind(image) && !lookup("other"));
+    ++load.memory_bytes;
+    words[0] = 0;
+    assert(!table.bind(image));
+    words[0] = 1;
+    words[1] = 6;
+    assert(!table.bind(image));
+}
+
 int main() {
+    symbol_index();
     Registry r;
     auto library = r.reserve(1), dependency = r.reserve(1);
     assert(library == 0 && dependency == 1 && r.depend(library, dependency));

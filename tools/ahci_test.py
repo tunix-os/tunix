@@ -25,6 +25,8 @@ import root_image
 import uefi
 
 
+QT_PRODUCTS = ('qt6', 'qt6-egl', 'quickshell', 'quickshell-egl')
+
 FAILURE_MODES = {'io-error': 1, 'timeout': 2, 'iommu-fault': 3,
                  'requester-fault': 4, 'flush-error': 5}
 
@@ -188,6 +190,10 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         commands = [('test-tvvt-desktop', 'TVVT nested terminal, decorations, panel taskbar and fullscreen passed')]
         if native_product == 'tvvt-upgrade':
             commands.insert(0, ('test-tvvt-upgrade', 'TVVT native package upgrade passed'))
+    elif native_product in QT_PRODUCTS:
+        product = native_product.removesuffix('-egl')
+        option = ' egl' if native_product.endswith('-egl') else ''
+        commands = [(f'test-{product}{option}', f'{product} Tunix qualification passed')]
     elif native_product == 'driver-sdk':
         commands = [('native-build', 'Native driver SDK qualification passed')]
     elif native_product:
@@ -221,10 +227,11 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             key = {'/': 'slash', '-': 'minus', ' ': 'spc', '\n': 'ret'}.get(char, char)
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
-        long_native = native_product and native_product not in ('mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade')
+        long_native = native_product and native_product not in ('mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
         deadline = time.monotonic() + (14400 if native_product == "cmake" else 3600 if long_native else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
         cursor = start
         transcript = bytearray()
+        qt_key = False
         while time.monotonic() < deadline:
             with serial.open('rb') as console:
                 console.seek(cursor)
@@ -239,6 +246,12 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             if native_product and len(transcript) > 65536:
                 del transcript[:-65536]
             observed = SGR.sub(b'', transcript).decode(errors='replace')
+            if native_product in QT_PRODUCTS:
+                if 'tunix virgl:' in observed or 'refused VirGL' in observed:
+                    raise RuntimeError('Qt graphics operation failed: ' + observed)
+                if not qt_key and ('Qt Widgets raster frame' in observed or 'QS clipboard ready' in observed):
+                    qmp_commands(qmp, [('send-key', {'hold-time': 20, 'keys': [{'type': 'qcode', 'data': 'a'}]})])
+                    qt_key = True
             if any(failure in observed for failure in failures):
                 raise RuntimeError('SDK guest fixture failed: ' + observed)
             if has_shell_prompt(observed) and marker not in observed:
@@ -412,7 +425,7 @@ def run(args):
         from wayland_latency import renderer_helpers
         args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
     clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa',
-                                               'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade')
+                                               'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
     if args.wayland_greeter:
@@ -518,7 +531,7 @@ def run(args):
                                'outputs': [{'name': 'Primary', 'xres': 1920, 'yres': 1080},
                                            {'name': 'Side', 'xres': 1280, 'yres': 800}]})
 
-        if args.wayland_output or args.wayland_seat or (args.wayland_login and args.tvvt_native != 'egl'):
+        if args.native_product in ('qt6', 'quickshell') or args.wayland_output or args.wayland_seat or (args.wayland_login and args.tvvt_native != 'egl'):
             resolution = 'xres=1920,yres=1080' if args.wayland_login else 'xres=1280,yres=800'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', graphics_device('virtio-vga', resolution)]
@@ -534,7 +547,7 @@ def run(args):
             command += ['-device', 'pcie-root-port,id=usbrp,bus=pcie.0,addr=6,chassis=6',
                         '-device', 'qemu-xhci,id=usb,bus=usbrp,addr=0,msi=on,msix=off',
                         '-device', 'usb-mouse,bus=usb.0,port=1']
-        if args.mesa_virgl or args.wayland_egl or args.wayland_latency or args.tvvt_native == 'egl':
+        if args.native_product in ('qt6-egl', 'quickshell-egl') or args.mesa_virgl or args.wayland_egl or args.wayland_latency or args.tvvt_native == 'egl':
             command[command.index('-display') + 1] = 'egl-headless'
             command += ['-vga', 'none', '-device', 'pcie-root-port,id=gpurp,bus=pcie.0,addr=2,chassis=1',
                         '-device', graphics_device('virtio-vga-gl', 'xres=1920,yres=1080'),
@@ -617,7 +630,7 @@ def run(args):
             if guest:
                 guest.close()
             try:
-                gpu_port = (2,) if args.mesa_virgl or args.wayland_output or args.wayland_egl or args.wayland_seat or args.wayland_login or args.wayland_latency else ()
+                gpu_port = (2,) if args.native_product in QT_PRODUCTS or args.mesa_virgl or args.wayland_output or args.wayland_egl or args.wayland_seat or args.wayland_login or args.wayland_latency else ()
                 nic_port = (3,) if args.nic else ()
                 storage_ports = (5, 6) if args.multi_controller else (5,)
                 usb_port = (6,) if args.wayland_seat or args.wayland_greeter or args.tvvt_native else ()
@@ -638,6 +651,8 @@ def run(args):
                     monitor.close()
                 qmp_commands(qmp, [('cont', {})])
                 deadline = time.monotonic() + (420 if args.login_fixture or args.wayland_latency else 90)
+                if args.tvvt_panel_profile:
+                    deadline += args.tvvt_panel_profile
                 captured_egl = False
                 captured_wayland = False
                 captured_glfw = False
@@ -677,6 +692,7 @@ def run(args):
                                 measure_tunix(args, process, affinity, work, qmp, qtest, x=x, y=y, **case)
                         login = NativeDesktopFixture(qmp, serial, args.uefi, work, args.tvvt_native,
                                                      args.tvvt_native_panel, measure, apps=args.tvvt_apps,
+                                                     panel_profile=args.tvvt_panel_profile,
                                                      interactive_samples=args.tvvt_interactive_samples,
                                                      workers=args.build_cpus, loads=args.tvvt_w9_load,
                                                      w9_trace=args.tvvt_w9_trace, tuning=args.sysctl,
@@ -849,8 +865,9 @@ def run(args):
                                  'init: signed NIC service ready' in text)
                     cache_ready = (args.production or args.profile != 'normal' or
                                    'ahci-test: shared metadata cache and real SATA writeback/flush passed' in text)
-                    reserve_ready = (args.production or args.profile != 'normal' or
-                                     'ahci-test: reserved writeback completed with normal slots full and staging allocation denied' in text)
+                    reserve_ready = (args.production or args.profile != 'normal' or (
+                        'ahci-test: cold metadata read with all progress slots held passed' in text and
+                        'ahci-test: reserved writeback completed with normal slots full and staging allocation denied' in text))
                     media_ready = (args.profile != 'partitions' or
                                    'partition-test: stable media admission, stale cache invalidation and last-slice exclusion passed' in text and
                                    'partition-test: exclusive writable epochs, unaligned writes, flush and reopen passed' in text and
@@ -1052,6 +1069,16 @@ def run(args):
                                     if affinity:
                                         affinity["measurement_end"] = verify_affinity(process, affinity)
                                         (args.output / (label + ".affinity.json")).write_text(json.dumps(affinity, indent=2))
+                            if args.tvvt_native:
+                                # The desktop tests stop QEMU after returning to a
+                                # non-root VT. A successful close gives no durable
+                                # write guarantee. Persist the marker and directory
+                                # explicitly before independent offline inspection.
+                                from httpget_fixture import guest_command
+                                sync = f'/usr/bin/sync {destination} {Path(destination).parent}'
+                                report = guest_command(qmp, serial, sync + '; echo persisted:$?', timeout=15)
+                                if 'persisted:0' not in report.splitlines():
+                                    raise RuntimeError('desktop fixture sync failed: ' + report)
                             if args.fsbench_crash:
                                 import httpget_fixture
                                 httpget_fixture.crash_point(qmp, serial)
@@ -1123,7 +1150,10 @@ def run(args):
                         time.sleep(.1)
                     else:
                         raise RuntimeError('native CMake guest failed to power off')
-                    if b'filesystems frozen and clean; ACPI ' not in serial.read_bytes():
+                    shutdown_log = serial.read_bytes()
+                    if re.search(rb'network-srv: socket owner=\d+ protocol failure', shutdown_log):
+                        raise RuntimeError('network owner failed before clean shutdown')
+                    if b'filesystems frozen and clean; ACPI ' not in shutdown_log:
                         raise RuntimeError('guest omitted its clean filesystem shutdown marker')
                 # Stop the emulator before independent host-side inspection.
                 process.kill()
@@ -1170,7 +1200,7 @@ def run(args):
                         if n:
                             assert disk_digest(path) == original_hashes[n]
                         else:
-                            if clean_shutdown or args.tvvt_interactive_samples:
+                            if clean_shutdown or args.tvvt_native:
                                 # e2fsprogs accepts an offset IO option. Inspect the
                                 # stopped multi-GiB scratch image in place.
                                 raw = str(path) + '?offset=' + str(2048 * 512)
@@ -1196,6 +1226,8 @@ def run(args):
                                 assert login.done
                                 if args.tvvt_capture:
                                     login.verify_screenshots(raw)
+                                if args.tvvt_panel_profile and args.tvvt_key_latency:
+                                    login.collect_panel_keys(raw)
                                 if args.wayland_disk_driver:
                                     assert "authenticated disk image /usr/libexec/drivers/virtio-gpu-drv" in text
                                 if args.wayland_second_gpu:
@@ -1363,12 +1395,14 @@ if __name__ == '__main__':
     parser.add_argument('--wayland-second-gpu', action='store_true')
     parser.add_argument('--wayland-disk-driver', action='store_true')
     parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
-    parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar'), default='none')
+    parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar', 'quickshell'), default='none')
     parser.add_argument('--tvvt-guard', action='store_true')
     parser.add_argument('--tvvt-capture', action='store_true')
     parser.add_argument('--tvvt-extended', action='store_true')
     parser.add_argument('--tvvt-hotplug', action='store_true')
     parser.add_argument('--tvvt-force-compose', action='store_true')
+    parser.add_argument('--tvvt-panel-profile', type=int, nargs='?', const=4, metavar='SECONDS',
+                        help='sample panel idle counters before input (default 4 seconds)')
     parser.add_argument('--tvvt-native-latency', action='store_true')
     parser.add_argument('--tvvt-interactive-samples', type=int, default=0,
                         help='run desktop GUI and terminal latency cases with and without CPU load')
@@ -1414,7 +1448,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade'))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
     parser.add_argument('--wayland-output', action='store_true')
     parser.add_argument('--wayland-seat', action='store_true')
     parser.add_argument('--wayland-latency-trace', action='store_true')
@@ -1487,11 +1521,17 @@ if __name__ == '__main__':
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
+    if args.tvvt_panel_profile is not None:
+        if not args.tvvt_interactive_samples:
+            parser.error('--tvvt-panel-profile requires an interactive benchmark')
+        # libwayland's event timer takes a signed int number of milliseconds.
+        if not 1 <= args.tvvt_panel_profile <= 2147483647 // 1000:
+            parser.error('panel idle duration must fit a positive signed 32-bit millisecond timer')
     if args.tvvt_native_latency and args.tvvt_native != 'egl' and not args.tvvt_interactive_samples:
         parser.error('the native TVVT latency fixture requires --tvvt-native egl')
     if args.tvvt_interactive_samples and (args.tvvt_interactive_samples < 1 or
-            not args.tvvt_native or not args.tvvt_native_latency or args.tvvt_native_panel != 'waybar'):
-        parser.error('--tvvt-interactive-samples requires a positive count, native latency and Waybar')
+            not args.tvvt_native or not args.tvvt_native_latency or args.tvvt_native_panel not in ('waybar', 'quickshell')):
+        parser.error('--tvvt-interactive-samples requires a positive count, native latency and a production panel')
     if args.tvvt_w9_load and (not args.tvvt_interactive_samples or
             len(args.tvvt_w9_load) != len(set(args.tvvt_w9_load)) or
             (set(args.tvvt_w9_load) & {'gpu', 'glmark'} and args.tvvt_native != 'egl')):

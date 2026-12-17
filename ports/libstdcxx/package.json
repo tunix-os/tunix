@@ -12,7 +12,10 @@
     "libgcc",
     "libm"
   ],
-  "host_tools": [],
+  "host_tools": ["grep"],
+  "install_commands": [
+    ["grep", "-qx", "#define _GLIBCXX_USE_CLOCK_MONOTONIC 1", "{destdir}/usr/include/c++/15.2.0/x86_64-unknown-tunix/bits/c++config.h"]
+  ],
   "package_name": "libstdc++6",
   "provides": [
     "libstdcxx"
@@ -35,5 +38,5 @@
       ]
     }
   },
-  "package_revision": 1
+  "package_revision": 2
 }

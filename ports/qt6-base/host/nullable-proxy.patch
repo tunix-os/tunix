@@ -1,0 +1,13 @@
+QTBUG-145022. A nullable Wayland object has neither a listener nor user data.
+
+--- a/src/tools/qtwaylandscanner/qtwaylandscanner.cpp
++++ b/src/tools/qtwaylandscanner/qtwaylandscanner.cpp
+@@ -1163,6 +1163,8 @@
+ 
+             printf("    %s *%s::fromObject(struct ::%s *object)\n", interfaceName, interfaceName, interfaceName);
+             printf("    {\n");
++            printf("        if (!object)\n");
++            printf("            return nullptr;\n");
+             if (hasEvents) {
+                 printf("        if (wl_proxy_get_listener((struct ::wl_proxy *)object) != (void *)&m_%s_listener)\n", interfaceName);
+                 printf("            return nullptr;\n");

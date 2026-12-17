@@ -1424,9 +1424,41 @@ class Runtime {
                 runtime.notify_all();
         }
 
+        // Run at a configuration barrier or after all owners have joined.
+        // A datagram waiting for an IPv4 ID, or a partially sent TCP train,
+        // still pins the source owner's pool even when every lane is empty.
+        void discard_handoffs() {
+            discard_backlog();
+            for (unsigned from = 0; from < runtime.worker_count_; ++from) {
+                pending[from].datagram.packet.reset();
+                pending[from].stream.packet.reset();
+                incoming_tcp[from].packet.reset();
+                Output out;
+                while (runtime.output_[from][index].pop(out))
+                    out.packet.reset();
+                while (runtime.stream_output_[from][index].pop(out))
+                    out.packet.reset();
+                Delivery<Pool> input;
+                while (runtime.input_[from][index].pop(input))
+                    input.payload.reset();
+                udp::Delivery<Pool, IPv6Family> input6;
+                while (runtime.input6_[from][index].pop(input6))
+                    input6.payload.reset();
+                TcpInput tcp;
+                while (runtime.tcp_input_[from][index].pop(tcp))
+                    tcp.packet.reset();
+                FrameInput frame;
+                while (runtime.frames_[from][index].pop(frame))
+                    frame.packet.reset();
+                Error error;
+                while (runtime.errors_[from][index].pop(error)) {
+                }
+            }
+        }
+
         // Administrative work never runs under packet-path locks. Each owner
         // acknowledges a phase only after all ordinary callbacks have returned.
-        void configuration_boundary(PendingOutput* pending) {
+        void configuration_boundary() {
             for (;;) {
                 const auto stamp = __atomic_load_n(&runtime.configuration_phase_, __ATOMIC_ACQUIRE);
                 const auto phase = stamp & 3;
@@ -1435,38 +1467,13 @@ class Runtime {
                 if (__atomic_load_n(&runtime.configuration_ack_[index], __ATOMIC_RELAXED) !=
                     stamp) {
                     if (phase == 2) {
-                        discard_backlog();
                         for (auto& link : links)
                             if (link.internet) {
                                 link.internet->discard_output();
                                 if (link.ipv6)
                                     link.ipv6->discard_output();
                             }
-                        for (unsigned from = 0; from < runtime.worker_count_; ++from) {
-                            pending[from].datagram.packet.reset();
-                            pending[from].stream.packet.reset();
-                            incoming_tcp[from].packet.reset();
-                            Output out;
-                            while (runtime.output_[from][index].pop(out))
-                                out.packet.reset();
-                            while (runtime.stream_output_[from][index].pop(out))
-                                out.packet.reset();
-                            Delivery<Pool> input;
-                            while (runtime.input_[from][index].pop(input))
-                                input.payload.reset();
-                            udp::Delivery<Pool, IPv6Family> input6;
-                            while (runtime.input6_[from][index].pop(input6))
-                                input6.payload.reset();
-                            TcpInput tcp;
-                            while (runtime.tcp_input_[from][index].pop(tcp))
-                                tcp.packet.reset();
-                            FrameInput frame;
-                            while (runtime.frames_[from][index].pop(frame))
-                                frame.packet.reset();
-                            Error error;
-                            while (runtime.errors_[from][index].pop(error)) {
-                            }
-                        }
+                        discard_handoffs();
                         bool retired = true;
                         for (auto& link : links)
                             if (link.transport) {
@@ -1937,7 +1944,7 @@ class Runtime {
                         fatal();
                     recovery_fenced = true;
                 }
-                configuration_boundary(pending.begin());
+                configuration_boundary();
                 refresh6();
                 receive_pool.collect();
                 // These cache operations cannot allocate or wait. Growth/fresh
@@ -3753,37 +3760,18 @@ public:
         // ledger. Joined workers cannot retain a live pointer into new backing.
         if (control(socket::Control::unbind_provider) < 0)
             _exit(1);
-        // Join all producers before destroying sockets, queues, then pools.
-        for (unsigned from = 0; from < worker_count_; ++from)
-            for (unsigned to = 0; to < worker_count_; ++to) {
-                Delivery<Pool> in;
-                while (input_[from][to].pop(in)) {
-                }
-                udp::Delivery<Pool, IPv6Family> six;
-                while (input6_[from][to].pop(six)) {
-                }
-                TcpInput stream;
-                while (tcp_input_[from][to].pop(stream)) {
-                }
-                Output out;
-                while (output_[from][to].pop(out)) {
-                }
-                while (stream_output_[from][to].pop(out)) {
-                }
-                FrameInput frame;
-                while (frames_[from][to].pop(frame)) {
-                }
-            }
+        // Return each consumer's retained packets before retiring any source
+        // pool. A worker destructor runs too late for cross-owner references.
+        for (unsigned i = 0; i < worker_count_; ++i)
+            workers_[i]->discard_handoffs();
         tcp_directory_.close_listeners();
         tcp_directory6_.close_listeners();
         for (unsigned i = 0; i < worker_count_; ++i) {
             auto* w = workers_[i];
-            for (auto& in : w->incoming_tcp) in.packet.reset();
             w->server.clear();
             w->streams.clear();
             w->server6.clear();
             w->streams6.clear();
-            w->discard_backlog();
             w->receive_pool.close();
         }
         __atomic_store_n(&refiller_stop_, true, __ATOMIC_RELEASE);

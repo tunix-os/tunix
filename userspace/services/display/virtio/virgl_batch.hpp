@@ -10,6 +10,22 @@ namespace tunix::display::virtio {
  * and command-buffer transfers are outside this profile. */
 enum class VirglUse { sample, surface, vertex, index, uniform };
 
+// Private 2D images use linear, uncompressed rows. Glyph atlases often
+// contain only coverage. Charge, validate and transfer their actual pitch.
+constexpr unsigned virgl_color_bytes(unsigned format) {
+    switch (format) {
+    case 9:  // L8_UNORM
+    case 10: // A8_UNORM
+    case 64: return 1; // R8_UNORM
+    case 12: // L8A8_UNORM
+    case 65: return 2; // R8G8_UNORM
+    case 1:  // B8G8R8A8_UNORM
+    case 2:  // B8G8R8X8_UNORM
+    case 67: return 4; // R8G8B8A8_UNORM
+    default: return 0;
+    }
+}
+
 // VirGL's wire formats for depth, stencil and packed depth/stencil.
 // These resources are private framebuffer attachments.
 constexpr unsigned virgl_depth_bytes(unsigned format) {

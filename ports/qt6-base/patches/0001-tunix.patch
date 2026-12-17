@@ -1,0 +1,972 @@
+--- a/cmake/QtMkspecHelpers.cmake
++++ b/cmake/QtMkspecHelpers.cmake
+@@ -105,6 +105,8 @@
+                  set(QT_DEFAULT_MKSPEC solaris-cc)
+             endif()
+         endif()
++    elseif(TUNIX)
++        set(QT_DEFAULT_MKSPEC tunix-g++)
+     elseif(HURD)
+         set(QT_DEFAULT_MKSPEC hurd-g++)
+     endif()
+--- a/cmake/QtPlatformSupport.cmake
++++ b/cmake/QtPlatformSupport.cmake
+@@ -41,6 +41,10 @@
+     set(OPENBSD 1)
+ else()
+     set(OPENBSD 0)
++endif()
++
++if(CMAKE_SYSTEM_NAME STREQUAL "Tunix")
++    set(TUNIX 1)
+ endif()
+ 
+ if(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+--- /dev/null
++++ b/mkspecs/tunix-g++/qmake.conf
+@@ -0,0 +1,12 @@
++# SPDX-License-Identifier: BSD-3-Clause
++MAKEFILE_GENERATOR = UNIX
++QMAKE_PLATFORM += tunix
++include(../common/unix.conf)
++include(../common/gcc-base-unix.conf)
++include(../common/g++-unix.conf)
++QMAKE_CFLAGS_THREAD += -D_REENTRANT
++QMAKE_CXXFLAGS_THREAD += $$QMAKE_CFLAGS_THREAD
++QMAKE_LIBS_OPENGL_ES2 = -lGLESv2
++QMAKE_LIBS_EGL = -lEGL
++QMAKE_LIBS_THREAD = -pthread
++load(qt_config)
+--- /dev/null
++++ b/mkspecs/tunix-g++/qplatformdefs.h
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: BSD-3-Clause
++#pragma once
++#include "qglobal.h"
++#include <unistd.h>
++#include <pthread.h>
++#include <dirent.h>
++#include <fcntl.h>
++#include <grp.h>
++#include <pwd.h>
++#include <signal.h>
++#include <dlfcn.h>
++#include <sys/types.h>
++#include <sys/ioctl.h>
++#include <sys/ipc.h>
++#include <sys/time.h>
++#include <sys/shm.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/wait.h>
++#include <netinet/in.h>
++#include "../common/posix/qplatformdefs.h"
++
++// Tunix off_t and stat already use 64-bit file offsets.
++#undef QT_OPEN_LARGEFILE
++#define QT_OPEN_LARGEFILE 0
+--- a/src/3rdparty/forkfd/forkfd.h
++++ b/src/3rdparty/forkfd/forkfd.h
+@@ -27,6 +27,7 @@
+ 
+ #include <fcntl.h>
+ #include <stdint.h>
++#include <sys/resource.h>
+ #include <sys/wait.h>
+ #include <unistd.h> // to get the POSIX flags
+ 
+--- a/src/corelib/CMakeLists.txt
++++ b/src/corelib/CMakeLists.txt
+@@ -834,9 +834,14 @@
+         thread/qmutex_mac.cpp
+ )
+ 
+-qt_internal_extend_target(Core CONDITION QT_FEATURE_thread AND UNIX AND NOT APPLE AND NOT LINUX
++qt_internal_extend_target(Core CONDITION QT_FEATURE_thread AND UNIX AND NOT APPLE AND NOT LINUX AND NOT TUNIX
+     SOURCES
+         thread/qmutex_unix.cpp
++)
++
++qt_internal_extend_target(Core CONDITION QT_FEATURE_thread AND TUNIX
++    SOURCES
++        thread/qfutex_tunix_p.h
+ )
+ 
+ qt_internal_extend_target(Core CONDITION QT_FEATURE_thread AND FREEBSD
+--- a/src/corelib/global/qsystemdetection.h
++++ b/src/corelib/global/qsystemdetection.h
+@@ -97,6 +97,8 @@
+ #  define Q_OS_HPUX
+ #elif defined(__EMSCRIPTEN__)
+ #  define Q_OS_WASM
++#elif defined(__tunix__)
++#  define Q_OS_TUNIX
+ #elif defined(__linux__) || defined(__linux)
+ #  define Q_OS_LINUX
+ #elif defined(__FreeBSD__) || defined(__DragonFly__) || defined(__FreeBSD_kernel__)
+--- a/src/corelib/io/qprocess_unix.cpp
++++ b/src/corelib/io/qprocess_unix.cpp
+@@ -349,9 +349,12 @@
+     template <typename Lambda> int doFork(Lambda &&childLambda)
+     {
+         pid_t pid;
++#ifndef Q_OS_TUNIX
+         if (isUsingVfork) {
+             QT_IGNORE_DEPRECATIONS(pid = vfork();)
+-        } else {
++        } else
++#endif
++        {
+             pid = fork();
+         }
+         if (pid == 0)
+@@ -670,6 +673,9 @@
+ 
+ inline bool globalUsingVfork() noexcept
+ {
++#ifdef Q_OS_TUNIX
++    return false; // COW fork supports child modifiers without sharing the parent stack.
++#endif
+ #if defined(__SANITIZE_ADDRESS__) || __has_feature(address_sanitizer)
+     // ASan writes to global memory, so we mustn't use vfork().
+     return false;
+@@ -895,6 +901,7 @@
+ #endif
+     }
+ 
++#ifdef RLIMIT_CORE
+     // Disable core dumps near the end. This isn't expected to fail.
+     if (params.flags.testFlag(QProcess::UnixProcessFlag::DisableCoreDumps)) {
+         if (struct rlimit lim; getrlimit(RLIMIT_CORE, &lim) == 0 && lim.rlim_cur) {
+@@ -906,6 +913,7 @@
+         }
+     }
+ 
++#endif
+     // Apply UID and GID parameters last. This isn't expected to fail either:
+     // either we're trying to impersonate what we already are, or we're EUID or
+     // EGID root, in which case we are allowed to do this.
+@@ -1025,10 +1033,16 @@
+ qint64 QProcessPrivate::bytesAvailableInChannel(const Channel *channel) const
+ {
+     Q_ASSERT(channel->pipe[0] != INVALID_Q_PIPE);
++#ifdef Q_OS_TUNIX
++    // The ready pipe is nonblocking. Read a buffer at a time without a
++    // second syscall for the momentary byte count.
++    qint64 available = QIODEVICE_BUFFERSIZE;
++#else
+     int nbytes = 0;
+     qint64 available = 0;
+     if (::ioctl(channel->pipe[0], FIONREAD, (char *) &nbytes) >= 0)
+         available = (qint64) nbytes;
++#endif
+ #if defined (QPROCESS_DEBUG)
+     qDebug("QProcessPrivate::bytesAvailableInChannel(%d) == %lld", int(channel - &stdinChannel), available);
+ #endif
+--- a/src/corelib/io/qstorageinfo_unix.cpp
++++ b/src/corelib/io/qstorageinfo_unix.cpp
+@@ -55,7 +55,7 @@
+ #  define QT_STATFSBUF struct statvfs
+ #  define QT_STATFS    ::statvfs
+ #else
+-#  if defined(QT_LARGEFILE_SUPPORT)
++#  if defined(QT_LARGEFILE_SUPPORT) && !defined(Q_OS_TUNIX)
+ #    define QT_STATFSBUF struct statvfs64
+ #    define QT_STATFS    ::statvfs64
+ #  else
+--- a/src/corelib/kernel/qeventdispatcher_unix.cpp
++++ b/src/corelib/kernel/qeventdispatcher_unix.cpp
+@@ -199,13 +199,69 @@
+ {
+     if (Q_UNLIKELY(threadPipe.init() == false))
+         qFatal("QEventDispatcherUNIXPrivate(): Cannot continue without a thread pipe");
++#ifdef Q_OS_TUNIX
++    eventSet = epoll_create1(EPOLL_CLOEXEC);
++    updateSubscription(threadPipe.prepare().fd, 0, POLLIN);
++#endif
+ }
+ 
+ QEventDispatcherUNIXPrivate::~QEventDispatcherUNIXPrivate()
+ {
++#ifdef Q_OS_TUNIX
++    if (eventSet >= 0)
++        qt_safe_close(eventSet);
++#endif
+     // cleanup timers
+     timerList.clearTimers();
+ }
++
++#ifdef Q_OS_TUNIX
++// Register once per FD, combining all of Qt's notifier types. When a source
++// cannot be subscribed, drop the set and keep the complete poll path. Never
++// block waiting on just a subset of the dispatcher's sources.
++void QEventDispatcherUNIXPrivate::updateSubscription(int fd, short previous, short events)
++{
++    if (eventSet < 0 || previous == events)
++        return;
++    static_assert(int(POLLIN) == EPOLLIN && int(POLLPRI) == EPOLLPRI && int(POLLOUT) == EPOLLOUT
++                  && int(POLLERR) == EPOLLERR && int(POLLHUP) == EPOLLHUP);
++    epoll_event entry{};
++    entry.events = events;
++    entry.data.fd = fd;
++    const int op = !events ? EPOLL_CTL_DEL : previous ? EPOLL_CTL_MOD : EPOLL_CTL_ADD;
++    if (epoll_ctl(eventSet, op, fd, &entry)) {
++        qt_safe_close(eventSet);
++        eventSet = -1;
++    }
++}
++
++int QEventDispatcherUNIXPrivate::waitForReady(QDeadlineTimer deadline)
++{
++    const qsizetype count = socketNotifiers.size() + 1;
++    if (ready.size() < count)
++        ready.resize(count);
++    int n;
++    do {
++        n = epoll_wait(eventSet, ready.data(), int(count),
++                       int(qMin<qint64>(INT_MAX, deadline.remainingTime())));
++    } while (n < 0 && errno == EINTR && !deadline.hasExpired());
++    if (n <= 0)
++        return n < 0 && errno == EINTR ? 0 : n;
++
++    // The common activation code consumes the thread pipe last, before it
++    // invokes handlers that can unregister other sources or recurse.
++    auto pipe = threadPipe.prepare();
++    for (int i = 0; i < n; ++i) {
++        const auto &entry = ready.at(i);
++        if (entry.data.fd == pipe.fd)
++            pipe.revents = short(entry.events);
++        else
++            pollfds.append(pollfd{entry.data.fd, 0, short(entry.events)});
++    }
++    pollfds.append(pipe);
++    return n;
++}
++#endif
+ 
+ void QEventDispatcherUNIXPrivate::setSocketNotifierPending(QSocketNotifier *notifier)
+ {
+@@ -384,7 +440,13 @@
+         qWarning("%s: Multiple socket notifiers for same socket %d and type %s",
+                  Q_FUNC_INFO, sockfd, socketType(type));
+ 
++#ifdef Q_OS_TUNIX
++    const short previous = sn_set.events();
++#endif
+     sn_set.notifiers[type] = notifier;
++#ifdef Q_OS_TUNIX
++    d->updateSubscription(sockfd, previous, sn_set.events());
++#endif
+ }
+ 
+ void QEventDispatcherUNIX::unregisterSocketNotifier(QSocketNotifier *notifier)
+@@ -423,7 +485,13 @@
+         return;
+     }
+ 
++#ifdef Q_OS_TUNIX
++    const short previous = sn_set.events();
++#endif
+     sn_set.notifiers[type] = nullptr;
++#ifdef Q_OS_TUNIX
++    d->updateSubscription(sockfd, previous, sn_set.events());
++#endif
+ 
+     if (sn_set.isEmpty())
+         d->socketNotifiers.erase(i);
+@@ -469,17 +537,26 @@
+     }
+ 
+     d->pollfds.clear();
+-    d->pollfds.reserve(1 + (include_notifiers ? d->socketNotifiers.size() : 0));
+-
+-    if (include_notifiers)
+-        for (auto it = d->socketNotifiers.cbegin(); it != d->socketNotifiers.cend(); ++it)
+-            d->pollfds.append(qt_make_pollfd(it.key(), it.value().events()));
+-
+-    // This must be last, as it's popped off the end below
+-    d->pollfds.append(d->threadPipe.prepare());
+-
++    int readyCount;
++#ifdef Q_OS_TUNIX
++    if (include_notifiers && d->eventSet >= 0)
++        readyCount = d->waitForReady(deadline);
++    else
++#endif
++    {
++        d->pollfds.reserve(1 + (include_notifiers ? d->socketNotifiers.size() : 0));
++
++        if (include_notifiers)
++            for (auto it = d->socketNotifiers.cbegin(); it != d->socketNotifiers.cend(); ++it)
++                d->pollfds.append(qt_make_pollfd(it.key(), it.value().events()));
++
++        // This must be last, as it's popped off the end below
++        d->pollfds.append(d->threadPipe.prepare());
++
++        readyCount = qt_safe_poll(d->pollfds.data(), d->pollfds.size(), deadline);
++    }
+     int nevents = 0;
+-    switch (qt_safe_poll(d->pollfds.data(), d->pollfds.size(), deadline)) {
++    switch (readyCount) {
+     case -1:
+         qErrnoWarning("qt_safe_poll");
+ #if defined(Q_OS_VXWORKS) && defined(EDOOM)
+--- a/src/corelib/kernel/qeventdispatcher_unix_p.h
++++ b/src/corelib/kernel/qeventdispatcher_unix_p.h
+@@ -23,6 +23,9 @@
+ #include "QtCore/qvarlengtharray.h"
+ #include "QtCore/qhash.h"
+ #include "private/qtimerinfo_unix_p.h"
++#ifdef Q_OS_TUNIX
++#  include <sys/epoll.h>
++#endif
+ 
+ QT_BEGIN_NAMESPACE
+ 
+@@ -104,6 +107,12 @@
+     int activateSocketNotifiers();
+     void setSocketNotifierPending(QSocketNotifier *notifier);
+ 
++#ifdef Q_OS_TUNIX
++    int eventSet = -1;
++    QList<epoll_event> ready;
++    void updateSubscription(int fd, short previous, short events);
++    int waitForReady(QDeadlineTimer deadline);
++#endif
+     QThreadPipe threadPipe;
+     QList<pollfd> pollfds;
+ 
+--- a/src/corelib/plugin/qlibrary_unix.cpp
++++ b/src/corelib/plugin/qlibrary_unix.cpp
+@@ -115,11 +115,15 @@
+     }
+     int dlFlags = 0;
+     auto loadHints = this->loadHints();
++#ifdef Q_OS_TUNIX
++    dlFlags |= RTLD_NOW; // The Tunix loader resolves all relocations before publication.
++#else
+     if (loadHints & QLibrary::ResolveAllSymbolsHint) {
+         dlFlags |= RTLD_NOW;
+     } else {
+         dlFlags |= RTLD_LAZY;
+     }
++#endif
+     if (loadHints & QLibrary::ExportExternalSymbolsHint) {
+         dlFlags |= RTLD_GLOBAL;
+     }
+--- a/src/corelib/text/qcollator_posix.cpp
++++ b/src/corelib/text/qcollator_posix.cpp
+@@ -57,7 +57,7 @@
+     QVarLengthArray<wchar_t> array1, array2;
+     stringToWCharArray(array1, s1);
+     stringToWCharArray(array2, s2);
+-    return std::wcscoll(array1.constData(), array2.constData());
++    return ::wcscoll(array1.constData(), array2.constData());
+ }
+ 
+ QCollatorSortKey QCollator::sortKey(const QString &string) const
+@@ -71,12 +71,12 @@
+         std::copy(original.cbegin(), original.cend(), result.begin());
+     } else {
+         auto availableSizeIncludingNullTerminator = result.size();
+-        size_t neededSizeExcludingNullTerminator = std::wcsxfrm(
++        size_t neededSizeExcludingNullTerminator = ::wcsxfrm(
+                 result.data(), original.constData(), availableSizeIncludingNullTerminator);
+         if (neededSizeExcludingNullTerminator > size_t(availableSizeIncludingNullTerminator - 1)) {
+             result.resize(neededSizeExcludingNullTerminator + 1);
+             availableSizeIncludingNullTerminator = result.size();
+-            neededSizeExcludingNullTerminator = std::wcsxfrm(result.data(), original.constData(),
++            neededSizeExcludingNullTerminator = ::wcsxfrm(result.data(), original.constData(),
+                                                              availableSizeIncludingNullTerminator);
+             Q_ASSERT(neededSizeExcludingNullTerminator
+                      == size_t(availableSizeIncludingNullTerminator - 1));
+@@ -89,7 +89,7 @@
+ 
+ int QCollatorSortKey::compare(const QCollatorSortKey &otherKey) const
+ {
+-    return std::wcscmp(d->m_key.constData(), otherKey.d->m_key.constData());
++    return ::wcscmp(d->m_key.constData(), otherKey.d->m_key.constData());
+ }
+ 
+ QT_END_NAMESPACE
+--- a/src/corelib/thread/qfutex_p.h
++++ b/src/corelib/thread/qfutex_p.h
+@@ -36,6 +36,8 @@
+ 
+ #if defined(Q_OS_DARWIN)
+ #  include "qfutex_mac_p.h"
++#elif defined(Q_OS_TUNIX)
++#  include "qfutex_tunix_p.h"
+ #elif defined(Q_OS_FREEBSD)
+ #  include "qfutex_freebsd_p.h"
+ #elif defined(Q_OS_LINUX) && !defined(QT_LINUXBASE)
+--- /dev/null
++++ b/src/corelib/thread/qfutex_tunix_p.h
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#ifndef QFUTEX_TUNIX_P_H
++#define QFUTEX_TUNIX_P_H
++
++// Private synchronization implementation. No public Qt API. We mean it.
++
++#include <private/qcore_unix_p.h>
++#include <tunix/sync.h>
++
++#define QT_ALWAYS_USE_FUTEX
++
++QT_BEGIN_NAMESPACE
++
++namespace QtTunixFutex {
++constexpr inline bool futexAvailable() { return true; }
++
++// QMutex stores its contended sentinel in an atomic pointer. QSemaphore and
++// QLatch pass a 32-bit counter. As on Linux, wait on the low word and leave
++// all acquire/release operations on the full value to Qt.
++template <typename Atomic>
++inline bool futexWait(Atomic &atomic, typename Atomic::Type expected,
++                      QDeadlineTimer timer = QDeadlineTimer::Forever)
++{
++    static_assert(Q_BYTE_ORDER == Q_LITTLE_ENDIAN && sizeof(atomic) >= sizeof(uint32_t));
++    constexpr auto kind = std::is_pointer_v<typename Atomic::Type> ? TUNIX_WAIT_LOCK
++                                                                  : TUNIX_WAIT_EVENT;
++    timespec deadline;
++    if (!timer.isForever())
++        deadline = durationToTimespec(timer.deadline<std::chrono::steady_clock>().time_since_epoch());
++    const int error = tunix_wait32(reinterpret_cast<uint32_t *>(&atomic), uint32_t(quintptr(expected)),
++                                   timer.isForever() ? nullptr : &deadline, kind);
++    if (error && error != EAGAIN && error != EINTR && error != ETIMEDOUT)
++        qFatal("Invalid Tunix synchronization word or deadline (%d)", error);
++    return error != ETIMEDOUT;
++}
++
++template <typename Atomic> inline void futexWakeOne(Atomic &atomic)
++{
++    tunix_wake32(reinterpret_cast<uint32_t *>(&atomic), 1);
++}
++
++template <typename Atomic> inline void futexWakeAll(Atomic &atomic)
++{
++    tunix_wake32(reinterpret_cast<uint32_t *>(&atomic), INT_MAX);
++}
++}
++
++namespace QtFutex = QtTunixFutex;
++QT_END_NAMESPACE
++#endif
+--- a/src/corelib/thread/qmutex.h
++++ b/src/corelib/thread/qmutex.h
+@@ -25,7 +25,7 @@
+     Q_DISABLE_COPY_MOVE(QBasicMutex)
+ protected:
+     static constexpr bool FutexAlwaysAvailable =
+-#if defined(Q_OS_FREEBSD) || defined(Q_OS_LINUX) || defined(Q_OS_WIN) // these platforms use futex
++#if defined(Q_OS_TUNIX) || defined(Q_OS_FREEBSD) || defined(Q_OS_LINUX) || defined(Q_OS_WIN) // these platforms use futex
+             true
+ #else
+             false
+--- a/src/corelib/thread/qthread_unix.cpp
++++ b/src/corelib/thread/qthread_unix.cpp
+@@ -562,7 +562,13 @@
+ {
+     int cores = 1;
+ 
+-#if defined(Q_OS_HPUX)
++#if defined(Q_OS_TUNIX)
++    cpu_set_t allowed{};
++    if (pthread_getaffinity_np(pthread_self(), sizeof(allowed), &allowed) == 0)
++        cores = CPU_COUNT(&allowed);
++    else
++        cores = int(sysconf(_SC_NPROCESSORS_ONLN));
++#elif defined(Q_OS_HPUX)
+     // HP-UX
+     struct pst_dynamic psd;
+     if (pstat_getdynamic(&psd, sizeof(psd), 1, 0) == -1) {
+--- a/src/gui/configure.cmake
++++ b/src/gui/configure.cmake
+@@ -100,7 +100,7 @@
+ qt_find_package(Tslib MODULE PROVIDED_TARGETS PkgConfig::Tslib MODULE_NAME gui QMAKE_LIB tslib)
+ qt_find_package(WrapVulkanHeaders MODULE PROVIDED_TARGETS WrapVulkanHeaders::WrapVulkanHeaders
+     MODULE_NAME gui QMAKE_LIB vulkan MARK_OPTIONAL)
+-if(LINUX OR FREEBSD OR QT_FIND_ALL_PACKAGES_ALWAYS)
++if(LINUX OR FREEBSD OR TUNIX OR QT_FIND_ALL_PACKAGES_ALWAYS)
+     qt_find_package(Wayland MODULE PROVIDED_TARGETS Wayland::Server
+                     MODULE_NAME gui QMAKE_LIB wayland_server)
+     qt_find_package(Wayland MODULE PROVIDED_TARGETS Wayland::Client
+@@ -203,7 +203,7 @@
+         COMPONENTS XINPUT PROVIDED_TARGETS XCB::XINPUT MODULE_NAME gui QMAKE_LIB xcb_xinput)
+ endif()
+ qt_add_qmake_lib_dependency(xcb_xinput xcb)
+-if((X11_SUPPORTED) OR QT_FIND_ALL_PACKAGES_ALWAYS)
++if((X11_SUPPORTED OR TUNIX) OR QT_FIND_ALL_PACKAGES_ALWAYS)
+     qt_find_package(XKB 0.9.0 MODULE PROVIDED_TARGETS XKB::XKB MODULE_NAME gui QMAKE_LIB xkbcommon)
+ endif()
+ if((X11_SUPPORTED) OR QT_FIND_ALL_PACKAGES_ALWAYS)
+@@ -217,7 +217,7 @@
+ qt_add_qmake_lib_dependency(xrender xlib)
+ 
+ # qt wayland client
+-if(LINUX OR FREEBSD OR QT_FIND_ALL_PACKAGES_ALWAYS)
++if(LINUX OR FREEBSD OR TUNIX OR QT_FIND_ALL_PACKAGES_ALWAYS)
+     # EGL
+     if(NOT TARGET EGL::EGL)
+         qt_find_package(EGL MODULE
+--- a/src/network/CMakeLists.txt
++++ b/src/network/CMakeLists.txt
+@@ -205,7 +205,12 @@
+         kernel/qnetworkinterface_linux.cpp
+ )
+ 
+-qt_internal_extend_target(Network CONDITION UNIX AND NOT QT_FEATURE_linux_netlink
++qt_internal_extend_target(Network CONDITION TUNIX
++    SOURCES
++        kernel/qnetworkinterface_tunix.cpp
++)
++
++qt_internal_extend_target(Network CONDITION UNIX AND NOT TUNIX AND NOT QT_FEATURE_linux_netlink
+     SOURCES
+         kernel/qnetworkinterface_unix.cpp
+ )
+--- a/src/network/kernel/qhostinfo.cpp
++++ b/src/network/kernel/qhostinfo.cpp
+@@ -26,7 +26,9 @@
+ #  include <unistd.h>
+ #  include <netdb.h>
+ #  include <netinet/in.h>
+-#  if defined(AI_ADDRCONFIG) && !defined(Q_OS_WASM)
++// Tunix excludes loopback from AI_ADDRCONFIG. Leave both families to
++// libc's coupled lookup so local hosts still work in an isolated context.
++#  if defined(AI_ADDRCONFIG) && !defined(Q_OS_WASM) && !defined(Q_OS_TUNIX)
+ #    define Q_ADDRCONFIG          AI_ADDRCONFIG
+ #  endif
+ #elif defined Q_OS_WIN
+--- /dev/null
++++ b/src/network/kernel/qnetworkinterface_tunix.cpp
+@@ -0,0 +1,109 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#include "qnetworkinterface_p.h"
++#include <QtCore/qhash.h>
++#include <QtCore/qscopeguard.h>
++#include <net/if.h>
++#include <tunix/network_management.h>
++#include <unistd.h>
++
++QT_BEGIN_NAMESPACE
++
++uint QNetworkInterfaceManager::interfaceIndexFromName(const QString &name)
++{
++    return if_nametoindex(name.toLatin1().constData());
++}
++
++QString QNetworkInterfaceManager::interfaceNameFromIndex(uint index)
++{
++    char name[IF_NAMESIZE];
++    return if_indextoname(index, name) ? QString::fromLatin1(name) : QString::number(index);
++}
++
++QList<QNetworkInterfacePrivate *> QNetworkInterfaceManager::scan()
++{
++    // A read-only handle pins one provider. IPv4 and IPv6 have independent
++    // generations, so join records by both interface ID and attachment.
++    const int fd = tunix_network_management_open(TUNIX_NET_INSPECT);
++    if (fd < 0)
++        return {};
++    const auto closeFd = qScopeGuard([fd] { close(fd); });
++    QList<QNetworkInterfacePrivate *> result;
++    auto cleanup = qScopeGuard([&] { qDeleteAll(result); });
++    QHash<quint64, std::pair<quint64, QNetworkInterfacePrivate *>> links;
++    QList<tunix_net_record> addresses;
++    tunix_net_message page{};
++    page.version = TUNIX_NET_VERSION;
++    page.size = sizeof(page);
++    page.operation = TU_NET_SNAPSHOT;
++    do {
++        if (tunix_network_management(fd, &page) || page.count > std::size(page.records))
++            return {};
++        for (unsigned i = 0; i < page.count; ++i) {
++            auto &record = page.records[i];
++            if (record.kind == TU_NET_ADDRESS)
++                addresses.append(record);
++            if (record.kind != TU_NET_LINK)
++                continue;
++            if (record.interface_id > INT_MAX || links.contains(record.interface_id)
++                || !memchr(record.name, 0, sizeof(record.name)))
++                return {};
++            auto *link = new QNetworkInterfacePrivate;
++            result.append(link);
++            links.insert(record.interface_id, std::make_pair(record.attachment, link));
++            link->index = int(record.interface_id);
++            link->name = QString::fromLatin1(record.name);
++            link->mtu = int(record.mtu);
++            if (record.flags & TUNIX_NET_UP)
++                link->flags |= QNetworkInterface::IsUp;
++            if (record.flags & TUNIX_NET_LOOPBACK) {
++                link->type = QNetworkInterface::Loopback;
++                link->flags |= QNetworkInterface::IsLoopBack;
++                if (record.flags & TUNIX_NET_UP)
++                    link->flags |= QNetworkInterface::IsRunning;
++            } else {
++                link->type = QNetworkInterface::Ethernet;
++                link->hardwareAddress = link->makeHwAddress(sizeof(record.mac), record.mac);
++            }
++        }
++    } while (page.cursor);
++    for (const auto &record : std::as_const(addresses)) {
++        auto [attachment, link] = links.value(record.interface_id);
++        if (!link || attachment != record.attachment || record.prefix > 32)
++            return {};
++        QNetworkAddressEntry entry;
++        entry.setIp(QHostAddress(record.address));
++        entry.setPrefixLength(record.prefix);
++        link->calculateDnsEligibility(&entry, false, false);
++        link->addressEntries.append(entry);
++    }
++
++    page = {};
++    page.version = TUNIX_NET_VERSION;
++    page.size = sizeof(page);
++    page.operation = TU_NET_IPV6;
++    do {
++        if (tunix_network_management(fd, &page) || page.ipv6.count > std::size(page.ipv6.records))
++            return {};
++        for (unsigned i = 0; i < page.ipv6.count; ++i) {
++            const auto &record = page.ipv6.records[i];
++            const auto state = record.flags & 0xff;
++            if (record.kind != TU_NET_ADDRESS || (state != 2 && state != 3))
++                continue; // Omit tentative and duplicate addresses.
++            auto [attachment, link] = links.value(record.interface_id);
++            if (!link || attachment != record.attachment || record.prefix > 128)
++                return {};
++            QHostAddress ip(record.address);
++            if (ip.isLinkLocal())
++                ip.setScopeId(link->name);
++            QNetworkAddressEntry entry;
++            entry.setIp(ip);
++            entry.setPrefixLength(record.prefix);
++            link->calculateDnsEligibility(&entry, false, state == 3);
++            link->addressEntries.append(entry);
++        }
++    } while (page.cursor);
++    cleanup.dismiss();
++    return result;
++}
++
++QT_END_NAMESPACE
+--- a/src/network/socket/qnativesocketengine.cpp
++++ b/src/network/socket/qnativesocketengine.cpp
+@@ -437,7 +437,11 @@
+         // Set the broadcasting flag if it's a UDP socket.
+         // IPv6 does not support broadcast — only set option for IPv4
+         if (protocol != QAbstractSocket::IPv6Protocol) {
+-            if (!setOption(BroadcastSocketOption, 1)) {
++            if (!setOption(BroadcastSocketOption, 1)
++#ifdef Q_OS_TUNIX
++                && errno != ENOPROTOOPT && errno != EOPNOTSUPP
++#endif
++                ) {
+                 d->setError(QAbstractSocket::UnsupportedSocketOperationError,
+                             QNativeSocketEnginePrivate::BroadcastingInitFailedErrorString);
+                 close();
+@@ -451,7 +455,7 @@
+     }
+ 
+ 
+-#ifndef Q_OS_WASM
++#if !defined(Q_OS_WASM) && !defined(Q_OS_TUNIX)
+     // Make sure we receive out-of-band data
+     if (socketType == QAbstractSocket::TcpSocket
+         && !setOption(ReceiveOutOfBandData, 1)) {
+--- a/src/network/socket/qnativesocketengine_unix.cpp
++++ b/src/network/socket/qnativesocketengine_unix.cpp
+@@ -99,7 +99,9 @@
+         n = SO_REUSEADDR;
+         break;
+     case QNativeSocketEngine::ReceiveOutOfBandData:
++#ifndef Q_OS_TUNIX
+         n = SO_OOBINLINE;
++#endif
+         break;
+     case QNativeSocketEngine::LowDelayOption:
+         level = IPPROTO_TCP;
+@@ -131,13 +133,17 @@
+     case QNativeSocketEngine::TypeOfServiceOption:
+         if (socketProtocol == QAbstractSocket::IPv4Protocol) {
+             level = IPPROTO_IP;
++#ifndef Q_OS_TUNIX
+             n = IP_TOS;
++#endif
+         }
+         break;
+     case QNativeSocketEngine::ReceivePacketInformation:
+         if (socketProtocol == QAbstractSocket::IPv6Protocol || socketProtocol == QAbstractSocket::AnyIPProtocol) {
+             level = IPPROTO_IPV6;
++#ifndef Q_OS_TUNIX
+             n = IPV6_RECVPKTINFO;
++#endif
+         } else if (socketProtocol == QAbstractSocket::IPv4Protocol) {
+             level = IPPROTO_IP;
+ #ifdef IP_PKTINFO
+@@ -148,7 +154,9 @@
+     case QNativeSocketEngine::ReceiveHopLimit:
+         if (socketProtocol == QAbstractSocket::IPv6Protocol || socketProtocol == QAbstractSocket::AnyIPProtocol) {
+             level = IPPROTO_IPV6;
++#ifndef Q_OS_TUNIX
+             n = IPV6_RECVHOPLIMIT;
++#endif
+         } else if (socketProtocol == QAbstractSocket::IPv4Protocol) {
+ #ifdef IP_RECVTTL               // IP_RECVTTL is a non-standard extension supported on some OS
+             level = IPPROTO_IP;
+@@ -174,7 +182,7 @@
+         level = IPPROTO_TCP;
+ #ifdef TCP_KEEPALIVE
+         n = TCP_KEEPALIVE;
+-#else
++#elif defined(TCP_KEEPIDLE)
+         n = TCP_KEEPIDLE;
+ #endif
+         break;
+@@ -256,6 +264,7 @@
+         return false;
+     }
+ 
++#ifndef Q_OS_TUNIX
+     // Attempt to enable dual-stack
+     if (domain == AF_INET6) {
+         const int ipv6only = 0;
+@@ -269,6 +278,7 @@
+         }
+ #endif
+     }
++#endif
+ 
+ #if defined (QNATIVESOCKETENGINE_DEBUG)
+     qDebug("QNativeSocketEnginePrivate::createNewSocket(%d, %d) == true",
+@@ -545,7 +555,7 @@
+     QT_SOCKLEN_T sockAddrSize;
+     setPortAndAddress(port, address, &aa, &sockAddrSize);
+ 
+-#ifdef IPV6_V6ONLY
++#if defined(IPV6_V6ONLY) && !defined(Q_OS_TUNIX)
+     if (aa.a.sa_family == AF_INET6) {
+         int ipv6only = 0;
+         if (address.protocol() == QAbstractSocket::IPv6Protocol)
+@@ -783,6 +793,9 @@
+ 
+ QNetworkInterface QNativeSocketEnginePrivate::nativeMulticastInterface() const
+ {
++#ifdef Q_OS_TUNIX
++    return {};
++#else
+     if (socketProtocol == QAbstractSocket::IPv6Protocol || socketProtocol == QAbstractSocket::AnyIPProtocol) {
+         uint v;
+         QT_SOCKOPTLEN_T sizeofv = sizeof(v);
+@@ -813,10 +826,15 @@
+         }
+     }
+     return QNetworkInterface();
++#endif
+ }
+ 
+ bool QNativeSocketEnginePrivate::nativeSetMulticastInterface(const QNetworkInterface &iface)
+ {
++#ifdef Q_OS_TUNIX
++    Q_UNUSED(iface);
++    return false;
++#else
+     if (socketProtocol == QAbstractSocket::IPv6Protocol || socketProtocol == QAbstractSocket::AnyIPProtocol) {
+         uint v = iface.index();
+         return (::setsockopt(socketDescriptor, IPPROTO_IPV6, IPV6_MULTICAST_IF, &v, sizeof(v)) != -1);
+@@ -840,12 +858,18 @@
+ 
+     v.s_addr = INADDR_ANY;
+     return (::setsockopt(socketDescriptor, IPPROTO_IP, IP_MULTICAST_IF, &v, sizeof(v)) != -1);
++#endif
+ }
+ 
+ #endif // QT_NO_NETWORKINTERFACE
+ 
+ qint64 QNativeSocketEnginePrivate::nativeBytesAvailable() const
+ {
++#ifdef Q_OS_TUNIX
++    // Datagram size is observable without consumption. For streams, let
++    // QAbstractSocket perform its nonblocking read on readiness directly.
++    return socketType == QAbstractSocket::UdpSocket ? qMax<qint64>(0, nativePendingDatagramSize()) : 0;
++#else
+     int nbytes = 0;
+     // gives shorter than true amounts on Unix domain sockets.
+     qint64 available = -1;
+@@ -865,6 +889,7 @@
+     qDebug("QNativeSocketEnginePrivate::nativeBytesAvailable() == %lli", available);
+ #endif
+     return available > 0 ? available : 0;
++#endif
+ }
+ 
+ bool QNativeSocketEnginePrivate::nativeHasPendingDatagrams() const
+@@ -888,8 +913,8 @@
+ qint64 QNativeSocketEnginePrivate::nativePendingDatagramSize() const
+ {
+     ssize_t recvResult = -1;
+-#ifdef Q_OS_LINUX
+-    // Linux can return the actual datagram size if we use MSG_TRUNC
++#if defined(Q_OS_LINUX) || defined(Q_OS_TUNIX)
++    // MSG_TRUNC can return the actual datagram size if we use MSG_TRUNC
+     char c;
+     QT_EINTR_LOOP(recvResult, ::recv(socketDescriptor, &c, 1, MSG_PEEK | MSG_TRUNC));
+ #elif defined(SO_NREAD)
+@@ -954,6 +979,7 @@
+ qint64 QNativeSocketEnginePrivate::nativeReceiveDatagram(char *data, qint64 maxSize, QIpPacketHeader *header,
+                                                          QAbstractSocketEngine::PacketHeaderOptions options)
+ {
++#ifndef Q_OS_TUNIX
+     // we use quintptr to force the alignment
+     quintptr cbuf[(CMSG_SPACE(sizeof(struct in6_pktinfo)) + CMSG_SPACE(sizeof(int))
+ #if !defined(IP_PKTINFO) && defined(IP_RECVIF) && defined(AF_LINK)
+@@ -964,6 +990,7 @@
+ #endif
+                    + sizeof(quintptr) - 1) / sizeof(quintptr)];
+ 
++#endif
+     struct msghdr msg;
+     struct iovec vec;
+     qt_sockaddr aa;
+@@ -980,12 +1007,14 @@
+         msg.msg_name = &aa;
+         msg.msg_namelen = sizeof(aa);
+     }
++#ifndef Q_OS_TUNIX
+     if (options & (QAbstractSocketEngine::WantDatagramHopLimit | QAbstractSocketEngine::WantDatagramDestination
+                    | QAbstractSocketEngine::WantStreamNumber)) {
+         msg.msg_control = cbuf;
+         msg.msg_controllen = sizeof(cbuf);
+     }
+ 
++#endif
+     ssize_t recvResult = 0;
+     do {
+         recvResult = ::recvmsg(socketDescriptor, &msg, 0);
+@@ -1012,6 +1041,9 @@
+         Q_ASSERT(header);
+         qt_socket_getPortAndAddress(&aa, &header->senderPort, &header->senderAddress);
+         header->destinationPort = localPort;
++#ifdef Q_OS_TUNIX
++        header->endOfRecord = false;
++#else
+         header->endOfRecord = (msg.msg_flags & MSG_EOR) != 0;
+ 
+         // parse the ancillary data
+@@ -1073,6 +1105,7 @@
+             }
+ #endif
+         }
++#endif
+     }
+ 
+ #if defined (QNATIVESOCKETENGINE_DEBUG)
+@@ -1089,6 +1122,7 @@
+ 
+ qint64 QNativeSocketEnginePrivate::nativeSendDatagram(const char *data, qint64 len, const QIpPacketHeader &header)
+ {
++#ifndef Q_OS_TUNIX
+     // we use quintptr to force the alignment
+     quintptr cbuf[(CMSG_SPACE(sizeof(struct in6_pktinfo)) + CMSG_SPACE(sizeof(int))
+ #ifndef QT_NO_SCTP
+@@ -1097,6 +1131,7 @@
+                    + sizeof(quintptr) - 1) / sizeof(quintptr)];
+ 
+     struct cmsghdr *cmsgptr = reinterpret_cast<struct cmsghdr *>(cbuf);
++#endif
+     struct msghdr msg;
+     struct iovec vec;
+     qt_sockaddr aa;
+@@ -1107,14 +1142,22 @@
+     vec.iov_len = len;
+     msg.msg_iov = &vec;
+     msg.msg_iovlen = 1;
++#ifndef Q_OS_TUNIX
+     msg.msg_control = &cbuf;
+ 
++#endif
+     if (header.destinationPort != 0) {
+         msg.msg_name = &aa.a;
+         setPortAndAddress(header.destinationPort, header.destinationAddress,
+                           &aa, &msg.msg_namelen);
+     }
+ 
++#ifdef Q_OS_TUNIX
++    if (header.hopLimit != -1 || header.ifindex || !header.senderAddress.isNull()) {
++        setError(QAbstractSocket::UnsupportedSocketOperationError, OperationUnsupportedErrorString);
++        return -1;
++    }
++#else
+     if (msg.msg_namelen == sizeof(aa.a6)) {
+         if (header.hopLimit != -1) {
+             msg.msg_controllen += CMSG_SPACE(sizeof(int));
+@@ -1183,6 +1226,7 @@
+ 
+     if (msg.msg_controllen == 0)
+         msg.msg_control = nullptr;
++#endif
+     ssize_t sentBytes = qt_safe_sendmsg(socketDescriptor, &msg, 0);
+ 
+     if (sentBytes < 0) {
+--- a/src/network/socket/qnet_unix_p.h
++++ b/src/network/socket/qnet_unix_p.h
+@@ -32,7 +32,7 @@
+ #include <arpa/inet.h>
+ #if defined(Q_OS_VXWORKS)
+ #  include <hostLib.h>
+-#else
++#elif !defined(Q_OS_TUNIX)
+ #  include <resolv.h>
+ #endif
+ 
+--- a/src/network/socket/qudpsocket.cpp
++++ b/src/network/socket/qudpsocket.cpp
+@@ -98,6 +98,13 @@
+ {
+     const QHostAddress *address = &bindAddress;
+     QAbstractSocket::NetworkLayerProtocol proto = address->protocol();
++#ifdef Q_OS_TUNIX
++    // network-srv exposes separate IPv4 and IPv6 endpoints. An implicit
++    // UDP bind follows the first destination instead of using a v4-mapped
++    // address on a dual-stack socket.
++    if (proto == QUdpSocket::AnyIPProtocol && !remoteAddress.isNull())
++        address = &remoteAddress;
++#endif
+     if (proto == QUdpSocket::UnknownNetworkLayerProtocol) {
+         address = &remoteAddress;
+         proto = address->protocol();
+--- a/src/testlib/qtestcrashhandler_unix.cpp
++++ b/src/testlib/qtestcrashhandler_unix.cpp
+@@ -40,7 +40,9 @@
+ # elif __has_include(<ucontext.h>)
+ #  include <ucontext.h>
+ # else
++#ifndef Q_OS_TUNIX
+ using ucontext_t = void;
++#endif
+ # endif
+ 
+ #if defined(Q_OS_MACOS)
+--- a/src/testlib/qtestresult.cpp
++++ b/src/testlib/qtestresult.cpp
+@@ -436,7 +436,7 @@
+     std::mbstate_t state = {};
+     // QNX might stop at max when dst == nullptr, so pass INT_MAX,
+     // being the largest value this function will return:
+-    auto r = std::mbsrtowcs(nullptr, &s, INT_MAX, &state);
++    auto r = ::mbsrtowcs(nullptr, &s, INT_MAX, &state);
+     if (r == size_t(-1)) // encoding error, fall back to strlen()
+         r = strlen(s); // `s` was not advanced since `dst == nullptr`
+     return q26::saturating_cast<int>(r);
+--- a/src/tools/configure.cmake
++++ b/src/tools/configure.cmake
+@@ -1,7 +1,7 @@
+ # Copyright (C) 2022 The Qt Company Ltd.
+ # SPDX-License-Identifier: BSD-3-Clause
+ 
+-if(LINUX OR QT_FIND_ALL_PACKAGES_ALWAYS)
++if(LINUX OR TUNIX OR QT_FIND_ALL_PACKAGES_ALWAYS)
+     qt_find_package(WaylandScanner MODULE PROVIDED_TARGETS Wayland::Scanner)
+ endif()
+ 

@@ -210,7 +210,7 @@ and client-defined cursor images remain future work.
 
 | Action | Result |
 | --- | --- |
-| `startwayland` | Opens the wlroots desktop with TVVT and Waybar when the desktop packages are installed. |
+| `startwayland` | Opens the TVVT desktop with the selected panel. The default is [Quickshell](tvvt-shell.md). |
 | `startwayland --terminal-only` | Starts the standalone fullscreen TVVT terminal. |
 | `startwayland -- program args...` | Starts the named client after the first compositor frame. The client inherits the login environment, private runtime directory and display name. Session exit returns its status to the shell. |
 | `startwayland --gpu -- program` | Selects accelerated composition on a VirGL-capable GPU. |
@@ -332,7 +332,8 @@ from input latency. Guest intervals use the guest monotonic clock throughout.
 Driver reply includes the scoped presentation RPC and fenced output work.
 Physical input-to-light measurement belongs with native display qualification.
 
-For the wlroots desktop with Waybar and TVVT, use
+Use [`benchmark-tvvt-shell`](tvvt-validation.md#measuring-the-panel) for
+the current Quickshell desktop. To reproduce the earlier Waybar workload, use
 [`benchmark-tvvt-interactive`](tvvt-validation.md#desktop-interactivity-benchmark).
 It exercises the production Pixman and VirGL renderers with both idle and
 CPU-loaded GUI and terminal redraws.

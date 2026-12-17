@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+if [ "${1-}" = client ] || [ "${1-}" = reader ]; then
+    test -z "${WAYLAND_SOCKET:-}" && test -n "$WAYLAND_DISPLAY"
+    export QS_TEST_CLIENT="$1"
+    exec /usr/bin/quickshell -p /usr/share/tunix/qs-probe/client.qml
+fi
+test -n "$WAYLAND_SOCKET"
+echo "$$" > "$HOME/pid"
+case "$TVVT_RENDERER" in
+    pixman)
+        # Fail once before creating a layer. Only the replacement panel on
+        # this same login should receive the compositor's recovery hint.
+        if [ ! -e "$HOME/early" ]; then
+            test -z "${TVVT_PANEL_RECOVERY:-}"
+            : > "$HOME/early"
+            exit 72
+        fi
+        test "${TVVT_PANEL_RECOVERY:-}" = 1
+        echo "QS early failure recovered"
+        export QT_QUICK_BACKEND=software ;;
+    egl)
+        test -z "${TVVT_PANEL_RECOVERY:-}"
+        export QSG_RHI_BACKEND=opengl ;;
+    *) exit 1 ;;
+esac
+exec /usr/bin/quickshell -p /usr/share/tunix/qs-probe/panel.qml

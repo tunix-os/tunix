@@ -60,6 +60,20 @@ The kernel resolves the approved executable and applies these rules at secure ex
 | `remote-auth` | Connect to the signed account provider using `tunix_service_connect(TU_CAP_PROFILE_SCOPE, "users", O_NONBLOCK \| O_CLOEXEC)`. Password verification returns an account description. A session monitor can also request a one-use credential decision for its own process and image. |
 | `session-listener` | Fork one child eligible to launch the reviewed `NAME-session` monitor generation. Its launcher UID must match the listener’s run UID. |
 | `session-monitor` | Launch through a listener handoff. With `remote-auth`, fork a session under the nonroot identity admitted by the signed account provider. |
+| `jit-code` | Allocate and publish private code through `<tunix/jit.h>`. |
+
+### Generating executable code
+
+An administrator can include `jit-code` before `--` or in the package's
+`grants` list. It allows the [native JIT API](process-address-space.md#generated-code)
+for one approved image and effective UID. The kernel checks the grant on
+allocation and again at publication. Disabling the profile prevents new
+publication, including drafts already under construction.
+
+**Trust the compiler and the input it accepts.** A generated function can use
+the full authority of its process. Hashes authenticate the engine and its
+libraries, but say nothing about dynamically compiled instructions. Leave
+this grant out of profiles that can use an interpreter.
 
 ### What survives a lifecycle change?
 
@@ -84,7 +98,7 @@ The kernel resolves the approved executable and applies these rules at secure ex
 | --- | --- |
 | Stage the profile | Hash the executable, `PT_INTERP`, transitive `DT_NEEDED` libraries and explicitly admitted modules with SHA-256. Read each through an immutable image-source FD. |
 | Exec or map a DSO | Authenticate the source lease used for execution. A later pathname replacement cannot change those bytes. Cache the digest for the lifetime of the shared source. |
-| Create executable mappings | Admit approved ELF segments and ordinary kernel-supplied userspace helpers. Refuse executable anonymous, shared-memory and raw file mappings. |
+| Create executable mappings | Admit approved ELF segments and ordinary kernel-supplied userspace helpers. Refuse executable anonymous, shared-memory and raw file mappings through mmap and mprotect. The optional JIT operation has a separate admission check. |
 
 Review interpreters, configuration and input handling when granting authority.
 The digest identifies the program bytes. It leaves the choice of what those

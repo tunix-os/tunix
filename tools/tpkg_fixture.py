@@ -422,7 +422,7 @@ capctl stage local-bind 0 1001 1001 none 0 compat-view remote-auth -- --remote-p
 capctl approve local-bind 7
 profile-run local-bind | grep 'remote authentication scope passed'
 capctl disable local-bind
-capctl stage local-bind 0 1001 1001 4 22 -- --revoke-probe
+capctl stage local-bind 0 1001 1001 4 22 jit-code -- --revoke-probe
 capctl approve local-bind 8
 mkdir -p /home/cap-sv
 echo '#!/bin/sh' > /home/cap-sv/run

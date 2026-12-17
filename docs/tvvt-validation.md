@@ -1,6 +1,6 @@
 # TVVT validation and performance {#tvvt_validation}
 
-## WC0–WC13 tests
+## Desktop and panel tests
 
 Run one VM at a time. The native tests boot the Tunix guest and use the
 guest’s display driver. Nested tests run a second Wayland server inside
@@ -14,19 +14,31 @@ On the 9950X use `make -j32` with one target below. Set
 
 | Target | What it verifies |
 | --- | --- |
+| `test-qt6` | Threading and deadlines, process and local IPC, network and TLS, QV4 with CET, QWidget input, QML AOT, glyph coverage and frame changes. |
+| `test-quickshell` | Private panel and public clients, keyboard-authorized UTF-8 clipboard transfer, workspace retirement and activation, native models, IPC, startup recovery and logout. |
 | `test-tvvt-desktop` | Nested compositor, panel permissions, layers, popups, activation, three-window cycling, dynamic workspaces, rows and columns, mixed scales, presentation, splits, zones, pointer constraints, shortcuts, clipboard, drag and drop, a 96 KiB paste against a stalled PTY reader and loss of all outputs. |
 | `test-tvvt-upgrade` | Install the current packages over the three old packages. Check the account settings, aliases and package owners. Then run the nested test. |
 | `test-wayland-login` and `test-wayland-greeter` | Physical foreground handoff in the VM, first administrator setup, rejected password, terminal-only mode, logout and recovery. Add `TVVT_TEST_APPS=1` to the greeter for Vim and htop. |
-| `test-tvvt-native` | Authenticated desktop, window and overview, VT switching, lock, static idle, launcher and compositor crash. Choose `TVVT_NATIVE_PANEL=gtk` or `waybar`. The latter checks task controls, panel restart, live Appearance updates, saved values and PTY resize. |
-| `test-tvvt-hotplug` | Independent keyboard focus on both terminals via USB mouse, Waybar on two outputs, visible client area after a window move, a third output appearing after login, resizes, loss of every output, reconnection and protected hotplug. |
+| `test-tvvt-native` | Authenticated desktop, window and overview, VT switching, lock, static idle, launcher and compositor crash. Choose `TVVT_NATIVE_PANEL=gtk`, `waybar` or `quickshell`. Both full panels exercise task controls, panel restart, live Appearance updates, saved values and PTY resize. |
+| `test-tvvt-hotplug` | Independent keyboard focus on both terminals via USB mouse, panel on two outputs, visible client area after a window move, a third output appearing after login, resizes, loss of every output, reconnection and protected hotplug. |
 | `test-tvvt-guard TVVT_EXTENDED=1` | Automatic lock, inhibitors, blank/wake, VT attempts, wrong and correct passwords. Terminate the locker, compositor, display policy, account provider and GPU driver in separate trials. |
 | `test-tvvt-capture` | Consent, single-frame and stream semantics, buffer offsets and padding, slow consumers, lock and disconnect revocation, rotated output and decoded PNGs. |
+| `test-tvvt-capture TVVT_NATIVE_PANEL=quickshell` | Revoke a stalled client's stream through **Sharing** on the dashboard. The compositor retains the consent prompt and the panel receives no frames. |
 | `test-display-portability` and `test-display-handoff` | Host-side inventory, layout, provider and ownership checks. |
 
 For the upgrade test, save pre-WC archives as `tunix-compositor.tpkg`,
 `tunix-desktop.tpkg` and `libwlroots-0.20.tpkg` under a directory supplied
 as `TVVT_UPGRADE_FROM`. The fixture builds a disposable ext2 root with the
 old ownership records, then runs `tpkg add --replace` in the guest.
+
+The two Qt tests select the renderer with `QT6_RENDERER=egl` or
+`QT6_RENDERER=pixman`. The desktop tests use `TVVT_NATIVE_RENDERER`.
+Use `IOMMU_TEST_VENDOR=amd` and `intel` on separate runs.
+`test-tvvt-hotplug` defaults to Quickshell. This test and
+`test-tvvt-native TVVT_NATIVE_PANEL=quickshell` check the
+three layouts, account preferences, 125% scale, a quarter turn, live accent
+changes, task controls and panel replacement. Their output directory includes
+a screenshot of each layout and the dashboard.
 
 On `test-tvvt-native` and `test-tvvt-hotplug`, add `TVVT_TEST_APPS=1` to
 exercise htop transitions and buffer reuse. `TVVT_EXTENDED=1` requests two
@@ -61,10 +73,216 @@ went straight to the presenter in that run.
 Both static tests launched a terminal through **Super+Space** and recovered
 the text VT after a forced compositor exit.
 
-### Full demo boots
+### Qt and Quickshell qualification
+
+Before boot, both fixtures check the staged executables, libraries and
+plugins for shadow stacks, segment permissions, eager binding and the
+native thread, network and JIT imports. To repeat that check on an
+existing demo build, run
+`python3 tests/qt6_elf_test.py build/demo/ports-root quickshell`.
+
+The Qt 6.11.3 fixtures ran in 8 GiB KVM guests with two virtual CPUs on a
+Ryzen 9950X. Both guests reported qualified MWAITX. The OpenGL guest used
+VirGL with a host Intel Arc A380. The table reports individual runs. The
+CPU timings show the scale of each operation, including guest scheduling.
+
+| Measurement | AMD-Vi, software | VT-d, OpenGL |
+| --- | ---: | ---: |
+| Construct QApplication | 21.05 ms | 21.96 ms |
+| Qt Quick Controls AOT first frame | 89.63 ms | 127.01 ms |
+| QV4 interpreter, 128 × 10,000 iterations | 8.65 ms | 8.54 ms |
+| Same function after JIT compilation | 2.14 ms | 2.19 ms |
+| Seal one page, average of 256 allocations | 1.21 µs | 1.20 µs |
+
+The JavaScript test checks the compiled entry pointer as well as the answer.
+It exercises a signal during a callback, an exception, four independent
+compiler threads and a policy change after engine construction. The HTTPS
+test creates a temporary loopback certificate, uses it as the client trust
+anchor and requires a verified response.
+
+An earlier paired startup check on the same AMD-Vi/VirGL guest traced most
+of the delay to symbol resolution during Wayland plugin loading. Replacing
+the runtime loader's linear symbol scans with the [SysV hash lookup](runtime-loader.md#interpreter-search-and-symbol-publication)
+reduced construction of QApplication from 7.73 s to 31.6 ms. This interval
+starts inside `main`. It excludes process launch and the time to draw a window.
+
+The Quickshell fixture used the opposite IOMMU assignments. A keypress
+authorized a selection in a public client and a separate client read the
+multilingual text. Neither received private desktop controls. On Pixman,
+the first panel deliberately quit before mapping. Its replacement had to
+receive the recovery hint and complete all checks before logout.
+
+The complete Quickshell desktop also passed the AMD-Vi/Pixman and VT-d/VirGL
+extended hotplug runs. Each session exercised all three layouts, preference
+persistence, fractional scale, rotation, a third display, removal of all
+outputs, protected unlock and exit to the VT after compositor loss.
+
+| Dashboard action | What the fixture checks |
+| --- | --- |
+| Click **Run** or **Sharing** | The compositor prompt opens and Escape returns to the terminal. |
+| Type `x` into the menu and press Escape | The terminal receives neither character. The first command typed after dismissal switches layouts without refocusing the terminal. |
+| Kill the panel with a menu open in Vector | The replacement uses Vector. A terminal command switches to Orbit without a mouse click. |
+
+The capture fixture exercised **Sharing** with a live stream on AMD-Vi/VirGL
+and VT-d/Pixman. The client stopped requesting frames. Opening the dashboard,
+reviewing the stream and revoking it still worked. The fixture then verified
+revocation on output removal, rotation and lock.
+
+The fixture's `taskbar_observed_ms` includes mouse injection and screen
+capture. EGL capture starts a separate VNC client. For repeatable timings
+use the persistent connection in the panel benchmark below.
+
+## Measuring the panel
+
+Run `make -j32 benchmark-tvvt-shell` with the [VirGL prerequisites](graphics-render-plan.md).
+It measures Quickshell in three sequential guests for EGL, software
+rendering and keyboard delivery. Each uses the same CPU placement, output
+mode and two loads. Set `SHELL_RESULTS` to a fresh prefix for each series.
+
+| Measurement | How to read it |
+| --- | --- |
+| First map | From the supervisor's launch attempt to the first mapped layer. Includes fork, exec and dynamic loading. Two intermediate timestamps mark the first offer of layer shell to the panel and creation of its first layer. |
+| Idle | Wait one second after map, then measure CPU time, layer commits and resident memory. CPU is a percentage of one logical CPU. Both RSS samples include shared pages. |
+| Keyboard delivery | Guest keyboard IRQ entry to Wayland application callback. No draw, swap or scanout is included. |
+| Visible feedback | Host injection through the first visible change in the GUI and terminal, separately for software and OpenGL. |
+| Taskbar | Button press to visible minimize or restore through the panel. Includes the nominal 5 ms click and frontend refresh time. Check actual hold durations in `task-hold-*`. |
+| Swap pacing | VirGL, a fixed client area of two thirds of each screen dimension and then fullscreen. The client checks its framebuffer size throughout the run. |
+
+The default four-second idle sample includes CPU and memory
+updates. Set `SHELL_IDLE_SECONDS=70` to cover the network and storage
+refreshes and at least one change of minute. The report rejects mixed
+intervals, panels and incomplete windows.
+
+The taskbar test runs after GUI typing, before the client and its load
+workers exit. It keeps one RFB connection open and watches a spot inside
+the client. Eight warmup cycles precede `SHELL_SAMPLES` measured cycles.
+Each pair must show the underlying terminal, then exactly the same client
+color as before. A timeout or a missing event invalidates the run.
+
+To pool measurements from `SHELL_RESULTS=build/a` and `SHELL_RESULTS=build/b`,
+pass both output prefixes to the reporter. It computes percentiles from
+the original events.
+
+```sh
+python3 tools/tvvt_wc_report.py --pixman --panel quickshell build/a-quickshell build/b-quickshell
+```
+
+For a longer input trace on the same desktop, leave out the visible change
+and animation cases. The following run records the compositor forwarding
+time and counts keypresses that took more than a millisecond to deliver.
+The panel benchmark writes the client and compositor records to its
+disposable ext2 root. After the VM stops, the harness reads them with
+`debugfs` and keeps `w9-keys.log` and `w9-compositor.log` beside the timing
+data. This avoids sending thousands of lines through the boot console.
+
+```sh
+make -j32 benchmark-tvvt-shell SHELL_KEYS_ONLY=1 SHELL_KEYS=2048 \
+    TVVT_W9_TRACE=1 SHELL_RESULTS=build/key-panel
+python3 tools/tvvt_wc_report.py --keys-only --panel quickshell build/key-panel-quickshell
+```
+
+### Q9 desktop results
+
+The final default-panel run used `make -j32 benchmark-tvvt-shell TPKG_BINARY_ONLY=1`.
+All 1,280 measured taskbar transitions and 1,280 visible input samples
+completed. The software guest mapped Orbit in 398 ms. The two OpenGL guests
+took 486 and 490 ms. The keyboard guest recorded 512 presses per condition.
+
+| IRQ to application | Median | p95 |
+| --- | ---: | ---: |
+| Idle | 56.0 µs | 105.6 µs |
+| Two CPU workers | 58.2 µs | 174.5 µs |
+
+Use the [longer traces](#longer-keyboard-traces) to assess variation between
+boots. The timings below pool repeated runs of the same Quickshell workloads.
+
+Two Quickshell runs on the Ryzen 9950X used six fresh UEFI guests. Each
+used AMD-Vi, 8 GiB, 1920×1080, KVM, LTO and a qualified MWAITX backend.
+The two vCPUs ran on host CPUs 1 and 2. Helpers ran on the other LLC
+(8–15 and 24–31). Guest processes had ordinary scheduler placement.
+The loaded cases ran two CPU workers.
+
+| Renderer | Boots | Mean first map | Idle CPU | Resident | Threads |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pixman | 2 | 397 ms | 0.057% | 38.1 MiB | 8 |
+| EGL | 4 | 496 ms | 0.077% | 55.1 MiB | 9 |
+
+Each visible response cell gives **median / p95** in milliseconds for
+320 keypresses. QEMU's RFB capture cadence contributes to these times.
+
+| Renderer and client | Idle | Loaded |
+| --- | ---: | ---: |
+| Pixman GUI | 14.89 / 29.35 | 14.89 / 29.32 |
+| Pixman terminal | 14.79 / 28.81 | 17.39 / 31.01 |
+| EGL GUI | 18.46 / 32.13 | 18.96 / 32.67 |
+| EGL terminal | 18.10 / 31.78 | 19.77 / 34.31 |
+
+The corresponding IRQ-to-application medians were 53.2 µs at idle
+and 110.6 µs under load across 1,024 presses per condition.
+
+| EGL client, 240 intervals | Swaps/s | p95 interval |
+| --- | ---: | ---: |
+| 1280×720 window | 61.08 | 20.73 ms |
+| 1920×1080 fullscreen | 57.81 | 18.10 ms |
+
+These measurements cover guest swap completion. They cannot establish
+physical refresh or key-to-photon latency.
+
+### Taskbar and periodic work
+
+Two more series exercised the taskbar. All 2,560 measured clicks produced
+the expected transition. Each cell gives **median / p95** in milliseconds
+for 320 clicks, including about 5 ms of button hold and QEMU refresh.
+
+| Renderer and action | Idle | Loaded |
+| --- | ---: | ---: |
+| Pixman minimize | 29.66 / 44.55 | 30.12 / 44.53 |
+| Pixman restore | 32.14 / 46.55 | 33.46 / 48.07 |
+| EGL minimize | 30.87 / 49.83 | 33.02 / 53.07 |
+| EGL restore | 38.20 / 49.37 | 35.00 / 50.19 |
+
+A 70-second EGL observation included minute and inventory updates on the
+isolated guest network. The panel consumed 19.03 ms of CPU time (0.027%
+of one core) and committed seven times. Resident memory went from 54.93
+to 55.30 MiB.
+
+### Where cold starts spend time
+
+Eight fresh EGL boots used 64 keys per load. The compositor recorded
+each boundary on its event thread. The median first map took 493.5 ms.
+The independent medians for each part were as follows.
+
+| Interval | Time |
+| --- | ---: |
+| Launch to registry | 239.0 ms |
+| Registry to layer | 169.8 ms |
+| Layer to map | 84.0 ms |
+
+Two earlier keyboard runs took 1.02 and 1.22 seconds to map Quickshell.
+The compositor recorded no restart or renderer fallback. The delay did
+not recur in the instrumented runs, so its cause remains open.
+
+### Longer keyboard traces
+
+Two additional boots used the same placements with forwarding timestamps
+enabled. Each row pools 4,096 measured presses after warmup. One run
+returned its logs over the console and the other used disk extraction.
+Both collected the results after input stopped.
+
+| Load | Median | p95 | p99 | Over 1 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Idle | 48.0 µs | 57.3 µs | 87.0 µs | 2 |
+| Loaded | 118.8 µs | 141.4 µs | 249.6 µs | 8 |
+
+The loaded median varied between boots. On the faster boot the compositor
+was runnable for about 6 µs while the seat packet was pending. The slower
+boot spent about 50 µs runnable. These traces alone cannot identify which
+work blocked delivery.
+
+## Full demo boots
 
 Two headless UEFI boots used the [demo image](tvvt.md) with a fresh ext2
-root, graphical login and Waybar. Both reached the desktop, locked, unlocked
+root, graphical login and the optional Waybar panel. Both reached the desktop, locked, unlocked
 and reported clean filesystems before ACPI S5. QMP captured the guest
 scanouts and delivered keyboard and pointer input.
 
@@ -76,6 +294,43 @@ scanouts and delivered keyboard and pointer input.
 The initial keyboard move left the right and bottom edges offscreen. The
 placement tests now check both the configured size at 125% scale and the
 visible pixels of a solid-color window after moving it in each direction.
+
+### Changing panels on a demo image
+
+A fresh 1920×1080 UEFI demo with `TPKG_BINARY_ONLY=1` and no panel override
+opened Orbit. The dashboard opened from the panel and `tvvt-shell --status`
+reported a private panel connection with software rendering. The hotplug
+fixture also started Quickshell with no system preference file.
+
+After `tvvt-shell --select waybar`, a new login started Waybar. Choosing
+**System default** under **Panel at next login** in Appearance brought
+back Orbit on the following login. The guest reached ACPI S5 and
+`make -j32 root-check` passed all five ext2 checks on the 16 GiB root.
+
+An EGL demo with `QEMU_VIRGL=1` reported `opengl`.
+The dashboard showed DHCP and IPv6 addresses, CPU use, available memory and
+root space. Selecting Bloom in the dashboard and Vector through the command
+line moved the panel and changed the terminal's usable area without logging out.
+
+With `QEMU_GPU_OUTPUTS=1920x1080,1280x800`, both displays reported OpenGL.
+A second boot of that same root retained Bloom. Switching to Vector moved
+both panels to the top. Independent captures confirmed the two scanout
+sizes and separate Big Terminals. All three fresh demo configurations
+accepted `TPKG_BINARY_ONLY=1`.
+
+A second account with only its private group logged in on the two-output
+demo. The dashboard could read CPU, memory, disk and both IP families.
+Changing to Vector, locking through the dashboard and authenticating at
+the protected prompt preserved both panels. Logging back in as root
+restored that account's Orbit layout.
+
+### Startup and image checks
+
+| Reproduction | Result |
+| --- | --- |
+| Start the full set of supervised daemons against a cold disk | Concurrent directory reads could exhaust the prepaid block requests and report an I/O error. [Ordinary queue admission](storage.md#block-transport-validation) passed eight diagnostic and eight production boots without the error. The final offline filesystem check passed. |
+| Shut down while the network provider still holds packets during startup | Pending cross-worker packets now retire before the backing pools. The production boots reported clean shutdown with no protocol error. |
+| Verify the same 16 GiB demo volume and staging tree on the Ryzen build host | Reading back 20,698 staged entries took 57.1 s with individual `debugfs` invocations and 0.89 s with [streamed verification](writable-filesystems.md#separate-root-image-and-recovery). These times exclude package selection, image creation and boot. |
 
 ## WC performance measurements
 

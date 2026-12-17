@@ -1,0 +1,278 @@
+--- a/src/3rdparty/masm/assembler/AssemblerBuffer.h
++++ b/src/3rdparty/masm/assembler/AssemblerBuffer.h
+@@ -137,7 +137,7 @@
+ 
+             RefPtr<ExecutableMemoryHandle> result = globalData.executableAllocator.allocate(globalData, m_index, ownerUID, effort);
+ 
+-            if (!result)
++            if (!result || !result->m_allocation)
+                 return 0;
+ 
+             if (Q_UNLIKELY(!ExecutableAllocator::makeWritable(result->memoryStart(), result->memorySize())))
+--- a/src/3rdparty/masm/stubs/ExecutableAllocator.h
++++ b/src/3rdparty/masm/stubs/ExecutableAllocator.h
+@@ -17,6 +17,9 @@
+ #include <qt_windows.h>
+ #else
+ #include <sys/mman.h>
++#if defined(__tunix__)
++#include <tunix/jit.h>
++#endif
+ #include <unistd.h>
+ #endif
+ 
+@@ -37,7 +40,8 @@
+     }
+     ~ExecutableMemoryHandle()
+     {
+-        m_allocation->deallocate(m_allocator);
++        if (m_allocation)
++            m_allocation->deallocate(m_allocator);
+     }
+ 
+     inline void shrink(size_t) {
+@@ -82,7 +86,10 @@
+         addr = reinterpret_cast<void*>(roundAddr);
+ 
+ #if ENABLE(ASSEMBLER_WX_EXCLUSIVE) && !defined(V4_BOOTSTRAP)
+-#  if OS(WINDOWS)
++#  if defined(__tunix__)
++        // Only complete, never-published drafts reach the emitter.
++        return size && iaddr == roundAddr;
++#  elif OS(WINDOWS)
+         DWORD oldProtect;
+ #    if !OS(WINRT)
+         VirtualProtect(addr, size, PAGE_READWRITE, &oldProtect);
+@@ -119,7 +126,9 @@
+ 
+ #if !defined(V4_BOOTSTRAP)
+ #if ENABLE(ASSEMBLER_WX_EXCLUSIVE)
+-#  if OS(WINDOWS)
++#  if defined(__tunix__)
++        return iaddr == roundAddr && tunix_jit_publish(addr, size) == 0;
++#  elif OS(WINDOWS)
+         DWORD oldProtect;
+ #    if !OS(WINRT)
+         VirtualProtect(addr, size, PAGE_EXECUTE_READ, &oldProtect);
+--- a/src/3rdparty/masm/wtf/OSAllocatorPosix.cpp
++++ b/src/3rdparty/masm/wtf/OSAllocatorPosix.cpp
+@@ -33,6 +33,9 @@
+ #include "PageAllocation.h"
+ #include <errno.h>
+ #include <sys/mman.h>
++#if defined(__tunix__)
++#include <tunix/jit.h>
++#endif
+ #include <string.h>
+ #include <wtf/Assertions.h>
+ #include <wtf/UnusedParam.h>
+@@ -132,6 +135,12 @@
+ 
+ void* OSAllocator::reserveAndCommit(size_t bytes, Usage usage, bool writable, bool executable, bool includesGuardPages)
+ {
++#if defined(__tunix__)
++    if (usage == JSJITCodePages) {
++        void *draft = tunix_jit_allocate(bytes);
++        return draft == MAP_FAILED ? nullptr : draft;
++    }
++#endif
+     // All POSIX reservations start out logically committed.
+     int protection = PROT_READ;
+     if (writable)
+@@ -192,12 +201,18 @@
+ #endif
+ 
+     if (result && includesGuardPages) {
++#if defined(__tunix__)
++        if (mprotect(result, pageSize(), PROT_NONE) ||
++            mprotect(static_cast<char*>(result) + bytes - pageSize(), pageSize(), PROT_NONE))
++            CRASH();
++#else
+         // We use mmap to remap the guardpages rather than using mprotect as
+         // mprotect results in multiple references to the code region.  This
+         // breaks the madvise based mechanism we use to return physical memory
+         // to the OS.
+         mmap(result, pageSize(), PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, fd, 0);
+         mmap(static_cast<char*>(result) + bytes - pageSize(), pageSize(), PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, fd, 0);
++#endif
+     }
+ 
+ #if OS(LINUX)
+@@ -278,7 +293,12 @@
+         CRASH();
+ }
+ 
+-#if OS(MAC_OS_X) && CPU(X86_64)
++#if defined(__tunix__)
++bool OSAllocator::canAllocateExecutableMemory()
++{
++    return tunix_jit_available();
++}
++#elif OS(MAC_OS_X) && CPU(X86_64)
+ 
+ // For unknown reasons, the correct detection (see below) causes crashes on macOS on x86_64.
+ // Use the known good one from Qt 6.8.0 for now.
+--- a/src/3rdparty/masm/wtf/VMTags.h
++++ b/src/3rdparty/masm/wtf/VMTags.h
+@@ -62,7 +62,7 @@
+ #define VM_TAG_FOR_WEBCORE_PURGEABLE_MEMORY VM_MAKE_TAG(69)
+ #endif // defined(VM_MEMORY_WEBCORE_PURGEABLE_BUFFERS)
+ 
+-#elif OS(LINUX)
++#elif OS(LINUX) || defined(__tunix__)
+ 
+ #define VM_TAG_FOR_TCMALLOC_MEMORY 0
+ #define VM_TAG_FOR_COLLECTOR_MEMORY 1
+--- a/src/3rdparty/masm/yarr/YarrJIT.cpp
++++ b/src/3rdparty/masm/yarr/YarrJIT.cpp
+@@ -3906,6 +3906,14 @@
+ 
+         m_backtrackingState.linkDataLabels(linkBuffer);
+ 
++#if defined(__tunix__)
++        // All label patches are complete. Publish before the regular expression
++        // can retain a callable pointer. Finalization only flushes x86 code.
++        if (Q_UNLIKELY(!linkBuffer.makeExecutable())) {
++            codeBlock.setFallBackWithFailureReason(JITFailureReason::ExecutableMemoryAllocationFailure);
++            return;
++        }
++#endif
+         CodeRef codeRef;
+         if (compileMode == MatchOnly) {
+             if (m_charSize == Char8) {
+@@ -3928,8 +3936,10 @@
+         }
+         QV4::generateFunctionTable(nullptr, &codeRef);
+ 
++#if !defined(__tunix__)
+         if (Q_UNLIKELY(!linkBuffer.makeExecutable()))
+             m_failureReason = JITFailureReason::ExecutableMemoryAllocationFailure;
++#endif
+ 
+         if (m_failureReason)
+             codeBlock.setFallBackWithFailureReason(*m_failureReason);
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -125,7 +125,7 @@
+         if(QT_FEATURE_network AND QT_FEATURE_quick_itemview)
+             add_subdirectory(quicktestutils)
+ 
+-            if(TARGET Qt::QuickControls2 AND NOT (WASM AND BUILD_SHARED_LIBS))
++            if(TARGET Qt::QuickControls2 AND NOT (WASM AND BUILD_SHARED_LIBS) AND NOT TUNIX)
+                 add_subdirectory(quickcontrolstestutils)
+             endif()
+         endif()
+--- a/src/qml/jit/qv4assemblercommon.cpp
++++ b/src/qml/jit/qv4assemblercommon.cpp
+@@ -109,6 +109,12 @@
+ 
+     JSC::JSGlobalData dummy(function->internalClass->engine->executableAllocator);
+     JSC::LinkBuffer<MacroAssembler> linkBuffer(dummy, this, nullptr);
++    if (Q_UNLIKELY(!linkBuffer.isValid())) {
++        // Empty codeRef records a failed compilation. VME keeps interpreting
++        // without re-attempting an allocation on every function call.
++        function->codeRef = new JSC::MacroAssemblerCodeRef;
++        return;
++    }
+ 
+     for (const auto &ehTarget : ehTargets) {
+         auto targetLabel = labelForOffset.value(ehTarget.offset);
+@@ -134,13 +140,21 @@
+         codeRef = linkBuffer.finalizeCodeWithoutDisassembly();
+     }
+ 
++#if defined(Q_OS_TUNIX)
++    if (Q_UNLIKELY(!linkBuffer.makeExecutable())) {
++        function->codeRef = new JSC::MacroAssemblerCodeRef;
++        return;
++    }
++#endif
+     function->codeRef = new JSC::MacroAssemblerCodeRef(codeRef);
+     function->jittedCode = reinterpret_cast<Function::JittedCode>(function->codeRef->code().executableAddress());
+ 
+     generateFunctionTable(function, &codeRef);
+ 
++#if !defined(Q_OS_TUNIX)
+     if (Q_UNLIKELY(!linkBuffer.makeExecutable()))
+         function->jittedCode = nullptr; // The function is not executable, but the coderef exists.
++#endif
+ }
+ 
+ void PlatformAssemblerCommon::prepareCallWithArgCount(int argc)
+--- a/src/qml/jit/qv4assemblercommon_p.h
++++ b/src/qml/jit/qv4assemblercommon_p.h
+@@ -34,7 +34,7 @@
+ namespace JIT {
+ 
+ #if defined(Q_PROCESSOR_X86_64) || defined(ENABLE_ALL_ASSEMBLERS_FOR_REFACTORING_PURPOSES)
+-#if defined(Q_OS_LINUX) || defined(Q_OS_QNX) || defined(Q_OS_FREEBSD) || defined(Q_OS_DARWIN) || defined(Q_OS_SOLARIS) || defined(Q_OS_VXWORKS) || defined(Q_OS_HURD)
++#if defined(Q_OS_LINUX) || defined(Q_OS_QNX) || defined(Q_OS_FREEBSD) || defined(Q_OS_DARWIN) || defined(Q_OS_SOLARIS) || defined(Q_OS_VXWORKS) || defined(Q_OS_HURD) || defined(Q_OS_TUNIX)
+ 
+ class PlatformAssembler_X86_64_SysV : public JSC::MacroAssembler<JSC::MacroAssemblerX86_64>
+ {
+--- a/src/qml/jsruntime/qv4executableallocator.cpp
++++ b/src/qml/jsruntime/qv4executableallocator.cpp
+@@ -106,7 +106,8 @@
+             delete alloc;
+         alloc = next;
+     }
+-    pages->deallocate();
++    if (*pages)
++        pages->deallocate();
+     delete pages;
+ }
+ 
+@@ -140,8 +141,16 @@
+     QMutexLocker locker(&mutex);
+     Allocation *allocation = nullptr;
+ 
++#if defined(Q_OS_TUNIX)
++    // A published page is immutable. Independent code releases must never
++    // re-open a neighbour, so make each compilation a whole-page batch.
++    if (size > SIZE_MAX - exceptionHandlerSize() - (WTF::pageSize() - 1))
++        return nullptr;
++    size = WTF::roundUpToMultipleOf(WTF::pageSize(), size + exceptionHandlerSize());
++#else
+     // Code is best aligned to 16-byte boundaries.
+     size = WTF::roundUpToMultipleOf(16, size + exceptionHandlerSize());
++#endif
+ 
+     QMultiMap<size_t, Allocation*>::Iterator it = freeAllocations.lowerBound(size);
+     if (it != freeAllocations.end()) {
+@@ -153,6 +162,10 @@
+         ChunkOfPages *chunk = new ChunkOfPages;
+         size_t allocSize = WTF::roundUpToMultipleOf(WTF::pageSize(), size);
+         chunk->pages = new WTF::PageAllocation(WTF::PageAllocation::allocate(allocSize, OSAllocator::JSJITCodePages));
++        if (!*chunk->pages) {
++            delete chunk;
++            return nullptr;
++        }
+         chunks.insert(reinterpret_cast<quintptr>(chunk->pages->base()) - 1, chunk);
+         allocation = new Allocation;
+         allocation->addr = reinterpret_cast<quintptr>(chunk->pages->base());
+--- a/src/qml/jsruntime/qv4executableallocator_p.h
++++ b/src/qml/jsruntime/qv4executableallocator_p.h
+@@ -73,8 +73,8 @@
+         bool mergePrevious(ExecutableAllocator *allocator);
+ 
+         quintptr addr = 0;
+-        uint size : 31; // More than 2GB of function code? nah :)
+-        uint free : 1;
++        size_t size;
++        bool free;
+         Allocation *next = nullptr;
+         Allocation *prev = nullptr;
+     };
+--- a/tools/CMakeLists.txt
++++ b/tools/CMakeLists.txt
+@@ -28,6 +28,10 @@
+     # special case end
+ endif()
+ 
++# Target apps in this section are not required by the QML build tools.
++if(CMAKE_SYSTEM_NAME STREQUAL "Tunix")
++    return()
++endif()
+ if(NOT (ANDROID OR WASM OR IOS OR VISIONOS OR rtems))
+     add_subdirectory(qml)
+     if(QT_FEATURE_qml_profiler)

@@ -1,7 +1,11 @@
 """Host contracts for extended QEMU desktops and the WC comparison."""
 import json
+from collections import defaultdict
+import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -27,7 +31,124 @@ class DisplayTests(unittest.TestCase):
                 run_qemu.display_device('virtio-vga', value)
 
 
+class SessionTests(unittest.TestCase):
+    def test_session_panel_selection(self):
+        # Run the installed launcher logic against a private directory. The
+        # compositor stub reports its argument vector without starting a VM.
+        build = Path(os.environ.get('BUILD_DIR', 'build')).resolve()
+        build.mkdir(exist_ok=True, parents=True)
+        with tempfile.TemporaryDirectory(dir=build) as tmp:
+            root = Path(tmp)
+            launcher = Path('userspace/programs/compositor/startwayland').read_text()
+            for prefix in ('/tmp/', '/usr/bin/', '/etc/tvvt-wc/'):
+                (root / prefix[1:]).mkdir(parents=True)
+                launcher = launcher.replace(prefix, '.' + prefix)
+            programs = root / 'usr/bin'
+            for name in ('tvvt-wc', 'tvvt-shell', 'quickshell', 'waybar'):
+                program = programs / name
+                program.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+                program.chmod(0o755)
+            system = root / 'etc/tvvt-wc/panel'
+            user = root / '.config/tvvt-wc/panel'
+            user.parent.mkdir(parents=True)
+
+            def check(expected, *args, gpu=False, **env):
+                result = subprocess.run(['/bin/sh', '-c', launcher, 'startwayland', *args],
+                                        env=dict(HOME=tmp, PATH=os.defpath, **env), cwd=tmp,
+                                        text=True, capture_output=True, check=True)
+                actual = result.stdout.splitlines()
+                panel = ['--panel', './usr/bin/' + expected] if expected else []
+                flags = ['--gpu'] if gpu else []
+                self.assertEqual(actual, ['--local-session', '--socket', 'wayland-0'] + flags + panel)
+                self.assertFalse(list((root / 'tmp').iterdir()))
+
+            check('tvvt-shell')
+            check('tvvt-shell', '--gpu', gpu=True)
+            renderer = system.with_name('renderer')
+            renderer.write_text('egl\n')
+            check('tvvt-shell', gpu=True)
+            check('tvvt-shell', '--gpu', gpu=True)
+            check('tvvt-shell', TVVT_RENDERER='pixman')
+            renderer.unlink()
+            system.write_text('waybar\n')
+            check('waybar')
+            user.write_text('quickshell\n')
+            check('tvvt-shell')
+            check('waybar', TVVT_PANEL='waybar')
+            check(None, TVVT_PANEL='none')
+            check(None, '--desktop')
+            user.write_text('none')
+            check(None)
+            user.write_text('$(touch unexpected)\n')
+            check('tvvt-shell')
+            self.assertFalse((root / 'unexpected').exists())
+            user.write_text('quickshell\n')
+            (programs / 'quickshell').unlink()
+            check('waybar')
+            self.assertEqual(user.read_text(), 'quickshell\n')
+            (programs / 'waybar').unlink()
+            check(None)
+
+
 class ReportTests(unittest.TestCase):
+    def test_keys_without_frame_files(self):
+        login = dict(renderer='egl', panel='waybar', text_restored=True, loads=['idle', 'cpu'],
+                     samples_per_case=2, tuning=[], synchronous_present=False, loaded_workers=1)
+        cases = [([1000000, 1000001], [], 'set-1'),
+                 ([2000000, 1000], [{'units_per_second': 10}], 'set-1')]
+        with (patch.object(Path, 'glob', return_value=[Path('vm.login.json')]),
+              patch.object(wc, 'read', return_value=login),
+              patch.object(wc, 'guest_profile', return_value={}),
+              patch.object(wc, 'placement', return_value=([1, 2], [0])),
+              patch.object(wc, 'key_profile', return_value={}),
+              patch.object(wc, 'measure', side_effect=cases * 2)):
+            profiles = {}
+            result = wc.pool([Path('run')], profiles, False, keys_only=True)
+            self.assertEqual(set(result), {'keys-idle', 'keys-cpu'})
+            self.assertEqual(result['keys-idle']['over_1ms'], 1)
+            self.assertEqual(result['keys-cpu']['p99'], 2000)
+            self.assertEqual(result['keys-cpu']['background_units_per_second'], 10)
+
+            login['panel'] = 'quickshell'
+            with self.assertRaisesRegex(ValueError, 'expected egl with waybar'):
+                wc.pool([Path('another')], profiles, False, keys_only=True)
+            with self.assertRaisesRegex(ValueError, 'missing panel launch'):
+                wc.pool([Path('another')], {}, False, panel='quickshell', keys_only=True)
+            login['panel_idle'] = dict(elapsed_ns=4000000000, user_ns=100, kernel_ns=10,
+                                       first_map_ns=200, rss_bytes=27000000, commits=1, threads=4)
+            result = wc.pool([Path('another')], {}, False, panel='quickshell', keys_only=True)
+            self.assertEqual(result['panel']['name'], 'quickshell')
+            self.assertEqual(len(result['panel']['observations']['keys']), 1)
+
+    def test_panel_clocks(self):
+        row = dict(elapsed_ns=4000000000, user_ns=7000000, kernel_ns=1000000, first_map_ns=91250000,
+                   rss_bytes=17 << 20, commits=2, threads=3)
+        self.assertEqual(wc.panel_counters(row),
+                         dict(first_map_ms=91.25, window_s=4, cpu_percent_of_core=.2, layer_commits_per_second=.5,
+                              resident_mib=17, threads=3))
+        slow = wc.panel_counters(row | dict(window_s=80, elapsed_ns=80 * 10**9, commits=4,
+                                            initial_rss_bytes=16 << 20))
+        self.assertEqual(slow['initial_resident_mib'], 16)
+        self.assertEqual(slow['cpu_percent_of_core'], .01)
+        self.assertEqual(slow['layer_commits_per_second'], .05)
+        stages = dict(registry_ns=36000000, layer_ns=61000000,
+                      initial_user_ns=21000000, initial_kernel_ns=4000000)
+        timed = wc.panel_counters(row | stages)
+        self.assertEqual(timed['to_registry_ms'], 36)
+        self.assertEqual(timed['registry_to_layer_ms'], 25)
+        self.assertEqual(timed['layer_to_map_ms'], 30.25)
+        for bad in (dict(elapsed_ns=0), dict(threads=0), dict(user_ns=-1),
+                    dict(window_s=0), dict(window_s=60), stages | dict(registry_ns=64000000),
+                    stages | dict(layer_ns=99000000)):
+            with self.assertRaises(ValueError):
+                wc.panel_counters(row | bad)
+        login = dict(renderer='egl', panel='waybar', panel_idle=row)
+        with (patch.object(Path, 'glob', return_value=[Path('vm.login.json')]),
+              patch.object(wc, 'read', return_value=login),
+              patch.object(wc, 'guest_profile', return_value={}),
+              self.assertRaisesRegex(ValueError, 'mismatched idle')):
+            wc.pool([Path('run')], {'idle_seconds': 80}, False, keys_only=True, panel='waybar')
+
     def test_stable_placement(self):
         threads = [dict(tid=99, cpus=[6]), dict(tid=98, cpus=[1, 3])]
         mask = dict(vcpu_cpus=[6], helper_cpus=[1, 3], vcpus=[{'thread-id': 99}],
@@ -40,6 +161,10 @@ class ReportTests(unittest.TestCase):
                     wc.placement('report')
 
     def test_frame_pacing(self):
+        with patch.object(Path, 'exists', return_value=False):
+            self.assertIsNone(wc.collect_pacing(Path(), {}))
+            with self.assertRaisesRegex(ValueError, 'missing paired animation data'):
+                wc.collect_pacing(Path(), {}, required=True)
         window = dict(width=800, height=600, refresh=None, count=2, intervals_ns=[15, 19])
         fullscreen = dict(window, width=1440, height=900, intervals_ns=[12, 13])
         with patch.object(Path, 'exists', return_value=True), patch.object(
@@ -53,6 +178,21 @@ class ReportTests(unittest.TestCase):
             window['count'] = 3
             with self.assertRaises(ValueError):
                 wc.collect_pacing(Path(), {})
+
+    def test_taskbar_pairs(self):
+        rows = [dict(cycle=1, action=action, hold_ns=50, rfb_ns=duration)
+                for action, duration in [('minimize', 140), ('restore', 190)]]
+        sample = dict(events=rows, hold_ns=49, warmup=8)
+        with patch.object(wc, 'read', return_value=sample):
+            times = defaultdict(list)
+            self.assertEqual(wc.collect_taskbar(Path(), 'cpu', 1, 'pixman-', times), (1, 49, 8))
+            self.assertEqual(times['pixman-task-minimize-cpu'], [140])
+            self.assertEqual(times['pixman-task-restore-cpu'], [190])
+            self.assertEqual(times['pixman-task-hold-cpu'], [50, 50])
+            for invalid in (rows[:-1], rows[::-1], [rows[0], dict(rows[1], hold_ns=200)]):
+                sample['events'] = invalid
+                with self.assertRaises(ValueError):
+                    wc.collect_taskbar(Path(), 'cpu', 1, '', defaultdict(list))
 
     def test_visible_sequence(self):
         control = json.dumps(dict(refresh_control_ns=[135]))

@@ -6,6 +6,8 @@ runtime=$(mktemp -d /tmp/wayland-session.XXXXXXXX)
 export XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY=wayland-0
 cleanup() {
     rm -f -- "$runtime/wayland-0" "$runtime/wayland-0.lock"
+    # These logs and live instance links belong to this private session.
+    rm -rf -- "$runtime/quickshell"
     rmdir "$runtime" 2>/dev/null || :
 }
 trap cleanup EXIT
@@ -22,8 +24,35 @@ if [ "${1-}" = "--terminal-only" ]; then
     set -- "$@" --terminal -- /usr/bin/tvvtt
 elif [ "$#" -eq 0 ] || { [ "$#" -eq 1 ] && [ "$1" = "--gpu" ]; }; then
     if [ -x "$desktop" ]; then
-        if [ -x /usr/bin/waybar ]; then
+        # Treat preference files as data. Never evaluate shell fragments or
+        # allow a misspelt panel name to replace the desktop executable.
+        panel=${TVVT_PANEL:-}
+        for file in "${XDG_CONFIG_HOME:-$HOME/.config}/tvvt-wc/panel" /etc/tvvt-wc/panel; do
+            [ -z "$panel" ] && [ -f "$file" ] || continue
+            IFS= read -r panel < "$file" || :
+        done
+        case "$panel" in
+            ''|quickshell|waybar|none) ;;
+            *) echo "startwayland: unknown panel, using default" >&2; panel= ;;
+        esac
+        # A minimal installation can omit either panel. Leave a deliberate
+        # 'none' alone, and never rewrite the account's saved preference.
+        if [ "${panel:-quickshell}" = quickshell ]; then
+            if [ -x /usr/bin/tvvt-shell ] && [ -x /usr/bin/quickshell ]; then
+                set -- "$@" --panel /usr/bin/tvvt-shell
+            else
+                [ -z "$panel" ] || echo "startwayland: tvvt-shell unavailable, trying Waybar" >&2
+                panel=waybar
+            fi
+        fi
+        if [ "$panel" = waybar ] && [ -x /usr/bin/waybar ]; then
             set -- "$@" --panel /usr/bin/waybar
+        fi
+        if [ -f /etc/tvvt-wc/renderer ] && [ "${1-}" != --gpu ]; then
+            IFS= read -r renderer < /etc/tvvt-wc/renderer || :
+            if [ "${TVVT_RENDERER:-$renderer}" = egl ]; then
+                set -- --gpu "$@"
+            fi
         fi
         "$desktop" --local-session --socket "$WAYLAND_DISPLAY" "$@"
         exit

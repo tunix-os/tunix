@@ -278,10 +278,16 @@ layout generation, available capacity and existing canonical owners. A pending
 read-ahead window, dirty physical alias or capacity refusal uses the coherent
 domain-serialized fill.
 
-Parallel demand I/O uses ordinary block queue slots.
-The serialized fill can use prepaid progress slots even if all ordinary slots
-are occupied. This keeps concurrent executable faults from exhausting the
-reserve needed to complete a single demand read.
+Parallel file data fills and single-page physical cache misses use ordinary
+block queue slots. Directory and inode reads can run concurrently, including
+while executable faults occupy the same device. Sending every cold lookup
+to the prepaid slots would turn a burst of lookups into apparent disk errors.
+
+If the driver refuses an ordinary single-page read for lack of staging or a
+free slot, the cache tries prepaid storage under the backing's reader mutex.
+It holds that mutex until the ticket retires. Serialized file fills use the
+same mutex for progress. A reader borrowing a private gather buffer can overlap
+them using ordinary slots only. No path retries an accepted ticket.
 Mapping publication coordinates with revocation through the domain and VM
 generations. User copies run after backend admission is released. FAT32 still
 serializes its mutable chain hints and allocation edits.
@@ -333,12 +339,10 @@ namespace/queue.
 Larger ordinary requests split into reserved-size unsubmitted spans on refusal.
 An error stops new admission and drains every accepted ticket.
 
-Unknown retirement
-poisons and retains the media owner. Single-page demand reads retain their explicit
-reserved path. Callback completion can clean matching dirty versions; explicit
-synchronization still issues the device fence. This is background asynchronous
-I/O within a retained callback, not detached completion that permits concurrent
-layout reuse or unmapping of the supplied buffers.
+Unknown retirement poisons and retains the media owner. Callback completion
+can clean matching dirty versions. Explicit synchronization still issues
+the device fence. The callback retains the layout and buffers until all
+asynchronous I/O completes.
 
 ### Readahead and range advice
 

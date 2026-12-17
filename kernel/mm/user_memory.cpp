@@ -16,6 +16,7 @@
 #include <kernel/random.hpp>
 #include <kernel/user_memory.hpp>
 #include <tunix/abi.h>
+#include <tunix/jit.h>
 #include <kernel/heap.hpp>
 #include <kernel/object_index.hpp>
 #include <kernel/smp.hpp>
@@ -694,6 +695,7 @@ public:
             tail->shared_mapping = shared_mapping;
             tail->cache_mapping = cache_mapping;
             tail->memory_lock = region->memory_lock;
+            tail->code = region->code;
             retain_backing(*tail->backing);
             space_.regions.remove(region->begin);
             region->end = boundaries_[i];
@@ -717,7 +719,7 @@ void coalesce(Space& space, uintptr_t begin, uintptr_t end) {
         if (node->end == next->begin && node->backing == next->backing &&
             node->permissions == next->permissions &&
             node->protection_key == next->protection_key && node->kind == next->kind &&
-            node->memory_lock == next->memory_lock &&
+            node->memory_lock == next->memory_lock && node->code == next->code &&
             node->offset + node->end - node->begin == next->offset) {
             space.regions.remove(node->begin);
             space.regions.remove(next->begin);
@@ -760,6 +762,7 @@ bool clone_regions(Space& child, const Space& parent, SharedObject*& retry, Back
             new (storage) Region{region->begin,       region->end,     region->offset,
                                  region->permissions, region->backing, region->protection_key,
                                  region->kind};
+        copy->code = region->code == CodeState::draft ? CodeState::inherited : region->code;
         bool closing = false;
         if (!prepare_mapping(*copy, copy->backing->shared, child, &closing)) {
             if (closing) {
@@ -2140,6 +2143,8 @@ static Space* fork_space_attempt(Space& parent, uintptr_t inherited_shadow, Shar
         // The child cannot run before the parent's writable TLB entries drain.
         smp::shootdown(nullptr, 0, true, &parent.active_cpus);
         child->hint = parent.hint;
+        child->image_code_only = parent.image_code_only;
+        child->jit_disabled = parent.jit_disabled;
         child->checked_copy = parent.checked_copy;
         child->clock_page = parent.clock_page;
         child->main_stack_top = parent.main_stack_top;
@@ -2193,7 +2198,7 @@ void retain_space(Space& space) {
 
 bool share_process_space(Space& space) {
     Guard guard(space);
-    if (space.live_service_mappings)
+    if (space.live_service_mappings || space.draft_bytes)
         return false;
     // Publication cannot race the exclusive-owner check in activate_service_mapping.
     // Inactive reservations stay inactive while more than one process owns VM.
@@ -2521,7 +2526,7 @@ bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissio
         return false;
     auto& backing = *region->backing;
     backing.image = image;
-    if (space.cap_generation)
+    if (space.image_code_only)
         backing.image_allowed = permissions;
     backing.page_cache = image.page_cache();
     backing.image_offset = file_offset;
@@ -2655,7 +2660,7 @@ long map_library(Space& space, const vfs::Image& image) {
         regions[count++] = r;
         if (segment) {
             r->backing->image = image;
-            if (space.cap_generation)
+            if (space.image_code_only)
                 r->backing->image_allowed = r->permissions;
             r->backing->page_cache = page_cache;
             r->backing->image_offset = segment->file_bytes ? segment->offset : 0;
@@ -3662,7 +3667,7 @@ static long map_file_attempt(Space& space, uintptr_t hint, size_t bytes, unsigne
 
 long map_file(Space& space, uintptr_t hint, size_t bytes, unsigned permissions, vfs::File& file,
               file_pages::Source& source, uint64_t offset, bool shared, unsigned allowed) {
-    if (space.cap_generation && (permissions & execute))
+    if (space.image_code_only && (permissions & execute))
         return -TU_EACCES;
     FutureMapping publication(space);
     for (;;) {
@@ -4017,7 +4022,7 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
 long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                 SharedObject& object, size_t offset, unsigned allowed,
                 const SharedAttachment* attachment, bool beyond_eof) {
-    if (space.cap_generation && (permissions & execute))
+    if (space.image_code_only && (permissions & execute))
         return -TU_EACCES;
     for (;;) {
         FutureMapping publication(space);
@@ -4054,6 +4059,31 @@ bool create_main_stack(Space& space, uintptr_t high, uint64_t limit) {
     space.main_stack_low = high - bytes;
     space.hint = high; // Preserve the loader's allocation frontier above its stack.
     ++space.generation;
+    return true;
+}
+
+bool main_stack_extent(Space& space, uintptr_t& base, size_t& bytes) {
+    Guard guard(space, true);
+    const auto high = space.main_stack_top, low = space.main_stack_low;
+    if (!low || low >= high)
+        return false;
+    // The moving guard must still fit below the stack after growth. Find
+    // its predecessor without a linear walk over the process's mappings.
+    base = bottom + stack_guard_bytes;
+    for (auto* region = space.regions.root(); region;) {
+        if (region->end <= low - stack_guard_bytes) {
+            base = region->end + stack_guard_bytes;
+            region = region->right;
+        } else {
+            region = region->left;
+        }
+    }
+    const auto limit = main_stack_limit(space) & ~uint64_t(4095);
+    if (high - base > limit)
+        base = high - limit;
+    if (base > low)
+        base = low; // Lowering RLIMIT_STACK does not revoke existing pages.
+    bytes = high - base;
     return true;
 }
 
@@ -4117,8 +4147,17 @@ bool grow_main_stack(Space& space, uintptr_t address, uint64_t limit) {
     return true;
 }
 
-long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned permissions) {
-    if (space.cap_generation && (permissions & execute))
+static bool may_compile(const Space& space, uint32_t uid) {
+    if (space.jit_disabled || __atomic_load_n(&space.process_owners, __ATOMIC_ACQUIRE) != 1)
+        return false;
+    const auto* profile = space.cap_generation;
+    return profile ? (profile->spec.service_flags & TU_CAP_JIT_CODE) && profile->admits(uid)
+                   : !space.image_code_only;
+}
+
+static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
+                        bool draft, uint32_t uid) {
+    if (space.image_code_only && (permissions & execute))
         return -TU_EACCES;
     if (!bytes || bytes > top - bottom - 4095 || !permissions_valid(permissions))
         return -TU_EINVAL;
@@ -4127,6 +4166,8 @@ long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned 
     uintptr_t chosen;
     {
         Guard guard(space, false, false, SpaceWait::lock_policy);
+        if (draft && !may_compile(space, uid))
+            return -TU_EACCES;
         auto address = hint ? hint & ~uintptr_t(4095) : space.hint;
         if (!valid_range(address, bytes))
             address = space.hint;
@@ -4138,7 +4179,26 @@ long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned 
         auto* region = new_region(chosen, chosen + bytes, permissions);
         if (!region)
             return -TU_ENOMEM;
-        if (!publication.reserve(*region)) {
+        if (draft) {
+            // Fund the entire compiler batch up front. An allocation failure
+            // must be reportable before the emitter starts copying instructions.
+            const auto limit = memory_lock_limit(space);
+            if (space.future_memory_lock &&
+                (space.locked_bytes > limit || bytes > limit - space.locked_bytes)) {
+                release_region(region);
+                return -TU_EAGAIN;
+            }
+            if (!populate_zero_locked(space, *region)) {
+                release_region(region);
+                return -TU_ENOMEM;
+            }
+            if (space.future_memory_lock) {
+                region->memory_lock = MemoryLock::locked;
+                space.locked_bytes += bytes;
+            }
+            region->code = CodeState::draft;
+            space.draft_bytes += bytes;
+        } else if (!publication.reserve(*region)) {
             release_region(region);
             return -TU_EAGAIN;
         }
@@ -4147,6 +4207,77 @@ long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned 
         space.hint = chosen + bytes < top ? chosen + bytes : bottom;
     }
     return publication.finish(long(chosen));
+}
+
+long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned permissions) {
+    return map_private(space, hint, bytes, permissions, false, 0);
+}
+
+long jit_control(Space& space, unsigned operation, uintptr_t address, size_t bytes, uint32_t uid) {
+    if (operation == TU_JIT_ALLOCATE)
+        return address ? -TU_EINVAL : map_private(space, 0, bytes, read | write, true, uid);
+
+    Guard guard(space);
+    if (operation == TU_JIT_QUERY || operation == TU_JIT_DISABLE) {
+        if (address || bytes)
+            return -TU_EINVAL;
+        if (operation == TU_JIT_QUERY)
+            return may_compile(space, uid);
+        if (__atomic_load_n(&space.process_owners, __ATOMIC_ACQUIRE) != 1)
+            return -TU_EBUSY;
+        space.jit_disabled = true;
+        return 0;
+    }
+    if (operation != TU_JIT_PUBLISH || !bytes || bytes > top - bottom - 4095)
+        return -TU_EINVAL;
+    bytes = (bytes + 4095) & ~size_t(4095);
+    if (!page_range(address, bytes))
+        return -TU_EINVAL;
+    if (!may_compile(space, uid))
+        return -TU_EACCES;
+
+    // mlock can split a draft. All slices must cover one original reservation,
+    // without holes, remapped pages or pieces inherited from another process.
+    const auto end = address + bytes;
+    const auto* first = space.regions.find(address);
+    if (!first || first->begin != address || first->code != CodeState::draft ||
+        first->backing->bytes != bytes)
+        return -TU_EINVAL;
+    for (auto at = address; at < end;) {
+        const auto* r = space.regions.find(at);
+        if (!r || r->code != CodeState::draft || r->backing != first->backing ||
+            r->offset != at - address || r->end > end)
+            return -TU_EINVAL;
+        at = r->end;
+    }
+
+    // Topology excludes faults, checked writes and COW while both phases run.
+    // Retire *all* writable translations before making even the first page RX.
+    // A nonresident page is restored from the region's final permissions.
+    const auto invalidate = [&] {
+        if (bytes == 4096)
+            smp::shootdown(&address, 1, false, &space.active_cpus);
+        else
+            smp::shootdown(nullptr, 0, true, &space.active_cpus);
+    };
+    for (auto at = next_resident(space.root, 39, 0, address, end); at < end;
+         at = next_resident(space.root, 39, 0, at + 4096, end))
+        __atomic_fetch_and(leaf(space, at), ~(writable | cow | (1ull << 6)), __ATOMIC_RELEASE);
+    invalidate();
+    for (auto* r = space.regions.lower_bound(address); r && r->begin < end;
+         r = space.regions.lower_bound(r->end)) {
+        r->permissions = read | execute;
+        r->code = CodeState::sealed;
+    }
+    // Clear dirty again after the last cached writer has retired. On CET
+    // machines a dirty, read-only PTE is reserved for shadow-stack writes.
+    for (auto at = next_resident(space.root, 39, 0, address, end); at < end;
+         at = next_resident(space.root, 39, 0, at + 4096, end))
+        __atomic_fetch_and(leaf(space, at), ~(nx | (1ull << 6)), __ATOMIC_RELEASE);
+    invalidate();
+    space.draft_bytes -= bytes;
+    ++space.generation;
+    return 0;
 }
 
 uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions) {
@@ -4223,6 +4354,8 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
         // Ancestor table pages stay allocated until space exit for IRQ-masked
         // futex readers. Region/backing references can retire after leaf flushes.
         space.regions.remove(region->begin);
+        if (region->code == CodeState::draft)
+            space.draft_bytes -= region->end - region->begin;
         if (region->memory_lock != MemoryLock::unlocked)
             space.locked_bytes -= region->end - region->begin;
         release_region(region);
@@ -4422,7 +4555,9 @@ long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned per
          region && region->begin < address + bytes; region = space.regions.lower_bound(region->end))
         if (region->kind != RegionKind::ordinary)
             return -TU_EPERM;
-        else if (space.cap_generation && (permissions & execute) && !region->backing->image.size())
+        else if (region->code != CodeState::none)
+            return -TU_EACCES;
+        else if (space.image_code_only && (permissions & execute) && !region->backing->image.size())
             return -TU_EACCES;
         else if (region->backing->image.size() && (permissions & ~region->backing->image_allowed))
             return -TU_EACCES;
@@ -5834,6 +5969,74 @@ bool library_mapping_self_test() {
 #include "compressed_pager_tests.hpp"
 
 namespace {
+bool jit_memory_self_test() {
+    auto* space = create_space();
+    auto* scratch = static_cast<vm::compressed::Scratch*>(
+        memory::allocate(sizeof(vm::compressed::Scratch), alignof(vm::compressed::Scratch)));
+    const auto cap = vm::compressed::limit();
+    vm::compressed::configure(16u << 20);
+    auto run = [&] {
+        if (!space || !scratch)
+            return false;
+        // Prime the page tables, then fail after the first page of a batch.
+        const auto warm = jit_control(*space, TU_JIT_ALLOCATE, 0, 4096, 0);
+        if (warm < 0 || !unmap(*space, warm, 4096))
+            return false;
+        frame_budget = 1;
+        const auto failed = jit_control(*space, TU_JIT_ALLOCATE, 0, 8192, 0);
+        frame_budget = SIZE_MAX;
+        if (failed != -TU_ENOMEM || space->regions.count() || space->page_count ||
+            space->draft_bytes || !share_process_space(*space))
+            return false;
+        const auto shared = jit_control(*space, TU_JIT_ALLOCATE, 0, 4096, 0);
+        __atomic_sub_fetch(&space->process_owners, 1u, __ATOMIC_ACQ_REL);
+        release_space(*space);
+        if (shared != -TU_EACCES)
+            return false;
+
+        const auto start = jit_control(*space, TU_JIT_ALLOCATE, 0, 8192, 0);
+        if (start < 0 || space->draft_bytes != 8192 || share_process_space(*space))
+            return false;
+        const auto at = uintptr_t(start);
+        uint64_t pattern = 0xabcdef, value;
+        if (!copy_to(*space, at, &pattern, sizeof(pattern)) ||
+            (*leaf(*space, at) & (nx | writable)) != (nx | writable))
+            return false;
+        auto page = owned::reference(*leaf(*space, at) & address_mask);
+        if (!page || compress_owned_page(*page, *scratch) || space->paged_count != 1 ||
+            jit_control(*space, TU_JIT_PUBLISH, at, 8192, 0) || space->draft_bytes)
+            return false;
+
+        // Compressed drafts fault back with the new permissions. The adjacent
+        // resident page must see the very same transition in its existing PTE.
+        if (!copy_from(*space, &value, at, sizeof(value)) || value != pattern ||
+            copy_to(*space, at, &pattern, sizeof(pattern)) ||
+            protect(*space, at, 8192, read | write))
+            return false;
+        for (auto addr = at; addr < at + 8192; addr += 4096)
+            if ((*leaf(*space, addr) & (present | nx | writable | cow | (1ull << 6))) != present)
+                return false;
+        auto* child = fork_space(*space);
+        if (!child)
+            return false;
+        const bool inherited = !protect(*child, at, 4096, read | write) &&
+                               !copy_to(*child, at, &pattern, sizeof(pattern)) &&
+                               !compress_owned_page(*page, *scratch) &&
+                               !copy_to(*child, at, &pattern, sizeof(pattern)) &&
+                               copy_from(*child, &value, at, sizeof(value)) && value == pattern &&
+                               (*leaf(*child, at) & (present | nx | writable | cow)) == present;
+        release_space(*child);
+        return inherited && unmap(*space, at, 8192) && !space->page_count &&
+               !space->paged_count && !space->draft_bytes;
+    };
+    const bool result = run();
+    if (space)
+        release_space(*space);
+    memory::deallocate(scratch);
+    vm::compressed::configure(cap);
+    return result;
+}
+
 bool owned_page_self_test() {
     static_assert(owned::Entry::locator(owned::Entry::encode(1)) == 1);
     static_assert(owned::Entry::locator(owned::Entry::encode(
@@ -5931,6 +6134,7 @@ bool memory_self_test() {
         const char* name;
         bool (*run)();
     } checks[] = {
+        {"jit_memory_self_test", jit_memory_self_test},
         {"compressed_page_self_test", compressed_page_self_test},
         {"compressed_page_race_self_test", compressed_page_race_self_test},
         {"compressed_alias_self_test", compressed_alias_self_test},

@@ -20,6 +20,8 @@ enum class RegionKind : uint8_t {
     stack_guard
 };
 enum class MemoryLock : uint8_t { unlocked, preparing, locked };
+/// A fork copy of an unfinished draft stays private RW/NX, with no publication right.
+enum class CodeState : uint8_t { none, draft, inherited, sealed };
 
 /**
  * Intrusive half-open ranges. RegionIndex owns neither nodes nor backing.
@@ -39,6 +41,7 @@ struct Region {
     uint8_t protection_key = 0; // Address-space key; PKRU permissions are per thread.
     RegionKind kind = RegionKind::ordinary;
     MemoryLock memory_lock = MemoryLock::unlocked; ///< VM residency policy, never inherited by fork.
+    CodeState code = CodeState::none; ///< Sealed regions can only be retired, never reopened.
     bool lock_publication = false; ///< Protect a new extent until future-lock admission finishes.
     Region* left = nullptr;
     Region* right = nullptr;

@@ -244,47 +244,50 @@ proves stale-cache invalidation, dirty/pinned refusal, completed-request retenti
 ordinary/reserved mutation rejection and protection through last-slice closure.
 The host still requires byte-for-byte original contents at the end.
 
-Failure-mode
-AHCI tests require retained uncertain mutations to reject read admission.
-`test-media-gate` exercises concurrent reader/mutation exclusion under sanitizers;
+AHCI failure tests require retained uncertain mutations to reject read admission.
+`test-media-gate` exercises concurrent reader/mutation exclusion under sanitizers.
 `test-block-device` checks the integrated backend call and request-charge lifecycle.
-Evidence is under `BUILD_DIR/partition/results`; util-linux reports are under
+Evidence is under `BUILD_DIR/partition/results`. Find util-linux reports under
 `BUILD_DIR/partition/tools`. The [FAT32](fat32.md) and [ext2](ext2.md) read-only backends use these views.
 
 ## Block transport validation
 
-Run host helpers under ASan/UBSan and compile them with kernel flags:
+Run the host helpers under ASan/UBSan and compile them with kernel flags.
 
 ```sh
-make -j2 test-block test-block-device test-media-gate test-ahci-protocol test-fw-cfg
+make -j32 test-block test-block-device test-media-gate test-ahci-protocol test-fw-cfg
 ```
 
-These are included in `make test`. Run VM targets sequentially:
+These are included in `make test`. Run VM targets sequentially.
 
 ```sh
-make -j2 test-ahci IOMMU_TEST_VENDOR=amd
-make -j2 test-ahci-uefi IOMMU_TEST_VENDOR=amd
-make -j2 test-ahci IOMMU_TEST_VENDOR=intel
-make -j2 test-ahci-uefi IOMMU_TEST_VENDOR=intel
+make -j32 test-ahci IOMMU_TEST_VENDOR=amd
+make -j32 test-ahci-uefi IOMMU_TEST_VENDOR=amd
+make -j32 test-ahci IOMMU_TEST_VENDOR=intel
+make -j32 test-ahci-uefi IOMMU_TEST_VENDOR=intel
 ```
 
-Each target builds a separate production image with `AHCI_TEST=1` and runs seven
-profiles with a NIC: normal, write error, delayed completion/timeout, data-page fault-log
-overflow, attributed command-page fault, flush error, and merged-group refusal.
-Normal I/O, attributed fault and overflow profiles then repeat without a NIC
-to qualify the separate platform fault consumer. The test-only fw_cfg selector
-does not authorize IOMMU takeover. Ordinary
-`AHCI_TEST=0` builds contain no injection entrypoint.
+Each target builds a production image with `AHCI_TEST=1`. The test-only
+fw_cfg selector grants no IOMMU authority. Ordinary `AHCI_TEST=0` builds
+contain no injection entrypoint.
 
-The runner uses two disposable 16-MiB raw disks, an isolated NIC and two KVM CPUs.
-Power-button SCI delivery is covered by the [power tests](power.md); injecting
-that event here would now ask init to reboot during storage validation.
+| Profiles | Platforms |
+| --- | --- |
+| Normal I/O, attributed command-page fault, data-page fault-log overflow | Both with a NIC and without one to exercise the separate platform fault consumer. |
+| Write error, delayed completion and timeout, flush error, merged-group refusal | With an isolated NIC. |
+
+The runner uses two disposable 16-MiB raw disks and two KVM CPUs.
+The [power tests](power.md) cover power-button SCI delivery separately.
 It checks real IRQs, reads/writes, bounds, queued flush ordering, concurrent
 producers, write-buffer snapshots, queue growth/cancellation, retained uncertain
-backing, BME readback,
-late completion, untouched disk extents, keyboard progress and NIC admission.
-The normal profile also holds completed requests beyond the initial 32 slots, denies ordinary staging allocation and requires real shared-cache
-read/write/flush to complete through the reserved slots.
+backing, BME readback, late completion, untouched disk extents, keyboard
+progress and NIC admission.
+The normal profile checks both directions of cache admission pressure.
+
+| Held resources | Required behavior |
+| --- | --- |
+| All prepaid tickets, with their completions still owned by the caller | A cold metadata page arrives through the ordinary queue with the original bytes intact. |
+| More completed ordinary requests than the initial queue size, with new staging denied | Concurrent metadata readers share prepaid storage. The cache can still read, write back and flush. |
 
 Host queue tests verify
 that reserved requests retain FIFO order and reject transfers over 64 KiB (or the smaller device limit).

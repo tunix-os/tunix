@@ -368,7 +368,7 @@ $(BUILD_DIR)/tests/user_regions_test: tests/user_regions_test.cpp kernel/mm/user
 	  -fsanitize=address,undefined -fno-sanitize-recover=all \
 	  tests/user_regions_test.cpp kernel/mm/user_regions.cpp -o "$@"
 
-$(BUILD_DIR)/tests/ldso_test: tests/ldso_test.cpp userspace/ldso/main.cpp userspace/ldso/load.hpp userspace/ldso/relocation.hpp userspace/ldso/protection.hpp userspace/ldso/callbacks.hpp include/tunix/loader_handoff.hpp include/tunix/loader_object.hpp include/tunix/elf_properties.hpp include/tunix/image_layout.hpp include/tunix/tls_layout.hpp
+$(BUILD_DIR)/tests/ldso_test: tests/ldso_test.cpp userspace/ldso/main.cpp userspace/ldso/symbol_index.hpp userspace/ldso/load.hpp userspace/ldso/relocation.hpp userspace/ldso/protection.hpp userspace/ldso/callbacks.hpp include/tunix/loader_handoff.hpp include/tunix/loader_object.hpp include/tunix/elf_properties.hpp include/tunix/image_layout.hpp include/tunix/tls_layout.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 	  -fno-sanitize-recover=all -Iinclude "$<" -o "$@"
@@ -1874,7 +1874,7 @@ test-less test-less-uefi: busybox-default-images
 test: test-loader-registry
 test-loader-registry: $(BUILD_DIR)/tests/loader_registry_test
 	"$<"
-$(BUILD_DIR)/tests/loader_registry_test: tests/loader_registry_test.cpp userspace/ldso/registry.hpp userspace/ldso/vector.hpp userspace/ldso/callbacks.hpp include/tunix/internal/object_index.hpp
+$(BUILD_DIR)/tests/loader_registry_test: tests/loader_registry_test.cpp userspace/ldso/symbol_index.hpp userspace/ldso/registry.hpp userspace/ldso/vector.hpp userspace/ldso/callbacks.hpp include/tunix/internal/object_index.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude "$<" -o "$@"
 
@@ -3283,6 +3283,7 @@ test-tvvt-upgrade: check-qemu
 TVVT_NATIVE_RENDERER ?= pixman
 TVVT_NATIVE_PANEL ?= none
 TVVT_NATIVE_LATENCY ?= 0
+TVVT_PANEL_PROFILE ?= 0
 TVVT_INTERACTIVE_SAMPLES ?= 0
 TVVT_W9_LOADS ?=
 TVVT_W9_TRACE ?= 0
@@ -3295,7 +3296,7 @@ TVVT_FORCE_COMPOSE ?= 0
 TVVT_KEY_PATTERN ?=
 TVVT_KEY_SEED ?= 1
 TVVT_NATIVE_DIR := $(BUILD_DIR)/tvvt-native
-TVVT_NATIVE_ROOT_SIZE_MB ?= $(if $(strip $(TVVT_GEANY)$(TVVT_DOOM)),2048,512)
+TVVT_NATIVE_ROOT_SIZE_MB ?= $(if $(strip $(TVVT_GEANY)$(TVVT_DOOM)),2048,$(if $(filter quickshell,$(TVVT_NATIVE_PANEL)),1024,512))
 TVVT_NATIVE_RESULTS ?= $(TVVT_NATIVE_DIR)/$(TVVT_NATIVE_RENDERER)-$(if $(filter 1,$(TVVT_NATIVE_LATENCY)),latency,$(TVVT_NATIVE_PANEL))-results
 # Tuning writes require root. Geany keeps the first-boot login exercise when
 # running without overrides.
@@ -3356,6 +3357,34 @@ benchmark-tvvt-wc: test-tvvt-tools
 	  TVVT_INTERACTIVE_SAMPLES=512
 	$(PYTHON) tools/tvvt_wc_report.py --pixman "$(WC_RESULTS)"
 
+# Measure the selected panel, including its quiet interval before input.
+# Keep result prefixes separate so repeated runs can be pooled by panel.
+SHELL_RESULTS ?= $(BUILD_DIR)/tvvt-shell/run
+SHELL_BUILD_DIR ?= $(BUILD_DIR)/tvvt-shell/guest
+SHELL_SAMPLES ?= 160
+SHELL_KEYS ?= 512
+SHELL_IDLE_SECONDS ?= 4
+SHELL_KEYS_ONLY ?= 0
+.PHONY: benchmark-tvvt-shell benchmark-tvvt-panel
+benchmark-tvvt-shell benchmark-tvvt-panel: TVVT_NATIVE_PANEL = quickshell
+benchmark-tvvt-shell: test-tvvt-tools
+	+$(MAKE) benchmark-tvvt-panel TVVT_NATIVE_PANEL="$(TVVT_NATIVE_PANEL)"
+	$(PYTHON) tools/tvvt_wc_report.py $(if $(filter 1,$(SHELL_KEYS_ONLY)),--keys-only,--pixman) \
+	  --panel "$(TVVT_NATIVE_PANEL)" "$(SHELL_RESULTS)-$(TVVT_NATIVE_PANEL)"
+
+SHELL_NATIVE = TVVT_NATIVE_DIR="$(SHELL_BUILD_DIR)" TVVT_NATIVE_ROOT_SIZE_MB=1024 \
+	TVVT_PANEL_PROFILE=1 TVVT_W9_LOADS="idle cpu" TVVT_NATIVE_PANEL="$(TVVT_NATIVE_PANEL)"
+benchmark-tvvt-panel:
+	@case "$(TVVT_NATIVE_PANEL)" in waybar|quickshell) ;; *) echo "Select TVVT_NATIVE_PANEL=waybar or quickshell"; exit 2;; esac
+ifneq ($(SHELL_KEYS_ONLY),1)
+	+$(MAKE) benchmark-wayland-w9 $(SHELL_NATIVE) TVVT_W9_ANIMATION=120 TVVT_INTERACTIVE_SAMPLES=$(SHELL_SAMPLES) \
+	  TVVT_NATIVE_RESULTS="$(SHELL_RESULTS)-$(TVVT_NATIVE_PANEL)-egl"
+	+$(MAKE) benchmark-tvvt-interactive $(SHELL_NATIVE) TVVT_NATIVE_RENDERER=pixman TVVT_INTERACTIVE_SAMPLES=$(SHELL_SAMPLES) \
+	  TVVT_NATIVE_RESULTS="$(SHELL_RESULTS)-$(TVVT_NATIVE_PANEL)-pixman-latency"
+endif
+	+$(MAKE) benchmark-wayland-keys $(SHELL_NATIVE) TVVT_INTERACTIVE_SAMPLES=$(SHELL_KEYS) \
+	  TVVT_NATIVE_RESULTS="$(SHELL_RESULTS)-$(TVVT_NATIVE_PANEL)-keys"
+
 # Use identical workloads and one VM at a time. The comparison changes only
 # wlroots' direct presentation eligibility, including in the fullscreen pass.
 .PHONY: benchmark-tvvt-scanout
@@ -3374,7 +3403,7 @@ benchmark-wayland-w9:
 	  TVVT_NATIVE_RESULTS="$(if $(filter file,$(origin TVVT_NATIVE_RESULTS)),$(BUILD_DIR)/wayland-w9/results,$(TVVT_NATIVE_RESULTS))"
 
 benchmark-tvvt-interactive:
-	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=waybar \
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=$(if $(filter quickshell,$(TVVT_NATIVE_PANEL)),quickshell,waybar) \
 	  TVVT_NATIVE_LATENCY=1 TVVT_INTERACTIVE_SAMPLES=$(if $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),$(TVVT_INTERACTIVE_SAMPLES),300) \
 	  TVVT_NATIVE_RESULTS="$(if $(filter file,$(origin TVVT_NATIVE_RESULTS)),$(TVVT_NATIVE_DIR)/$(TVVT_NATIVE_RENDERER)-interactive-results,$(TVVT_NATIVE_RESULTS))" LTO_DEFAULT=1
 
@@ -3382,16 +3411,33 @@ tvvt-native-images: check-qemu
 	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset \
 	  BUILD_DIR="$(TVVT_NATIVE_DIR)" ROOT_IMAGE="$(abspath $(TVVT_NATIVE_DIR)/root.img)" \
 	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=$(TVVT_NATIVE_ROOT_SIZE_MB) ROOT_LOGIN_POLICY=$(TVVT_NATIVE_LOGIN) ROOT_BOOT_TEST=1 \
+	  ROOT_TVVT_PANEL="$(filter waybar,$(TVVT_NATIVE_PANEL))" \
 	  BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 MESA_VIRGL=$(if $(filter egl,$(TVVT_NATIVE_RENDERER)),1,0) \
 	  $(if $(strip $(TVVT_KEY_PATTERN)$(TVVT_GAME)$(TVVT_DOOM)$(filter 1,$(TVVT_PROFILE_TRACE))),SCHED_WAKE_PROFILE=1 KEY_LATENCY_PROFILE=1) \
 	  PORTS="tvvt-desktop-probe $(if $(TVVT_GEANY),geany-benchmark) $(if $(TVVT_DOOM),chocolate-doom) \
 	    $(if $(filter glmark,$(TVVT_GEANY) $(TVVT_W9_LOADS)),glmark2) \
 	    $(if $(filter 1,$(TVVT_TEST_APPS)),htop) $(if $(filter egl,$(TVVT_NATIVE_RENDERER)),glfw-interop) \
 	    $(if $(filter gtk,$(TVVT_NATIVE_PANEL)),tvvt-gtk-probe) \
-	    $(if $(filter waybar,$(TVVT_NATIVE_PANEL)),waybar tunix-appearance) \
+	    $(if $(filter waybar,$(TVVT_NATIVE_PANEL)),waybar tunix-appearance) $(if $(filter quickshell,$(TVVT_NATIVE_PANEL)),tvvt-shell) \
 	    $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),wayland-scene-test) $(TVVT_NATIVE_EXTRA_PORTS)"
 	$(PYTHON) tools/make_uefi.py --kernel "$(TVVT_NATIVE_DIR)/kernel/tunix.elf" \
 	  --output "$(TVVT_NATIVE_DIR)/images/tvvt-native.img" --virtio-gpu
+
+# Installed Qt applications run only in the guest, never as host probes.
+QT6_RENDERER ?= egl
+QT6_DIR ?= $(BUILD_DIR)/qt6/$(QT6_RENDERER)
+.PHONY: test-qt6 test-quickshell
+test-qt6 test-quickshell:
+	@case "$(QT6_RENDERER)" in egl|pixman) ;; *) echo "Use QT6_RENDERER=egl or pixman"; exit 2;; esac
+	+$(MAKE) tvvt-native-images LTO_DEFAULT=1 TVVT_NATIVE_DIR="$(QT6_DIR)" \
+	  TVVT_NATIVE_LOGIN=autologin TVVT_NATIVE_RENDERER="$(QT6_RENDERER)" TVVT_NATIVE_PANEL=none \
+	  TVVT_NATIVE_ROOT_SIZE_MB=1024 TVVT_NATIVE_EXTRA_PORTS=$(patsubst test-%,%,$@)-probe
+	$(PYTHON) tests/qt6_elf_test.py "$(QT6_DIR)/ports-root" $(patsubst test-%,%,$@)
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke \
+	  --native-product $(patsubst test-%,%,$@)$(if $(filter egl,$(QT6_RENDERER)),-egl) --uefi --vendor "$(IOMMU_TEST_VENDOR)" \
+	  --root-source "$(QT6_DIR)/root.img" --disk "$(QT6_DIR)/images/tvvt-native.img" \
+	  --executables "$(QT6_DIR)/userspace" --memory-mib 8192 \
+	  --output "$(QT6_DIR)/$@-$(QT6_RENDERER)-$(IOMMU_TEST_VENDOR)"
 
 .PHONY: test-tvvt-capture
 test-tvvt-capture:
@@ -3399,7 +3445,7 @@ test-tvvt-capture:
 
 .PHONY: test-tvvt-hotplug
 test-tvvt-hotplug:
-	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=waybar TVVT_HOTPLUG=1 TVVT_EXTENDED=1 LTO_DEFAULT=1
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=$(if $(filter waybar,$(TVVT_NATIVE_PANEL)),waybar,quickshell) TVVT_HOTPLUG=1 TVVT_EXTENDED=1 LTO_DEFAULT=1
 
 .PHONY: test-tvvt-guard
 test-tvvt-guard:
@@ -3419,7 +3465,7 @@ test-tvvt-native: tvvt-native-images
 	  $(if $(TVVT_GAME),--tvvt-game "$(TVVT_GAME)" $(if $(filter 1,$(TVVT_GAME_DELAY)),--tvvt-game-delay)) \
 	  $(foreach knob,$(TVVT_W9_TUNING),--sysctl "$(knob)") $(if $(filter 1,$(TVVT_SYNC_PRESENT)),--tvvt-sync-present) \
 	  $(if $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),--tvvt-interactive-samples "$(TVVT_INTERACTIVE_SAMPLES)") \
-	  $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),--tvvt-native-latency) --uefi --vendor "$(IOMMU_TEST_VENDOR)" \
+	  $(if $(filter 1,$(TVVT_NATIVE_LATENCY)),--tvvt-native-latency) $(if $(filter 1,$(TVVT_PANEL_PROFILE)),--tvvt-panel-profile "$(SHELL_IDLE_SECONDS)") --uefi --vendor "$(IOMMU_TEST_VENDOR)" \
 	  --root-source "$(TVVT_NATIVE_DIR)/root.img" --disk "$(TVVT_NATIVE_DIR)/images/tvvt-native.img" \
 	  --executables "$(TVVT_NATIVE_DIR)/userspace" --output "$(TVVT_NATIVE_RESULTS)"
 ifeq ($(TVVT_NATIVE_LATENCY)$(TVVT_KEY_PATTERN)$(TVVT_GAME)$(TVVT_GEANY)$(TVVT_DOOM),1)

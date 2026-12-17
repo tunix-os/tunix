@@ -87,6 +87,8 @@ extern "C" long sysconf(int name) {
         return 4096;
     case _SC_HOST_NAME_MAX:
         return HOST_NAME_MAX;
+    case _SC_THREAD_ATTR_STACKSIZE:
+    case _SC_THREAD_ATTR_STACKADDR:
     case _SC_ASYNCHRONOUS_IO:
         return 200809L;
     case _SC_PRIORITY_SCHEDULING:

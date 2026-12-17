@@ -25,12 +25,12 @@ Plugins must not bundle an independent libc runtime.
 | `RTLD_LOCAL` | Default visibility. The object does not gain global visibility from this flag. |
 | `RTLD_GLOBAL` | Publish the object and its declared dependency closure. |
 | `dlopen(NULL, RTLD_NOW)` | Return a handle for the main/global scope. |
+| `dlsym(RTLD_DEFAULT, name)` | Search the global scope in load order, even when registry slots have been reused. |
+| `dlsym(handle, name)` for an ordinary object | Search the object first, then its declared dependencies breadth-first. |
 
 Startup DSOs can declare `DF_1_NODELETE` because the startup closure stays
 mapped until process exit. The runtime loader refuses an object that requests
 permanent retention with that flag.
-| `dlsym(RTLD_DEFAULT, name)` | Search the global scope in load order, even when registry slots have been reused. |
-| `dlsym(handle, name)` for an ordinary object | Search the object first, then its declared dependencies breadth-first. |
 
 Relocation provider pins preserve lifetime without adding names to ordinary
 handle lookup. An exported pointer holds no lifetime reference of its own.
@@ -47,11 +47,9 @@ Image sources use
 inode lease. The older `O_TUNIX_IMAGE` copied-snapshot interface remains available.
 
 The libc loader refuses runtime loads for active authenticated service roles.
-This is a supported-loader policy, not kernel-enforced executable-code sealing:
-anonymous executable mappings and transitions from writable to executable memory
-remain possible through native VM calls, subject to W^X. A compromised role still
-has only its kernel-enforced grants and ceilings; image authentication does not
-attest every instruction subsequently executed by that process.
+The kernel also denies these images executable anonymous, file and shared
+mappings through ordinary mmap or mprotect and denies the [JIT API](process-address-space.md#generated-code).
+Privileged operations still require independent checks of the caller's grants.
 
 Confined callers cannot
 open new pathname sources; loading does not create filesystem authority. The
@@ -60,10 +58,15 @@ Cross-process `CLONE_VM` peers cannot operate another process's loader registry.
 
 ### Interpreter search and symbol publication
 
-The interpreter searches each object's SysV hash bucket in startup scope order.
-It checks the table extent, symbol indexes and chain length before following links.
-The ordinary relocation pass records which tables need a second IFUNC pass.
-Both indexes and pass state are private to the interpreter.
+The interpreter and libc use the same SysV hash lookup for startup,
+runtime relocations and `dlsym`. Each computes the name hash once and probes
+one bucket per eligible object in scope order. Each image has a private index
+bound to its mapping, outside the interpreter-to-libc handoff ABI.
+
+Binding checks the table extent and symbol count. A lookup bounds every index,
+chain length and string comparison. A corrupt chain fails the lookup. A valid
+miss advances to the next object. The interpreter separately records which
+relocation tables need a second IFUNC pass.
 
 The interpreter publishes a read-only startup graph through native auxv tag
 `0x54550003`, separate from startup TLS and checked-copy tags. Startup objects

@@ -79,7 +79,8 @@ long publish(user::Process& p, uintptr_t address) {
         return -TU_EFAULT;
     if (header.version != 1 || header.size != sizeof(header) || !header.generation ||
         header.generation > INT64_MAX ||
-        (header.service_flags & ~(TU_CAP_COMPAT_VIEW | TU_CAP_REMOTE_AUTH | TU_CAP_SESSION_LISTENER | TU_CAP_SESSION_MONITOR)) ||
+        (header.service_flags & ~(TU_CAP_COMPAT_VIEW | TU_CAP_REMOTE_AUTH | TU_CAP_SESSION_LISTENER |
+                                  TU_CAP_SESSION_MONITOR | TU_CAP_JIT_CODE)) ||
         header.argument_bytes > TU_ARG_MAX || !header.member_count ||
         header.member_count > (SIZE_MAX - sizeof(Generation) - header.argument_bytes) / 32 ||
         !header.name[0] || !terminated(header.name) || header.entry[0] != '/' ||

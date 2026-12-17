@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "name": "qt6-probe",
+  "package_version": "1",
+  "source": {
+    "kind": "local",
+    "path": "tests/qt6"
+  },
+  "build_system": "cmake-ninja",
+  "qt_host_tools": "qt6-declarative",
+  "cxx": true,
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "pkg-config"
+  ],
+  "build_dependencies": [
+    "qt6-declarative-dev=6.11.3"
+  ],
+  "runtime_dependencies": [
+    "libqt6concurrent6=6.11.3",
+    "libqt6widgets6=6.11.3",
+    "libqt6network6=6.11.3",
+    "openssl",
+    "qt6-wayland=6.11.3",
+    "qt6-qpa-plugins=6.11.3",
+    "tunix-compositor",
+    "qml6-module-qtquick-controls=6.11.3"
+  ],
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_C_FLAGS=-D_GNU_SOURCE",
+    "-DCMAKE_SKIP_RPATH=ON"
+  ],
+  "install_files": [
+    {
+      "from": "qt-core",
+      "to": "usr/bin/qt-core",
+      "mode": "755"
+    },
+    {
+      "from": "qt-gui",
+      "to": "usr/bin/qt-gui",
+      "mode": "755"
+    },
+    {
+      "source": true,
+      "from": "run.sh",
+      "to": "usr/bin/test-qt6",
+      "mode": "755"
+    },
+    {
+      "from": "qt-quick",
+      "to": "usr/bin/qt-quick",
+      "mode": "755"
+    },
+    {
+      "from": "qt-javascript",
+      "to": "usr/bin/qt-javascript",
+      "mode": "755"
+    }
+  ]
+}

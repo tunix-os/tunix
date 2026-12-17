@@ -28,6 +28,10 @@ bool launch(struct Desktop *desktop, struct Child *child, const char *path, cons
         if (sigprocmask(SIG_SETMASK, restore, NULL) || fcntl(socket[1], F_SETFD, 0) ||
             setenv("WAYLAND_SOCKET", number, 1))
             _exit(126);
+        if (child == &desktop->panel_child &&
+            (desktop->panel_recovery ? setenv("TVVT_PANEL_RECOVERY", "1", 1)
+                                     : unsetenv("TVVT_PANEL_RECOVERY")))
+            _exit(126);
         execl(path, path, argument, NULL);
         _exit(127);
     }
@@ -40,11 +44,55 @@ bool launch(struct Desktop *desktop, struct Child *child, const char *path, cons
 
 int restart_panel(void *data) {
     struct Desktop *desktop = data;
+    desktop->panel_mapped = false;
+    probe_panel_start(desktop);
     if (launch(desktop, &desktop->panel_child, desktop->panel_path, NULL, &desktop->child_mask))
         wlr_log(WLR_DEBUG, "Desktop panel launched pid=%d", desktop->panel_child.pid);
     else
         wl_event_source_timer_update(desktop->panel_retry, 1000);
     return 0;
+}
+
+void stop_panel(struct Desktop *desktop) {
+    probe_panel_stop(desktop);
+    const pid_t pid = desktop->panel_child.pid;
+    if (pid <= 0)
+        return;
+    // A panel may still have timers, workers and an IPC listener even when
+    // it has no mapped window. A Wayland disconnect alone cannot retire it.
+    // Only our event loop reaps this child, so its PID cannot be recycled
+    // between waitpid and kill. Never signal the session's process group.
+    desktop->panel_child.pid = -1;
+    const pid_t ready = waitpid(pid, NULL, WNOHANG);
+    if (ready == pid || (ready < 0 && errno == ECHILD))
+        return;
+
+    sigset_t mask;
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGCHLD);
+    kill(pid, SIGTERM);
+    struct timespec start, now;
+    // Give a user-installed panel a short grace period without letting
+    // unrelated child exits prolong logout. SIGCHLD is blocked at startup.
+    if (!clock_gettime(CLOCK_MONOTONIC, &start)) {
+        while (!clock_gettime(CLOCK_MONOTONIC, &now)) {
+            const pid_t result = waitpid(pid, NULL, WNOHANG);
+            if (result == pid || (result < 0 && errno == ECHILD))
+                return;
+            const int64_t elapsed =
+                (now.tv_sec - start.tv_sec) * 1000000000LL + now.tv_nsec - start.tv_nsec;
+            if (elapsed >= 250000000)
+                break;
+            const struct timespec timeout = {.tv_nsec = 250000000 - elapsed};
+            if (sigtimedwait(&mask, NULL, &timeout) < 0 && errno != EINTR)
+                break;
+        }
+    }
+    if (waitpid(pid, NULL, WNOHANG) == 0) {
+        kill(pid, SIGKILL);
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {
+        }
+    }
 }
 
 int stop(int signal, void *data) {
@@ -60,6 +108,10 @@ int reap(int signal, void *data) {
     pid_t pid;
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
         if (pid == desktop->panel_child.pid) {
+            probe_panel_stop(desktop);
+            // One provider-independent hint for the next launch. A runtime
+            // crash after mapping does not downgrade a healthy GPU path.
+            desktop->panel_recovery = !desktop->panel_mapped && status != 0;
             desktop->panel_child.pid = -1;
             if (desktop->panel_child.connection)
                 wl_client_destroy(desktop->panel_child.connection);

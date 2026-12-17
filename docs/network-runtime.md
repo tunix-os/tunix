@@ -24,6 +24,12 @@ IPv4 loopback output uses the sending owner's deferred queue. Only routes
 through a NIC consult its queue-group table. The NIC delegation fixture checks
 TCP connections and UDP delivery with zero delegated NICs.
 
+At reconfiguration and shutdown, each consumer returns both queued packets
+and packets already taken for retry. A datagram waiting for an IPv4 ID or a
+partially sent TCP train can still hold another worker's allocation. Shutdown
+joins all owners and releases those references before checking and destroying
+the first packet pool.
+
 The lower-level N1 primitives below live inside one trusted service process.
 They are not the shared NIC wire ABI and must not be mapped writable by an
 untrusted peer. See [UDP](network-udp.md), [TCP](network-tcp.md),

@@ -13,13 +13,15 @@ applications and private IPC services do not require OS-service endorsement.
 Device discovery, complete ownership, reviewed providers, resource budgets,
 IOMMU/IRQ protection and retirement remain mandatory after image authentication.
 
-Image authentication establishes the initial executable's identity, not continuous
-code integrity. The supported libc loader refuses runtime loads for active roles,
-but the kernel does not seal those processes against anonymous executable mappings
-or later writable-to-executable transitions. W^X and CET apply independently.
-Treat a compromised signed service as an adversarial holder of its existing grants;
-neither its signature nor its use of an approved client library substitutes for
-kernel authorization of each privileged operation.
+Image authentication identifies the initial executable. Active roles use
+static images and the libc loader refuses runtime loads. The kernel also
+blocks executable anonymous, shared and raw file mappings, writable-to-executable
+transitions and [JIT compilation](process-address-space.md#generated-code)
+for these roles. W^X and CET apply independently.
+
+Treat a compromised signed service as a holder of its existing grants. Every
+privileged request needs kernel authorization even when the client uses an
+approved library.
 
 ## Executable naming
 

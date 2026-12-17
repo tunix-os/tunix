@@ -130,6 +130,10 @@ int pthread_attr_setschedparam(pthread_attr_t*, const struct sched_param*);
 int pthread_attr_getschedparam(const pthread_attr_t*, struct sched_param*);
 int pthread_attr_setscope(pthread_attr_t*, int);
 int pthread_attr_getscope(const pthread_attr_t*, int*);
+/** Snapshot a live pthread's effective stack, guard, detach state and scheduling.
+ * Destroy the returned attributes with pthread_attr_destroy(). Main stack size
+ * includes potential growth under the current rlimit and VM layout. */
+int pthread_getattr_np(pthread_t, pthread_attr_t*);
 int pthread_attr_init(pthread_attr_t*);
 int pthread_attr_destroy(pthread_attr_t*);
 int pthread_attr_setdetachstate(pthread_attr_t*, int);

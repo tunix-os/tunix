@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "cli11",
+  "package_name": "libcli11-dev",
+  "package_version": "2.6.2",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/CLIUtils/CLI11/tar.gz/refs/tags/v2.6.2",
+    "sha256": "c6ea6b2e5608b3ea8617999bd5f47420c71b2ebdb8dc4767c1034d1da5785711"
+  },
+  "build_system": "cmake-ninja",
+  "cxx": true,
+  "host_tools": ["cmake", "ninja", "patch", "install"],
+  "build_dependencies": ["libstdc++-15-dev", "libm-dev"],
+  "configure_args": [
+    "-DCLI11_BUILD_EXAMPLES=OFF",
+    "-DCLI11_BUILD_TESTS=OFF",
+    "-DCLI11_BUILD_DOCS=OFF"
+  ],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/LICENSE", "{destdir}/usr/share/licenses/cli11/LICENSE"]
+  ]
+}

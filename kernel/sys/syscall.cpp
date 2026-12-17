@@ -22,6 +22,8 @@
 #include <tunix/power.h>
 #include <tunix/fs_info.h>
 #include <tunix/cap_profile.h>
+#include <tunix/jit.h>
+#include <tunix/stack.h>
 #include <tunix/mount_namespace.h>
 
 namespace kernel::user {
@@ -549,6 +551,10 @@ long dispatch(x86::InterruptFrame& frame) {
         return vfs::advise(*p.files, int(a), int64_t(b), int64_t(c), unsigned(d));
     case TU_POSIX_MADVISE:
         return advise_range(*p.space, a, b, unsigned(c));
+    case TU_JIT:
+        if (a > UINT32_MAX || d || e || frame.r9)
+            return -TU_EINVAL;
+        return generated_code(unsigned(a), b, c);
     case TU_MEMORY_LOCK: {
         uint64_t limit;
         {
@@ -745,6 +751,12 @@ long dispatch(x86::InterruptFrame& frame) {
                 return copy_to(*p.space, b, &info, sizeof(info)) ? 0 : -TU_EFAULT;
             }
             return copy_to(*p.space, b, &features, sizeof(features)) ? 0 : -TU_EFAULT;
+        }
+        if (a == TU_ARCH_MAIN_STACK) {
+            tunix_stack_extent stack;
+            if (!main_stack_extent(*p.space, stack.base, stack.bytes))
+                return -TU_ENOENT;
+            return copy_to(*p.space, b, &stack, sizeof(stack)) ? 0 : -TU_EFAULT;
         }
         if (a == TU_ARCH_SHSTK_STATUS) {
             const uint64_t status = TU_SHSTK_ENABLED;

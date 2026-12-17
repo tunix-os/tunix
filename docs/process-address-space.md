@@ -54,6 +54,34 @@ argument budget and initial-stack fit are described in [disk exec](disk-exec.md)
 overflow, signal delivery, default/explicit pthread sizes and fork/exec limits;
 bootstrap VM tests check lazy residency, independent fork growth and collisions.
 
+### Generated code
+
+A runtime can compile one or more functions into a private page batch using
+`<tunix/jit.h>`. Keep mutable data in separate storage. Callers own the
+synchronization that publishes entry pointers and tracks active readers.
+
+| Phase | Runtime | VM guarantee |
+| --- | --- | --- |
+| Select | Use `tunix_jit_available()` to choose an engine. | Checks current policy without reserving authority. |
+| Prepare | Call `tunix_jit_allocate(bytes)`. Finish emitting code and applying relocations. | Funds a private, page-rounded RW/NX extent. Fails the whole request if backing or a required memory lock is unavailable. |
+| Seal | Call `tunix_jit_publish(base, bytes)` for the complete allocation. | Validates ownership and grant, retires writable translations on active CPUs, then grants RX and invalidates stale NX translations. |
+| Execute | Release-publish entry points to readers only after success. | Ordinary calls use no kernel dispatch. CET remains active. Refaults restore the final permissions. |
+| Replace | Publish a new batch. Stop new callers from reaching old entries. | A sealed page cannot be reopened or repatched with mprotect. |
+| Retire | After the last call returns, use `munmap`. Also discard failed drafts this way. | No special code cache, permanent wiring or separate pool. |
+
+Ordinary applications may use this API. Signed services and drivers, set-ID
+transitions and [profiled programs](capability-profiles.md#generating-executable-code)
+start with restricted executable mappings. Only an explicitly granted profile
+can publish generated code in a profiled image. The greeter launcher calls
+`tunix_jit_disable()` before exec. This irreversible opt-out disables new
+JIT operations and restricts subsequent images across exec and fork.
+
+Fork retains callable sealed pages. An unfinished draft becomes private,
+non-publishable data in the child. Multiple processes sharing one VM cannot
+create drafts, and a live draft prevents new process owners. Threads within
+one process can compile concurrently. For shortage or refusal, keep executing
+the interpreter or previously compiled functions.
+
 ### Demand paging and concurrency
 
 Anonymous mmap reserves zero-fill regions without allocating data pages. Immutable

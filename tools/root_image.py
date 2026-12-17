@@ -250,7 +250,7 @@ def enable_demo_sshd(tree, image, work):
     (service / 'down').unlink()
 
 
-def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=None, network="isolated", packages=None, login="firstboot", package_seed=None, fixture_files=(), demo_sshd=False, partition_only=False, system_packages=None):
+def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=None, network="isolated", packages=None, login="firstboot", package_seed=None, fixture_files=(), demo_sshd=False, partition_only=False, system_packages=None, tvvt_panel=None, tvvt_gpu=False):
     """Caller holds the image lock; replacement publishes only after verification."""
     if size_mb is not None:
         if size_mb < 128:
@@ -273,6 +273,17 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
         registration = tmp / 'seed.json' if package_seed or system_packages else None
         inventory = stage_tree(programs, tree, shell, include_bash, network, packages, login,
                                registration, root_uuid=root_uuid)
+        if tvvt_panel or tvvt_gpu:
+            session = tree / 'etc/tvvt-wc'
+            if session.is_symlink() or not session.resolve().is_relative_to(tree):
+                raise ValueError('invalid TVVT session directory')
+            session.mkdir(exist_ok=True)
+            session.chmod(0o755)
+            for name, value in [('panel', tvvt_panel), ('renderer', 'egl' if tvvt_gpu else None)]:
+                if value:
+                    with (session / name).open('x') as stream:
+                        stream.write(value + '\n')
+                    (session / name).chmod(0o644)
         if demo_sshd:
             enable_demo_sshd(tree, path, tmp)
         for source, destination, *mode in fixture_files:
@@ -338,39 +349,95 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
 
 
 def verify_contents(volume, tree, required=()):
-    """Check the formatted filesystem, not just the installer's staging list.
+    """Compare the formatted root to every staged entry, allowing extra files.
 
-    debugfs exits successfully even for missing paths: inspect its output and
-    compare every regular file's bytes and every symlink's literal target.
-    Extra filesystem entries (for example lost+found) are permitted.
+    debugfs may succeed on a missing path. Read back metadata and payloads
+    through one read-only session. Stream file contents so memory use stays
+    independent of the largest desktop or toolchain binary.
     """
     for relative in required:
         if not os.path.lexists(tree / relative):
             raise RuntimeError(f'staged root missing recovery content: /{relative}')
-    for expected in [tree, *sorted(tree.rglob('*'))]:
-        path = '/' + str(expected.relative_to(tree)) if expected != tree else '/'
-        info = command('debugfs', '-R', f'stat {debugfs_path(path)}', str(volume)).stdout
-        if expected.is_symlink():
-            target = os.fsencode(os.readlink(expected))
-            okay = b'Type: symlink' in info
-            if okay and b'\nFast link dest: ' in info:
-                okay = info.endswith(b'\nFast link dest: "' + target + b'"\n')
-            elif okay:
-                # Slow ext2 symlinks store the target in ordinary blocks.
-                okay = command('debugfs', '-R', f'cat {debugfs_path(path)}',
-                               str(volume)).stdout == target
-        elif expected.is_dir():
-            okay = b'Type: directory' in info
-        else:
-            okay = (b'Type: regular' in info and
-                    command('debugfs', '-R', f'cat {debugfs_path(path)}', str(volume)).stdout == expected.read_bytes())
-        mode = re.search(rb'Mode:\s+([0-7]+)', info)
-        okay = okay and mode is not None and int(mode[1], 8) == stat.S_IMODE(expected.lstat().st_mode)
-        owner = re.search(rb'User:\s+([0-9]+)\s+Group:\s+([0-9]+)', info)
-        okay = okay and owner is not None and owner.groups() == (b'0', b'0')
-        if not okay:
-            raise RuntimeError(f'ext2 root missing or mismatched recovery/staged content: {path}')
+    # A file for stdin avoids a pipe deadlock when debugfs starts emitting
+    # data before it has consumed the full list of paths.
+    directory = Path(volume).parent
+    with (tempfile.TemporaryFile(dir=directory) as commands,
+          tempfile.TemporaryFile(dir=directory) as diagnostics):
+        entries = []
+        for expected in [tree, *sorted(tree.rglob('*'))]:
+            path = '/' + str(expected.relative_to(tree)) if expected != tree else '/'
+            quoted = os.fsencode(debugfs_path(path)) + b'\n'
+            status = expected.lstat()
+            entries.append((expected, path, quoted, status))
+            commands.write(b'stat ' + quoted)
+            if stat.S_ISREG(status.st_mode):
+                commands.write(b'cat ' + quoted)
+        commands.write(b'quit\n')
+        commands.seek(0)
+        with subprocess.Popen(['debugfs', '-f', '-', str(volume)], stdin=commands,
+                              stdout=subprocess.PIPE, stderr=diagnostics,
+                              env=dict(os.environ, LC_ALL='C')) as reader:
+            try:
+                check_debugfs_stream(reader.stdout, volume, entries)
+            except BaseException:
+                reader.kill()
+                raise
+            if reader.wait():
+                diagnostics.seek(0)
+                raise RuntimeError(f'ext2 root readback failed: {os.fsdecode(diagnostics.read())}')
     print('Verified ext2 root contains every recovery file and staged extra')
+
+
+def check_debugfs_stream(stream, volume, entries):
+    """Use command echoes for metadata only. File contents are length-delimited."""
+    echo = stream.readline()
+    for expected, path, quoted, status in entries:
+        failure = f'ext2 root missing or mismatched recovery/staged content: {path}'
+        if echo != b'debugfs: stat ' + quoted:
+            raise RuntimeError(failure)
+        target = os.fsencode(os.readlink(expected)) if stat.S_ISLNK(status.st_mode) else None
+        fast_link = False
+        lines = []
+        while (echo := stream.readline()) and not echo.startswith(b'debugfs: '):
+            # A literal link can contain a newline followed by a fake prompt.
+            # Consume the whole record before looking for the next echo.
+            if target is not None and echo.startswith(b'Fast link dest: '):
+                link = b'Fast link dest: "' + target + b'"\n'
+                rest = link[len(echo):]
+                if not link.startswith(echo) or stream.read(len(rest)) != rest:
+                    raise RuntimeError(failure)
+                fast_link = True
+            else:
+                lines.append(echo)
+        info = b''.join(lines)
+        mode = re.search(rb'Mode:\s+([0-7]+)', info)
+        owner = re.search(rb'User:\s+([0-9]+)\s+Group:\s+([0-9]+)', info)
+        if (not mode or int(mode[1], 8) != stat.S_IMODE(status.st_mode)
+                or not owner or owner.groups() != (b'0', b'0')):
+            raise RuntimeError(failure)
+        if target is not None:
+            if b'Type: symlink' not in info:
+                raise RuntimeError(failure)
+            if not fast_link:
+                # Long symlinks store the literal target in ordinary blocks.
+                actual = command('debugfs', '-R', f'cat {debugfs_path(path)}', str(volume))
+                if actual.stdout != target:
+                    raise RuntimeError(failure)
+        elif stat.S_ISDIR(status.st_mode):
+            if b'Type: directory' not in info:
+                raise RuntimeError(failure)
+        else:
+            size = re.search(rb'\bSize:\s+([0-9]+)', info)
+            if (b'Type: regular' not in info or not size or int(size[1]) != status.st_size
+                    or echo != b'debugfs: cat ' + quoted):
+                raise RuntimeError(failure)
+            with expected.open('rb') as staged:
+                while chunk := staged.read(shutil.COPY_BUFSIZE):
+                    if stream.read(len(chunk)) != chunk:
+                        raise RuntimeError(failure)
+            echo = stream.readline()
+    if echo != b'debugfs: quit\n' or stream.read(1):
+        raise RuntimeError('unexpected end of ext2 verification stream')
 
 
 def check(path, repair=False):
@@ -472,6 +539,8 @@ def main():
     parser.add_argument('--include-bash', action='store_true')
     parser.add_argument('--size-mb', type=int, help='explicit volume size; otherwise fit the staged tree')
     parser.add_argument('--network', choices=('isolated', 'user', 'user-dhcp'), default='isolated')
+    parser.add_argument('--tvvt-panel', choices=('waybar', 'quickshell', 'none'))
+    parser.add_argument('--tvvt-gpu', action='store_true')
     parser.add_argument('--login', choices=LOGIN_POLICIES, default='firstboot')
     parser.add_argument('--shell', choices=('busybox', 'bash', 'keytest'), default='keytest')
     parser.add_argument('--package-seed', type=Path, help='export registration data for a matching root')
@@ -486,7 +555,8 @@ def main():
             if args.programs is None: parser.error('--programs required')
             create(args.image, args.programs, args.shell, replace=args.action == 'reset',
                    include_bash=args.include_bash, size_mb=args.size_mb, network=args.network, packages=args.packages, login=args.login, package_seed=args.package_seed, demo_sshd=args.demo_sshd,
-                   system_packages=args.system_packages)
+                   system_packages=args.system_packages, tvvt_panel=args.tvvt_panel,
+                   tvvt_gpu=args.tvvt_gpu)
         elif args.action == 'update-tools':
             if args.programs is None: parser.error('--programs required')
             update_tools(args.image, args.programs)

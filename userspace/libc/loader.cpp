@@ -114,6 +114,8 @@ bool initialize() {
     }
     for (unsigned i = 0; i < admitted; ++i) {
         const auto& object = startup[i];
+        if (!registry.module(i).symbols.bind(object))
+            return rollback("startup symbol hash table");
         for (size_t j = 0; j < object.dynamic_count && object.dynamic[j].tag; ++j) {
             const auto& entry = object.dynamic[j];
             if (entry.tag != 1)
@@ -284,31 +286,29 @@ bool find_symbol(unsigned source, unsigned index, Registry::Mark scope, Definiti
         result.value = uintptr_t(__tls_get_addr);
         return true;
     }
-    for (unsigned i = 0; i < registry.size(); ++i)
-        if (registry.contains(scope, i)) {
-            const auto& object = object_at(i);
-            for (size_t j = 1; j < object.symbol_count; ++j) {
-                const auto& symbol = object.symbols[j];
-                const auto* candidate = name(object, symbol.name);
-                if (!candidate) {
-                    reason = "symbol name";
-                    return false;
-                }
-                if (symbol.section && (symbol.info >> 4) && !(symbol.other & 3) &&
-                    !strcmp(text, candidate)) {
-                    if (!definition(object, symbol, tls_identity(i), i < startup_count, result)) {
-                        reason = "symbol definition bounds";
-                        return false;
-                    }
-                    // Resolved addresses create a real provider lifetime edge.
-                    if (source != i && !registry.depend(source, i, false)) {
-                        reason = "symbol lifetime edge allocation";
-                        return false;
-                    }
-                    return true;
-                }
-            }
+    const auto hash = elf_hash(text);
+    for (unsigned i = 0; i < registry.size(); ++i) {
+        if (!registry.contains(scope, i))
+            continue;
+        const auto& module = registry.module(i);
+        const Symbol* symbol;
+        if (!module.symbols.find(module.image, text, hash, symbol)) {
+            reason = "symbol hash chain";
+            return false;
         }
+        if (!symbol)
+            continue;
+        if (!definition(module.image, *symbol, tls_identity(i), i < startup_count, result)) {
+            reason = "symbol definition bounds";
+            return false;
+        }
+        // Resolved addresses create a real provider lifetime edge.
+        if (source != i && !registry.depend(source, i, false)) {
+            reason = "symbol lifetime edge allocation";
+            return false;
+        }
+        return true;
+    }
     if ((requested.info >> 4) == 2) {
         result = {};
         return true;
@@ -341,7 +341,13 @@ bool stage_one(const char* text, Vector<unsigned>& created, int& result, const c
     }
     // Runtime global-dynamic TLS does not change the fixed startup offsets.
     size_t extent = 0;
-    return load(text, object_at(result), extent, reason, explicit_path);
+    if (!load(text, object_at(result), extent, reason, explicit_path))
+        return false;
+    if (!registry.module(result).symbols.bind(object_at(result))) {
+        reason = "symbol hash table";
+        return false;
+    }
+    return true;
 }
 
 bool stage(const char* path, Vector<unsigned>& created, int& root, const char*& reason) {
@@ -709,38 +715,39 @@ extern "C" void* dlsym(void* handle, const char* text) {
         unlock();
         return nullptr;
     }
+    const auto hash = elf_hash(text);
     for (auto i : order) {
-        const auto& object = object_at(i);
         const auto& module = registry.module(i);
         if (module.phase != Registry::Phase::ready &&
             !(module.phase == Registry::Phase::initializing && module.owner == self()))
             continue;
-        for (size_t j = 1; j < object.symbol_count; ++j) {
-            const auto& symbol = object.symbols[j];
-            const auto* candidate = name(object, symbol.name);
-            if (!candidate || !symbol.section || !(symbol.info >> 4) || (symbol.other & 3) ||
-                strcmp(candidate, text))
-                continue;
-            Definition found;
-            if (!definition(object, symbol, tls_identity(i), i < startup_count, found)) {
-                error("invalid symbol definition");
-                unlock();
-                return nullptr;
-            }
-            const char* why = nullptr;
-            if (found.indirect && !invoke_indirect(handle && root ? unsigned(root) : i, scope,
-                                                   found.value, found.value, why)) {
-                error(why);
-                unlock();
-                return nullptr;
-            }
-            void* result =
-                found.tls ? tls_address(i, found.tls_value) : reinterpret_cast<void*>(found.value);
-            if (found.tls && !result)
-                error("TLS allocation failed");
+        const Symbol* symbol;
+        if (!module.symbols.find(module.image, text, hash, symbol)) {
+            error("symbol hash chain");
             unlock();
-            return result;
+            return nullptr;
         }
+        if (!symbol)
+            continue;
+        Definition found;
+        if (!definition(module.image, *symbol, tls_identity(i), i < startup_count, found)) {
+            error("invalid symbol definition");
+            unlock();
+            return nullptr;
+        }
+        const char* why = nullptr;
+        if (found.indirect && !invoke_indirect(handle && root ? unsigned(root) : i, scope,
+                                               found.value, found.value, why)) {
+            error(why);
+            unlock();
+            return nullptr;
+        }
+        void* result =
+            found.tls ? tls_address(i, found.tls_value) : reinterpret_cast<void*>(found.value);
+        if (found.tls && !result)
+            error("TLS allocation failed");
+        unlock();
+        return result;
     }
     error("symbol not found");
     unlock();

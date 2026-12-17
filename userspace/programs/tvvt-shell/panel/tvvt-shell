@@ -1,0 +1,50 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+set -eu
+config=/usr/share/tvvt-shell/shell.qml
+usage() {
+    echo 'usage: tvvt-shell [--status | --style orbit|bloom|vector | --select quickshell|waybar|none|default]'
+}
+case "${1-}" in
+    --help) usage; exit 0 ;;
+    --select)
+        # Store a name, never a command line. startwayland interprets it at
+        # the next login and remains usable without this optional package.
+        [ "$#" -eq 2 ] || { usage >&2; exit 2; }
+        umask 077
+        dir="${XDG_CONFIG_HOME:-$HOME/.config}/tvvt-wc"
+        case "$2" in
+            default)
+                rm -f -- "$dir/panel"
+                echo 'TVVT will use the system default on the next login.'
+                exit 0 ;;
+            quickshell|waybar|none) ;;
+            *) usage >&2; exit 2 ;;
+        esac
+        mkdir -p "$dir"
+        tmp=$(mktemp "$dir/.panel.XXXXXXXX")
+        trap 'rm -f -- "$tmp"' EXIT
+        printf '%s\n' "$2" > "$tmp"
+        mv -f -- "$tmp" "$dir/panel"
+        echo "TVVT will use $2 on the next login."
+        exit 0 ;;
+    --style)
+        [ "$#" -eq 2 ] || { usage >&2; exit 2; }
+        case "$2" in orbit|bloom|vector) ;; *) usage >&2; exit 2 ;; esac
+        exec /usr/bin/quickshell ipc -p "$config" call tvvt style "$2" ;;
+    --status) exec /usr/bin/quickshell ipc -p "$config" call tvvt status ;;
+    '') ;;
+    *) usage >&2; exit 2 ;;
+esac
+if [ -z "${WAYLAND_SOCKET:-}" ]; then
+    echo 'tvvt-shell: start with TVVT_PANEL=quickshell startwayland' >&2
+    exit 1
+fi
+# Match the actual compositor backend. QML stays usable on a display-only
+# provider and on the supervised software retry of a failed graphics start.
+if [ "${TVVT_RENDERER:-}" = egl ] && [ -z "${TVVT_PANEL_RECOVERY:-}" ]; then
+    export QSG_RHI_BACKEND=opengl
+else
+    export QT_QUICK_BACKEND=software
+fi
+exec /usr/bin/quickshell -p "$config"

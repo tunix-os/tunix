@@ -206,3 +206,25 @@ extern "C" void tunix_sync_get_stats(tunix_sync_stats* out, int reset) {
 extern "C" uint64_t tunix_sync_usable_waits() {
     return usable;
 }
+
+extern "C" int tunix_wait32(uint32_t* word, uint32_t expected, const timespec* deadline,
+                            tunix_wait_kind kind) {
+    using namespace tunix::sync;
+    if (!word || (uintptr_t(word) & 3) || (kind != TUNIX_WAIT_LOCK && kind != TUNIX_WAIT_EVENT))
+        return EINVAL;
+    if (deadline) {
+        if (int error = tunix::sync::deadline(CLOCK_MONOTONIC, deadline))
+            return error;
+        if (deadline->tv_sec < 0)
+            return load(word) == expected ? ETIMEDOUT : EAGAIN;
+    }
+    brief_wait(word, expected, kind == TUNIX_WAIT_LOCK ? WaitKind::lock : WaitKind::event);
+    // The kernel rechecks the predicate while enrolling, closing the race
+    // between this last userspace load and going to sleep.
+    return load(word) == expected ? park(word, expected, deadline) : EAGAIN;
+}
+
+extern "C" int tunix_wake32(uint32_t* word, int count) {
+    COUNT(wakes);
+    return futex(word, TU_FUTEX_WAKE | TU_FUTEX_PRIVATE, count, nullptr);
+}

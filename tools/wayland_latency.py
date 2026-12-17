@@ -1,4 +1,4 @@
-"""Measure single outstanding keystrokes against a private QEMU RFB frontend."""
+"""Measure individual keyboard and panel actions on a private QEMU RFB frontend."""
 import argparse
 from contextlib import contextmanager
 import json
@@ -169,8 +169,58 @@ def observe(sock, x, y, samples, seed, output, before_tail=None, after_warmup=No
     rfb.close()
 
 
+def observe_taskbar(path, point, x, y, samples):
+    """Toggle the same client via real USB input while its load workers run.
+
+    An RFB client stays open over warmup and measurement. The fixed pointer
+    position produces button changes without relative travel. Verify both
+    pixel states on every cycle, in order, before issuing another action.
+    """
+    rng = random.Random(1)
+    box, pixel = (x, y, 1, 1), bytearray(4)
+    # observe() has completed 64 warmup and 'samples' keyboard transitions.
+    shown = bytes((128, 32, 64 + samples % 64))
+    hidden = None
+    events = []
+    hold = 0.005
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(5)
+        connection.connect(str(path))
+        rfb = Rfb(connection)
+        try:
+            rfb.update(box, pixel, incremental=False)
+            if pixel[:3] != shown:
+                raise ValueError("client changed before the panel test")
+            warmup = 8
+            for cycle in range(1 - warmup, samples + 1):
+                for action in ('minimize', 'restore'):
+                    time.sleep(rng.uniform(.025, .065))
+                    start = time.monotonic_ns()
+                    rfb.send("BBHH", 5, 1, *point)
+                    time.sleep(hold)
+                    release = time.monotonic_ns()
+                    rfb.send("BBHH", 5, 0, *point)
+                    while True:
+                        changed = rfb.update(box, pixel, incremental=True)
+                        observed = time.monotonic_ns()
+                        if observed - start > 5_000_000_000:
+                            raise TimeoutError(f"taskbar {action} timed out on cycle {cycle}")
+                        if not changed:
+                            continue
+                        if hidden is None and pixel[:3] != shown:
+                            hidden = bytes(pixel[:3])
+                        if pixel[:3] == (hidden if action == 'minimize' else shown):
+                            break
+                    if cycle > 0:
+                        events.append(dict(cycle=cycle, action=action, rfb_ns=observed - start,
+                                           hold_ns=release - start))
+        finally:
+            rfb.close()
+    return dict(position=point, warmup=warmup, hold_ns=round(hold * 1e9), events=events)
+
+
 def measure_tunix(args, process, affinity, work, qmp, qtest, *, x=16, y=16,
-                  case='latency', samples=1000):
+                  case='latency', samples=1000, task=None):
     from qemu_affinity import pin_helpers, verify_affinity
     def placed():
         affinity["renderer_warmup_moves"] = pin_helpers(process, affinity)
@@ -223,6 +273,11 @@ def measure_tunix(args, process, affinity, work, qmp, qtest, *, x=16, y=16,
         if len(chains) != 32:
             raise RuntimeError("missing input report in 32-key trace tail")
         (args.output / "input-tail.json").write_text(json.dumps(chains))
+    if task is not None:
+        # Keep the original keyboard interval intact. The client waits for a
+        # final key before retiring its surface and CPU workers.
+        result = observe_taskbar(work / 'graphics.sock', task(), x, y, samples)
+        (args.output / f'{case}-taskbar.json').write_text(json.dumps(result, indent=2))
     affinity["measurement_end"] = verify_affinity(process, affinity)
     (args.output / f'{case}-affinity.json').write_text(json.dumps(affinity, indent=2))
 

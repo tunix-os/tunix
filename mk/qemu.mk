@@ -136,14 +136,15 @@ ROOT_NETWORK_DHCP ?= 0
 ROOT_NETWORK_PROFILE = $(if $(and $(filter user,$(QEMU_NETWORK)),$(filter 1,$(QEMU_NIC))),$(if $(filter 1,$(ROOT_NETWORK_DHCP)),user-dhcp,user),isolated)
 ROOT_DEMO_SSH ?= 0
 ROOT_SSH_OPTION = $(if $(filter 1,$(ROOT_DEMO_SSH)),--demo-sshd)
+ROOT_TVVT_OPTIONS = $(if $(ROOT_TVVT_PANEL),--tvvt-panel "$(ROOT_TVVT_PANEL)") $(if $(filter 1,$(ROOT_TVVT_GPU)),--tvvt-gpu)
 ROOT_SIZE_MB ?= 16384
 ROOT_SYSTEM_PACKAGES ?=
 ROOT_SYSTEM_EXPORT = $(if $(strip $(ROOT_SYSTEM_PACKAGES)),--system-packages "$(ROOT_SYSTEM_PACKAGES)")
 .PHONY: root-image root-reset root-check root-repair
 root-image: root-programs
-	$(PYTHON) tools/root_image.py $(ROOT_IMAGE_ACTION) --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" $(ROOT_SSH_OPTION) --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root") $(ROOT_SYSTEM_EXPORT)
+	$(PYTHON) tools/root_image.py $(ROOT_IMAGE_ACTION) --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" $(ROOT_SSH_OPTION) $(ROOT_TVVT_OPTIONS) --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root") $(ROOT_SYSTEM_EXPORT)
 root-reset: root-programs
-	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" $(ROOT_SSH_OPTION) --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root") $(ROOT_SYSTEM_EXPORT)
+	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" $(ROOT_SSH_OPTION) $(ROOT_TVVT_OPTIONS) --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root") $(ROOT_SYSTEM_EXPORT)
 root-check root-repair:
 	$(PYTHON) tools/root_image.py $(if $(filter root-repair,$@),repair,check) --image "$(ROOT_IMAGE)"
 
@@ -208,6 +209,7 @@ test-keyboard-uefi: check-qemu disk-uefi
 # on every launch; ordinary root-image/run still preserve their existing disk.
 DEMO_BUILD_DIR ?= $(BUILD_DIR)/demo
 DEMO_LOGIN_POLICY ?= demo-graphical
+DEMO_PANEL ?= quickshell
 DEMO_DHCP ?= 1
 # Provision the guest daemon independently of host forwarding.
 DEMO_SSH ?= 1
@@ -231,6 +233,7 @@ demo:
 	  PORTS="$(PORTS)" TPKG_LOCK="$(TPKG_LOCK)" GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(GNU_CROSS_DIR)/products)" \
 	  QEMU_GPU="$(QEMU_GPU)" QEMU_VIRGL="$(QEMU_VIRGL)" MESA_VIRGL="$(MESA_VIRGL)" QEMU_NETWORK="$(QEMU_NETWORK)" ROOT_NETWORK_DHCP="$(DEMO_DHCP)" \
 	  QEMU_SSH_PORT="$(if $(filter 1,$(DEMO_SSH)),$(DEMO_SSH_PORT))" ROOT_DEMO_SSH="$(DEMO_SSH)" \
+	  ROOT_TVVT_PANEL="$(DEMO_PANEL)" ROOT_TVVT_GPU="$(QEMU_VIRGL)" \
 	  ROOT_IMAGE_ACTION=reset ROOT_LOGIN_POLICY="$(DEMO_LOGIN_POLICY)" $(DEMO_BUILD_OPTIONS)
 
 LIVE_USB_BUILD_DIR ?= $(BUILD_DIR)/live-usb

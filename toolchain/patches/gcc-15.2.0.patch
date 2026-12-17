@@ -291,6 +291,17 @@
      GLIBCXX_CHECK_COMPILER_FEATURES
      GLIBCXX_CHECK_LINKER_FEATURES
      GLIBCXX_CHECK_MATH_SUPPORT
+--- a/libstdc++-v3/acinclude.m4
++++ b/libstdc++-v3/acinclude.m4
+@@ -1792,7 +1792,7 @@
+         ac_has_nanosleep=yes
+         ac_has_sched_yield=yes
+         ;;
+-      freebsd*|netbsd*|dragonfly*|rtems*)
++      tunix*|freebsd*|netbsd*|dragonfly*|rtems*)
+         ac_has_clock_monotonic=yes
+         ac_has_clock_realtime=yes
+         ac_has_nanosleep=yes
 --- a/libstdc++-v3/configure
 +++ b/libstdc++-v3/configure
 @@ -6988,7 +6988,7 @@
@@ -357,6 +368,15 @@
  linux* | k*bsd*-gnu | kopensolaris*-gnu | gnu* | uclinuxfdpiceabi)
    version_type=linux
    need_lib_prefix=no
+@@ -21377,7 +21391,7 @@
+         ac_has_nanosleep=yes
+         ac_has_sched_yield=yes
+         ;;
+-      freebsd*|netbsd*|dragonfly*|rtems*)
++      tunix*|freebsd*|netbsd*|dragonfly*|rtems*)
+         ac_has_clock_monotonic=yes
+         ac_has_clock_realtime=yes
+         ac_has_nanosleep=yes
 @@ -38856,7 +38870,7 @@
  
    fi

@@ -142,7 +142,8 @@ Other recipe fields:
 | `dependencies` | Legacy shorthand for the same build and runtime dependencies |
 | `host_tools` | Required executables already installed on the build host |
 | `host_cflags` | Flags for host generators, separate from target flags |
-| `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, `configure-simple` for scripts taking compiler assignments as arguments (ed), `openssl` for its native Perl Configure, `cmake` (SDK-rooted, Unix Makefiles), `meson` (Tunix cross file and Ninja), copied `make` tree, or split `gcc-product` and guest-built `native-product` payloads (see [GNU toolchain](native-toolchain.md)) |
+| `qt_host_tools` | With CMake, choose the matching Qt host generator set through `qt6-base`, `qt6-shadertools` or `qt6-declarative`. See [Qt cross builds](qt6.md#cross-build). |
+| `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, `configure-simple` for scripts taking compiler assignments as arguments (ed), `openssl` for its native Perl Configure, `cmake` (SDK-rooted, Unix Makefiles), `cmake-ninja` (SDK-rooted, Ninja), `meson` (Tunix cross file and Ninja), copied `make` tree, or split `gcc-product` and guest-built `native-product` payloads (see [GNU toolchain](native-toolchain.md)) |
 | `configure_args`, `make_args`, `install_args` | Argument arrays; no implicit shell evaluation |
 | `cflags`, `ldflags` | Additional target flags |
 | `install_target` | Upstream install target; defaults to `install` (OpenSSL uses `install_sw`) |
@@ -300,6 +301,14 @@ test enables the native VirGL adapter and requires the VirGL renderer.
 If a version manager or virtual environment takes precedence over the distro
 Python, check the build interpreter with `python3 -c 'import mako, packaging, yaml'`.
 
+### Qt 6 packages
+
+See [Qt 6 and native QML](qt6.md) for the host tool cache, cross compilation,
+native thread and socket backends, the QV4 compiler and guest checks.
+`tvvt-shell` supplies the demo's default [Quickshell panel](tvvt-shell.md).
+An application using Qt
+Widgets can depend on the smaller Qt Base set without pulling in QML.
+
 ### Wayland packages
 
 Install Meson, Ninja and a host `wayland-scanner` 1.25.0 on PATH. The cross
@@ -325,13 +334,13 @@ GTK gives preference to schemas available in the system and user search paths.
 Build `libwayland-dev` for headers, the client and server libraries, and native
 developer tools. `wayland-protocols` installs the standard XML and
 `tunix-wayland-protocols` supplies the TVVT shell extensions. The default
-desktop includes `tunix-compositor` (`twc` and `tvvtt`) and `tunix-desktop`
-(`tvvt-wc`). Install `weston-simple-shm` to try a software window.
+desktop includes `tunix-compositor` (`twc` and `tvvtt`), `tunix-desktop`
+(`tvvt-wc`) and `tvvt-shell`. Install `weston-simple-shm` to try a software window.
 `libxkbcommon0` and `xkb-data` supply seat mapping. `weston-simple-egl`
 adds an accelerated example for the native Mesa Wayland platform.
 See the [Wayland implementation and commands](graphics-render-plan.md#wayland-software-window-implementation).
 
-The `waybar` package brings in GTK 3, gtkmm, and gtk-layer-shell. A fresh source
+The alternative `waybar` package brings in GTK 3, gtkmm, and gtk-layer-shell. A fresh source
 build also needs host `gperf`, `sassc`, `msgfmt`, `glib-compile-resources`,
 `glib-mkenums`, and `glib-genmarshal` on PATH. Tunix packages reuse the usual
 binary cache. The GTK port enables Wayland and built-in input modules.

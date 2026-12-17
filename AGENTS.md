@@ -216,6 +216,11 @@ for related topics and additional tests.
   `test-tvvt-capture` and `test-tvvt-upgrade TVVT_UPGRADE_FROM=DIR`.
   Cover both IOMMUs, Pixman and EGL. Use `benchmark-tvvt-wc` to measure
   key delivery, visible updates and frame pacing separately.
+- **Qt and Quickshell** — `qt6.md`, `tvvt-shell.md`. Run `test-qt6` and
+  `test-quickshell` with `QT6_RENDERER=pixman` and `egl`. Use
+  `test-tvvt-native TVVT_NATIVE_PANEL=quickshell` and `benchmark-tvvt-shell`
+  for the default panel. Waybar is optional. Preserve the interpreter
+  when one-way JIT publication is unavailable.
 - **Ports and SDK** — `ports/`, `tools/`, `userspace/tools/tpkg/`, `ports.md`,
   `tpkg.md`, `native-toolchain.md`, `libc-portability.md`. Never run target
   programs as host probes. Separate archive integrity, build provenance and

@@ -26,6 +26,7 @@ enum tunix_cap_operation { TU_CAP_PUBLISH, TU_CAP_DISABLE, TU_CAP_RUN, TU_CAP_ST
 
 #define TU_CAP_SESSION_LISTENER 4u
 #define TU_CAP_SESSION_MONITOR 8u
+#define TU_CAP_JIT_CODE 16u /**< One-way draft publication only. */
 
 /** Issued only by the signed account provider after authenticating its exact peer. */
 struct tunix_remote_identity {

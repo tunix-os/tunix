@@ -26,5 +26,5 @@
     "libcurl4t64>=7.85.0",
     "ca-certificates"
   ],
-  "package_revision": 2
+  "package_revision": 3
 }

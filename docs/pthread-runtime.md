@@ -5,9 +5,33 @@
 `<pthread.h>` implements create/self/equal/exit/join/detach, stack/guard/detach
 attributes, thread-specific keys and pthread_sigmask. Supported operations follow
 POSIX semantics; errors are returned directly without changing errno. The opaque
-layouts are native tunix ABI version 1, not Linux/glibc binary layouts. Public
+layouts follow `TUNIX_PTHREAD_ABI_VERSION` in `<pthread.h>`. Public
 synchronization and ordered atfork handlers are implemented.
 See [synchronization contracts and benchmarks](synchronization.md).
+
+`pthread_getattr_np(thread, &attributes)` snapshots a live thread. Read the
+usable interval with `pthread_attr_getstack`, then destroy the attributes.
+For a pthread the interval excludes its guard. For the main thread it includes
+possible growth up to the current resource limit or nearest conflicting mapping.
+The result does not reserve future growth. See [stack policy](process-address-space.md#userspace-stack-policy).
+
+### Private wait words
+
+Libraries with their own atomic synchronization primitives can use
+`<tunix/sync.h>` to share the [pthread wait policy](synchronization.md).
+Keep the aligned 32-bit word mapped at the same process-private address
+until the last wait and wake have returned.
+
+| Caller | Operation |
+| --- | --- |
+| Waiter | Load the predicate with acquire ordering. If it still requires waiting, call `tunix_wait32` with the observed value and either an absolute `CLOCK_MONOTONIC` deadline or a null pointer. |
+| Wait strategy | Use `TUNIX_WAIT_LOCK` for acquisition or `TUNIX_WAIT_EVENT` for a notification or counter. The runtime tries a short local wait before futex enrollment checks the word again. |
+| After return | Recheck the predicate on wake, `EAGAIN` or `EINTR`. Reuse the original deadline. Errors including `ETIMEDOUT` are positive return values. This call does not cancel a thread. |
+| Publisher | Store the new value with release ordering before `tunix_wake32`. Pass the desired count or `INT_MAX` for broadcast. A negative result sets errno. The count includes only parked waiters. |
+
+The word signals a possible change. It does not assign ownership. A wider
+atomic using its low word for notification must still perform its state
+transitions on the full value. [Qt](qt6.md) uses this pattern for QMutex.
 
 ### TLS and thread registration
 

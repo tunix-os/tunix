@@ -5,6 +5,7 @@
 #include <new>
 #include <tunix/internal/object_index.hpp>
 #include "callbacks.hpp"
+#include "symbol_index.hpp"
 #include "vector.hpp"
 
 namespace tunix::loader {
@@ -37,6 +38,7 @@ public:
         uint64_t identity = 0, owner = 0, initialized = 0;
         unsigned references = 0, tls_destructors = 0;
         Object image;
+        SymbolTable symbols;
         Callbacks initialize, finalize;
         Storage<Edge> dependencies;
         tunix::internal::ObjectNode index;

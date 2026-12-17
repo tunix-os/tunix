@@ -12,6 +12,13 @@ The existing wrapper SDK exports the public headers, CRT, loader and libc.
 The GNU cross compiler and its target-built C++ runtime use those interfaces.
 Each configuration below has its own object directory and tool search paths.
 
+Since `libstdc++6` revision `0:15.2.0-2`, `std::chrono::steady_clock` uses
+`CLOCK_MONOTONIC`. This lets a C++ deadline pass directly to a native
+[timed wait](pthread-runtime.md#private-wait-words) without a clock conversion.
+The package build checks the runtime configuration before accepting an
+existing compiler product. The [Qt test](qt6.md) checks both clock epochs
+and a real timed wait in the guest.
+
 | Product | Build runs on | Compiler runs on | Generates code for |
 | --- | --- | --- | --- |
 | Cross development kit | Linux | Linux | Tunix |

@@ -1,0 +1,418 @@
+{
+  "version": 1,
+  "name": "qt6-declarative",
+  "package_version": "6.11.3",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.qt.io/official_releases/qt/6.11/6.11.3/submodules/qtdeclarative-everywhere-src-6.11.3.tar.xz",
+    "sha256": "6d6db328a02ae3bb0b1e6944aeef8dfe44cd6b55ab59b1708bbf0400f5759cb5"
+  },
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "python3",
+    "gcc",
+    "g++",
+    "pkg-config",
+    "wayland-scanner",
+    "patch",
+    "cp",
+    "install"
+  ],
+  "build_system": "cmake-ninja",
+  "qt_host_tools": "qt6-declarative",
+  "cxx": true,
+  "build_dependencies": [
+    "qt6-shadertools-dev=6.11.3"
+  ],
+  "runtime_dependencies": [
+    "libqt6network6=6.11.3"
+  ],
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_C_FLAGS=-D_GNU_SOURCE",
+    "-DQT_BUILD_EXAMPLES=OFF",
+    "-DQT_BUILD_TESTS=OFF",
+    "-DQT_BUILD_DOCS=OFF",
+    "-DQT_BUILD_TOOLS_WHEN_CROSSCOMPILING=OFF",
+    "-DQT_QMAKE_TARGET_MKSPEC=tunix-g++",
+    "-DFEATURE_relocatable=OFF",
+    "-DHAVE_LD_VERSION_SCRIPT=OFF",
+    "-DCMAKE_SKIP_RPATH=ON",
+    "-DQT_GENERATE_SBOM=OFF",
+    "-DFEATURE_qml_jit=ON"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-d",
+      "{destdir}/usr/share/licenses"
+    ],
+    [
+      "cp",
+      "-R",
+      "{source}/LICENSES",
+      "{destdir}/usr/share/licenses/qt6-declarative"
+    ]
+  ],
+  "package_name": "libqt6qml6",
+  "subpackages": {
+    "libqt6qmlmodels6": {
+      "globs": [
+        "usr/lib/libQt6QmlModels.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6qml6=6.11.3"
+      ]
+    },
+    "libqt6qmlworkerscript6": {
+      "globs": [
+        "usr/lib/libQt6QmlWorkerScript.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6qml6=6.11.3"
+      ]
+    },
+    "libqt6qmlcompiler6": {
+      "globs": [
+        "usr/lib/libQt6QmlCompiler.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6qml6=6.11.3"
+      ]
+    },
+    "libqt6qmlmeta6": {
+      "globs": [
+        "usr/lib/libQt6QmlMeta.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6qmlmodels6=6.11.3",
+        "libqt6qmlworkerscript6=6.11.3"
+      ]
+    },
+    "libqt6qmlcore6": {
+      "globs": [
+        "usr/lib/libQt6QmlCore.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6qml6=6.11.3"
+      ]
+    },
+    "libqt6qmlnetwork6": {
+      "globs": [
+        "usr/lib/libQt6QmlNetwork.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6qml6=6.11.3"
+      ]
+    },
+    "libqt6quick6": {
+      "globs": [
+        "usr/lib/libQt6Quick.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6qmlmeta6=6.11.3",
+        "libqt6opengl6=6.11.3"
+      ]
+    },
+    "libqt6quicktemplates2-6": {
+      "globs": [
+        "usr/lib/libQt6QuickTemplates2.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6quick6=6.11.3"
+      ]
+    },
+    "libqt6quickcontrols2-6": {
+      "globs": [
+        "usr/lib/libQt6QuickControls2*.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6quicktemplates2-6=6.11.3"
+      ]
+    },
+    "libqt6quickwidgets6": {
+      "globs": [
+        "usr/lib/libQt6QuickWidgets.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6quick6=6.11.3",
+        "libqt6widgets6=6.11.3"
+      ]
+    },
+    "libqt6quicktest6": {
+      "globs": [
+        "usr/lib/libQt6QuickTest.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6quick6=6.11.3",
+        "libqt6test6=6.11.3"
+      ]
+    },
+    "libqt6quickshapes6": {
+      "globs": [
+        "usr/lib/libQt6QuickShapes*.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6quick6=6.11.3"
+      ]
+    },
+    "libqt6quicklayouts6": {
+      "globs": [
+        "usr/lib/libQt6QuickLayouts.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6quick6=6.11.3"
+      ]
+    },
+    "libqt6quickparticles6": {
+      "globs": [
+        "usr/lib/libQt6QuickParticles.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6quick6=6.11.3"
+      ]
+    },
+    "libqt6quickdialogs2-6": {
+      "globs": [
+        "usr/lib/libQt6QuickDialogs2*.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6quickcontrols2-6=6.11.3"
+      ]
+    },
+    "qml6-module-qtqml": {
+      "paths": [
+        "usr/qml/QtQml/qmldir",
+        "usr/qml/QML"
+      ],
+      "globs": [
+        "usr/qml/QtQml/*.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6qmlmeta6=6.11.3"
+      ]
+    },
+    "qml6-module-qtcore": {
+      "paths": [
+        "usr/qml/QtCore"
+      ],
+      "runtime_dependencies": [
+        "libqt6qmlcore6=6.11.3",
+        "qml6-module-qtqml=6.11.3"
+      ]
+    },
+    "qml6-module-qtnetwork": {
+      "paths": [
+        "usr/qml/QtNetwork"
+      ],
+      "runtime_dependencies": [
+        "libqt6qmlnetwork6=6.11.3",
+        "qml6-module-qtqml=6.11.3"
+      ]
+    },
+    "qml6-module-qtqml-workerscript": {
+      "paths": [
+        "usr/qml/QtQml/WorkerScript"
+      ],
+      "runtime_dependencies": [
+        "qml6-module-qtqml=6.11.3"
+      ]
+    },
+    "qml6-module-qtqml-models": {
+      "paths": [
+        "usr/qml/QtQml/Models"
+      ],
+      "runtime_dependencies": [
+        "qml6-module-qtqml=6.11.3"
+      ]
+    },
+    "qml6-module-qtqml-xmllistmodel": {
+      "paths": [
+        "usr/qml/QtQml/XmlListModel"
+      ],
+      "globs": [
+        "usr/lib/libQt6QmlXmlListModel.so.*"
+      ],
+      "runtime_dependencies": [
+        "qml6-module-qtqml=6.11.3"
+      ]
+    },
+    "qml6-module-qtquick": {
+      "paths": [
+        "usr/qml/QtQuick/qmldir",
+        "usr/qml/QtQuick/tooling"
+      ],
+      "globs": [
+        "usr/qml/QtQuick/*.*"
+      ],
+      "runtime_dependencies": [
+        "qml6-module-qtqml-models=6.11.3",
+        "qml6-module-qtqml-workerscript=6.11.3",
+        "libqt6quick6=6.11.3"
+      ]
+    },
+    "qml6-module-qtquick-window": {
+      "paths": [
+        "usr/qml/QtQuick/Window"
+      ],
+      "runtime_dependencies": [
+        "qml6-module-qtquick=6.11.3"
+      ]
+    },
+    "qml6-module-qtquick-templates": {
+      "paths": [
+        "usr/qml/QtQuick/Templates"
+      ],
+      "runtime_dependencies": [
+        "qml6-module-qtquick=6.11.3",
+        "libqt6quicktemplates2-6=6.11.3"
+      ]
+    },
+    "qml6-module-qtquick-shapes": {
+      "paths": [
+        "usr/qml/QtQuick/Shapes"
+      ],
+      "runtime_dependencies": [
+        "qml6-module-qtquick=6.11.3",
+        "libqt6quickshapes6=6.11.3"
+      ]
+    },
+    "qml6-module-qtquick-effects": {
+      "paths": [
+        "usr/qml/QtQuick/Effects"
+      ],
+      "globs": [
+        "usr/lib/libQt6QuickEffects.so.*"
+      ],
+      "runtime_dependencies": [
+        "qml6-module-qtquick=6.11.3"
+      ]
+    },
+    "qml6-module-qtquick-particles": {
+      "paths": [
+        "usr/qml/QtQuick/Particles"
+      ],
+      "runtime_dependencies": [
+        "qml6-module-qtquick=6.11.3",
+        "libqt6quickparticles6=6.11.3"
+      ]
+    },
+    "qml6-module-qtquick-layouts": {
+      "paths": [
+        "usr/qml/QtQuick/Layouts"
+      ],
+      "runtime_dependencies": [
+        "qml6-module-qtquick=6.11.3",
+        "libqt6quicklayouts6=6.11.3"
+      ]
+    },
+    "qml6-module-qtquick-controls": {
+      "paths": [
+        "usr/qml/QtQuick/Controls"
+      ],
+      "runtime_dependencies": [
+        "qml6-module-qtquick=6.11.3",
+        "libqt6quickcontrols2-6=6.11.3",
+        "qml6-module-qtquick-templates=6.11.3",
+        "qml6-module-qtquick-layouts=6.11.3",
+        "qml6-module-qtquick-window=6.11.3"
+      ]
+    },
+    "qml6-module-qtquick-dialogs": {
+      "paths": [
+        "usr/qml/QtQuick/Dialogs"
+      ],
+      "runtime_dependencies": [
+        "qml6-module-qtquick=6.11.3",
+        "libqt6quickdialogs2-6=6.11.3",
+        "qml6-module-qtquick-controls=6.11.3"
+      ]
+    },
+    "qml6-module-qttest": {
+      "paths": [
+        "usr/qml/QtTest"
+      ],
+      "runtime_dependencies": [
+        "qml6-module-qtquick-controls=6.11.3",
+        "libqt6quicktest6=6.11.3"
+      ]
+    },
+    "qml6-module-qt-labs": {
+      "paths": [
+        "usr/qml/Qt/labs"
+      ],
+      "globs": [
+        "usr/lib/libQt6Labs*.so.*"
+      ],
+      "runtime_dependencies": [
+        "qml6-module-qtquick-controls=6.11.3",
+        "libqt6widgets6=6.11.3"
+      ]
+    },
+    "qt6-qmltooling-plugins": {
+      "paths": [
+        "usr/plugins/qmltooling"
+      ],
+      "runtime_dependencies": [
+        "libqt6quick6=6.11.3"
+      ]
+    },
+    "dev": {
+      "paths": [
+        "usr/lib/cmake",
+        "usr/lib/pkgconfig",
+        "usr/include",
+        "usr/metatypes",
+        "usr/mkspecs",
+        "usr/modules",
+        "usr/lib/objects-Release"
+      ],
+      "globs": [
+        "usr/lib/libQt6*.so",
+        "usr/lib/*.prl",
+        "usr/lib/libQt6*.a"
+      ],
+      "runtime_dependencies": [
+        "libqt6qml6=6.11.3",
+        "libqt6qmlmodels6=6.11.3",
+        "libqt6qmlworkerscript6=6.11.3",
+        "libqt6qmlcompiler6=6.11.3",
+        "libqt6qmlmeta6=6.11.3",
+        "libqt6qmlcore6=6.11.3",
+        "libqt6qmlnetwork6=6.11.3",
+        "libqt6quick6=6.11.3",
+        "libqt6quicktemplates2-6=6.11.3",
+        "libqt6quickcontrols2-6=6.11.3",
+        "libqt6quickwidgets6=6.11.3",
+        "libqt6quicktest6=6.11.3",
+        "libqt6quickshapes6=6.11.3",
+        "libqt6quicklayouts6=6.11.3",
+        "libqt6quickparticles6=6.11.3",
+        "libqt6quickdialogs2-6=6.11.3",
+        "qml6-module-qtqml=6.11.3",
+        "qml6-module-qtcore=6.11.3",
+        "qml6-module-qtnetwork=6.11.3",
+        "qml6-module-qtqml-workerscript=6.11.3",
+        "qml6-module-qtqml-models=6.11.3",
+        "qml6-module-qtqml-xmllistmodel=6.11.3",
+        "qml6-module-qtquick=6.11.3",
+        "qml6-module-qtquick-window=6.11.3",
+        "qml6-module-qtquick-templates=6.11.3",
+        "qml6-module-qtquick-shapes=6.11.3",
+        "qml6-module-qtquick-effects=6.11.3",
+        "qml6-module-qtquick-particles=6.11.3",
+        "qml6-module-qtquick-layouts=6.11.3",
+        "qml6-module-qtquick-controls=6.11.3",
+        "qml6-module-qtquick-dialogs=6.11.3",
+        "qml6-module-qttest=6.11.3",
+        "qml6-module-qt-labs=6.11.3",
+        "qt6-qmltooling-plugins=6.11.3",
+        "qt6-shadertools-dev=6.11.3"
+      ]
+    }
+  }
+}

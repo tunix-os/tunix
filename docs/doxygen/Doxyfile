@@ -6,7 +6,7 @@ INPUT                 = README.md data/driver-sdk/nic-transport.md tests/display
                         third_party/rtl8169/README.tunix.md third_party/uacpi/README.tunix.md \
                         third_party/monocypher/README.tunix.md qemu/README.tunix.md \
                         docs kernel include/tunix userspace/libc userspace/ldso \
-                        userspace/services userspace/include
+                        userspace/services userspace/include userspace/programs/tvvt-shell/system
 RECURSIVE             = YES
 FILE_PATTERNS         = *.md *.hpp *.h *.cpp *.c
 EXCLUDE_PATTERNS       = */upstream/* */docs/doxygen/* */docs/libc-network-plan.md */docs/network-stack-evaluation.md */docs/network-service-plan.md */docs/network-expansion-plan.md

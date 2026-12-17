@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "name": "qml6-module-tunix-system",
+  "package_version": "1.0",
+  "source": {"kind": "local", "path": "userspace/programs/tvvt-shell/system"},
+  "build_system": "cmake-ninja",
+  "cxx": true,
+  "qt_host_tools": "qt6-declarative",
+  "host_tools": ["cmake", "ninja", "pkg-config", "wayland-scanner"],
+  "build_dependencies": [
+    "qt6-declarative-dev=6.11.3", "libwayland-dev", "wayland-protocols",
+    "tunix-wayland-protocols>=0:1.0-2", "tunix-appearance-protocol>=2"
+  ],
+  "runtime_dependencies": [
+    "libqt6qml6=6.11.3", "libqt6gui6=6.11.3", "libqt6concurrent6=6.11.3", "libwayland-client0"
+  ],
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_SKIP_RPATH=ON"
+  ]
+}

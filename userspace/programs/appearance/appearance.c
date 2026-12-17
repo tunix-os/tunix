@@ -1,5 +1,6 @@
 #include <gdk/gdkwayland.h>
 #include <gtk/gtk.h>
+#include <glib/gstdio.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
 
@@ -11,6 +12,8 @@ enum { MIB = 1024 * 1024 };
 
 struct Window {
     GtkWidget *window, *pages, *status, *preview;
+    GtkWidget* login_panel;
+    int saved_panel;
     GtkWidget *panel, *decoration, *font, *pixels, *foreground, *background;
     GtkWidget *bold, *bold_bright, *history, *cursor, *blink;
     GtkWidget *frame_style, *accent, *antialias, *big_terminal, *shadows, *reduced_motion;
@@ -140,6 +143,59 @@ static GtkWidget* theme_choice(const char* default_name) {
     return combo;
 }
 
+/** The launcher reads one panel name at login. Keep this preference separate
+ * from the live overlay so applying colors cannot restart the active panel or
+ * overwrite a concurrent tvvt-shell --select command. */
+static GtkWidget* login_panel_choice(struct Window* ui, bool quickshell) {
+    GtkWidget* choice = gtk_combo_box_text_new();
+    GtkComboBoxText* names = GTK_COMBO_BOX_TEXT(choice);
+    gtk_combo_box_text_append(names, "default", "System default");
+    if (quickshell)
+        gtk_combo_box_text_append(names, "quickshell", "Quickshell");
+    if (g_file_test("/usr/bin/waybar", G_FILE_TEST_IS_EXECUTABLE))
+        gtk_combo_box_text_append(names, "waybar", "Waybar");
+    gtk_combo_box_text_append(names, "none", "No panel");
+    gtk_combo_box_set_active(GTK_COMBO_BOX(choice), 0);
+
+    g_autofree char* path = g_build_filename(g_get_user_config_dir(), "tvvt-wc", "panel", NULL);
+    if (g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
+        FILE* file = fopen(path, "r");
+        if (file) {
+            char name[sizeof("quickshell\n")];
+            if (fgets(name, sizeof(name), file)) {
+                name[strcspn(name, "\n")] = 0;
+                gtk_combo_box_set_active_id(GTK_COMBO_BOX(choice), name);
+            }
+            fclose(file);
+        }
+    }
+    ui->saved_panel = gtk_combo_box_get_active(GTK_COMBO_BOX(choice));
+    return choice;
+}
+
+static bool save_login_panel(struct Window* ui) {
+    GtkComboBox* choice = GTK_COMBO_BOX(ui->login_panel);
+    int selected = gtk_combo_box_get_active(choice);
+    if (selected == ui->saved_panel)
+        return true;
+    g_autofree char* dir = g_build_filename(g_get_user_config_dir(), "tvvt-wc", NULL);
+    g_autofree char* path = g_build_filename(dir, "panel", NULL);
+    const char* name = gtk_combo_box_get_active_id(choice);
+    if (!name)
+        return false;
+    if (!strcmp(name, "default")) {
+        if (g_unlink(path) && errno != ENOENT)
+            return false;
+    } else {
+        g_autofree char* line = g_strconcat(name, "\n", NULL);
+        if (g_mkdir_with_parents(dir, 0700) ||
+            !g_file_set_contents_full(path, line, -1, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL))
+            return false;
+    }
+    ui->saved_panel = selected;
+    return true;
+}
+
 static uint32_t color_value(GtkWidget* button) {
     GdkRGBA rgba;
     gtk_color_chooser_get_rgba(GTK_COLOR_CHOOSER(button), &rgba);
@@ -192,9 +248,10 @@ static void review_sharing(GtkButton* button, gpointer data) {
 static void read_controls(struct Window* ui, bool defaults) {
     struct tvvt_config config = {0};
     struct appearance_themes themes = appearance_defaults();
-    if (defaults)
+    if (defaults) {
         tvvt_defaults(&config);
-    else {
+        gtk_combo_box_set_active(GTK_COMBO_BOX(ui->login_panel), 0);
+    } else {
         tvvt_load(&config);
         themes = appearance_get_themes();
     }
@@ -352,6 +409,9 @@ static void apply(GtkButton* button, gpointer data) {
     if (!saved) {
         update_status(ui, error->message, true);
         g_error_free(error);
+    } else if (!save_login_panel(ui)) {
+        notify_session(ui->window, false);
+        update_status(ui, "Appearance saved. Could not save the panel for the next login.", true);
     } else if (notify_session(ui->window, false))
         update_status(ui, "Appearance settings saved. Desktop refresh requested.", false);
     else
@@ -429,7 +489,7 @@ int main(int argc, char** argv) {
 
     GtkWidget* desktop = page(stack, "desktop", "Desktop");
     GtkWidget* themes = card(desktop, "Desktop themes",
-                             "The accent color follows your windows, Waybar, and GTK controls.");
+                             "The accent color follows your windows, panel and GTK controls.");
     ui.frame_style = gtk_combo_box_text_new();
     gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.frame_style), "classic", "Classic");
     gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(ui.frame_style), "trace", "Trace · hairline");
@@ -437,18 +497,26 @@ int main(int argc, char** argv) {
     ui.accent = gtk_color_button_new();
     gtk_widget_set_halign(ui.accent, GTK_ALIGN_START);
     gtk_color_button_set_title(GTK_COLOR_BUTTON(ui.accent), "Desktop Accent Color");
-    ui.panel = theme_choice("Follow Waybar");
     ui.decoration = theme_choice("Follow TVVT");
-    row(themes, 0, "_Waybar", ui.panel);
-    row(themes, 1, "Title bar _palette", ui.decoration);
-    row(themes, 2, "_Frame style", ui.frame_style);
-    row(themes, 3, "A_ccent color", ui.accent);
+    row(themes, 0, "Title bar _palette", ui.decoration);
+    row(themes, 1, "_Frame style", ui.frame_style);
+    row(themes, 2, "A_ccent color", ui.accent);
     ui.shadows = gtk_switch_new();
     ui.reduced_motion = gtk_switch_new();
     gtk_widget_set_halign(ui.shadows, GTK_ALIGN_START);
     gtk_widget_set_halign(ui.reduced_motion, GTK_ALIGN_START);
-    row(themes, 4, "Window sha_dows", ui.shadows);
-    row(themes, 5, "Reduce _motion", ui.reduced_motion);
+    row(themes, 3, "Window sha_dows", ui.shadows);
+    row(themes, 4, "Reduce _motion", ui.reduced_motion);
+
+    const bool quickshell = g_file_test("/usr/bin/tvvt-shell", G_FILE_TEST_IS_EXECUTABLE) &&
+                            g_file_test("/usr/bin/quickshell", G_FILE_TEST_IS_EXECUTABLE);
+    GtkWidget* panels = card(desktop, "Panel",
+                             quickshell ? "Click the Quickshell clock to choose Orbit, Bloom or Vector."
+                                        : "Choose which panel starts with the desktop.");
+    ui.login_panel = login_panel_choice(&ui, quickshell);
+    row(panels, 0, "Panel at next _login", ui.login_panel);
+    ui.panel = theme_choice("Follow Waybar");
+    row(panels, 1, "_Waybar palette", ui.panel);
 
     GtkWidget* terminal = page(stack, "terminal", "Terminal");
     GtkWidget* wallpaper = card(terminal, "Desktop background",

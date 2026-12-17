@@ -3,6 +3,7 @@
 import fcntl
 import importlib.util
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,8 @@ sys.path.insert(0, str(source.parent))
 spec = importlib.util.spec_from_file_location('root_image', source)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+
+
 def check_fstab_uuid(volume):
     with volume.open('rb') as root:
         root.seek(1024 + 104)
@@ -134,9 +137,15 @@ with tempfile.TemporaryDirectory() as name:
     (packages / 'usr/share/port notes').mkdir(parents=True)
     notice = packages / 'usr/share/port notes/notice.txt'
     notice.write_text('installed package data\n')
+    # A raw readback crosses copy boundaries and can contain NULs, complete
+    # debugfs commands and no final newline. None of these frame a reply.
+    binary = notice.parent / 'code.bin'
+    binary.write_bytes(b'\0\ndebugfs: quit\ndebugfs: stat "/etc/shadow"\n' * 25000 + b'\xff')
+    (notice.parent / 'empty').touch()
     for item in packages.rglob('*'):
         item.chmod(0o755 if item.is_dir() else 0o644)
     (notice.parent / 'long-link').symlink_to('../' + 'directory/' * 8 + 'notice.txt')
+    (notice.parent / 'short-link').symlink_to('name\ndebugfs: quit\ntail')
     # Failed preparation never removes the old disk.
     try:
         module.create(image, directory / 'absent', 'busybox', replace=True)
@@ -182,6 +191,41 @@ with tempfile.TemporaryDirectory() as name:
     target.write_bytes((programs / 'terminal-srv.elf').read_bytes())
     target.chmod(0o755)
     module.verify_contents(volume, tree)
+    # Check that a second entry is still validated after the binary body.
+    # Keep this view independent of the source used for the next reset.
+    staged = tree / 'usr'
+    shutil.copytree(packages / 'usr', staged, symlinks=True)
+    module.verify_contents(volume, tree)
+
+    def reject_mismatch(entry):
+        try:
+            module.verify_contents(volume, tree)
+        except RuntimeError as error:
+            assert str(entry.relative_to(tree)) in str(error), error
+        else:
+            raise AssertionError(f'accepted wrong image entry {entry}')
+
+    code = tree / binary.relative_to(packages)
+    code.write_bytes(binary.read_bytes()[:-1] + b'X')
+    reject_mismatch(code)
+    code.write_bytes(binary.read_bytes())
+    empty = code.parent / 'empty'
+    empty.chmod(0o600)
+    reject_mismatch(empty)
+    empty.chmod(0o644)
+    for name in ('short-link', 'long-link'):
+        link = code.parent / name
+        original = link.readlink()
+        link.unlink()
+        link.symlink_to('different-target')
+        reject_mismatch(link)
+        link.unlink()
+        link.symlink_to(original)
+    module.command('debugfs', '-w', '-R', 'set_inode_field /sbin/terminal-srv uid 1', str(volume))
+    reject_mismatch(target)
+    module.command('debugfs', '-w', '-R', 'set_inode_field /sbin/terminal-srv uid 0', str(volume))
+    module.verify_contents(volume, tree)
+    print('PASS: streamed binary readback, link targets, owner and mode checks')
     try:
         module.verify_contents(volume, tree, ['bin/omitted'])
     except RuntimeError as error:

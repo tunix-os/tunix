@@ -2,7 +2,7 @@
   "version": 1,
   "name": "tunix-compositor",
   "package_version": "0.1",
-  "package_revision": 2,
+  "package_revision": 3,
   "source": {
     "kind": "local",
     "path": "userspace/programs/compositor",

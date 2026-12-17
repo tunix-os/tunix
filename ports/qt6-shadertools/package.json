@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "name": "qt6-shadertools",
+  "package_version": "6.11.3",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.qt.io/official_releases/qt/6.11/6.11.3/submodules/qtshadertools-everywhere-src-6.11.3.tar.xz",
+    "sha256": "d86079425ec71eecbb05f4d20623b0a403a7d21a5cfa7efb9734ea3d538d801b"
+  },
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "python3",
+    "gcc",
+    "g++",
+    "pkg-config",
+    "wayland-scanner",
+    "patch",
+    "cp",
+    "install"
+  ],
+  "build_system": "cmake-ninja",
+  "qt_host_tools": "qt6-shadertools",
+  "cxx": true,
+  "build_dependencies": [
+    "qt6-base-dev=6.11.3"
+  ],
+  "runtime_dependencies": [
+    "libqt6gui6=6.11.3"
+  ],
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_C_FLAGS=-D_GNU_SOURCE",
+    "-DQT_BUILD_EXAMPLES=OFF",
+    "-DQT_BUILD_TESTS=OFF",
+    "-DQT_BUILD_DOCS=OFF",
+    "-DQT_BUILD_TOOLS_WHEN_CROSSCOMPILING=OFF",
+    "-DQT_QMAKE_TARGET_MKSPEC=tunix-g++",
+    "-DFEATURE_relocatable=OFF",
+    "-DHAVE_LD_VERSION_SCRIPT=OFF",
+    "-DCMAKE_SKIP_RPATH=ON",
+    "-DQT_GENERATE_SBOM=OFF"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-d",
+      "{destdir}/usr/share/licenses"
+    ],
+    [
+      "cp",
+      "-R",
+      "{source}/LICENSES",
+      "{destdir}/usr/share/licenses/qt6-shadertools"
+    ]
+  ],
+  "package_name": "libqt6shadertools6",
+  "subpackages": {
+    "dev": {
+      "paths": [
+        "usr/lib/cmake",
+        "usr/lib/pkgconfig",
+        "usr/include",
+        "usr/metatypes",
+        "usr/mkspecs",
+        "usr/modules"
+      ],
+      "globs": [
+        "usr/lib/libQt6*.so",
+        "usr/lib/*.prl"
+      ],
+      "runtime_dependencies": [
+        "libqt6shadertools6=6.11.3",
+        "qt6-base-dev=6.11.3"
+      ]
+    }
+  }
+}

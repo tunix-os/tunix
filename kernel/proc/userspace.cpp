@@ -8,6 +8,7 @@
 #include <tunix/capture.h>
 #include <kernel/usb/seat.hpp>
 #include <kernel/cap_profile.hpp>
+#include <tunix/jit.h>
 #include <kernel/random.hpp>
 #include <kernel/record_locks.hpp>
 #include <kernel/pager.hpp>
@@ -883,7 +884,8 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             long* load_error = nullptr, bool secure = false,
             vfs::MountNamespace* filesystem = nullptr,
             uint64_t stack_limit = ResourceLimits::default_stack, bool confined = false,
-            cap_profile::Generation* generation = nullptr, const disk_driver::Candidate* driver = nullptr) {
+            cap_profile::Generation* generation = nullptr, const disk_driver::Candidate* driver = nullptr,
+            bool disable_jit = false) {
     if (load_error)
         *load_error = -TU_ENOEXEC;
     service_image::Role identity;
@@ -898,6 +900,11 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             *load_error = -TU_ENOMEM;
         return nullptr;
     }
+    // Role images, credential transitions and capability profiles all enter
+    // through admitted ELF code. Dropping a profile at fork cannot lift this.
+    space->jit_disabled = disable_jit;
+    space->image_code_only = disable_jit || secure || required_role != service_image::Role::none ||
+                             identity != service_image::Role::none || generation;
     if (generation) {
         __atomic_add_fetch(&generation->references, 1u, __ATOMIC_RELAXED);
         space->cap_generation = generation;
@@ -2161,6 +2168,19 @@ long process_group(int operation, int32_t pid, int32_t group) {
     return result;
 }
 
+long generated_code(unsigned operation, uintptr_t address, size_t bytes) {
+    auto& p = *current_task()->process;
+    // Ordinary compilation is independent of credentials. Serialize opt-out
+    // with exec, and profile checks with changes of effective identity.
+    if (operation == TU_JIT_DISABLE || p.space->cap_generation) {
+        ImageGuard guard(p);
+        if (!guard)
+            return -TU_EAGAIN;
+        return jit_control(*p.space, operation, address, bytes, credentials(p).user.effective);
+    }
+    return jit_control(*p.space, operation, address, bytes, 0);
+}
+
 long capability_profile_control(x86::InterruptFrame& frame, unsigned operation, uintptr_t data) {
     auto& process = *current_task()->process;
     if (operation == TU_CAP_FORK_MONITOR || operation == TU_CAP_FORK_SESSION)
@@ -2281,7 +2301,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     uintptr_t tls;
     long load_error;
     auto* space = load(image, replacement, tls, &identity.credentials, service_image::Role::none,
-                       &load_error, identity.secure, p.filesystem->mounts, limit, confined, generation);
+                       &load_error, identity.secure, p.filesystem->mounts, limit, confined, generation,
+                       nullptr, p.space->jit_disabled);
     if (!space)
         return load_error;
     if (auto error = initial_stack(*space, replacement, args, identity.credentials, identity.secure, limit)) {

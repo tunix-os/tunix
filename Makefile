@@ -34,6 +34,9 @@ help:
 	  'make test-userland-tools[-uefi]  Test native archive/compression/text tools' \
 	  'make benchmark-userland        Time codecs/timers with verified VM placement' \
 	  'make benchmark-tvvt-interactive  Measure desktop keyboard-to-pixel latency under CPU load' \
+	  'make test-qt6             Exercise Qt, TLS, native JIT and Qt Quick (QT6_RENDERER=egl or pixman)' \
+	  'make test-quickshell      Check the panel, client isolation and native QML models' \
+	  'make benchmark-tvvt-shell  Measure Quickshell startup, idle and interaction' \
 	  'make test-tvvt-desktop   Check nested Wayland window management, clipboard and shell controls' \
 	  'make test-tvvt-upgrade TVVT_UPGRADE_FROM=DIR   Check migration from earlier packages' \
 	  'make test-tvvt-guard     Test lock, authentication and compositor recovery' \
@@ -63,6 +66,7 @@ help:
 	  'make test-login[-uefi]  Type first-boot setup, password changes and four VT logins' \
 	  'make test-user-service[-uefi]  Check native account/auth/store lifecycle' \
 	  'make demo             Fresh ext2 desktop with graphical login (root, empty password)' \
+	  'make demo DEMO_PANEL=waybar    Use the minimalist Waybar panel' \
 	  'make demo QEMU_GPU_OUTPUTS=1920x1080,1280x800   Try two virtual monitors' \
 	  'make run              Boot with host CPU features and KVM; serial in terminal' \
 	  'make run ROOT_DISK=1   Boot with a persistent separate ext2 root and recovery' \

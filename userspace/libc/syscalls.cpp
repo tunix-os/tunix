@@ -28,6 +28,7 @@
 #include <tunix/compatibility.h>
 #include <tunix/mount_namespace.h>
 #include <tunix/cap_profile.h>
+#include <tunix/jit.h>
 #include <tunix/mount.h>
 #include <tunix/storage.h>
 #include <tunix/storage_service.h>
@@ -1662,6 +1663,22 @@ int sigismember(const sigset_t* s, int sig) {
 void* mmap(void* a, size_t n, int prot, int flags, int fd, off_t offset) {
     return reinterpret_cast<void*>(
         call(TU_MMAP, pointer(a), n, prot, flags, uintptr_t(int64_t(fd)), offset));
+}
+
+int tunix_jit_available() {
+    return tunix_syscall6(TU_JIT, TU_JIT_QUERY, 0, 0, 0, 0, 0) == 1;
+}
+
+void* tunix_jit_allocate(size_t bytes) {
+    return reinterpret_cast<void*>(call(TU_JIT, TU_JIT_ALLOCATE, 0, bytes));
+}
+
+int tunix_jit_publish(void* address, size_t bytes) {
+    return call(TU_JIT, TU_JIT_PUBLISH, pointer(address), bytes);
+}
+
+int tunix_jit_disable() {
+    return call(TU_JIT, TU_JIT_DISABLE);
 }
 
 int msync(void* a, size_t n, int flags) {

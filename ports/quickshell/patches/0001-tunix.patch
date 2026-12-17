@@ -1,0 +1,172 @@
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -1,4 +1,3 @@
+-pkg_check_modules(libdrm REQUIRED IMPORTED_TARGET libdrm)
+ qt_add_library(quickshell-core STATIC
+ 	plugin.cpp
+ 	shell.cpp
+@@ -55,7 +54,11 @@
+ 
+ install_qml_module(quickshell-core)
+ 
+-target_link_libraries(quickshell-core PRIVATE Qt::Quick Qt::QuickPrivate Qt::Widgets quickshell-build PkgConfig::libdrm)
++target_link_libraries(quickshell-core PRIVATE Qt::Quick Qt::QuickPrivate Qt::Widgets quickshell-build)
++if(NOT CMAKE_SYSTEM_NAME STREQUAL "Tunix")
++	pkg_check_modules(libdrm REQUIRED IMPORTED_TARGET libdrm)
++	target_link_libraries(quickshell-core PRIVATE PkgConfig::libdrm)
++endif()
+ 
+ qs_module_pch(quickshell-core SET large)
+ 
+--- a/src/core/debuginfo.cpp
++++ b/src/core/debuginfo.cpp
+@@ -13,7 +13,9 @@
+ #include <qscopeguard.h>
+ #include <qtversion.h>
+ #include <unistd.h>
++#ifndef __tunix__
+ #include <xf86drm.h>
++#endif
+ 
+ #include "build.hpp"
+ 
+@@ -28,6 +30,10 @@
+ QString qtVersion() { return qVersion() % QStringLiteral(" (built against " QT_VERSION_STR ")"); }
+ 
+ QString gpuInfo() {
++#ifdef __tunix__
++	// The renderer belongs to the session. The shell does not own a device.
++	return QStringLiteral("Tunix Wayland window system");
++#else
+ 	auto deviceCount = drmGetDevices2(0, nullptr, 0);
+ 	if (deviceCount < 0) return "Failed to get DRM device count: " % QString::number(deviceCount);
+ 	auto* devices = new drmDevicePtr[deviceCount];
+@@ -95,6 +101,7 @@
+ 	}
+ 
+ 	return info;
++#endif
+ }
+ 
+ QString systemInfo() {
+--- a/src/core/logging.cpp
++++ b/src/core/logging.cpp
+@@ -32,8 +32,9 @@
+ #include <sys/sendfile.h>
+ #include <sys/types.h>
+ #endif
+-#ifdef __FreeBSD__
++#if defined(__FreeBSD__) || defined(__tunix__)
+ #include <unistd.h>
++#include <stdlib.h>
+ #endif
+ 
+ #include "instanceinfo.hpp"
+@@ -374,15 +375,35 @@
+ 	return this->allFilters.value(category);
+ }
+ 
++static int initialLog(const char* name) {
++#ifdef __tunix__
++	// QFile needs a seekable byte stream. Tunix shared objects have
++	// explicit sizes. Use an owner-only, unlinked temporary file until
++	// the process knows its private instance directory.
++	Q_UNUSED(name)
++	char path[] = "/tmp/.qs-log-XXXXXX";
++	int fd = mkostemp(path, O_CLOEXEC);
++	if (fd >= 0 && unlink(path)) {
++		const int saved = errno;
++		close(fd);
++		errno = saved;
++		return -1;
++	}
++	return fd;
++#else
++	return memfd_create(name, 0);
++#endif
++}
++
+ void ThreadLogging::init() {
+-	auto logMfd = memfd_create("quickshell:logs", 0);
++	auto logMfd = initialLog("quickshell:logs");
+ 
+ 	if (logMfd == -1) {
+ 		qCCritical(logLogging) << "Failed to create memfd for initial log storage"
+ 		                       << qt_error_string(-1);
+ 	}
+ 
+-	auto dlogMfd = memfd_create("quickshell:detailedlogs", 0);
++	auto dlogMfd = initialLog("quickshell:detailedlogs");
+ 
+ 	if (dlogMfd == -1) {
+ 		qCCritical(logLogging) << "Failed to create memfd for initial detailed log storage"
+--- a/src/launch/launch.cpp
++++ b/src/launch/launch.cpp
+@@ -174,6 +174,10 @@
+ 	QsPaths::instance()->linkPathDir();
+ 
+ 	Common::INITIAL_ENVIRONMENT = QProcessEnvironment::systemEnvironment();
++	// libwayland consumes the inherited panel fd in QGuiApplication below.
++	// A launched application must discover its own public connection even
++	// if the descriptor number has since been reused.
++	Common::INITIAL_ENVIRONMENT.remove(QStringLiteral("WAYLAND_SOCKET"));
+ 
+ 	if (!pragmas.useSystemStyle) {
+ 		qunsetenv("QT_STYLE_OVERRIDE");
+--- a/src/wayland/CMakeLists.txt
++++ b/src/wayland/CMakeLists.txt
+@@ -74,7 +74,6 @@
+ # -----
+ 
+ qt_add_library(quickshell-wayland STATIC
+-	wl_proxy_safe_deref.cpp
+ 	platformmenu.cpp
+ 	popupanchor.cpp
+ 	xdgshell.cpp
+@@ -82,9 +81,12 @@
+ 	output_tracking.cpp
+ )
+ 
+-# required for wl_proxy_safe_deref
+-target_link_libraries(quickshell-wayland PRIVATE ${CMAKE_DL_LIBS})
+-target_link_options(quickshell PRIVATE "LINKER:--export-dynamic-symbol=wl_proxy_get_listener")
++# The Tunix Qt scanner checks null proxies directly in fromObject.
++if(NOT CMAKE_SYSTEM_NAME STREQUAL "Tunix")
++	target_sources(quickshell-wayland PRIVATE wl_proxy_safe_deref.cpp)
++	target_link_libraries(quickshell-wayland PRIVATE ${CMAKE_DL_LIBS})
++	target_link_options(quickshell PRIVATE "LINKER:--export-dynamic-symbol=wl_proxy_get_listener")
++endif()
+ 
+ # required to make sure the constructor is linked
+ add_library(quickshell-wayland-init OBJECT init.cpp)
+--- a/src/wayland/init.cpp
++++ b/src/wayland/init.cpp
+@@ -33,7 +33,9 @@
+ 		return isWayland;
+ 	}
+ 
++#ifndef __tunix__
+ 	void preinit() override { installWlProxySafeDeref(); }
++#endif
+ 
+ 	void init() override {
+ 		installPlatformMenuHook();
+--- a/src/widgets/CMakeLists.txt
++++ b/src/widgets/CMakeLists.txt
+@@ -18,14 +18,14 @@
+ )
+ 
+ qt6_add_shaders(quickshell-widgets "widgets-cliprect"
+-	NOHLSL NOMSL BATCHABLE PRECOMPILE OPTIMIZED QUIET
++	NOHLSL NOMSL BATCHABLE PRECOMPILE QUIET
+ 	PREFIX "/Quickshell/Widgets"
+ 	FILES shaders/cliprect.frag
+ 	OUTPUTS shaders/cliprect.frag.qsb
+ )
+ 
+ qt6_add_shaders(quickshell-widgets "widgets-cliprect-ub"
+-	NOHLSL NOMSL BATCHABLE PRECOMPILE OPTIMIZED QUIET
++	NOHLSL NOMSL BATCHABLE PRECOMPILE QUIET
+ 	PREFIX "/Quickshell/Widgets"
+ 	FILES shaders/cliprect.frag
+ 	OUTPUTS shaders/cliprect-ub.frag.qsb

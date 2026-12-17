@@ -218,18 +218,23 @@ On disk profiles, embedded init reads the target fstab and runs the requested of
 before root activation. Missing or unsupported roots and failures requiring manual repair
 leave the embedded console available. See [boot checks](mount-filesystems.md#boot-and-recovery).
 
-`make demo` recreates its `build/demo/data/root.img` on every launch, including when
-DEMO_ROOT_IMAGE selects another path. The shared embedded_images.def inventory
-populates every recovery program/library, and debugfs checks all staged bytes,
-permissions and symlink targets in the formatted filesystem before atomic replacement.
-A failed build/check leaves the old image intact. Ordinary `make run ROOT_DISK=1`
-continues to preserve its root; use that workflow for persistent data. Use
-`make demo-check` and `make demo-repair` for that image; they honor the same
-`DEMO_BUILD_DIR`/`DEMO_ROOT_IMAGE` overrides as the launch. Check also rejects a
-cleared ext2 clean flag when `e2fsck -fn` finds no structural errors. Host repair is explicit. In-guest preen follows the root fstab pass. Back up valuable data
-and stop QEMU before repair. Guest `shutdown` (or `/recovery/bin/shutdown` for an
-older persistent root) flushes and marks the filesystem clean before power-off;
-then the QEMU window can be closed safely. `sync` alone leaves a live mount dirty.
+| Command | Root image behavior |
+| --- | --- |
+| `make demo` | Replaces `build/demo/data/root.img` on every successful build. This also applies to a custom `DEMO_ROOT_IMAGE`. |
+| `make run ROOT_DISK=1` | Preserves the existing root. Use this for persistent data. |
+| `make demo-check` | Checks the selected demo disk offline. Also rejects a cleared ext2 clean flag even if `e2fsck -fn` finds no structural errors. |
+| `make demo-repair` | Explicit offline repair. Stop QEMU and back up valuable data first. Both offline targets honor `DEMO_BUILD_DIR` and `DEMO_ROOT_IMAGE`. |
+
+The shared `embedded_images.def` inventory supplies every recovery program
+and library. Before publishing a fresh image, the builder runs `e2fsck` and
+uses a read-only `debugfs` session to compare file bytes, types, permissions,
+ownership and literal symlink targets with the staging tree. Streaming regular
+files avoids starting a host process per file. A failed check preserves the
+previous image.
+
+In-guest preen follows the root fstab pass. Use `shutdown` (or
+`/recovery/bin/shutdown` for an older persistent root) to flush and mark
+the filesystem clean before closing QEMU. `sync` alone leaves a live mount dirty.
 
 ## Validation
 

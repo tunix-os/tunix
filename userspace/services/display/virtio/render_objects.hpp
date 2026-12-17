@@ -154,12 +154,12 @@ public:
         const unsigned binds = buffer ? buffer_binds : depth_bytes ? depth_binds : texture_binds;
         if (layout.reserved || !layout.width || !layout.height || (layout.bind & ~binds))
             return EINVAL;
-        const bool color = layout.format == 1 || layout.format == 2 || layout.format == 67;
+        const unsigned color = virgl_color_bytes(layout.format);
         if (buffer ? (layout.height != 1 || !layout.format)
                    : (layout.target != 2 || (depth_bytes ? !(layout.bind & 1) : !color)))
             return EINVAL;
         uint64_t bytes = uint64_t(layout.width) * layout.height;
-        const unsigned pixel_bytes = buffer ? 1 : depth_bytes ? depth_bytes : 4;
+        const unsigned pixel_bytes = buffer ? 1 : depth_bytes ? depth_bytes : color;
         if (bytes >= UINT32_MAX / pixel_bytes || issued == UINT32_MAX)
             return EOVERFLOW;
         bytes = bytes * pixel_bytes + sizeof(Private);
@@ -202,7 +202,8 @@ public:
         auto* node = private_.find(key(context, source_name));
         if (!node) return ENOENT;
         const auto& source = *static_cast<const Private*>(node->object);
-        if (source.layout.target != 2 || virgl_depth_bytes(source.layout.format)) return EINVAL;
+        // Only full-color images can become a public presentation leaf.
+        if (source.layout.target != 2 || virgl_color_bytes(source.layout.format) != 4) return EINVAL;
         const auto width = source.layout.width, height = source.layout.height;
         tunix_render_layout layout{width, height, TU_RENDER_SAMPLE | TU_RENDER_TARGET, 0};
         const int write_leaf = ioctl(0, TU_RENDER_CREATE, &layout);
@@ -268,7 +269,7 @@ public:
                                             {rect.name, rect.x, rect.y, rect.width, rect.height}))
             return EINVAL;
         const bool buffer = r.layout.target == 0;
-        const uint64_t row = uint64_t(rect.width) * (buffer ? 1 : 4);
+        const uint64_t row = uint64_t(rect.width) * (buffer ? 1 : virgl_color_bytes(r.layout.format));
         if ((!buffer && args.stride < row) || (buffer && args.stride)) return EINVAL;
         const uint64_t bytes = (rect.height - 1) * uint64_t(args.stride) + row;
         if (bytes > span - args.offset || bytes >= UINT32_MAX) return EINVAL;

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "fonts-inter-variable",
+  "package_version": "4.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+    "sha256": "9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e"
+  },
+  "build_system": "data",
+  "install_files": [
+    {"source": true, "from": "InterVariable.ttf", "to": "usr/share/fonts/truetype/inter/InterVariable.ttf"},
+    {"source": true, "from": "InterVariable-Italic.ttf", "to": "usr/share/fonts/truetype/inter/InterVariable-Italic.ttf"},
+    {"source": true, "from": "LICENSE.txt", "to": "usr/share/licenses/fonts-inter-variable/LICENSE"}
+  ]
+}

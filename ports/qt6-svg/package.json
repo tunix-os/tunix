@@ -1,0 +1,92 @@
+{
+  "version": 1,
+  "name": "qt6-svg",
+  "package_version": "6.11.3",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.qt.io/official_releases/qt/6.11/6.11.3/submodules/qtsvg-everywhere-src-6.11.3.tar.xz",
+    "sha256": "9bdf6fa4b5a2d91c3eaa2edd12263fdff0ae19d0ac25d3c99946cd4189a07123"
+  },
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "python3",
+    "gcc",
+    "g++",
+    "pkg-config",
+    "wayland-scanner",
+    "patch",
+    "cp",
+    "install"
+  ],
+  "build_system": "cmake-ninja",
+  "qt_host_tools": "qt6-base",
+  "cxx": true,
+  "build_dependencies": [
+    "qt6-base-dev=6.11.3"
+  ],
+  "runtime_dependencies": [
+    "libqt6gui6=6.11.3",
+    "zlib1g"
+  ],
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_C_FLAGS=-D_GNU_SOURCE",
+    "-DQT_BUILD_EXAMPLES=OFF",
+    "-DQT_BUILD_TESTS=OFF",
+    "-DQT_BUILD_DOCS=OFF",
+    "-DQT_BUILD_TOOLS_WHEN_CROSSCOMPILING=OFF",
+    "-DQT_QMAKE_TARGET_MKSPEC=tunix-g++",
+    "-DFEATURE_relocatable=OFF",
+    "-DHAVE_LD_VERSION_SCRIPT=OFF",
+    "-DCMAKE_SKIP_RPATH=ON",
+    "-DQT_GENERATE_SBOM=OFF"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-d",
+      "{destdir}/usr/share/licenses"
+    ],
+    [
+      "cp",
+      "-R",
+      "{source}/LICENSES",
+      "{destdir}/usr/share/licenses/qt6-svg"
+    ]
+  ],
+  "package_name": "libqt6svg6",
+  "subpackages": {
+    "libqt6svgwidgets6": {
+      "globs": [
+        "usr/lib/libQt6SvgWidgets.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6svg6=6.11.3",
+        "libqt6widgets6=6.11.3"
+      ]
+    },
+    "dev": {
+      "paths": [
+        "usr/lib/cmake",
+        "usr/lib/pkgconfig",
+        "usr/include",
+        "usr/metatypes",
+        "usr/mkspecs",
+        "usr/modules"
+      ],
+      "globs": [
+        "usr/lib/libQt6*.so",
+        "usr/lib/*.prl"
+      ],
+      "runtime_dependencies": [
+        "libqt6svg6=6.11.3",
+        "libqt6svgwidgets6=6.11.3",
+        "qt6-base-dev=6.11.3"
+      ]
+    }
+  }
+}

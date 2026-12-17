@@ -17,6 +17,20 @@ Consume `WAYLAND_SOCKET` once. Start applications with the public
 Keep panel control, terminal ownership and ordinary application connections
 separate even when all three are in the same account.
 
+### Keyboard focus in panel menus
+
+Layer popups inherit the parent layer's keyboard policy. The bundled panel
+requests on-demand input only while its dashboard is open.
+
+| Transition | Seat behavior |
+| --- | --- |
+| A private panel popup grabs input | Stop forwarding keys to the old application while the popup maps. Ordinary taskbar buttons leave keyboard focus alone. |
+| A menu opens or closes | Focus the top mapped grabbing popup of that connection, subject to layer visibility and keyboard policy. Protected input stays with the compositor. |
+| The grab ends or the panel exits | Resolve the current live window or layer again. The previously focused app may have exited. |
+| The menu requests the launcher or sharing review | Hide the popup first, on the same connection. Deferred destruction can leave the grab active and the request can fail with `EBUSY`. |
+
+### Registry access
+
 | Connection | Supported interfaces and purpose |
 | --- | --- |
 | Session clients | XDG shell and popups, activation with a valid user serial, decorations, dialog hints, XDG output, viewporter, fractional scale and presentation feedback |
@@ -31,6 +45,14 @@ resizing or destroying a panel adjusts the available area. Fullscreen covers
 the ordinary panel layer. The compositor supervises panel and background
 children independently. Panel exit withdraws its controls and reclaims the
 reserved area. The built-in launcher remains usable without either child.
+
+The [Quickshell launcher](tvvt-shell.md) reads `TVVT_RENDERER` from the
+compositor. Its value is the active backend (`pixman` or `egl`). When a panel
+exits abnormally before its first layer maps, the next launch also receives
+`TVVT_PANEL_RECOVERY=1`. That hint lets a panel try software rendering. A
+later failure after a successful map leaves the normal choice intact.
+On logout, the compositor terminates and reaps the panel it launched, including
+a panel with no visible windows.
 
 ### Shell state
 

@@ -23,6 +23,24 @@ void tunix_thread_runtime_stats(struct tunix_runtime_stats*);
 /* Fault-contained startup execution result, gated by a qualified common TSC.
  * This does not prove useful sleep duration or monitored-store wake behavior. */
 uint64_t tunix_sync_usable_waits(void);
+
+enum tunix_wait_kind { TUNIX_WAIT_EVENT, TUNIX_WAIT_LOCK };
+
+/** Wait for a private, aligned 32-bit word using libc's adaptive pthread policy.
+ * The caller owns the storage across the call and must loop on its atomic
+ * predicate, including after a wake or EINTR. Pass an absolute CLOCK_MONOTONIC
+ * deadline or NULL. Returns zero on wake or a positive error number including
+ * EAGAIN (value changed), EINTR, ETIMEDOUT or EINVAL. No cancellation point.
+ * Publish the new value with release ordering before tunix_wake32().
+ */
+int tunix_wait32(uint32_t* word, uint32_t expected, const struct timespec* deadline,
+                 enum tunix_wait_kind kind);
+
+/** Wake up to count private waiters on a live word. Use INT_MAX to broadcast.
+ * Returns the number awakened or -1 with errno set. Hardware waiters observe
+ * the preceding store directly and do not contribute to this count.
+ */
+int tunix_wake32(uint32_t* word, int count);
 #ifdef __cplusplus
 }
 #endif

@@ -243,19 +243,69 @@ void test() {
     auto* cached = cache::block_object(*block::device(0));
     auto* alias = cache::block_object(*block::device(0));
     require(cached && alias == cached);
+
+    // Concurrent cold directory lookups used to spend only the emergency
+    // credits. Retain every such ticket to reproduce the refusal without
+    // depending on which CPU wins a race to submit the next lookup.
+    block::Io emergency[block::Queue::reserve];
+    const auto& disk = *block::device(0);
+    const block::Request prepaid{block::Operation::read, 0, 1, 512,
+                                 block::Service::writeback};
+    for (auto& io : emergency) {
+        require(block::submit(disk, prepaid, nullptr, io) == block::Error::none);
+        require(block::wait(io, buffer, 512) == block::Error::none);
+    }
+    block::Io refused;
+    require(block::submit(disk, prepaid, nullptr, refused) == block::Error::busy);
+    cache::Lease page;
+    require(cache::acquire_resident(*cached, 0, page) == -TU_EAGAIN);
+    require(!cache::acquire(*cached, 0, page));
+    for (unsigned i = 0; i < cache::page_size; ++i)
+        require(page.data()[i] == uint8_t(i * 17));
+    page.reset();
+    for (auto io : emergency)
+        require(block::release(io));
+    require(!cache::invalidate(*cached, 0, 1));
+    console::write("ahci-test: cold metadata read with all progress slots held passed\n");
+
     block::Io held[block::InlineQueue::ordinary_capacity + 1];
     for (auto& io : held) {
         require(block::submit(*block::device(0), {block::Operation::read, 0, 1, 512}, nullptr,
                               io) == block::Error::none);
         require(block::wait(io, buffer, 65536) == block::Error::none);
     }
-    block::Io refused;
 #if TUNIX_AHCI_TEST
     deny_staging(0, true);
     require(block::submit(*block::device(0), {block::Operation::read, 0, 1, 512}, nullptr,
                           refused) == block::Error::no_memory);
+
+    // Under allocation pressure, more readers than prepaid tickets must
+    // share the progress path. Each misses on an independent physical page.
+    constexpr unsigned contenders = block::Queue::reserve + 1;
+    struct Miss {
+        cache::Object* backing;
+        unsigned index;
+        bool okay;
+    } misses[contenders]{};
+    thread::Thread* readers[contenders]{};
+    for (unsigned n = 0; n < contenders; ++n) {
+        misses[n] = {cached, n, false};
+        readers[n] = thread::create(
+            [](void* p) {
+                auto& miss = *static_cast<Miss*>(p);
+                cache::Lease item;
+                miss.okay = !cache::acquire(*miss.backing, miss.index, item) &&
+                            item.data()[1] == uint8_t(17);
+            },
+            &misses[n]);
+        require(readers[n] != nullptr);
+    }
+    for (unsigned n = 0; n < contenders; ++n) {
+        require(thread::join(*readers[n]) == thread::WaitResult::ready && misses[n].okay);
+        require(thread::reap(*readers[n]));
+    }
+    require(!cache::invalidate(*cached, 0, contenders));
 #endif
-    cache::Lease page;
     for (unsigned i = 16; i < 32; ++i) {
         require(!cache::acquire(*cached, i, page));
         require(page.data()[0] == 0xa5);

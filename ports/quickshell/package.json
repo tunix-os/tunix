@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "name": "quickshell",
+  "package_version": "0.3.2",
+  "source": {
+    "kind": "archive",
+    "url": "https://git.outfoxxed.me/quickshell/quickshell/archive/v0.3.2.tar.gz",
+    "sha256": "f14115a73c9fff6aa6399f924b632e88c3ce2cead2657f814a7825341f35baad"
+  },
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "pkg-config",
+    "wayland-scanner",
+    "patch",
+    "install"
+  ],
+  "build_system": "cmake-ninja",
+  "cxx": true,
+  "qt_host_tools": "qt6-declarative",
+  "build_dependencies": [
+    "qt6-declarative-dev=6.11.3",
+    "libcli11-dev",
+    "libwayland-dev",
+    "libffi-dev",
+    "wayland-protocols"
+  ],
+  "runtime_dependencies": [
+    "qt6-wayland=6.11.3",
+    "libqt6widgets6=6.11.3",
+    "libqt6quick6=6.11.3",
+    "libqt6svg6=6.11.3",
+    "qml6-module-qtquick-controls=6.11.3",
+    "qml6-module-qtquick-effects=6.11.3",
+    "qml6-module-qtquick-shapes=6.11.3",
+    "qml6-module-qtcore=6.11.3",
+    "qml6-module-qtnetwork=6.11.3",
+    "qml6-module-qt-labs=6.11.3"
+  ],
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_C_FLAGS=-D_GNU_SOURCE",
+    "-DCMAKE_SKIP_RPATH=ON",
+    "-DDISTRIBUTOR=Tunix",
+    "-DUSE_JEMALLOC=OFF",
+    "-DCRASH_HANDLER=OFF",
+    "-DWAYLAND_SESSION_LOCK=OFF",
+    "-DHYPRLAND=OFF",
+    "-DSCREENCOPY=OFF",
+    "-DX11=OFF",
+    "-DI3=OFF",
+    "-DSERVICE_STATUS_NOTIFIER=OFF",
+    "-DSERVICE_PIPEWIRE=OFF",
+    "-DSERVICE_MPRIS=OFF",
+    "-DSERVICE_PAM=OFF",
+    "-DSERVICE_POLKIT=OFF",
+    "-DSERVICE_GREETD=OFF",
+    "-DSERVICE_UPOWER=OFF",
+    "-DSERVICE_NOTIFICATIONS=OFF",
+    "-DBLUETOOTH=OFF",
+    "-DNETWORK=OFF",
+    "-DGIT_REVISION=v0.3.2",
+    "-DINSTALL_QML_PREFIX=qml"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE",
+      "{destdir}/usr/share/licenses/quickshell/LICENSE"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE-GPL",
+      "{destdir}/usr/share/licenses/quickshell/LICENSE-GPL"
+    ]
+  ]
+}

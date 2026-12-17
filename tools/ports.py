@@ -195,7 +195,7 @@ def inventory_one(path):
 
 
 def audit_payload(payload, *, efi_modules=False):
-    """Reject accidental host ELFs and loader conventions not yet supported."""
+    """Validate native ELFs and report whether the package embeds the SDK runtime."""
     static_runtime = False
     for path in sorted(payload.rglob('*')):
         if path.is_symlink() or not path.is_file():
@@ -220,7 +220,11 @@ def audit_payload(payload, *, efi_modules=False):
                     or not shnum or shstr >= shnum or shoff < 64
                     or shoff + 64 * shnum > path.stat().st_size):
                 raise ValueError('invalid native development object: ' + str(path))
-            static_runtime |= development
+            # The SDK actually ships the Tunix startup object. Other ET_REL
+            # inputs (including Qt's generated resource objects) have not
+            # been linked to libc. Their consumers already track them by
+            # content, just like members of a static archive.
+            static_runtime |= relative == Path('usr/lib/crt1.o')
             continue
         report = subprocess.check_output(['readelf', '-hlndWr', str(path)], text=True)
         if 'DYN ' not in report or 'SHSTK' not in report:
@@ -891,6 +895,9 @@ class Ports:
                          target=sdk['target'], profile=sdk['profile'])
         if recipe.get('subpackages'):
             selection['output_format'] = 2
+        if recipe.get('qt_host_tools'):
+            import qt_host
+            selection['qt_generators'] = qt_host.specification(self.recipes, recipe['qt_host_tools'])
         # A legacy dependency can now resolve to a different binary name.
         if runtime != tpkg.preferred_names(recipe, 'runtime_dependencies'):
             selection['runtime_packages'] = runtime
@@ -988,6 +995,10 @@ class Ports:
             shutil.rmtree(output)
         output.parent.mkdir(exist_ok=True)
         system = recipe.get('build_system', 'configure')
+        ninja_jobs = []  # Ninja >= 1.13 joins GNU Make's FIFO jobserver.
+        if 'jobserver-auth=fifo:' not in environment['MAKEFLAGS']:
+            explicit = re.search(r'(?:^| )-j([0-9]+)', environment['MAKEFLAGS'])
+            ninja_jobs = ['-j', explicit[1] if explicit else '1']
         if system in ('make', 'configure-in-tree', 'openssl'):
             # Vim and similar projects require a writable source-layout build.
             # Configure the private copy, never the checksummed prepared tree.
@@ -1019,7 +1030,7 @@ class Ports:
                  *[key + '=' + environment.get(key, '')
                    for key in ('CC', 'CPPFLAGS', 'CFLAGS', 'LDFLAGS')],
                  *recipe.get('configure_args', [])])
-        elif system == 'cmake':
+        elif system in ('cmake', 'cmake-ninja'):
             # Cross-configure with the SDK, and search for headers and
             # libraries only in the isolated dependency view.
             cxx_args = []
@@ -1029,7 +1040,14 @@ class Ports:
                     if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != sdk['profile']['target']:
                         raise ValueError('a Tunix-targeting compiler is required; set TUNIX_' + role)
                     cxx_args.append('-DCMAKE_' + language + '_COMPILER=' + compiler)
-            run(['cmake', '-S', str(source), '-B', '.', '-G', 'Unix Makefiles', *cxx_args,
+            if recipe.get('qt_host_tools'):
+                import qt_host
+                prefix = qt_host.prepare(self.build, request.selection['qt_generators'],
+                                         recipe['qt_host_tools'], ninja_jobs)
+                cxx_args.extend(['-DQT_HOST_PATH=' + str(prefix),
+                                 '-DPKG_CONFIG_EXECUTABLE=' + str(view / 'bin' / environment['PKG_CONFIG'])])
+            generator = 'Ninja' if system == 'cmake-ninja' else 'Unix Makefiles'
+            run(['cmake', '-S', str(source), '-B', '.', '-G', generator, *cxx_args,
                  '-DCMAKE_TOOLCHAIN_FILE=' + str(view / 'cmake/tunix-toolchain.cmake'),
                  '-DCMAKE_AR=' + str(view / 'bin' / environment['AR']),
                  '-DCMAKE_RANLIB=' + str(view / 'bin' / environment['RANLIB']),
@@ -1041,6 +1059,8 @@ class Ports:
                  '-DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY',
                  '-DCMAKE_INSTALL_PREFIX=/usr', '-DCMAKE_INSTALL_LIBDIR=lib',
                  *recipe.get('configure_args', [])])
+            if system == 'cmake-ninja':
+                run(['ninja', *ninja_jobs, *recipe.get('make_args', [])])
         elif system == 'meson':
             # Meson's wrap resolver may create subprojects/.wraplock even
             # when fallback downloads are disabled. Keep prepared sources
@@ -1082,10 +1102,6 @@ class Ports:
             # cross links and never arrange to execute target code on the host.
             environment.pop('CFLAGS')
             environment.pop('LDFLAGS')
-            ninja_jobs = []  # Ninja >= 1.13 joins GNU Make's FIFO jobserver.
-            if 'jobserver-auth=fifo:' not in environment['MAKEFLAGS']:
-                explicit = re.search(r'(?:^| )-j([0-9]+)', environment['MAKEFLAGS'])
-                ninja_jobs = ['-j', explicit[1] if explicit else '1']
             run(['meson', 'setup', 'meson', str(meson_source), '--cross-file', str(cross),
                  '--prefix=/usr', '--libdir=lib', '--wrap-mode=nofallback',
                  *recipe.get('configure_args', [])])
@@ -1104,7 +1120,7 @@ class Ports:
                 if not compiler or subprocess.check_output([compiler, '-dumpmachine'], text=True).strip() != sdk['profile']['target']:
                     raise ValueError('a Tunix-targeting compiler is required; set TUNIX_' + role)
                 make_tools.append(f"{variable}={shlex.quote(compiler)} --sysroot={shlex.quote(str(view / 'sysroot'))}")
-        if system not in ('meson', 'data', 'gcc-product', 'native-product'):
+        if system not in ('meson', 'cmake-ninja', 'data', 'gcc-product', 'native-product'):
             run(['make', *make_tools, *recipe.get('make_args', [])])
         payload = stage / 'root'
         payload.mkdir()
@@ -1113,6 +1129,10 @@ class Ports:
         elif system == 'meson':
             run(['meson', 'install', '-C', 'meson', '--destdir', str(payload), '--no-rebuild',
                  *recipe.get('install_args', [])])
+        elif system == 'cmake-ninja' and 'install_files' not in recipe:
+            environment['DESTDIR'] = str(payload)
+            run(['cmake', '--install', '.', *recipe.get('install_args', [])])
+            environment.pop('DESTDIR')
         elif 'install_files' in recipe:
             # Reduced existing ports can declare their supported payload
             # instead of upstream install rules building extra examples.

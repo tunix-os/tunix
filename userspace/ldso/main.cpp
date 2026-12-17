@@ -17,6 +17,7 @@
 
 #include "load.hpp"
 #include "relocation.hpp"
+#include "symbol_index.hpp"
 #include "protection.hpp"
 
 // Native ELF64 interpreter: demand-allocated startup graph, eager relocations and static
@@ -28,9 +29,7 @@ using namespace tunix::loader;
 // These are interpreter-private. Keep the published v1 Object layout stable for
 // already-installed libc and plugins.
 struct SymbolIndex {
-    const uint32_t* buckets;
-    const uint32_t* chains;
-    uint32_t bucket_count;
+    SymbolTable table;
     bool relocation_pending[2]{};
 };
 
@@ -159,29 +158,9 @@ struct Definition {
 };
 
 SymbolIndex symbol_index(const Object& object) {
-    for (size_t i = 0; i < object.dynamic_count && object.dynamic[i].tag; ++i) {
-        if (object.dynamic[i].tag != 4)
-            continue;
-        const auto address = pointer(object, object.dynamic[i].value);
-        require(!(address % alignof(uint32_t)) && range(object, address, 8), "hash header");
-        const auto* words = reinterpret_cast<const uint32_t*>(address);
-        const size_t buckets = words[0];
-        require(buckets && words[1] == object.symbol_count &&
-                    range(object, address, (2 + buckets + object.symbol_count) * sizeof(*words)),
-                "hash bounds");
-        return {words + 2, words + 2 + buckets, uint32_t(buckets)};
-    }
-    fail("missing symbol hash");
-}
-
-uint32_t elf_hash(const char* name) {
-    uint32_t h = 0;
-    while (*name) {
-        h = (h << 4) + static_cast<uint8_t>(*name++);
-        const auto high = h & 0xf0000000u;
-        h = (h ^ (high >> 24)) & ~high;
-    }
-    return h;
+    SymbolIndex index{};
+    require(index.table.bind(object), "symbol hash table");
+    return index;
 }
 
 Definition resolve(Object& source, unsigned index) {
@@ -196,17 +175,11 @@ Definition resolve(Object& source, unsigned index) {
     const auto hash = elf_hash(name);
     for (unsigned i = 0; i < object_count; ++i) {
         auto& object = objects[i];
-        const auto& table = indices[i];
-        auto j = table.buckets[hash % table.bucket_count];
-        for (size_t visited = 0; j; ++visited, j = table.chains[j]) {
-            require(j < object.symbol_count && visited < object.symbol_count, "symbol hash chain");
-            const auto& symbol = object.symbols[j];
-            if (symbol.section && (symbol.info >> 4) && !(symbol.other & 3) &&
-                equal(name, string(object, symbol.name))) {
-                return {&object, &symbol,
-                        symbol.section == 0xfff1 ? symbol.value : pointer(object, symbol.value)};
-            }
-        }
+        const Symbol* found;
+        require(indices[i].table.find(object, name, hash, found), "symbol hash chain");
+        if (found)
+            return {&object, found,
+                    found->section == 0xfff1 ? found->value : pointer(object, found->value)};
     }
     require((requested.info >> 4) == 2, "unresolved symbol");
     return {};

@@ -139,14 +139,15 @@ int main(int argc, char **argv) {
     desktop.backend = backend;
     desktop.allocator = allocator;
     desktop.renderer = renderer;
-    struct wlr_xdg_shell *xdg = wlr_xdg_shell_create(desktop.display, 6);
+    desktop.xdg = wlr_xdg_shell_create(desktop.display, 6);
     desktop.layer_shell = wlr_layer_shell_v1_create(desktop.display, 4);
     desktop.decorations = wlr_xdg_decoration_manager_v1_create(desktop.display);
     desktop.tasks = wlr_foreign_toplevel_manager_v1_create(desktop.display);
     desktop.appearance = appearance_get_themes();
     load_decoration_theme(&desktop);
     desktop.layout = wlr_output_layout_create(desktop.display);
-    if (!xdg || !desktop.layer_shell || !desktop.tasks || !desktop.decorations || !desktop.layout ||
+    if (!desktop.xdg || !desktop.layer_shell || !desktop.tasks || !desktop.decorations ||
+        !desktop.layout ||
         !wlr_xdg_wm_dialog_v1_create(desktop.display, 1) ||
         !wlr_fractional_scale_manager_v1_create(desktop.display, 1) ||
         !wlr_viewporter_create(desktop.display) ||
@@ -159,8 +160,9 @@ int main(int argc, char **argv) {
     wl_display_set_global_filter(desktop.display, visible_global, &desktop);
     subscribe(&desktop.decorations->events.new_toplevel_decoration, &desktop.new_decoration,
               new_decoration);
-    subscribe(&xdg->events.new_toplevel, &desktop.toplevel, new_view);
-    subscribe(&xdg->events.new_popup, &desktop.popup, new_popup);
+    subscribe(&desktop.xdg->events.new_toplevel, &desktop.toplevel, new_view);
+    subscribe(&desktop.xdg->events.new_popup, &desktop.popup, new_popup);
+    watch_popup_grabs(&desktop);
     subscribe(&desktop.layer_shell->events.new_surface, &desktop.layer, new_panel);
     subscribe(&desktop.input.seat->events.request_set_selection, &desktop.input.selection,
               request_selection);
@@ -193,6 +195,8 @@ int main(int argc, char **argv) {
         !(terminate = wl_event_loop_add_signal(loop, SIGTERM, stop, desktop.display)) ||
         !(children = wl_event_loop_add_signal(loop, SIGCHLD, reap, &desktop)) ||
         setenv("WAYLAND_DISPLAY", socket, 1) || setenv("XDG_CURRENT_DESKTOP", "TVVT", 1) ||
+        // A hint for toolkit selection, never authority to submit GPU work.
+        setenv("TVVT_RENDERER", wlr_renderer_is_pixman(renderer) ? "pixman" : "egl", 1) ||
         setenv("XDG_SESSION_TYPE", "wayland", 1) || setenv("XCURSOR_THEME", "Vimix-cursors", 0) ||
         setenv("XCURSOR_SIZE", "24", 0) || unsetenv("WAYLAND_SOCKET"))
         goto done;
@@ -223,6 +227,7 @@ done:
         wl_event_source_remove(interrupt);
     if (desktop.panel_retry)
         wl_event_source_remove(desktop.panel_retry);
+    stop_panel(&desktop);
     if (desktop.appearance_reload)
         wl_event_source_remove(desktop.appearance_reload);
     wlr_log(WLR_DEBUG, "Desktop disconnecting clients");
@@ -236,6 +241,8 @@ done:
     if (desktop.toplevel.notify) {
         wl_list_remove(&desktop.toplevel.link);
         wl_list_remove(&desktop.popup.link);
+        wl_list_remove(&desktop.keyboard_grab_begin.link);
+        wl_list_remove(&desktop.keyboard_grab_end.link);
         wl_list_remove(&desktop.layer.link);
         wl_list_remove(&desktop.new_decoration.link);
         wl_list_remove(&desktop.input.selection.link);

@@ -5,7 +5,7 @@ compositor, a replaceable panel and an optional terminal behind the windows.
 It runs independently of Hyprland.
 
 `make demo` opens the graphical greeter. Log in as `root` with an empty
-password to start the desktop with Waybar and the Big Terminal running zsh.
+password to start [Quickshell](tvvt-shell.md) and the Big Terminal running zsh.
 The greeter presents a white `login: ` prompt on black and hides password
 input. Use `DEMO_LOGIN_POLICY=graphical` to try first-administrator setup or
 `DEMO_LOGIN_POLICY=demo` for a text login.
@@ -19,13 +19,13 @@ to log out. Run `shutdown` or `reboot` for [system power control](power.md).
 | Wayland compositor and window manager | `tvvt-wc` | `tunix-desktop` |
 | Big Terminal and standalone terminals | `tvvtt` | `tunix-compositor` |
 | Base compositor for dedicated sessions and tests | `twc` | `tunix-compositor` |
-| Default panel and taskbar | `waybar` | `waybar` |
+| Default [Quickshell panel and taskbar](tvvt-shell.md) | `tvvt-shell` | `tvvt-shell` and `quickshell` |
+| Minimalist panel | `waybar` | `waybar` |
 | Desktop preferences | `tunix-appearance` | `tunix-appearance` |
 
 Existing scripts can still invoke `tunix-desktop`, `tvvt` and
 `tunix-compositor`. They resolve to `tvvt-wc`, `tvvtt` and `twc` respectively.
 Package names, terminal identity and saved preference paths remain stable.
-`tvvt-shell` is the planned Quickshell front end.
 
 ## wlroots desktop
 
@@ -33,7 +33,8 @@ From a foreground text login, use one of these commands.
 
 | Command | Result |
 | --- | --- |
-| `startwayland` | Native Pixman desktop with Waybar when installed |
+| `startwayland` | Start the selected desktop. Fresh demo images default to Pixman and Quickshell's Orbit layout. |
+| `TVVT_PANEL=waybar startwayland` | Run Waybar for one login from the foreground VT. |
 | `startwayland --gpu` | Native EGL desktop on a compatible provider. For VirGL use `make -j32 demo QEMU_VIRGL=1 DEMO_LOGIN_POLICY=demo`. |
 | `startwayland --desktop` | Desktop without a panel |
 | `startwayland --desktop --no-terminal --panel /usr/bin/waybar` | Waybar over a plain background. The command-line switch disables the Big Terminal for this session. |
@@ -57,21 +58,23 @@ the demo disk.
 | Guide | Contents |
 | --- | --- |
 | [Desktop controls](tvvt-controls.md) | Outputs, workspaces, shortcuts, layouts, locking and sharing |
+| [Quickshell](tvvt-shell.md) | Panel layouts, taskbar, dashboard and per-account selection |
 | [Terminal](tvvtt.md) | PTYs, mouse reporting, text selection, colors, fonts and history |
 | [Session interfaces](tvvt-session.md) | Authority, shell protocol, presentation and recovery |
 | [Validation](tvvt-validation.md) | VM tests, package upgrades, latency and rendering measurements |
 
 ## Appearance
 
-Click **Appearance** on Waybar or run `tunix-appearance` from the desktop
-terminal. **Apply** saves the account's preferences and refreshes the current
-desktop. Changing Waybar's stylesheet leaves the bar and task buttons running.
+Click the clock in Quickshell to choose **Orbit**, **Bloom** or **Vector**.
+Open **Appearance** from the dashboard, Waybar or the terminal
+(`tunix-appearance`). **Apply** saves the account's preferences and refreshes
+the current desktop. A change of panel takes effect on the next login.
 A font size change resizes the terminal grid and notifies the foreground job
 through its existing PTY. Reducing the scrollback budget evicts the oldest rows.
 
 | Page | Controls |
 | --- | --- |
-| Desktop | Independent Waybar and title-bar palettes, a window-frame style, and an accent color picker. Midnight, Light and Forest use bundled palettes. Follow Waybar and Follow TVVT use the local theme files. Switch shadows and reduced motion here. |
+| Desktop | Choose a panel for the next login. Change the Waybar and title-bar palettes, accent, frame, shadows and reduced motion in the current session. |
 | Terminal | Show or hide the Big Terminal. Set the font, pixel size, colors, bold style, antialiasing, cursor and blinking. The scrollback budget is in MiB. Zero disables scrollback. |
 | Sharing | Open **Review shares** to inspect and revoke capture grants. Only the compositor handles the decision. |
 
@@ -83,12 +86,17 @@ Use **Ctrl+Page Up** or **Ctrl+Page Down** to cycle through the pages.
 | Vector | Two-pixel outlines, angled details on compositor-drawn titles, and compact GTK headers. |
 | Classic | The legacy TVVT frame geometry and GTK control spacing. |
 
-The accent colors active window outlines, Waybar highlights, and GTK 3
+The accent colors active window outlines, both panels, and GTK 3
 selection, focus and action controls. It updates open windows. GTK 3 applies
 the selected frame style to its own title bars. Other toolkits that draw
 their own title bars control their appearance.
 
-Preferences are stored in `$XDG_CONFIG_HOME/tunix-desktop/appearance.conf` or
+**Panel at next login** lists installed panels, no panel and the system
+default. This changes the same [account preference](tvvt-shell.md#try-it)
+as `tvvt-shell --select`. The running panel stays connected.
+Use the Quickshell dashboard for its own Orbit, Bloom and Vector layouts.
+
+Other preferences are stored in `$XDG_CONFIG_HOME/tunix-desktop/appearance.conf` or
 `~/.config/tunix-desktop/appearance.conf`. Set `frame_style=classic`, `trace`,
 or `vector` and use `accent=#RRGGBB` for a custom accent. Terminal settings in
 that file use a `terminal.` prefix and override the corresponding [terminal settings](tvvtt.md#fonts-history-and-colors). **Restore Defaults**

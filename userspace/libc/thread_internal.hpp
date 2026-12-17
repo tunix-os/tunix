@@ -28,6 +28,8 @@ struct Control {
     void* result = nullptr;
     void* stack_mapping = nullptr;
     size_t stack_bytes = 0;
+    void* stack_base = nullptr; ///< Usable interval, including caller-owned pthread stacks.
+    size_t usable_bytes = 0; ///< Zero identifies the kernel-managed main stack.
     void* tls_mapping = nullptr;
     size_t tls_bytes = 0;
     const tls::LayoutHeader* tls_layout = nullptr;

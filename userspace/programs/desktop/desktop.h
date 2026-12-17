@@ -115,12 +115,6 @@ struct Panel {
     struct wl_listener commit, map, unmap, destroy;
 };
 
-struct PendingPopup {
-    struct Desktop *desktop;
-    struct wlr_xdg_popup *popup;
-    struct wl_listener commit, destroy;
-};
-
 struct InputFrame {
     char client[48];
     unsigned sequence, input_ms;
@@ -262,6 +256,7 @@ struct Desktop {
     struct Shortcuts *bindings;
     struct Prompt *prompt;
     struct wl_list actions;
+    struct wlr_xdg_shell *xdg;
     struct wlr_layer_shell_v1 *layer_shell;
     struct wlr_xdg_decoration_manager_v1 *decorations;
     struct wlr_foreign_toplevel_manager_v1 *tasks;
@@ -272,14 +267,19 @@ struct Desktop {
     FT_Library fonts;
     FT_Face title_font;
     struct wl_listener new_decoration, toplevel, popup, layer;
+    struct wl_listener keyboard_grab_begin, keyboard_grab_end;
     bool terminal_disabled, running;
     struct Child panel_child;
     const char *panel_path;
+    bool panel_mapped;   // This launch produced a first layer buffer.
+    bool panel_recovery; // Request a simpler renderer after an early failure.
     struct wl_event_source *panel_retry;
     sigset_t child_mask;
 
     // Opt-in latency diagnostics. Production does not allocate these arrays.
     struct FrameProbe probe;
+    struct PanelProbe *panel_probe;
+    uint64_t panel_commits;
     struct KeyForward *key_forwards;
     size_t key_count, key_capacity, key_batch_start;
     uint64_t last_frame_start, last_frame_end, last_frame_cpu;
@@ -311,6 +311,13 @@ void probe_key(struct Desktop *desktop, uint32_t time);
 void probe_commit(struct wl_listener *listener, void *data);
 bool init_probe(struct FrameProbe *probe, const char *count);
 void finish_probe(struct FrameProbe *probe);
+/// Optional launch-to-map and quiet-period counters. Called on the Wayland thread.
+void probe_panel_start(struct Desktop *desktop);
+/// First offer of layer shell to the private connection, then first layer creation.
+void probe_panel_registry(struct PanelProbe *probe);
+void probe_panel_layer(struct PanelProbe *probe);
+void probe_panel_map(struct Desktop *desktop);
+void probe_panel_stop(struct Desktop *desktop);
 
 // decorations.c
 bool framed(const struct View *view);
@@ -407,7 +414,7 @@ int idle_power(struct Desktop *desktop, const char *mode);
 void update_shield(struct Output *output);
 
 // input.c
-void enter_keyboard(struct Desktop *desktop, struct wlr_surface *surface);
+void enter_keyboard(struct Desktop *desktop, struct wlr_surface *surface, bool grabbed_popup);
 void repick_pointer(struct Desktop *);
 void update_pointer(struct Desktop *desktop, uint32_t time);
 void request_selection(struct wl_listener *listener, void *data);
@@ -469,6 +476,7 @@ void arrange_layers(struct Output *output);
 void keyboard_focus(struct Desktop *desktop, struct Panel *clicked);
 void focus_panel_at(struct Desktop *desktop, struct wlr_scene_node *node);
 void new_popup(struct wl_listener *listener, void *data);
+void watch_popup_grabs(struct Desktop *desktop);
 void new_panel(struct wl_listener *listener, void *data);
 bool visible_global(const struct wl_client *client, const struct wl_global *global, void *data);
 
@@ -500,5 +508,7 @@ int output_action(struct Desktop *desktop, const char *name, const char *arg);
 bool terminal_enabled(const struct Desktop *desktop);
 void refresh_terminal(struct Output *output);
 int restart_panel(void *data);
+/// Stop and reap the exact supervised child after disabling the SIGCHLD watcher.
+void stop_panel(struct Desktop *desktop);
 int stop(int signal, void *data);
 int reap(int signal, void *data);

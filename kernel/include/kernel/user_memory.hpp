@@ -38,6 +38,9 @@ struct Space {
     // Pinned by this exec image. Ordinary fork starts a new, unprofiled space.
     cap_profile::RemoteSession* remote_session = nullptr; // Owned by this image; ordinary fork starts empty.
     cap_profile::Generation* cap_generation = nullptr;
+    bool image_code_only = false; ///< Only admitted ELF code or explicitly granted native JIT.
+    bool jit_disabled = false; ///< Irreversible opt-out inherited by fork and exec.
+    size_t draft_bytes = 0; ///< Writable code in preparation excludes foreign CLONE_VM owners.
     uint64_t cap_accounts = 0; ///< Exact account provider admitted for remote authentication.
     uint64_t cap_compatibility = 0; ///< Exact compatibility provider at profiled exec.
     uint64_t cap_network = 0;
@@ -203,6 +206,13 @@ long advise_range(Space&, uintptr_t address, size_t bytes, unsigned advice);
 long memory_lock(Space&, uint64_t operation, uintptr_t address, size_t bytes, uint64_t limit);
 bool map(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned permissions);
+/** Thread context. Validate policy and exact draft ownership under topology.
+ * Returns a query result, address, zero or a negative Tunix errno. */
+long jit_control(Space&, unsigned operation, uintptr_t address, size_t bytes, uint32_t uid);
+
+/// Snapshot usable main stack bytes, including growth up to the nearest mapping or limit.
+bool main_stack_extent(Space&, uintptr_t& base, size_t& bytes);
+
 long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned permissions);
 struct SharedObject;
 /** Native transport defaults to resident backing. Ordinary POSIX/SysV objects

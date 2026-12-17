@@ -181,14 +181,23 @@ static void redraw(void) {
 
 static void animate(GLFWmonitor *monitor, const GLFWvidmode *mode, const char *shape, const char *frames) {
     const bool full = !strcmp(shape, "fullscreen");
-    require(full || !strcmp(shape, "window"), "animation shape");
+    const bool fixed = !strcmp(shape, "fixed");
+    require(full || fixed || !strcmp(shape, "window"), "animation shape");
     char *end;
     const unsigned long count = strtoul(frames, &end, 10);
     require(count && !*end && count <= SIZE_MAX / sizeof(uint64_t), "animation sample count");
     uint64_t *duration = calloc(count, sizeof(*duration));
     require(duration != NULL, "animation samples");
-    GLFWwindow *window = glfwCreateWindow(full ? mode->width : mode->width * 3 / 4,
-                                          full ? mode->height : mode->height * 3 / 4,
+    // The compositor's suggested floating size depends on panel height. Send
+    // min=max in the *initial* xdg_toplevel commit, before the first configure.
+    // A later size request can race that configure and change the workload.
+    const int requested_width = full ? mode->width : fixed ? mode->width * 2 / 3 : mode->width * 3 / 4;
+    const int requested_height = full ? mode->height : fixed ? mode->height * 2 / 3 : mode->height * 3 / 4;
+    if (fixed) {
+        glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
+        shape = "window";
+    }
+    GLFWwindow *window = glfwCreateWindow(requested_width, requested_height,
                                           "W9 animation", full ? monitor : NULL, NULL);
     require(window != NULL, "animation Wayland window");
     glfwMakeContextCurrent(window);
@@ -204,12 +213,20 @@ static void animate(GLFWmonitor *monitor, const GLFWvidmode *mode, const char *s
         present(window, width, height, i / 12.f, 0.5f, 0.2f);
     }
     require(!full || (width == mode->width && height == mode->height), "animation fullscreen mode");
+    if (fixed && (width != requested_width || height != requested_height)) {
+        fprintf(stderr, "GLFW paired animation requested %dx%d, received %dx%d\n",
+                requested_width, requested_height, width, height);
+        exit(1);
+    }
     const uint64_t cpu = clock_ns(CLOCK_PROCESS_CPUTIME_ID);
     const uint64_t start = clock_ns(CLOCK_MONOTONIC);
     uint64_t previous = start;
     for (unsigned long frame = 0; frame < count; ++frame) {
         glfwPollEvents();
         require(!glfwWindowShouldClose(window), "animation window still live");
+        int current_width, current_height;
+        glfwGetFramebufferSize(window, &current_width, &current_height);
+        require(current_width == width && current_height == height, "stable animation geometry");
         present(window, width, height, (frame % 64) / 64.f, 0.5f, 0.2f);
         const uint64_t now = clock_ns(CLOCK_MONOTONIC);
         duration[frame] = now - previous;

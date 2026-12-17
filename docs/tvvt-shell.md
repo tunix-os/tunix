@@ -1,0 +1,83 @@
+# Quickshell panel and layouts {#tvvt_shell}
+
+`tvvt-shell` runs Quickshell as the default panel for the [TVVT desktop](tvvt.md).
+It connects directly to `tvvt-wc`, alongside the Big Terminal and ordinary
+Wayland apps. The demo opens **Orbit** on each monitor. For the minimalist
+alternative, select **Waybar** under **Appearance → Desktop → Panel at next
+login**, apply and log back in.
+
+## Try it
+
+| Where | Command | Effect |
+| --- | --- | --- |
+| Build host | `make -j32 demo` | Fresh disk with a software-rendered Quickshell desktop. Use `DEMO_PANEL=waybar` or `DEMO_PANEL=none` to override it. |
+| VirGL host | `make -j32 demo QEMU_VIRGL=1` | Request the EGL desktop and Qt Quick's OpenGL scene graph. See [VirGL prerequisites](graphics-render-plan.md). |
+| Logged-in physical VT | `TVVT_PANEL=waybar startwayland` | Use Waybar for this session. Append `--gpu` to request EGL. |
+| Guest terminal | `tvvt-shell --select waybar` | Choose the panel for the next graphical login. Also accepts `quickshell`, `none` and `default` (clear the account preference). |
+| Running session | `tvvt-shell --status` | Query the active layout, outputs, actual scene graph per panel, workspace count and panel connection. |
+| Running session | `tvvt-shell --style bloom` | Move the panel to the bottom and switch to a light palette immediately. |
+
+`startwayland` checks `TVVT_PANEL`, the account's `tvvt-wc/panel` under
+`$XDG_CONFIG_HOME` (normally `~/.config`), then `/etc/tvvt-wc/panel`.
+The files contain one name. With no preference the launcher selects
+Quickshell. If the launcher or the Quickshell binary is missing, it tries
+Waybar and leaves the preference intact. For an explicitly bare session use
+`startwayland --desktop`. A new `make demo` recreates the disk and its account settings.
+
+## Pick a layout
+
+Open the sliders at the right edge or click the clock. The **Panel** row
+selects the same layouts as `tvvt-shell --style`. Preferences live in
+`tvvt-shell/settings.ini` in the account's configuration directory.
+Press **Escape** or click outside to close the dashboard and resume typing.
+
+| Name | Edge and height in logical pixels | Appearance |
+| --- | --- | --- |
+| `orbit` | Top, 40 | Dark surface, centered clock on wide screens, rounded controls. |
+| `bloom` | Bottom, 46 | Pale background, pill controls and a right-aligned clock. |
+| `vector` | Top, 30 | Compact Fira Code labels, square corners and a thin accent line. |
+
+The layouts are original Tunix designs. Visual references include
+[Noctalia](https://github.com/noctalia-dev/noctalia-shell),
+[DankMaterialShell](https://github.com/AvengeMedia/DankMaterialShell) and
+[Caelestia](https://github.com/caelestia-dots/shell). Their complete Linux
+configurations have additional service and compositor dependencies.
+
+Use **Appearance** in the dashboard to change the shared accent, window
+decorations and terminal. Waybar's stylesheet setting affects Waybar only.
+
+## Use the panel
+
+| Control | Action |
+| --- | --- |
+| Tunix mark | Left-click for the command launcher. Right-click opens a terminal. |
+| Grid | Show the compositor overview. |
+| Workspace | Click to activate. Use the wheel to cycle on this output. |
+| Window | Click to minimize the active task or activate another. Right-click toggles maximize. Middle-click closes it. Scroll through crowded lists. |
+| CPU, memory, network or clock | Open the dashboard for usage, available space, live interfaces and addresses. Smaller displays move details into the dashboard. |
+| Run, Terminal, Tile | Open the launcher, start a terminal or toggle stacking and binary tiling. |
+| Sharing | Open the compositor's [capture review](tvvt-session.md#capture-and-revocation). The panel receives no frame or capture grant. |
+| Lock screen | Choose Night, Light or Console for the trusted greeter. Lock requests go to the compositor. The shell never reads a password or unlocks the seat. |
+| Log out | Click again to confirm. |
+
+Each connected output gets its own layer and task list. The compositor reserves
+the panel's space, lets fullscreen clients cover it and recovers the space if
+the panel exits. The Big Terminal stays attached to its monitor across workspace
+changes. **Super+Space** and **Super+L** remain compositor bindings.
+
+## Build a custom panel
+
+Run `startwayland --desktop --panel /absolute/path/to/launcher` from a physical
+login. Have the launcher exec `/usr/bin/quickshell -p /absolute/path/to/shell.qml`.
+A normal Quickshell invocation inside the desktop opens a public connection.
+Only the panel connection inherits the [private registry](tvvt-session.md#launching-a-panel).
+
+- See [Qt 6 and native QML](qt6.md) for the `Tunix.System` models.
+- The bundled entry point is `/usr/share/tvvt-shell/shell.qml`. Its compiled
+  components live in the `Tunix.Shell` import. The source is in
+  `userspace/programs/tvvt-shell/panel/`.
+- The stock local IPC handler accepts only status and a layout name. Keep
+  privileged compositor operations off public command channels.
+- If the panel fails before mapping a layer, the supervisor allows a software
+  retry. The session stays available during panel replacement. If a custom
+  configuration keeps failing, return to a VT and select Waybar or no panel.

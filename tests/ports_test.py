@@ -17,6 +17,7 @@ import sqlite3
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 from ports import Ports, audit_payload, inventory, merge, generate_info_index
+import qt_host
 import tpkg
 import tpkg_image
 import tpkg_workflow
@@ -43,6 +44,10 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     crt.chmod(0o755)
     rejected(lambda: audit_payload(objects))
     crt.chmod(0o644)
+    resource = crt.with_name('qrc_resource.cpp.o')
+    crt.rename(resource)
+    assert not audit_payload(objects)
+    resource.rename(crt)
     misplaced = objects / 'usr/bin/crt1.o'
     misplaced.parent.mkdir()
     crt.rename(misplaced)
@@ -63,6 +68,26 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
     (sdk / 'sysroot/usr/lib').mkdir(parents=True)
     (sdk / 'sdk.json').write_text(json.dumps(dict(target='x86_64-unknown-tunix')))
     ports = Ports(base / 'output', sdk, recipes)
+
+    # Planning Qt consumers must be offline. A QML generator change invalidates
+    # QML builds without perturbing Qt Core, Widgets or their consumers.
+    generators = base / 'qt-generators'
+    for name in qt_host.MODULES:
+        (generators / name).mkdir(parents=True)
+        shutil.copyfile(ROOT / 'ports' / name / 'package.json', generators / name / 'package.json')
+    core_pin = qt_host.specification(generators, 'qt6-base')
+    quick_pin = qt_host.specification(generators, 'qt6-declarative')
+    assert 'qt6-declarative' not in core_pin and 'qt6-shadertools' in quick_pin
+    manifest = generators / 'qt6-declarative/package.json'
+    definition = json.loads(manifest.read_text())
+    definition['source']['sha256'] = '0' * 64
+    manifest.write_text(json.dumps(definition))
+    assert qt_host.specification(generators, 'qt6-base') == core_pin
+    assert qt_host.specification(generators, 'qt6-declarative') != quick_pin
+    definition['package_version'] += '.1'
+    manifest.write_text(json.dumps(definition))
+    rejected(lambda: qt_host.specification(generators, 'qt6-declarative'))
+    rejected(lambda: qt_host.specification(generators, 'unknown'))
 
     def recipe(name, dependencies=()):
         directory = recipes / name

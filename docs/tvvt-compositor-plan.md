@@ -1,9 +1,9 @@
 # TVVT compositor milestones and shell handoff {#tvvt_compositor_plan}
 
-The WC series makes the [TVVT desktop](tvvt.md) usable with Waybar, with an
-alternative panel, or with no panel. The next project is a Quickshell front
-end, `tvvt-shell`. The [session interfaces](tvvt-session.md) describe how a
-panel joins the login and what the compositor continues to own.
+The [TVVT desktop](tvvt.md) runs the [Quickshell panel](tvvt-shell.md) by
+default. Waybar and panel-free sessions use the same compositor. The
+[session interfaces](tvvt-session.md) describe how a panel joins the login
+and what the compositor continues to own.
 
 ## Compositor milestones
 
@@ -31,18 +31,19 @@ with [niri's independent monitor stacks](https://niri-wm.github.io/niri/Workspac
 
 ## Quickshell integration
 
-Keep the Q0–Q9 port separate from the compositor. Waybar remains available.
-Start the new shell as the session's panel and verify these behaviors before
-considering a default change.
-
-| Area | Integration requirement |
-| --- | --- |
-| Panel and launcher | Use the inherited connection for layer surfaces and controls. Start programs on public connections. Handle panel exit without logging out the user. |
-| Workspace and task lists | Consume [ext-workspace-v1](https://wayland.app/protocols/ext-workspace-v1) and foreign toplevel events. Follow stable objects through renumbering and monitor moves. |
-| Output changes | Rebuild per-monitor widgets from the current inventory. Handle an empty inventory, rotation, fractional scale and reconnection. |
-| Lock appearance | Select a supported greeter style. Leave password entry to the trusted greeter and authorization to `user-srv`. |
-| Sharing | Open the compositor's access review UI. A shell connection conveys no capture grant. |
-| Performance | Repeat the same measurements under Waybar and Quickshell. Check idle repainting, input latency and work done under load. |
+| Stage | Result | Where to check |
+| --- | --- | --- |
+| Q0 | Pinned the target sources and matching build-host Qt generators. Split the runtime, development packages, QML imports and test fixtures. | [Cross build](qt6.md#cross-build) |
+| Q1 | Ported Qt Core and Network to native pthreads, private waits, process creation, epoll, Unix sockets and the network provider. | [Native paths](qt6.md#how-qt-uses-tunix) |
+| Q2 | Added Qt GUI, Widgets and the Wayland client plugin with raster and EGL surfaces. | `test-qt6` |
+| Q2.5 | Qualified immutable code publication, capability policy and QV4 under CET before integrating Qt Quick. | [VM protocol](process-address-space.md#generated-code) and [profile grants](capability-profiles.md#generating-executable-code) |
+| Q3 | Added QML, Controls, Quick, Shader Tools, ahead-of-time compilation and interpreter fallback. Checked glyph coverage and scene updates. | [JavaScript execution](qt6.md#javascript-execution) |
+| Q4 | Verified private panel control, public child connections and independent panel recovery. | [Session handoff](tvvt-session.md#launching-a-panel) |
+| Q5 | Ported Quickshell as a native Wayland client with layer shell, tasks, popup surfaces, process and IPC support. | `test-quickshell` |
+| Q6 | Exported the session, workspaces and asynchronous read-only system observations to QML. | [Native imports](qt6.md#native-imports) |
+| Q7 | Connected the per-output panel, task and workspace controls, dashboard, launcher, trusted lock and sharing review. | [Controls](tvvt-shell.md#use-the-panel) |
+| Q8 | Added three layouts with a shared accent and persistent per-account selection. | [Layouts](tvvt-shell.md#pick-a-layout) |
+| Q9 | Made Quickshell the default. Verified startup, idle cost, input, visible response, swap pacing, panel replacement and recovery in KVM. | [Measuring the panel](tvvt-validation.md#measuring-the-panel) |
 
 Master, scrolling and grouped layouts remain future work. Physical multi-monitor
 qualification also remains open. Exercise different connectors, clocks, power

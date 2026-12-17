@@ -71,7 +71,7 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
     wlr_seat_keyboard_notify_key(desktop->input.seat, key->time_msec, key->keycode, key->state);
 }
 
-void enter_keyboard(struct Desktop *desktop, struct wlr_surface *surface) {
+void enter_keyboard(struct Desktop *desktop, struct wlr_surface *surface, bool grabbed_popup) {
     struct wlr_seat *seat = desktop->input.seat;
     struct wlr_keyboard *device = wlr_seat_get_keyboard(seat);
     struct Keyboard *keyboard = device->data;
@@ -84,7 +84,12 @@ void enter_keyboard(struct Desktop *desktop, struct wlr_surface *surface) {
         if (j == keyboard->count)
             held[count++] = device->keycodes[i];
     }
-    wlr_seat_keyboard_notify_enter(seat, surface, held, count, &device->modifiers);
+    // The XDG grab ignores ordinary focus changes. Only the compositor's
+    // selected popup may enter directly, with the same key filtering.
+    if (grabbed_popup)
+        wlr_seat_keyboard_enter(seat, surface, held, count, &device->modifiers);
+    else
+        wlr_seat_keyboard_notify_enter(seat, surface, held, count, &device->modifiers);
 }
 
 static void keyboard_modifiers(struct wl_listener *listener, void *data) {

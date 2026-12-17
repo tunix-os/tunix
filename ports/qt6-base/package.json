@@ -1,0 +1,295 @@
+{
+  "version": 1,
+  "name": "qt6-base",
+  "package_version": "6.11.3",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.qt.io/official_releases/qt/6.11/6.11.3/submodules/qtbase-everywhere-src-6.11.3.tar.xz",
+    "sha256": "46de0710b594945a5d446ae44354daa386141c6903c53781b2ca547bc62f8f8f"
+  },
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "python3",
+    "gcc",
+    "g++",
+    "pkg-config",
+    "wayland-scanner",
+    "patch",
+    "cp",
+    "install"
+  ],
+  "build_system": "cmake-ninja",
+  "qt_host_tools": "qt6-base",
+  "cxx": true,
+  "build_dependencies": [
+    "libstdc++-15-dev",
+    "libm-dev",
+    "libssl-dev",
+    "zlib1g-dev",
+    "libpcre2-dev",
+    "libfontconfig-dev",
+    "libfreetype-dev",
+    "libharfbuzz-dev",
+    "libpng-dev",
+    "libxkbcommon-dev",
+    "libwayland-dev",
+    "wayland-protocols",
+    "mesa-dev",
+    "libexpat1-dev",
+    "libbz2-dev"
+  ],
+  "runtime_dependencies": [
+    "libstdc++6>=0:15.2.0-2",
+    "libgcc-s1",
+    "libm",
+    "zlib1g",
+    "libpcre2-16-0"
+  ],
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_C_FLAGS=-D_GNU_SOURCE",
+    "-DQT_BUILD_EXAMPLES=OFF",
+    "-DQT_BUILD_TESTS=OFF",
+    "-DQT_BUILD_DOCS=OFF",
+    "-DQT_BUILD_TOOLS_WHEN_CROSSCOMPILING=OFF",
+    "-DQT_QPA_DEFAULT_PLATFORM=wayland",
+    "-DQT_QMAKE_TARGET_MKSPEC=tunix-g++",
+    "-DFEATURE_dbus=OFF",
+    "-DFEATURE_sql=OFF",
+    "-DFEATURE_printsupport=OFF",
+    "-DFEATURE_icu=OFF",
+    "-DFEATURE_glib=OFF",
+    "-DFEATURE_xcb=OFF",
+    "-DFEATURE_vulkan=OFF",
+    "-DFEATURE_eglfs=OFF",
+    "-DFEATURE_vnc=OFF",
+    "-DFEATURE_egl=ON",
+    "-DFEATURE_opengles2=ON",
+    "-DFEATURE_opengl_desktop=OFF",
+    "-DFEATURE_opengl=ON",
+    "-DFEATURE_wayland=ON",
+    "-DFEATURE_wayland_client=ON",
+    "-DFEATURE_wayland_egl=ON",
+    "-DFEATURE_wayland_server=OFF",
+    "-DFEATURE_xkbcommon=ON",
+    "-DFEATURE_fontconfig=ON",
+    "-DFEATURE_system_freetype=ON",
+    "-DFEATURE_system_harfbuzz=ON",
+    "-DFEATURE_openssl_linked=ON",
+    "-DFEATURE_system_pcre2=ON",
+    "-DFEATURE_system_zlib=ON",
+    "-DFEATURE_system_png=ON",
+    "-DFEATURE_jpeg=OFF",
+    "-DFEATURE_reduce_relocations=OFF",
+    "-DFEATURE_relocatable=OFF",
+    "-DFEATURE_pkg_config=ON",
+    "-DFEATURE_use_gold_linker=OFF",
+    "-DFEATURE_use_lld_linker=OFF",
+    "-DFEATURE_use_mold_linker=OFF",
+    "-DFEATURE_zstd=OFF",
+    "-DFEATURE_brotli=OFF",
+    "-DFEATURE_gssapi=OFF",
+    "-DFEATURE_libproxy=OFF",
+    "-DFEATURE_udev=OFF",
+    "-DFEATURE_gtk3=OFF",
+    "-DFEATURE_qmake=OFF",
+    "-DFEATURE_enable_new_dtags=OFF",
+    "-DHAVE_LD_VERSION_SCRIPT=OFF",
+    "-DCMAKE_SKIP_RPATH=ON",
+    "-DQT_FEATURE_no_direct_extern_access=OFF",
+    "-DFEATURE_openssl_runtime=OFF",
+    "-DFEATURE_wayland_drm_egl_server_buffer=OFF",
+    "-DFEATURE_wayland_shm_emulation_server_buffer=OFF",
+    "-DQT_GENERATE_SBOM=OFF"
+  ],
+  "install_commands": [
+    [
+      "python3",
+      "{recipe}/install.py",
+      "{destdir}",
+      "{sdk}"
+    ],
+    [
+      "install",
+      "-d",
+      "{destdir}/usr/share/licenses"
+    ],
+    [
+      "cp",
+      "-R",
+      "{source}/LICENSES",
+      "{destdir}/usr/share/licenses/qt6-base"
+    ]
+  ],
+  "package_name": "libqt6core6t64",
+  "subpackages": {
+    "libqt6concurrent6": {
+      "globs": [
+        "usr/lib/libQt6Concurrent.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6core6t64=6.11.3"
+      ]
+    },
+    "libqt6test6": {
+      "globs": [
+        "usr/lib/libQt6Test.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6core6t64=6.11.3"
+      ]
+    },
+    "libqt6xml6": {
+      "globs": [
+        "usr/lib/libQt6Xml.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6core6t64=6.11.3"
+      ]
+    },
+    "libqt6gui6": {
+      "globs": [
+        "usr/lib/libQt6Gui.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6core6t64=6.11.3",
+        "libgles2",
+        "libegl-mesa0",
+        "libfontconfig1",
+        "libxkbcommon0",
+        "libpng16-16t64",
+        "libharfbuzz0b",
+        "libfreetype6"
+      ]
+    },
+    "libqt6network6": {
+      "paths": [
+        "usr/plugins/tls"
+      ],
+      "globs": [
+        "usr/lib/libQt6Network.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6core6t64=6.11.3",
+        "libssl3t64",
+        "ca-certificates"
+      ]
+    },
+    "libqt6widgets6": {
+      "globs": [
+        "usr/lib/libQt6Widgets.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6core6t64=6.11.3",
+        "libqt6gui6=6.11.3"
+      ]
+    },
+    "libqt6opengl6": {
+      "globs": [
+        "usr/lib/libQt6OpenGL.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6core6t64=6.11.3",
+        "libqt6gui6=6.11.3"
+      ]
+    },
+    "libqt6openglwidgets6": {
+      "globs": [
+        "usr/lib/libQt6OpenGLWidgets.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6core6t64=6.11.3",
+        "libqt6opengl6=6.11.3",
+        "libqt6widgets6=6.11.3"
+      ]
+    },
+    "libqt6waylandclient6": {
+      "globs": [
+        "usr/lib/libQt6WaylandClient.so.*",
+        "usr/lib/libQt6WlShellIntegration.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6core6t64=6.11.3",
+        "libqt6gui6=6.11.3",
+        "libwayland-client0",
+        "libwayland-cursor0"
+      ]
+    },
+    "qt6-wayland": {
+      "paths": [
+        "usr/plugins/platforms/libqwayland.so"
+      ],
+      "globs": [
+        "usr/plugins/wayland-*"
+      ],
+      "runtime_dependencies": [
+        "libqt6waylandclient6=6.11.3",
+        "libqt6opengl6=6.11.3",
+        "libwayland-egl1"
+      ]
+    },
+    "qt6-qpa-plugins": {
+      "paths": [
+        "usr/plugins/platforms/libqminimal.so",
+        "usr/plugins/platforms/libqoffscreen.so",
+        "usr/plugins/platforminputcontexts",
+        "usr/plugins/imageformats",
+        "usr/plugins/generic"
+      ],
+      "runtime_dependencies": [
+        "libqt6gui6=6.11.3",
+        "libqt6network6=6.11.3"
+      ]
+    },
+    "dev": {
+      "paths": [
+        "usr/lib/cmake",
+        "usr/lib/pkgconfig",
+        "usr/include",
+        "usr/metatypes",
+        "usr/mkspecs",
+        "usr/modules",
+        "usr/doc",
+        "usr/share/qt6"
+      ],
+      "globs": [
+        "usr/lib/libQt6*.so",
+        "usr/lib/*.prl",
+        "usr/lib/libQt6*.a"
+      ],
+      "runtime_dependencies": [
+        "libqt6core6t64=6.11.3",
+        "libqt6concurrent6=6.11.3",
+        "libqt6test6=6.11.3",
+        "libqt6xml6=6.11.3",
+        "libqt6gui6=6.11.3",
+        "libqt6network6=6.11.3",
+        "libqt6widgets6=6.11.3",
+        "libqt6opengl6=6.11.3",
+        "libqt6openglwidgets6=6.11.3",
+        "libqt6waylandclient6=6.11.3",
+        "qt6-wayland=6.11.3",
+        "qt6-qpa-plugins=6.11.3",
+        "libstdc++-15-dev",
+        "libm-dev",
+        "libssl-dev",
+        "zlib1g-dev",
+        "libpcre2-dev",
+        "libfontconfig-dev",
+        "libfreetype-dev",
+        "libharfbuzz-dev",
+        "libpng-dev",
+        "libxkbcommon-dev",
+        "libwayland-dev",
+        "wayland-protocols",
+        "mesa-dev",
+        "libexpat1-dev",
+        "libbz2-dev"
+      ]
+    }
+  }
+}

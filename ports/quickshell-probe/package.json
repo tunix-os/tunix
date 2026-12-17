@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "quickshell-probe",
+  "package_version": "1",
+  "source": {"kind": "local", "path": "tests/quickshell"},
+  "build_system": "data",
+  "runtime_dependencies": ["quickshell", "qml6-module-tunix-system", "tunix-desktop>=0:0.1-4"],
+  "install_files": [
+    {"source": true, "from": "run.sh", "to": "usr/bin/test-quickshell", "mode": "755"},
+    {"source": true, "from": "launch", "to": "usr/libexec/tunix/qs-probe", "mode": "755"},
+    {"source": true, "from": "panel.qml", "to": "usr/share/tunix/qs-probe/panel.qml"},
+    {"source": true, "from": "client.qml", "to": "usr/share/tunix/qs-probe/client.qml"}
+  ]
+}
