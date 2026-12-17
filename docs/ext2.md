@@ -1,5 +1,9 @@
 # ext2
 
+New root images use [ext4](ext4.md). Select `ROOT_FS=ext2` for a new
+ext2 image. Existing volumes retain their format. Both backends share
+the inode, permission and page-cache machinery.
+
 The ext2 backend exposes regular files, directories, hard links and symlinks through the kernel VFS. It imports UID, GID, mode, link count, allocated sectors and second-resolution timestamps. This page covers on-disk admission and lookup. The read-only fixture mounts a disposable partition at `/mnt`.
 
 For creation, ACL inheritance, set-ID execution and disk-root policy, see [writable filesystems](writable-filesystems.md). For selecting or unmounting a partition, see [mount administration](mount-filesystems.md). [Disk execution](disk-exec.md) explains how an executable retains its backing. The [N100 report](n100-hardware.md) records writes that survived clean reboots on its existing volume.

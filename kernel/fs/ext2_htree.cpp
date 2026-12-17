@@ -30,9 +30,15 @@
 // Adapted traversal and collision ordering; Tunix performs strict format validation.
 #include <kernel/ext2_htree.hpp>
 #include <tunix/abi.h>
+#include <new>
+#if __STDC_HOSTED__
+#include <cstdlib>
+#else
+#include <kernel/heap.hpp>
+#endif
 
 namespace kernel::ext2::htree {
-long Index::check(unsigned bytes, uint32_t blocks, bool root, uint32_t floor) {
+long Index::check(unsigned bytes, uint32_t blocks, bool root, uint32_t floor, unsigned tail_bytes) {
     base = root ? 32 : 8;
     lower = floor;
     if (bytes < 1024 || bytes > 4096 || (bytes & (bytes - 1)))
@@ -41,10 +47,10 @@ long Index::check(unsigned bytes, uint32_t blocks, bool root, uint32_t floor) {
         return -TU_EIO;
     count = u16(data + base + 2);
     limit = u16(data + base);
-    if (!count || count > limit || limit != (bytes - base) / 8)
+    if (!count || count > limit || limit != (bytes - base - tail_bytes) / 8)
         return -TU_EIO;
     for (unsigned i = 0; i < count; ++i)
-        if (!block(i) || block(i) >= blocks || (i && key(i) < key(i - 1)))
+        if (!block(i) || block(i) >= blocks || block(i) >= max_blocks || (i && key(i) < key(i - 1)))
             return -TU_EIO;
     return 0;
 }
@@ -61,19 +67,34 @@ unsigned Index::seek(uint32_t hash) const {
     return lo;
 }
 
+static void free_path(Index* nodes) {
+#if __STDC_HOSTED__
+    std::free(nodes);
+#else
+    memory::deallocate(nodes);
+#endif
+}
+
+Cursor::~Cursor() {
+    free_path(nodes_);
+}
+
 long Cursor::open(Reader reader, unsigned block_bytes, unsigned count, uint32_t inode,
-                  bool unsigned_hash) {
+                  bool unsigned_hash, unsigned tail_bytes, bool large) {
+    tail = tail_bytes;
     io = reader;
     bytes = block_bytes;
     blocks = count;
-    if (!io.read || !blocks)
+    if (!io.read || !blocks || bytes < 1024 || bytes > sizeof(root.data) || (bytes & (bytes - 1)) ||
+        tail > bytes - 40)
         return -TU_EIO;
     if (auto e = io.read(io.context, 0, root.data))
         return e;
     const auto* p = root.data;
     if (u32(p) != inode || u16(p + 4) != 12 || p[6] != 1 || (p[7] && p[7] != 2) || p[8] != '.' ||
         !u32(p + 12) || u16(p + 16) != bytes - 12 || p[18] != 2 || (p[19] && p[19] != 2) ||
-        p[20] != '.' || p[21] != '.' || u32(p + 24) || p[29] != 8 || p[30] > 1 || p[31])
+        p[20] != '.' || p[21] != '.' || u32(p + 24) || p[29] != 8 ||
+        p[30] >= (large ? large_levels : classic_levels) || p[31])
         return -TU_EIO;
     version = p[28];
     level = p[30];
@@ -81,43 +102,74 @@ long Cursor::open(Reader reader, unsigned block_bytes, unsigned count, uint32_t 
         return -TU_ENOTSUP;
     if (unsigned_hash && version <= 2)
         version += 3;
-    return root.check(bytes, blocks, true);
+    if (auto e = root.check(bytes, blocks, true, 0, tail))
+        return e;
+    if (allocated_ < level) {
+#if __STDC_HOSTED__
+        auto* storage = std::malloc(sizeof(Index) * level);
+#else
+        auto* storage = memory::allocate(sizeof(Index) * level, alignof(Index));
+#endif
+        if (!storage)
+            return -TU_ENOMEM;
+        free_path(nodes_);
+        nodes_ = static_cast<Index*>(storage);
+        for (unsigned i = 0; i < level; ++i)
+            new (&nodes_[i]) Index;
+        allocated_ = level;
+    }
+    return 0;
 }
 
-long Cursor::load() {
-    n = 0;
-    if (!level)
-        return 0;
-    if (auto e = io.read(io.context, root.block(r), node.data))
-        return e;
-    if (auto e = node.check(bytes, blocks, false, root.key(r)))
-        return e;
-    if (r + 1 < root.count && node.key(node.count - 1) > root.key(r + 1))
-        return -TU_EIO;
+long Cursor::descend(unsigned from, const uint32_t* target) {
+    for (unsigned depth = from + 1; depth <= level; ++depth) {
+        const auto& parent = frame(depth - 1);
+        auto& child = frame(depth);
+        if (auto e = io.read(io.context, location(depth), child.data))
+            return e;
+        if (auto e = child.check(bytes, blocks, false, parent.key(positions[depth - 1]), tail))
+            return e;
+        // A rightmost child inherits the next separator from its ancestors.
+        for (unsigned up = depth; up--;) {
+            if (positions[up] + 1 < frame(up).count) {
+                if (child.key(child.count - 1) > frame(up).key(positions[up] + 1))
+                    return -TU_EIO;
+                break;
+            }
+        }
+        positions[depth] = target ? child.seek(*target) : 0;
+    }
     return 0;
 }
 
 long Cursor::first() {
-    r = 0;
-    return load();
+    positions[0] = 0;
+    return descend(0, nullptr);
 }
 
 long Cursor::seek(uint32_t hash) {
-    r = root.seek(hash);
-    if (auto e = load())
-        return e;
-    if (level)
-        n = node.seek(hash);
-    return 0;
+    positions[0] = root.seek(hash);
+    return descend(0, &hash);
+}
+
+bool Cursor::continues(uint32_t hash) const {
+    for (unsigned depth = level + 1; depth--;) {
+        const auto& index = frame(depth);
+        if (positions[depth] + 1 < index.count)
+            return (index.key(positions[depth] + 1) & ~1u) == hash;
+    }
+    return false;
 }
 
 long Cursor::next() {
-    if (level && ++n < node.count)
+    for (unsigned depth = level + 1; depth--;) {
+        if (positions[depth] + 1 == frame(depth).count)
+            continue;
+        ++positions[depth];
+        if (auto e = descend(depth, nullptr))
+            return e;
         return 1;
-    if (++r == root.count)
-        return 0;
-    if (auto e = load())
-        return e;
-    return 1;
+    }
+    return 0;
 }
 }

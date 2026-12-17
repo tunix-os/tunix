@@ -57,6 +57,7 @@ struct Mount {
     unsigned retained_views = 0; ///< Atomic: published, detached and prepared attachment objects.
     void (*view_retired)() = nullptr; ///< Optional nonblocking reclamation hint; no borrowed arguments.
     unsigned published_views = 0, published_roots = 0; ///< Ancestry-protected observation counts.
+    unsigned filesystem_options = 0; ///< Effective backend policy, shared by every view.
     void (*publication_changed)(Mount&) = nullptr; ///< Nonblocking observation only; no IO/allocation.
 
 };

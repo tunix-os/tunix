@@ -50,7 +50,7 @@ static void report(unsigned hz, unsigned hogs, int mixed, int surface, const cha
                    int64_t* values) {
     qsort(values, samples, sizeof(*values), compare);
     printf(
-        "sched-latency hz=%u competitors=%u ext2=%d surface=%d phase=%s p50_us=%lld p95_us=%lld p99_us=%lld max_us=%lld\n",
+        "sched-latency hz=%u competitors=%u writer=%d surface=%d phase=%s p50_us=%lld p95_us=%lld p99_us=%lld max_us=%lld\n",
         hz, hogs, mixed, surface, phase, (long long)values[59] / 1000,
         (long long)values[113] / 1000, (long long)values[118] / 1000,
         (long long)values[119] / 1000);
@@ -106,7 +106,7 @@ static void run(unsigned hz, unsigned hogs, int send_fd, int receive_fd, int mix
             close(counts[0]);
             uint64_t iterations = 0;
             if (mixed && i == 0) {
-                // Buffered ext2 destination plus CPU competitors, no per-write sync.
+                // Buffered file writes plus CPU competitors, no per-write sync.
                 char path[] = "/var/tmp/sched-XXXXXX";
                 int fd = mkstemp(path);
                 if (fd < 0)
@@ -194,7 +194,7 @@ static void run(unsigned hz, unsigned hogs, int send_fd, int receive_fd, int mix
     report(hz, hogs, mixed, surface, surface ? "pipe-to-consumer" : "pty-to-consumer", delivery);
     report(hz, hogs, mixed, surface, "roundtrip", total);
     printf(
-        "sched-frames hz=%u competitors=%u ext2=%d surface=%d completed=%d skipped=%u elapsed_us=%lld iterations=%llu least=%llu writes64k=%llu\n",
+        "sched-frames hz=%u competitors=%u writer=%d surface=%d completed=%d skipped=%u elapsed_us=%lld iterations=%llu least=%llu writes64k=%llu\n",
         hz, hogs, mixed, surface, samples, skipped, (long long)elapsed / 1000, sum,
         hogs ? minimum : 0, writes);
     close(counts[0]);

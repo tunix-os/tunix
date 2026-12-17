@@ -5,6 +5,7 @@
 #include <kernel/wait.hpp>
 #include <tunix/abi.h>
 #include <tunix/fs_info.h>
+#include <tunix/file_range.h>
 #include <kernel/credentials.hpp>
 #include <kernel/posix_acl.hpp>
 #include <kernel/poll.hpp>
@@ -16,6 +17,8 @@ namespace kernel::ipc { struct EventDomain; }
 namespace kernel::vfs {
 struct Node;
 struct RecordRange;
+struct UserAttribute;
+struct FileExtents;
 struct RecordWaiter;
 struct MountNamespace;
 struct Dentry;
@@ -36,7 +39,7 @@ struct Attributes {
 
     unsigned fields = 0;
     uint32_t mode = 0, uid = UINT32_MAX, gid = UINT32_MAX;
-    uint32_t atime = 0, mtime = 0;
+    tunix_timespec atime{}, mtime{}; ///< Backend checks its own epoch and precision.
 };
 
 /**
@@ -92,6 +95,14 @@ struct Filesystem {
     /// allocation or waits: EBUSY permits retry after orphan/VM retirement.
     long (*can_unmount)(const Node&) = nullptr;
     bool entry_identity = false; ///< Ordinary dirents report canonical backing inode and type.
+    /// Operate on a pinned path after descriptor and topology release. Authorize
+    /// the caller against the inode under the same admission as the operation.
+    /// Returns a byte count for queries, zero on mutation, or a negative errno.
+    long (*xattr)(Node&, const security::Credentials&, const UserAttribute&) = nullptr;
+    /// GETFLAGS, SETFLAGS or GETVERSION with a kernel-owned word. May sleep.
+    /// The caller has pinned the path and checked descriptor and mount rights.
+    long (*file_attributes)(Node&, const security::Credentials&, unsigned long command,
+                            uint32_t& word) = nullptr;
 };
 
 /// Submission-time file size ceiling, checked under the backend write reservation.
@@ -117,12 +128,28 @@ struct FileSizeLimit {
     }
 };
 
+/** One window of leased cache pages, in ascending file order. The first
+ * page starts at within, the following pages at zero. A null prepare copies
+ * out to the user. For a write, preflight ALL user aliases, call prepare
+ * once, then copy in without faults or failure. No pointer escapes the call.
+ * A refusal before publication may request staged I/O with EAGAIN. */
+struct ResidentIo {
+    uint8_t* const* pages;
+    unsigned within;
+    size_t bytes;
+    void* context;
+    long (*prepare)(void*);
+};
+
 /// Checked transfer adapter between backend staging buffers and caller storage.
 struct Transfer {
     void* context;
     bool (*out)(void*, size_t, const void*, size_t);
     bool (*in)(void*, size_t, void*, size_t);
     FileSizeLimit file_size{};
+    /// Optional no-fault transfer. Never wait for a VM lock or attempt a fault
+    /// while the caller owns cache contents. The offset is in the user buffer.
+    long (*resident)(void*, size_t, const ResidentIo&) = nullptr;
 };
 
 struct Operations {
@@ -161,10 +188,19 @@ struct Operations {
     bool seekable = false;
     /// Best-effort byte-range prefetch; caller holds a read-authorized file pin.
     void (*prefetch)(File&, uint64_t offset, uint64_t length) = nullptr;
-    /// Reserve storage and extend EOF if needed, preserving existing bytes and position.
-    long (*allocate)(File&, uint64_t offset, uint64_t length, FileSizeLimit&) = nullptr;
+    /// Allocate, zero or punch a byte range without moving the descriptor.
+    /// Mode zero reserves storage and extends EOF, preserving existing bytes.
+    long (*allocate)(File&, uint64_t offset, uint64_t length, FileSizeLimit&,
+                     unsigned mode) = nullptr;
     /// Append atomically at EOF without modifying the open description's cursor.
     long (*append_at_end)(File&, Transfer&, size_t) = nullptr;
+    /// First byte of data or hole at/after offset. Under position reservation
+    /// in thread context. Return ENXIO beyond EOF or when no data remains.
+    /// Omit for a dense view ending in a single implicit hole at EOF.
+    long (*seek_range)(File&, uint64_t offset, bool data) = nullptr;
+    /// Snapshot one bounded run of file mappings. No user memory accesses.
+    /// Success advances the cursor or completes it. Negative errno on failure.
+    long (*extents)(File&, FileExtents&) = nullptr;
 };
 
 struct File {
@@ -173,6 +209,9 @@ struct File {
     bool close_notified = false;
     bool flock_participating = false; ///< Atomic sticky last-slot notification request.
     bool flock_attached = false; ///< Retains inode lock state until the final slot closes.
+    /// Set before publication for append-only write descriptions. VMA
+    /// references retain the description (and writer lease) across close.
+    bool append_only = false;
     uint8_t flock_mode = 0; ///< Protected by the inode's flock shard.
     unsigned flock_waiters = 0; ///< Conflict callers that may still be parked on this description.
 

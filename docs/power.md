@@ -32,11 +32,12 @@ storage/firmware phase only after all other registered processes have retired.
 ## Transition and storage lifetime
 
 A sleepable control mutex serializes power transitions and writable filesystem
-registration/retirement. Each writable FAT32/ext2 instance enrolls before any
+registration and retirement. Each writable ext4, ext2 or FAT32 instance enrolls before any
 on-disk mutation. Controller and filesystem registration tables grow on demand and
 reuse vacated entries. A power request acquires
-each filesystem's exclusive I/O lease, flushes through the normal block path,
-and retains all leases. Final filesystem destruction serializes its last writes
+each filesystem's exclusive I/O lease and retains all leases through power-off.
+On [ext4](ext4.md) this also drains journal transactions and checkpoints before
+the final device flush. Final filesystem destruction serializes its last writes
 with the same control mutex, so a disappearing mount cannot evade the flush.
 
 S5 preparation and the final firmware transition run in scoped BSP context with
@@ -80,8 +81,9 @@ reject invalid/reserved arguments, non-root callers and capability-confined root
 The unsupported profile verifies that commands fail without stopping the guest.
 
 Disk-root profiles hold an orphan inode in a stopped process and require the
-SIGKILL phase before service teardown. They verify written bytes, the ext2 clean
-flag and `e2fsck -fn` after actual reboot and shutdown. They use fresh
+SIGKILL phase before service teardown. They verify written bytes, clean
+filesystem state and `e2fsck -fn` after reboot and shutdown. The default root is
+ext4. Repeat with `ROOT_FS=ext2` for the alternate format. They use fresh
 temporary disk images and reviewed ACS storage fixtures, never host block devices.
 `ROOT_TRANSPORT=nvme` selects NVMe; `POWER_MIXED=1` enrolls an unused disk on the
 other transport and verifies root selection and unchanged peer bytes.

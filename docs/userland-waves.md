@@ -25,7 +25,7 @@ See [pager, editor and disk utilities](wave7-tools.md) for the port and disposab
 
 ## Wave 9 — native development and installation tools
 
-The demo ext2 root ships CMake 4.5.0, htop 3.5.3, dosfstools 4.2,
+The demo ext4 root ships CMake 4.5.0, htop 3.5.3, dosfstools 4.2,
 e2fsprogs 1.47.4 and GRUB 2.14. Development tools and htop are in
 `/usr/bin`. Filesystem administration tools and `grub-install` are in
 `/usr/sbin`. To keep the exact package set for a future build, run
@@ -45,7 +45,7 @@ The filesystem tools take ordinary image paths or partition targets named `tunix
 Disk selectors require the calling session's storage-srv capability. Format
 and repair use an exclusive partition writer. The host checks both GPT copies,
 filesystem consistency and persisted content on disposable images.
-See [FAT32](fat32.md), [ext2](ext2.md) and [storage authority](storage-capabilities.md).
+See [FAT32](fat32.md), [ext2](ext2.md), [ext4](ext4.md) and [storage authority](storage-capabilities.md).
 
 ### Building CMake projects
 
@@ -64,7 +64,7 @@ CMake self-build qualification. The demo uses the packaged binary.
 ### Native UEFI installation
 
 The GRUB package supplies Tunix executables and matching x86-64 EFI modules.
-For an installed ext2 tree mounted at `/mnt/install`, place the matching
+For an installed ext4 or ext2 tree mounted at `/mnt/install`, place the matching
 Multiboot2 kernel at `/mnt/install/boot/tunix.elf` and mount its FAT32 ESP at
 `/mnt/install/boot/efi`. The following commands run inside Tunix.
 
@@ -78,6 +78,9 @@ grub-install --target=x86_64-efi --removable --no-nvram \
   --efi-directory=/mnt/install/boot/efi --boot-directory=/mnt/install/boot \
   --fonts= --locales=
 ```
+
+`test-grub-install` uses the new root image format. Pass `ROOT_FS=ext2` for
+the legacy fixture. GRUB names its reader `ext2` for both formats.
 
 The removable loader goes to `EFI/BOOT/BOOTX64.EFI`. Mount discovery uses the
 caller's namespace, and GRUB reads the filesystem UUID through a scoped

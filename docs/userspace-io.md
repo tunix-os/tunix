@@ -2,7 +2,7 @@
 
 ## Persistent filesystem ABI
 
-Writable ext2 and FAT32 share the VFS open, read, write, seek, stat and
+Writable ext4, ext2 and FAT32 share the VFS open, read, write, seek, stat and
 directory enumeration paths.
 
 | Operation | libc interfaces |
@@ -15,7 +15,7 @@ directory enumeration paths.
 FAT32 lacks persistent POSIX ownership, mode bits and links. Operations it
 cannot represent return `ENOTSUP`.
 
-Ext2 access/default ACLs, bounded POSIX.1e-style libc tools, nosuid/no_new_privs,
+Ext2 and ext4 access/default ACLs, bounded POSIX.1e-style libc tools, nosuid/no_new_privs,
 set-ID exec, auxv identity and secure_getenv are described in
 [writable filesystems](writable-filesystems.md), including locking, dirty-media
 refusal and limits. These APIs do not claim full POSIX or Linux compatibility.

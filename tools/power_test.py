@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import socket
 import shutil
-import struct
 import subprocess
 import tempfile
 import time
@@ -39,7 +38,8 @@ def run(args, action):
         if args.programs:
             root_disk = work / 'root.img'
             command += ['-S', '-qtest', f'unix:{work}/qtest,server=on,wait=off']
-            root_image.create(root_disk, args.programs, 'busybox', login='autologin')
+            root_image.create(root_disk, args.programs, 'busybox', login='autologin',
+                              filesystem=args.root_fs)
             command += ['-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5',
                         '-drive', f'file={root_disk},format=raw,if=none,id=data,cache=writeback']
             if args.transport == 'nvme':
@@ -150,10 +150,9 @@ def run(args, action):
                     with root_disk.open('rb') as source, raw.open('wb') as output:
                         source.seek(root_image.FIRST)
                         shutil.copyfileobj(source, output)
-                    with raw.open('rb') as source:
-                        source.seek(1024 + 58)
-                        if struct.unpack('<H', source.read(2))[0] != 1:
-                            raise RuntimeError('ext2 not marked clean')
+                    filesystem, clean = root_image.volume_state(raw)
+                    if filesystem != args.root_fs or not clean:
+                        raise RuntimeError(f'{args.root_fs} root not clean after power event')
                     data = subprocess.run(['debugfs', '-R', 'cat /tmp/power-persist', str(raw)],
                                           check=True, capture_output=True)
                     if data.stdout != b'power persisted\n':
@@ -161,14 +160,14 @@ def run(args, action):
                     if args.logs:
                         captured = subprocess.run(['debugfs', '-R', 'cat /var/log/kernel-00.log', str(raw)],
                                                   check=True, capture_output=True).stdout
-                        if b'ext2 root active;' not in captured or len(captured) > 4 * 1024 * 1024:
+                        if f'{filesystem} root active;'.encode() not in captured or len(captured) > 4 * 1024 * 1024:
                             raise RuntimeError('missing or oversized persistent kernel log')
                         record['disk_log_verified'] = True
                     checked = subprocess.run(['e2fsck', '-fn', str(raw)], capture_output=True)
                     (args.output / (label + '.fsck')).write_bytes(checked.stdout + checked.stderr)
                     if checked.returncode:
-                        raise RuntimeError('ext2 consistency check failed')
-                    record['clean_ext2_persistence'] = True
+                        raise RuntimeError(f'{filesystem} consistency check failed')
+                    record[f'clean_{filesystem}_persistence'] = True
                     evidence.write_text(json.dumps(record, indent=2) + '\n')
                 if peer_disk and any(peer_disk.read_bytes()):
                     raise RuntimeError('unselected peer disk was modified')
@@ -195,7 +194,9 @@ def main():
     p.add_argument('--mixed', action='store_true', help='also enroll an unused disk on the other transport')
     p.add_argument('--cpu-pm', action='store_true')
     p.add_argument('--unsupported', action='store_true')
-    p.add_argument('--programs', type=Path, help='create a fresh ext2 root from these guest binaries')
+    p.add_argument('--root-fs', choices=root_image.FILESYSTEM_FEATURES,
+                   default=root_image.DEFAULT_FILESYSTEM)
+    p.add_argument('--programs', type=Path, help='create a fresh root from these guest binaries')
     uefi.arguments(p)
     args = p.parse_args()
     if args.logs and not args.programs:

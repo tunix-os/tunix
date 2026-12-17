@@ -9,9 +9,15 @@ BANKS = {1: 'miscellaneous', 2: 'create', 3: 'create verified reads (two passes)
          4: 'create read-only', 5: 'overwrite', 6: 'overwrite verified reads (two passes)',
          7: 'overwrite read-only', 8: 'accounting self-test'}
 
+MIXED_BANKS = {**BANKS, 1: 'setup and verification', 2: 'random overwrite and sync',
+               3: 'random read and verify', 4: 'mapped dirty and sync',
+               5: '4 KiB durable appends', 6: 'create and rename/stat', 7: 'unlink',
+               8: 'mapped read and verify'}
+
 
 def summarize(path):
     data = json.loads(path.read_text())
+    banks = MIXED_BANKS if data.get('workload') == 'mixed' else BANKS
     if data['invalid']:
         raise ValueError('invalid accounting samples')
     groups = collections.defaultdict(lambda: collections.defaultdict(int))
@@ -24,7 +30,7 @@ def summarize(path):
     print('Worker wall times overlap callers. CPU excludes IRQ and descheduled time.')
     print('Bytes are scope payload/capacity, not measured DRAM traffic; do not sum nested rows.')
     for bank in sorted({bank for bank, _ in groups}):
-        print(f'\n{BANKS[bank]}: seconds, summed over CPUs')
+        print(f'\n{banks[bank]}: seconds, summed over CPUs')
         print(f'{"phase":22} {"calls":>10} {"GiB":>8} {"wall":>9} {"CPU":>9} {"selfCPU":>9}')
         for (_, phase), g in sorted(((k, v) for k, v in groups.items() if k[0] == bank),
                                     key=lambda kv: -kv[1]['exclusive_cpu_ns']):

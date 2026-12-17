@@ -14,7 +14,7 @@ using namespace kernel;
 
 struct Disk {
     std::vector<uint8_t> data;
-    std::mutex bytes, accounting;
+    std::mutex bytes, accounting, domain;
     std::unique_ptr<std::mutex[]> groups;
     std::barrier<> fence{2};
     bool overlap = false, fail = false, poisoned = false, defer = false, metadata = false;
@@ -72,24 +72,38 @@ struct Disk {
 
 struct Operation {
     Disk& disk;
+    ext2::Mutator& owner;
     std::function<void(unsigned)> before_lock;
     ext2::GroupLeases leases;
     ext2::MutationWorkspace workspace;
     ext2::Mutator mutator;
 
     Operation(Disk& d, ext2::Mutator& parent)
-        : disk(d),
+        : disk(d), owner(parent),
           leases(parent.groups(), {this,
-                  [](void* p, unsigned g) {
-                      auto& op = *static_cast<Operation*>(p);
-                      if (op.before_lock)
-                          op.before_lock(g);
-                      op.disk.groups[g].lock();
-                      return true;
-                  },
-                  [](void* p, unsigned g) { static_cast<Operation*>(p)->disk.groups[g].unlock(); }}) {
+                                   [](void* p, unsigned g) {
+                                       auto& op = *static_cast<Operation*>(p);
+                                       if (op.before_lock)
+                                           op.before_lock(g);
+                                       op.disk.groups[g].lock();
+                                       return 0L;
+                                   },
+                                   [](void* p, unsigned g) {
+                                       static_cast<Operation*>(p)->disk.groups[g].unlock();
+                                   }}) {
+        auto io = d.writer();
+        if (parent.volume().format() == ext2::Format::ext4) {
+            // Match a kernel session. A private preparation samples the live
+            // transaction under the cache domain, independently of disk I/O.
+            io.reader.context = this;
+            io.reader.read = [](void* p, uint64_t at, void* data, size_t size) {
+                auto& op = *static_cast<Operation*>(p);
+                std::lock_guard guard(op.disk.domain);
+                return !op.owner.read_live(at, data, size);
+            };
+        }
         assert(!parent.session(
-            mutator, d.writer(), workspace,
+            mutator, io, workspace,
             {this,
              [](void* p, unsigned g) { return static_cast<Operation*>(p)->leases.require(g); },
              [](void* p, int b, int i, bool reserved) -> long {
@@ -112,7 +126,9 @@ struct Operation {
                      counts[i + 4] = d.free_inodes >> (i * 8);
                  }
                  return d.writer().write(&d, 1036, counts, sizeof(counts));
-             }}));
+             },
+             [](void* p) { static_cast<Operation*>(p)->disk.domain.lock(); },
+             [](void* p) { static_cast<Operation*>(p)->disk.domain.unlock(); }}));
     }
 
     long truncate(ext2::Inode& inode, uint64_t size) {
@@ -140,12 +156,114 @@ struct Operation {
     }
 };
 
+static void journal_writers(Disk& disk, const char* output, const char* mode) {
+    auto geometry = std::make_unique<ext2::Workspace>();
+    auto workspace = std::make_unique<ext2::MutationWorkspace>();
+    ext2::Mutator parent;
+    ext4::JournalOptions options;
+    if (!strcmp(mode, "journal"))
+        options.data = ext4::DataMode::journal;
+    else if (!strcmp(mode, "writeback"))
+        options.data = ext4::DataMode::writeback;
+    else
+        assert(!strcmp(mode, "ordered"));
+    // Force frequent credit exhaustion during data journaling.
+    options.credits = ext2::MutationWorkspace::capacity;
+    disk.defer = disk.metadata = true;
+    assert(!parent.open(disk.writer(), *geometry, *workspace, ext2::Format::ext4, options));
+    disk.groups = std::make_unique<std::mutex[]>(parent.groups());
+    const auto block = parent.volume().block_bytes();
+    constexpr unsigned count = 8, passes = 128;
+    assert(parent.groups() > count);
+    ext2::Inode root, files[count];
+    assert(!parent.volume().inode(2, root));
+    std::unique_ptr<Operation> operations[count];
+    std::thread workers[count];
+    std::barrier start(count + 1);
+    for (unsigned i = 0; i < count; ++i) {
+        char name[32];
+        snprintf(name, sizeof(name), "stream-%u", i);
+        assert(!parent.create(root, name, TU_S_IFREG | 0600, 0, 0, 1, files[i]));
+        // Independent allocation groups, shared descriptor and inode pages.
+        files[i].allocation_group = i + 1;
+        operations[i] = std::make_unique<Operation>(disk, parent);
+    }
+    for (unsigned i = 0; i < count; ++i)
+        workers[i] = std::thread([&, i] {
+            std::vector<uint8_t> bytes(block * 4);
+            auto& file = files[i];
+            for (unsigned j = 0; j < passes; ++j) {
+                memset(bytes.data(), i * 17 + j, bytes.size());
+                if (j % 8 == 0)
+                    start.arrive_and_wait();
+                assert(operations[i]->write(file, file.size, bytes.data(), bytes.size(),
+                                            j % 31 == 0) == long(bytes.size()));
+            }
+        });
+    for (unsigned j = 0; j < passes; j += 8) {
+        start.arrive_and_wait();
+        std::lock_guard guard(disk.domain);
+        assert(!parent.sync());
+    }
+    for (auto& thread : workers)
+        thread.join();
+    assert(!parent.close() && !disk.poisoned);
+    ext2::Workspace checked;
+    ext2::Volume volume;
+    assert(!volume.open(disk.writer().reader, checked, false, ext2::Format::ext4));
+    std::vector<uint8_t> bytes(block * 4);
+    for (unsigned i = 0; i < count; ++i) {
+        ext2::Inode file;
+        assert(!volume.inode(files[i].number, file));
+        assert(file.size == bytes.size() * passes);
+        for (unsigned j = 0; j < passes; ++j) {
+            assert(!volume.read(file, j * bytes.size(), bytes.data(), bytes.size()));
+            for (auto b : bytes)
+                assert(b == uint8_t(i * 17 + j));
+        }
+    }
+    std::ofstream result(output, std::ios::binary);
+    result.write(reinterpret_cast<const char*>(disk.data.data()), disk.data.size());
+    assert(result.good());
+    printf(
+        "PASS: ext4 %s %u-byte blocks, parallel allocation groups, packed inodes, concurrent sync\n",
+        mode, block);
+}
+
 int main(int argc, char** argv) {
-    assert(argc == 3 || (argc == 4 && !strcmp(argv[3], "buffered")));
+    assert(argc == 3 || argc == 4);
     std::ifstream input(argv[1], std::ios::binary);
     Disk disk;
     disk.metadata = argc == 4;
     disk.data.assign(std::istreambuf_iterator<char>(input), {});
+    if (argc == 4 && strcmp(argv[3], "buffered")) {
+        journal_writers(disk, argv[2], argv[3]);
+        return 0;
+    }
+    // Race the first use of the same distant group. Creation only pays for
+    // the two touched pages and a directory of pointers.
+    {
+        ext2::GroupLocks<std::mutex, 4096> locks;
+        assert(locks.prepare(1000001));
+        auto* first = locks.get(0);
+        std::barrier start(16);
+        unsigned visits = 0;
+        std::vector<std::thread> workers;
+        for (unsigned i = 0; i < 16; ++i)
+            workers.emplace_back([&] {
+                start.arrive_and_wait();
+                for (unsigned n = 0; n < 256; ++n) {
+                    auto* last = locks.get(1000000);
+                    assert(last && last != first);
+                    last->lock();
+                    ++visits;
+                    locks.unlock(1000000);
+                }
+            });
+        for (auto& t : workers)
+            t.join();
+        assert(visits == 16 * 256 && locks.get(0) == first);
+    }
     auto geometry = std::make_unique<ext2::Workspace>();
     auto workspace = std::make_unique<ext2::MutationWorkspace>();
     ext2::Mutator parent;
@@ -158,8 +276,10 @@ int main(int argc, char** argv) {
             [](void* p, unsigned group) {
                 auto& held = *static_cast<std::vector<unsigned>*>(p);
                 assert(held.empty() || held.back() < group);
+                if (group == 1173)
+                    return -long(TU_ENOMEM);
                 held.push_back(group);
-                return true;
+                return 0L;
             },
             [](void* p, unsigned group) {
                 auto& held = *static_cast<std::vector<unsigned>*>(p);
@@ -177,6 +297,8 @@ int main(int argc, char** argv) {
         assert(leases.require(1024) == -TU_EAGAIN && leases.restart());
         assert(!leases.begin() && held.front() == 1024 && held.size() == 25);
         assert(leases.require(1200) == -TU_EIO);
+        assert(leases.require(1173) == -TU_ENOMEM);
+        assert(leases.begin() == -TU_ENOMEM && held.empty());
         leases.reset();
         assert(held.empty() && !leases.restart());
     }

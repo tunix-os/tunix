@@ -8,6 +8,7 @@
 #include <kernel/task_resources.hpp>
 #include <new>
 #include <kernel/user_memory.hpp>
+#include <tunix/mount.h>
 
 namespace kernel::ext2 {
 void boot_test() {
@@ -126,6 +127,12 @@ void boot_test() {
     require(whole.discover(scratch->workspace, scratch->catalog) ==
                 partition::Error::none &&
             scratch->catalog.count == 1);
+    // Exercise the same VFS contract on either on-disk format. Detect only
+    // the fixture family here. Normal mount admission validates the whole ABI.
+    const auto& entry = scratch->catalog.entries[0];
+    uint8_t incompat;
+    require(!whole.read(entry.first * whole.reader().sector_bytes + 1024 + 96, &incompat, 1));
+    const auto format = (incompat & ext4::extents) ? Format::ext4 : Format::ext2;
     vfs::Path covered;
     require(!vfs::resolve(vfs::root(), "/mnt", covered));
     auto* files = vfs::create_files();
@@ -136,7 +143,7 @@ void boot_test() {
     user::Space* child = nullptr;
     {
         Filesystem fs;
-        require(!fs.open(whole, scratch->catalog.entries[0]) && !fs.attach(covered));
+        require(!fs.open(whole, entry, format) && !fs.attach(covered));
         vfs::Path a, b;
         require(!vfs::resolve(vfs::root(), "/mnt/hello", a));
         tunix_fs_info allocation;
@@ -224,8 +231,9 @@ void boot_test() {
             return tunix_partition_record{};
         };
         Filesystem temporary;
-        require(!temporary.open_writable(*disk, 1));
-        require(observation().identity && observation().filesystem == TU_FS_EXT2 &&
+        require(!temporary.open_writable(*disk, entry.number, true, format));
+        require(observation().identity &&
+                observation().filesystem == (format == Format::ext4 ? TU_FS_EXT4 : TU_FS_EXT2) &&
                 !(observation().flags & TU_PART_MOUNTED));
         require(!temporary.attach(covered));
         require(observation().flags & TU_PART_MOUNTED);
@@ -250,7 +258,8 @@ void boot_test() {
         require(!temporary.close());
         require(!observation().identity);
         // Namespace withdrawal is earlier than final file/media retirement.
-        require(!temporary.open_writable(*disk, 1) && !temporary.attach(covered));
+        require(!temporary.open_writable(*disk, entry.number, true, format) &&
+                !temporary.attach(covered));
         auto* detached_files = vfs::create_files();
         require(detached_files);
         const auto detached_fd = vfs::open(*detached_files, vfs::root(), "/mnt/hello", TU_O_RDONLY);
@@ -265,7 +274,7 @@ void boot_test() {
         partition::ReadOnlyView checked;
         require(!checked.open_disk(*disk));
         Filesystem clean;
-        require(!clean.open(checked, scratch->catalog.entries[0]));
+        require(!clean.open(checked, entry, format));
     }
     console::write("ext2-test: busy unmount and clean reopen passed\n");
 #endif
@@ -273,10 +282,18 @@ void boot_test() {
     require(backing);
     auto* fs = new (backing) Filesystem;
 #if TUNIX_EXT2_WRITE_TEST
-    require(!fs->open_writable(*disk, scratch->catalog.entries[0].number, !TUNIX_PRIV_EXEC_TEST) &&
+    require(!fs->open_writable(*disk, entry.number, !TUNIX_PRIV_EXEC_TEST, format) &&
             !fs->attach(covered));
+    if (format == Format::ext4) {
+        const auto mode = fs->root()->node->mount->filesystem_options & TU_MOUNT_DATA_MASK;
+        const auto* name = mode == TU_MOUNT_DATA_JOURNAL     ? "journal"
+                           : mode == TU_MOUNT_DATA_WRITEBACK ? "writeback"
+                           : mode == TU_MOUNT_DATA_ORDERED   ? "ordered"
+                                                             : "none";
+        console::printf("ext4-test: effective data=%s\n", name);
+    }
 #else
-    require(!fs->open(whole, scratch->catalog.entries[0]) && !fs->attach(covered));
+    require(!fs->open(whole, entry, format) && !fs->attach(covered));
 #endif
 #if TUNIX_DISK_EXEC_TEST
     // Test-only second mount supplies the native linker's fixed /lib namespace.
@@ -285,7 +302,7 @@ void boot_test() {
     auto* library_backing = kernel::memory::allocate(sizeof(Filesystem), alignof(Filesystem));
     require(library_backing);
     auto* library_fs = new (library_backing) Filesystem;
-    require(!library_fs->open(whole, scratch->catalog.entries[0]) && !library_fs->attach(library));
+    require(!library_fs->open(whole, entry, format) && !library_fs->attach(library));
 #endif
     scratch->~Scratch();
     kernel::memory::deallocate(scratch);

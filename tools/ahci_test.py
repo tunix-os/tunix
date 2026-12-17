@@ -15,7 +15,8 @@ import tempfile
 import time
 
 from smoke import LOCAL_QEMU, SGR
-from terminal_fixture import has_shell_prompt, shell_prompt_count
+from terminal_fixture import Keyboard, has_shell_prompt, shell_prompt_count
+from qemu_affinity import Qmp
 from iommu_test import qmp_commands
 import pci_group_fixture
 import partition_fixture
@@ -37,6 +38,14 @@ def disk_digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def replay_copy(raw, report):
+    """Require journal replay alone to restore a private ext4 snapshot."""
+    result = subprocess.run(['e2fsck', '-p', '-E', 'journal_only', str(raw)],
+                            capture_output=True, env=dict(os.environ, LC_ALL='C'))
+    report.write_bytes(result.stdout + result.stderr)
+    assert result.returncode in (0, 1) and b'while recovering journal' not in result.stderr
+
+
 def exercise_busybox(qmp, serial):
     """Real PS/2 job control, with a separate observation boundary per command."""
     def text():
@@ -47,7 +56,6 @@ def exercise_busybox(qmp, serial):
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
 
-    from terminal_fixture import Keyboard
     keyboard = Keyboard(qmp)
 
     def line(value):
@@ -270,7 +278,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
 
 
 def exercise_network_shell(qmp, serial, recovery=False):
-    """Run installed ext2 tools, including the persistent loopback stanza."""
+    """Run installed disk tools, including the persistent loopback stanza."""
     mapping = {' ': 'spc', '-': 'minus', '.': 'dot', '/': 'slash', ';': 'semicolon'}
     commands = [('ifquery --list', '\nlo\n'),
                 ('ifdown lo', None), ('ip link show', 'lo: DOWN mtu'),
@@ -348,6 +356,27 @@ def exercise_compatibility_shell(qmp, serial):
             raise RuntimeError('compatibility shell guest failed')
         time.sleep(.025)
     raise RuntimeError('compatibility shell command timed out')
+
+
+def verify_extents(raw, text, block):
+    """Check the sparse prefix, every reserved block and exact metadata charge."""
+    dump = subprocess.check_output(['debugfs', '-R', 'dump_extents /work/reserved', str(raw)],
+                                   stderr=subprocess.DEVNULL, text=True)
+    start = (2 * 4096 + 13) // block
+    data = metadata = 0
+    for line in dump.splitlines()[1:]:
+        fields = re.match(r'\s*(\d+)/\s*(\d+)\s+\d+/\s*\d+\s+(\d+) -\s*(\d+)', line)
+        assert fields, dump
+        level, depth, first, last = map(int, fields.groups())
+        if level < depth:
+            metadata += 1
+            continue
+        assert first == start + data and last >= first, dump
+        data += last - first + 1
+    assert start + data == 50 * 4096 // block, dump
+    assert 'Uninit' in dump, dump
+    sectors = int(re.search(r'extent allocation: sectors=(\d+)', text)[1])
+    assert sectors == (data + metadata) * (block // 512), (sectors, dump)
 
 
 def expected_marker(args):
@@ -445,6 +474,13 @@ def run(args):
         executable_hashes['root-demo.elf'] = hashlib.sha256(payload).hexdigest()
         if not args.uefi:
             assert payload not in args.disk.read_bytes(), 'root demo unexpectedly embedded'
+    if args.root_fs == 'ext4' and args.profile in ('ext2', 'ext2-write', 'exec'):
+        # Retain all data policies when a host runs the full geometry matrix.
+        label = label.replace('-ext2', '-ext4')
+        if args.profile == 'exec':
+            label += '-ext4'
+        if args.profile == 'ext2-write':
+            label += '-' + (args.ext4_data or 'ordered')
     if args.ext2_indexed: label += '-indexed'
     if args.ext2_block_bytes != 1024: label += f'-block{args.ext2_block_bytes}'
     serial = (args.output / (label + '.serial')).resolve()
@@ -464,7 +500,10 @@ def run(args):
             if args.profile in ('fat32', 'fat32-write'):
                 path.write_bytes(fat32_fixture.disk(work / f'fat{n}'))
             if args.profile in ('ext2', 'exec', 'ext2-write'):
-                path.write_bytes(ext2_fixture.disk(work / f'ext{n}', args.executables if args.profile == 'exec' else None, args.executables if args.profile == 'ext2-write' else None, indexed=args.ext2_indexed, block=args.ext2_block_bytes))
+                path.write_bytes(ext2_fixture.disk(work / f'ext{n}', args.executables if args.profile == 'exec' else None, args.executables if args.profile == 'ext2-write' else None, indexed=args.ext2_indexed,
+                                                   block=args.ext2_block_bytes,
+                                                   ext4_features='fast_commit' if args.root_fs == 'ext4' else None,
+                                                   ext4_data=args.ext4_data))
             if args.profile in ('root', 'root-recovery'):
                 path.unlink()
                 if n == 2 and args.mount_fs:
@@ -477,17 +516,27 @@ def run(args):
                                     args.root_source, path], check=True)
                 else:
                     fixtures = [(args.unix_socket_probe, 'tmp/unix-socket-probe')] if args.unix_socket_probe else []
+                    if args.fsbench:
+                        import storage_workload
+                        script = work / 'fs-test'
+                        storage_workload.prepare(script, args)
+                        fixtures.append((script, 'tmp/fs-test'))
                     if args.scheduler_probe:
                         fixtures += [(args.scheduler_probe, 'bin/sched-interactive'),
                                      (args.executables / 'libc.so.1', 'lib/libc.so.1')]
                     root_image.create(path, args.executables, args.shell_kind if args.shell else 'keytest', login="firstboot" if args.login_fixture else "autologin",
-                                      fixture_files=fixtures,
+                                      fixture_files=fixtures, filesystem=args.root_fs,
+                                      root_options=args.root_options, root_pass=args.root_pass,
+                                      # The size of the embedded tools changes with each build.
+                                      # Size from the actual tree plus simultaneous benchmark files.
+                                      workload_mb=(args.fsbench_large * 5 if args.fsbench_mixed else
+                                                   args.fsbench_large + 32 if args.fsbench else 0),
                                       network='user-dhcp' if args.dhcp or args.dhcp_peer else 'user' if args.httpget or args.sntp else 'isolated',
-                                      size_mb=max(256, args.fsbench_large + max(128, args.fsbench_large // 4),
+                                      size_mb=max(256, args.volume_mib, args.fsbench_large + max(128, args.fsbench_large // 4),
                                                   args.httpget_size_mib * 3 + 128 if args.httpget and args.httpget_size_mib > 8 else 128))
             if args.mount_fs and n == 0:
                 import mount_fixture
-                mount_fixture.prepare(path, work, args.boot_fsck)
+                mount_fixture.prepare(path, work, args.root_fs, args.boot_fsck)
             data.append(path)
         original_hashes = []
         for path in data:
@@ -505,6 +554,7 @@ def run(args):
         wait = native_wait_profile()
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
                    '-accel', 'kvm', *native_wait_args('host,migratable=off', wait),
+                   *(['-mem-prealloc'] if args.preallocate_memory else []),
                    '-smp', str(args.build_cpus), '-m', str(args.memory_mib) + 'M',
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0,snapshot=on',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
@@ -641,7 +691,7 @@ def run(args):
                 if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                         args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
                         args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.app_bench or measure_wayland):
-                    from qemu_affinity import (Qmp, pin_vcpus, pin_helpers, host_topology, validate_pins,
+                    from qemu_affinity import (pin_vcpus, pin_helpers, host_topology, validate_pins,
                                                verify_affinity)
                     pins, helpers = args.vcpu_pins, args.helper_cpus
                     validate_pins(pins, helpers, host_topology())
@@ -716,7 +766,6 @@ def run(args):
                 while time.monotonic() < deadline:
                     text = SGR.sub(b'', serial.read_bytes()).decode(errors='replace') if serial.exists() else ''
                     if args.wayland_seat:
-                        from terminal_fixture import Keyboard
                         for uid in (65534, 65533):
                             for step, mark in enumerate(('ready', 'first key', 'click', 'VT away', 'VT returned')):
                                 if (uid, step) in seat_steps or f'Wayland live seat {mark} uid={uid}' not in text:
@@ -755,7 +804,6 @@ def run(args):
                                 seat_steps.add((uid, step))
                     if args.wayland_latency and not captured_wayland and 'Wayland latency ready' in text:
                         from wayland_latency import measure_tunix
-                        from terminal_fixture import Keyboard
                         measure_tunix(args, process, affinity, work, qmp, qtest)
                         Keyboard(qmp).type_text('a')
                         captured_wayland = True
@@ -872,6 +920,7 @@ def run(args):
                                    'partition-test: stable media admission, stale cache invalidation and last-slice exclusion passed' in text and
                                    'partition-test: exclusive writable epochs, unaligned writes, flush and reopen passed' in text and
                                    'partition-test: partial final cache page read and write passed' in text and
+                                   'partition-test: private full, crossing and partial replay pages passed' in text and
                                    'partition-test: selective sync, completed dependencies and fallback closure passed' in text and
                                    'partition-test: 161 disjoint dependencies kept sync inode-scoped' in text and
                                    'partition-test: shared media, disjoint volumes, overlap refusal and retained readonly slices passed' in text and
@@ -889,8 +938,8 @@ def run(args):
                     if args.app_bench and prompt_ready:
                         from app_benchmark import exercise
                         from qemu_affinity import pin_helpers, verify_affinity
-                        if 'root: ext2 root active' not in text or 'clock: common source=validated-TSC' not in text:
-                            raise RuntimeError('application benchmarks require an ext2 root and qualified common TSC')
+                        if not re.search(r'root: ext[24] root active', text) or 'clock: common source=validated-TSC' not in text:
+                            raise RuntimeError('application benchmarks require a disk root and qualified common TSC')
                         pin_helpers(process, affinity)
                         affinity['measurement_start'] = verify_affinity(process, affinity)
                         exercise(qmp, serial, args.app_bench, args.app_bench_samples, args.app_bench_workers)
@@ -916,16 +965,14 @@ def run(args):
                                 authenticated = login and not args.tvvt_guard and (not args.tvvt_w9_load or
                                                             (args.tvvt_geany and not args.sysctl))
                                 destination = '/home/tester/shellroot' if authenticated else '/var/shellroot'
-                                keys = ['spc' if c == ' ' else 'shift-dot' if c == '>' else
-                                        'slash' if c == '/' else c
-                                        for c in 'echo shellroot > ' + destination] + ['ret']
-                            elif args.busybox_default:
-                                keys = list('echo') + ['spc'] + list('storage') + ['ret']
+                                line = f'echo shellroot > {destination}'
                             else:
-                                keys = list('storage') + ['ret']
-                            for key in keys:
-                                qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
-                                time.sleep(.025)
+                                line = 'echo storage' if args.busybox_default else 'storage'
+                            # Reconnecting the monitor per key can span an entire
+                            # journal timer. Keep the physical key events and pace
+                            # them with the same keyboard helper as the workload.
+                            with contextlib.closing(Qmp(qmp, process)) as control:
+                                Keyboard(qmp, command=control.command).type_text(line + '\n')
                             exercised_input = True
                         if args.shell:
                             input_done = shell_prompt_count(text) >= max(input_prompt_count + 1, 3 if args.compatibility else 2)
@@ -934,6 +981,17 @@ def run(args):
                         else:
                             input_done = 'keytest: received: storage' in text
                         if input_done:
+                            if args.shell and not args.tvvt_native:
+                                # Closing a shell redirection is not a durability boundary.
+                                # Sync only the setup phase, before a measured operation or
+                                # an intentional unsynced crash. Minimal images lack coreutils.
+                                from httpget_fixture import guest_command
+                                sync_command = f'/bin/root-demo --sync {destination}; echo persisted:$?'
+                                with contextlib.closing(Qmp(qmp, process)) as control:
+                                    report = guest_command(qmp, serial, sync_command, timeout=15,
+                                                           command=control.command)
+                                if 'persisted:0' not in report.splitlines():
+                                    raise RuntimeError('fixture sync failed: ' + report)
                             if args.scheduler_probe:
                                 import interactive_fixture
                                 interactive_fixture.exercise(qmp, qtest, serial, process, affinity, args.output, args.disk, args.scheduler_placement,
@@ -956,7 +1014,7 @@ def run(args):
                                     observed = tpkg_fixture.exercise(qmp, serial)
                                 elif args.storage_tools:
                                     import storage_fixture
-                                    observed = storage_fixture.exercise(qmp, serial, disk_count)
+                                    observed = storage_fixture.exercise(qmp, serial, disk_count, args.root_fs)
                                 elif args.htop:
                                     observed = exercise_sdk_shell(qmp, serial, htop=True)
                                     import wave10_fixture
@@ -1007,7 +1065,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.native_product and not args.rebuilt_ed and not args.htop and not args.sntp and not args.daemons and not args.unix_socket_probe and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools and not args.openssh:
+                                if not args.fsbench and not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.native_product and not args.rebuilt_ed and not args.htop and not args.sntp and not args.daemons and not args.unix_socket_probe and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools and not args.openssh:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.unix_socket_probe:
                                     from httpget_fixture import guest_command
@@ -1027,7 +1085,7 @@ def run(args):
                                         for sample in observed.splitlines():
                                             if sample.startswith('unix sockets: bytes='):
                                                 print(sample)
-                                    print('PASS: pathname Unix sockets in the ext2 guest')
+                                    print(f'PASS: pathname Unix sockets in the {args.root_fs} guest')
                                 if args.daemons:
                                     import daemon_fixture
                                     daemon_fixture.exercise(qmp, serial)
@@ -1045,13 +1103,24 @@ def run(args):
                                         import storage_metrics
                                         counter_address = storage_metrics.address(args.disk.parent.parent / 'kernel' / 'tunix.elf')
                                         cache_before = storage_metrics.snapshot(qmp, qtest, counter_address)
-                                    if args.httpget_ipv6:
+                                    if args.fsbench and not args.root_source:
+                                        with contextlib.closing(Qmp(qmp, process)) as control:
+                                            storage_workload.exercise(qmp, serial, args, control.command)
+                                    elif args.httpget_ipv6:
                                         httpget_fixture.exercise6(qmp, serial, args.http_port, args.httpget_profile)
                                     else:
                                         httpget_fixture.exercise(qmp, serial, getattr(args, "http_port", 0), args.httpget_profile, args.fsbench, args.fsbench_large, () if args.sdk_smoke else args.sysctl, args.fsbench_profile, args.fsbench_streams, args.httpget_owner_profile, args.dhcp, peer)
                                     if cache_before is not None:
                                         cache_after = storage_metrics.snapshot(qmp, qtest, counter_address)
                                         deep = storage_metrics.profile_snapshot(qmp, qtest, args.disk.parent.parent / 'kernel' / 'tunix.elf')
+                                        if args.fsbench_mixed:
+                                            deep['workload'] = 'mixed'
+                                            if any(s.startswith('vm.storage_profile=') and int(s.split('=')[1])
+                                                   for s in args.sysctl):
+                                                for bank, factor in ((2, 1 << 20), (5, 1 << 18)):
+                                                    count = sum(r['bytes'] for r in deep['rows']
+                                                                if r['bank'] == bank and r['phase'] == 'ext2_write')
+                                                    assert count == args.fsbench_large * factor, 'incomplete mixed profile'
                                         (args.output / (label + '.profile.json')).write_text(json.dumps(deep, indent=2))
                                         if (args.fsbench_profile and args.fsbench_large and
                                                 any(setting.startswith('vm.storage_profile=') and int(setting.split('=')[1])
@@ -1140,7 +1209,6 @@ def run(args):
                         print('PASS: VirGL command submission without guest pixel readback')
                     # Source builds leave unrelated buffered metadata dirty.
                     # Qualify their installed files across a normal guest shutdown.
-                    from terminal_fixture import Keyboard
                     qmp_commands(qmp, [('cont', {})])
                     Keyboard(qmp).type_text('/bin/shutdown\n')
                     deadline = time.monotonic() + 90
@@ -1200,17 +1268,22 @@ def run(args):
                         if n:
                             assert disk_digest(path) == original_hashes[n]
                         else:
-                            if clean_shutdown or args.tvvt_native:
-                                # e2fsprogs accepts an offset IO option. Inspect the
-                                # stopped multi-GiB scratch image in place.
-                                raw = str(path) + '?offset=' + str(2048 * 512)
+                            if clean_shutdown:
+                                actual, clean = root_image.volume_state(path, root_image.FIRST)
+                                assert actual == args.root_fs and clean, 'root still needs recovery after shutdown'
+                            if clean_shutdown or (args.tvvt_native and args.root_fs == 'ext2'):
+                                # Use the offset IO option only for in-place inspection.
+                                raw = f'{path}?offset={root_image.FIRST}'
                             else:
-                                # Bulk SSH runs retain timing, hashes and fsck output.
-                                raw_dir = work if args.openssh_raw_port else args.output
-                                raw = (raw_dir / (label + '.ext2.raw')).resolve()
+                                # Crash recovery needs a private, writable image. Preserve
+                                # holes in large roots and retain only diagnostic output
+                                # from one-shot workloads. A failed fsbench run saves
+                                # the original volume separately before cleanup.
+                                transient = args.openssh_raw_port or args.tvvt_native or args.fsbench_scratch
+                                raw_dir = work if transient else args.output
+                                raw = (raw_dir / (label + f'.{args.root_fs}.raw')).resolve()
                                 with path.open('rb') as disk, raw.open('wb') as volume:
-                                    disk.seek(2048 * 512)
-                                    shutil.copyfileobj(disk, volume, 1024 * 1024)
+                                    root_image.copy_sparse(disk, volume, root_image.FIRST, 0)
                             if args.mount_fs:
                                 import mount_fixture
                                 assert 'mount-test: shared-volume filesystems, busy refusal, readonly, scope and persistent reopen passed' in text
@@ -1220,8 +1293,16 @@ def run(args):
                                     assert "fsck: LABEL=MOUNTFAT repaired" in text
                                     assert "fsck: pass 2 checking tunix:disk0p2" not in text
                                 mount_fixture.verify(path, args.output, args.boot_fsck)
-                            if args.profile == 'root' and not args.openssh_raw_port and not clean_shutdown and not args.wayland_login:
-                                shutil.copyfile(path, args.output / (label + '.data.img'))
+                            if (args.profile == 'root' and not args.openssh_raw_port and not clean_shutdown
+                                    and not args.wayland_login and not args.fsbench_scratch):
+                                # Keep the untouched pre-replay image for a second boot.
+                                # Large root fixtures can be mostly empty. Preserve holes
+                                # and publish the snapshot only after a complete copy.
+                                with tempfile.TemporaryDirectory(dir=args.output) as staging:
+                                    saved = Path(staging) / 'cut.img'
+                                    with path.open('rb') as src, saved.open('xb') as dst:
+                                        root_image.copy_sparse(src, dst, 0, 0)
+                                    saved.replace(args.output / (label + '.data.img'))
                             if login:
                                 assert login.done
                                 if args.tvvt_capture:
@@ -1233,12 +1314,18 @@ def run(args):
                                 if args.wayland_second_gpu:
                                     assert "signed GPU service ready; drivers=2" in text, "second display driver never enrolled"
                                 (args.output / (label + '.login.json')).write_text(json.dumps(login.report(), indent=2))
+                            # A power cut can leave the newest synced bytes in JBD2.
+                            # Replay only on the extracted copy. Keep the unmodified
+                            # image for a second boot with Tunix's own recovery path.
+                            if args.root_fs == 'ext4' and isinstance(raw, Path):
+                                replay_copy(raw, args.output / (label + '.replay.txt'))
                             result = subprocess.run(['e2fsck','-fn',str(raw)],capture_output=True)
                             (args.output / (label + '.fsck.txt')).write_bytes(result.stdout + result.stderr)
                             if args.fsbench_crash:
-                                # Unsynced allocations may need fsck. Never waive damage to
-                                # previously synchronized files: check them before AND after repair.
-                                assert result.returncode in (0, 4), 'unexpected fsck inspection failure'
+                                # Journal replay must restore structural consistency without
+                                # repairs. Only unjournaled ext2 may require a full check.
+                                allowed = (0,) if args.root_fs == 'ext4' else (0, 4)
+                                assert result.returncode in allowed, 'unexpected fsck inspection failure'
                                 def baseline():
                                     for name in ('bench', 'bench2', 'overwrite', 'parallel1', 'parallel2'):
                                         saved = subprocess.check_output(['debugfs', '-R', 'cat /home/' + name, str(raw)], stderr=subprocess.DEVNULL)
@@ -1266,6 +1353,8 @@ def run(args):
                             result = subprocess.run(['debugfs','-R','cat /var/persist' if args.profile == 'root' else 'cat /work/persist',str(raw)],capture_output=True,check=True)
                             assert result.stdout == (b'disk root persistence\n' * args.root_count if args.profile == 'root' else b'persistent userspace bytes\n'), repr(result.stdout)
                             if args.profile == 'ext2-write':
+                                assert 'inode flags, append-only I/O and immutable writer exclusion passed' in text
+                                assert 'user.* binary xattrs, ACLs, descriptor rights, symlinks and orphan reads passed' in text
                                 reserved = subprocess.run(
                                     ['debugfs', '-R', 'cat /work/reserved', str(raw)],
                                     capture_output=True, check=True).stdout
@@ -1273,18 +1362,45 @@ def run(args):
                                 expected[2 * 4096 + 13] = ord('A')
                                 expected[13 * 4096 + 1024] = ord('Y')
                                 assert reserved == expected, 'reserved file contents or size differ'
+                                if args.root_fs == 'ext4':
+                                    mode = args.ext4_data or 'ordered'
+                                    assert f'ext4-test: effective data={mode}' in text
+                                    assert 'ext4 keep-size, mapped hole punch and zero-range passed' in text
+                                    assert 'file fault windows, COW, protections, dirty pressure' in text
+                                    assert 'per-inode data journal, policy transitions' in text
+                                    mixed = bytearray(b'a' * (65 * 4096 - 23))
+                                    mixed[3], mixed[-1] = ord('3'), ord('z')
+                                    mixed[57::4096] = b'm' * 65
+                                    mixed[4095:4098] = b'end'
+                                    for kind, expected in [('log', mixed), ('home', b'F' * len(mixed))]:
+                                        path = '/work/mixed-' + kind
+                                        assert subprocess.check_output(
+                                            ['debugfs', '-R', 'cat ' + path, str(raw)]) == expected, path
+                                    changed = subprocess.check_output(
+                                        ['debugfs', '-R', 'cat /work/changed', str(raw)])
+                                    expected = bytearray(b'a' * 7 + b'b' * (65536 - 13) + b'a' * 6)
+                                    expected[35::4096] = b'c' * 16
+                                    expected[4095] = ord('d')
+                                    expected[4096 + 43::4096] = b'e' * 15
+                                    expected[32767:32769] = b'fg'
+                                    expected[-1] = ord('h')
+                                    expected[36::4096] = b'i' * 16
+                                    expected[4096 + 44::4096] = b'j' * 15
+                                    assert changed == expected, 'stale buffered or mapped journal snapshot'
+                                    mapped = subprocess.check_output(
+                                        ['debugfs', '-R', 'cat /work/mapped-sync', str(raw)])
+                                    assert mapped == bytes(4103) + b'M' + bytes(12288 - 4104), (
+                                        'MS_SYNC lost a sparse file allocation')
+                                    verify_extents(raw, text, args.ext2_block_bytes)
                             if args.shell:
                                 result = subprocess.run(['debugfs', '-R', 'cat ' + destination, str(raw)],
                                                         capture_output=True, check=True)
                                 assert result.stdout == b'shellroot\n', repr(result.stdout)
                                 if args.fsbench:
-                                    names = (tuple('streams.' + str(i) for i in range(args.fsbench_streams))
-                                             if args.fsbench_streams else
-                                             ('bench', 'bench2', 'overwrite', 'parallel1', 'parallel2') + (('large',) if args.fsbench_large else ()))
-                                    for name in names:
-                                        saved = subprocess.run(['debugfs', '-R', 'cat /home/' + name, str(raw)], capture_output=True, check=True).stdout
-                                        assert len(saved) == (args.fsbench_large // args.fsbench_streams if args.fsbench_streams else args.fsbench_large if name == 'large' else 8 if name in ('bench', 'bench2') else 2) * 1024 * 1024
-                                        assert httpget_fixture.verify_storage_pattern(saved, name == 'overwrite' or (name == 'large' and args.fsbench_profile))
+                                    import storage_workload
+                                    storage_workload.verify_files(
+                                        raw, '/home', args.fsbench_large, args.fsbench_profile,
+                                        args.fsbench_streams, args.fsbench_mixed)
                                     print('PASS: fsbench exact persisted bytes')
                                 if args.httpget:
                                     import httpget_fixture
@@ -1320,12 +1436,19 @@ def run(args):
                     trace = (args.output / (label + '.trace')).read_text()
                     assert trace.count('cmd 0xea') >= 2, 'ATA FLUSH CACHE EXT not observed'
                 if args.tpkg_tools:
-                    tpkg_fixture.check_before_reboot(raw, data[0],
-                                                     args.output / (label + '.wal-reboot.fsck.txt'))
+                    # Ext4 must replay on the unaltered crash disk inside Tunix.
+                    # Only the legacy ext2 fixture repairs its reboot copy here.
+                    if args.root_fs == 'ext2':
+                        tpkg_fixture.check_before_reboot(
+                            raw, data[0], args.output / (label + '.wal-reboot.fsck.txt'))
                     tpkg_fixture.reboot(command, qmp, qtest, serial, args.nic)
                     with tempfile.TemporaryDirectory(prefix='tpkg-reboot-') as recovered:
                         root = Path(recovered) / 'root.raw'
-                        root.write_bytes(data[0].read_bytes()[2048 * 512:])
+                        with data[0].open('rb') as source, root.open('wb') as target:
+                            root_image.copy_sparse(source, target, root_image.FIRST, 0)
+                        if args.root_fs == 'ext4':
+                            replay_copy(root, args.output / (label + '.wal-reboot.replay.txt'))
+                            subprocess.run(['e2fsck', '-fn', root], check=True, capture_output=True)
                         tpkg_fixture.verify(root, checkpointed=True)
                 if args.production:
                     detail = 'production driver and keyboard startup; disks unchanged'
@@ -1357,13 +1480,24 @@ def run(args):
                     detail = 'failure containment, retained backing and OS progress'
                 print(f'PASS: {args.transport.upper()} {label} {detail}')
             except Exception:
+                if args.fsbench and data:
+                    # Freeze the evidence before TemporaryDirectory removes
+                    # the raw image. Keep the untouched journal for replay.
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait(timeout=10)
+                    with tempfile.TemporaryDirectory(dir=args.output) as staging:
+                        saved = Path(staging) / 'failed.raw'
+                        with data[0].open('rb') as src, saved.open('xb') as dst:
+                            root_image.copy_sparse(src, dst, root_image.FIRST, 0)
+                        saved.replace(args.output / f'{label}.failed.{args.root_fs}')
                 if args.native_product:
                     process.terminate()
                     process.wait(timeout=10)
                     # Preserve one scratch filesystem for inspecting config.sh,
                     # generated Makefiles and the precise failed compile.
                     subprocess.run(['dd', 'if=' + str(data[0]),
-                                    'of=' + str(args.output / 'native-build-failure.ext2'),
+                                    'of=' + str(args.output / f'native-build-failure.{args.root_fs}'),
                                     'bs=1M', 'skip=1', 'conv=sparse', 'status=none'], check=True)
                 raise
             finally:
@@ -1421,13 +1555,16 @@ if __name__ == '__main__':
     parser.add_argument('--tvvt-key-latency', choices=('paced', 'burst'),
                         help='measure PS/2 driver entry to Wayland callback without redraws')
     parser.add_argument('--key-seed', type=int, default=1)
+    parser.add_argument('--root-fs', choices=root_image.FILESYSTEM_FEATURES)
+    parser.add_argument('--root-options', default='rw')
+    parser.add_argument('--root-pass', type=int, choices=(0, 1), default=1)
     parser.add_argument('--root-count', type=int, default=1)
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')
     parser.add_argument('--shell', action='store_true')
     parser.add_argument('--network-recovery', action='store_true')
     def runtime_setting(value):
         import re
-        if not re.fullmatch(r'(?:vm|kern[.]sched|net)[.][a-z_][a-z0-9_]*(?:[.][a-z_][a-z0-9_]*)*=[0-9]+', value):
+        if not re.fullmatch(r'(?:vm|fs|kern[.]sched|net)[.][a-z_][a-z0-9_]*(?:[.][a-z_][a-z0-9_]*)*=[0-9]+', value):
             raise argparse.ArgumentTypeError('expected native setting=unsigned-decimal')
         return value
     parser.add_argument('--sysctl', action='append', type=runtime_setting, default=[])
@@ -1441,12 +1578,21 @@ if __name__ == '__main__':
         return result
     parser.add_argument('--vcpu-pins', type=cpu_list, default=[1, 2])
     parser.add_argument('--helper-cpus', type=cpu_list, default=[0, 8, 16, 24])
-    parser.add_argument('--fsbench-streams', type=int, choices=(0, 1, 2, 4), default=0,
+    parser.add_argument('--preallocate-memory', action='store_true',
+                        help='Populate guest RAM before measurement to separate host demand faults')
+    parser.add_argument('--volume-mib', type=int, default=0, metavar='MiB',
+                        help='Minimum disposable fsbench filesystem size, independent of workload')
+    parser.add_argument('--fsbench-streams', type=int, default=0,
                         help='Barrier-started streams sharing --fsbench-large total MiB')
     parser.add_argument('--fsbench', action='store_true')
+    parser.add_argument('--fsbench-scratch', action='store_true',
+                        help='Keep logs but discard successful disposable fsbench images')
     parser.add_argument('--fsbench-profile', action='store_true')
+    parser.add_argument('--fsbench-sync4k', action='store_true',
+                        help='fdatasync each 4 KiB append in parallel storage benchmarks')
+    parser.add_argument('--fsbench-mixed', action='store_true')
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
-    parser.add_argument('--fsbench-large', type=int, choices=range(0, 4097), default=0, metavar='MiB')
+    parser.add_argument('--fsbench-large', type=int, default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
     parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
     parser.add_argument('--wayland-output', action='store_true')
@@ -1513,14 +1659,26 @@ if __name__ == '__main__':
     parser.add_argument('--busybox-default', action='store_true', help='default sh prompt on a FAT32 data fixture')
     parser.add_argument('--busybox-input', action='store_true')
     parser.add_argument('--one-disk', action='store_true')
-    parser.add_argument('--compatibility', action='store_true', help='require signed compatibility/provider and shared-ext2 tests')
+    parser.add_argument('--compatibility', action='store_true', help='require signed compatibility/provider and shared-filesystem tests')
     parser.add_argument('--ext2-block-bytes', type=int, choices=[1024, 2048, 4096], default=1024)
+    parser.add_argument('--ext4-data', choices=['ordered', 'journal', 'writeback'],
+                        help='set on-disk data mode in ext4 mutation fixtures')
     parser.add_argument('--ext2-indexed', action='store_true', help='exercise dir_index and resize_inode fixtures')
     parser.add_argument('--driver-refusal', type=int, help='expected disk NIC admission errno')
     parser.add_argument('--nic', action='store_true')
     parser.add_argument('--production', action='store_true')
     uefi.arguments(parser)
     args = parser.parse_args()
+    # Synthetic ext2 format fixtures keep their own selection. For a supplied
+    # root choose the offline replay procedure from the actual image, even
+    # when the build default has changed since its creation.
+    if args.profile == 'root' and args.root_source:
+        filesystem, _ = root_image.volume_state(args.root_source, root_image.FIRST)
+        if args.root_fs and args.root_fs != filesystem:
+            parser.error('--root-fs differs from the supplied root image')
+        args.root_fs = filesystem
+    elif not args.root_fs:
+        args.root_fs = root_image.DEFAULT_FILESYSTEM if args.profile == 'root' else 'ext2'
     if args.tvvt_panel_profile is not None:
         if not args.tvvt_interactive_samples:
             parser.error('--tvvt-panel-profile requires an interactive benchmark')
@@ -1575,7 +1733,7 @@ if __name__ == '__main__':
         parser.error('--app-bench requires a root image and its shell')
     if args.app_bench and args.app_bench_samples < 1:
         parser.error('--app-bench-samples must be positive')
-    if args.build_cpus != 2 and not (args.native_build or args.app_bench or args.scheduler_probe or args.sdk_pressure):
+    if args.build_cpus != 2 and not (args.native_build or args.app_bench or args.scheduler_probe or args.sdk_pressure or args.fsbench):
         parser.error('custom CPU counts require a native build, benchmark, scheduler probe or pressure fixture')
     if sum((args.sdk_pressure, args.sdk_benchmark, args.coreutils, args.utilities, args.utilities_benchmark, args.terminal_tools, args.bash_tools, args.vim)) > 1:
         parser.error('pressure, startup benchmarking, coreutils and utilities use separate fixtures')
@@ -1587,12 +1745,28 @@ if __name__ == '__main__':
         parser.error('application benchmark worker counts and pins must fit the guest CPUs')
     if args.scheduler_probe and (args.build_cpus not in (2, 4) or len(args.vcpu_pins) != args.build_cpus):
         parser.error('scheduler probe requires two or four matching vCPU pins')
-    if not (args.app_bench or args.scheduler_probe) and len(args.vcpu_pins) != 2:
-        parser.error('storage performance fixtures require exactly two vCPU pins')
+    if args.fsbench and len(args.vcpu_pins) != args.build_cpus:
+        parser.error('storage benchmark needs one pin per vCPU')
+    if not (args.app_bench or args.scheduler_probe or args.fsbench) and len(args.vcpu_pins) != 2:
+        parser.error('this fixture requires exactly two vCPU pins')
+    if args.volume_mib < 0 or args.volume_mib and (
+            not args.fsbench or args.profile != 'root' or args.root_source):
+        parser.error('--volume-mib requires a generated fsbench root and a nonnegative size')
+    if args.fsbench_scratch and not args.fsbench:
+        parser.error('--fsbench-scratch requires --fsbench')
+    if args.fsbench_large < 0:
+        parser.error('--fsbench-large cannot be negative')
+    if args.fsbench_sync4k and not args.fsbench_streams:
+        parser.error('sync4k requires --fsbench-streams')
+    if args.fsbench_mixed and not (
+            args.fsbench and args.shell and args.shell_kind == 'busybox' and args.profile == 'root'
+            and args.httpget_profile and args.fsbench_large and not args.fsbench_crash
+            and not args.fsbench_profile and not args.fsbench_streams and not args.root_source):
+        parser.error('mixed requires --io-profile and a separate positive --fsbench-large workload')
     if args.fsbench_streams:
         if not (args.fsbench and args.shell and args.shell_kind == 'busybox' and
                 args.profile == 'root' and args.httpget_profile and
-                args.fsbench_large >= args.fsbench_streams and
+                args.fsbench_large >= args.fsbench_streams > 0 and
                 args.fsbench_large % args.fsbench_streams == 0):
             parser.error('streams require root BusyBox fsbench, --io-profile and divisible total MiB')
         if args.fsbench_profile or args.fsbench_crash:

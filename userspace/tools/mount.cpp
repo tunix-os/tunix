@@ -1,5 +1,5 @@
 #include <tunix/mount.h>
-#include <tunix/fstab.hpp>
+#include "fstab_file.hpp"
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -13,64 +13,6 @@
 
 namespace {
 using namespace tunix::fstab;
-
-struct TableFile {
-    char* text = nullptr;
-    Table* table = nullptr;
-
-    ~TableFile() {
-        free(table);
-        free(text);
-    }
-
-    bool load(const char* path, bool optional) {
-        const int fd = open(path, O_RDONLY);
-        if (fd < 0)
-            return optional && errno == ENOENT;
-        return read_fd(fd, path);
-    }
-
-    bool read_fd(int fd, const char* path) {
-        constexpr size_t limit = 65536;
-        text = static_cast<char*>(malloc(limit + 1));
-        table = static_cast<Table*>(calloc(1, sizeof(Table)));
-        if (!text || !table) {
-            close(fd);
-            errno = ENOMEM;
-            return false;
-        }
-        size_t used = 0;
-        for (;;) {
-            char overflow;
-            const auto count =
-                read(fd, used < limit ? text + used : &overflow, used < limit ? limit - used : 1);
-            if (count < 0) {
-                if (errno == EINTR)
-                    continue;
-                const int error = errno;
-                close(fd);
-                errno = error;
-                return false;
-            }
-            if (!count)
-                break;
-            if (used == limit) {
-                close(fd);
-                errno = E2BIG;
-                return false;
-            }
-            used += size_t(count);
-        }
-        close(fd);
-        text[used] = 0;
-        if (memchr(text, 0, used) || !parse(text, *table)) {
-            fprintf(stderr, "%s:%u: invalid fstab entry/options\n", path, table->error_line);
-            errno = EINVAL;
-            return false;
-        }
-        return true;
-    }
-};
 
 tunix_mount_request request(unsigned operation, int handle = -1) {
     tunix_mount_request value{};
@@ -101,10 +43,12 @@ bool target(char* out, size_t bytes, const char* value) {
     return result;
 }
 
-int authority() {
+int authority(const char* source = nullptr) {
     auto open = request(TU_MOUNT_OPEN);
+    if (source && !copy(open.source, sizeof(open.source), source))
+        return -1;
     open.rights = TU_MOUNT_ATTACH | TU_MOUNT_DETACH;
-    open.allowed_options = TU_MOUNT_OPTIONS;
+    open.allowed_options = unsigned(TU_MOUNT_OPTIONS) | TU_MOUNT_ALLOW_JOURNAL;
     strcpy(open.target, "/");
     return tunix_mount_control(&open);
 }
@@ -121,24 +65,86 @@ int apply(int handle, const Row& row, bool check = false) {
     return tunix_mount_control(&add);
 }
 
-// The kernel claims one offline partition and keeps its extent leased until
-// the last checker FD closes. The helper never needs a discovery or layout grant.
-int check_offline(const Row& row, bool root = false) {
-    auto open = request(TU_MOUNT_BOOT_CHECK_FD);
-    if (root)
-        strcpy(open.target, "/");
-    if (!copy(open.source, sizeof(open.source), row.source))
+// An ordinary mount command has no boot checker privilege. The child must
+// independently acquire exclusive data access through storage-srv. Invoke
+// a fixed program with a single native target, never an image or option.
+int replay(const char* source) {
+    if (!strncmp(source, "tunix:", 6))
+        source += 6;
+    char device[sizeof(tunix_mount_request::source) + 6];
+    if (strchr(source, '?') ||
+        snprintf(device, sizeof(device), "tunix:%s", source) >= int(sizeof(device))) {
+        errno = EINVAL;
         return -1;
-    const int fd = tunix_mount_control(&open);
-    if (fd < 0)
+    }
+    const pid_t child = fork();
+    if (!child) {
+        const char* checker = "/usr/sbin/e2fsck";
+        execl(checker, checker, "-p", "-E", "journal_only", device, (char*)nullptr);
+        perror(checker);
+        _exit(8);
+    }
+    if (child < 0)
         return -1;
-    const bool ext2 = !strcmp(row.type, "ext2");
-    const char* checker = root   ? "/sbin/boot-e2fsck"
-                          : ext2 ? "/recovery/sbin/boot-e2fsck"
-                                 : "/recovery/sbin/boot-fsck.fat";
+    int status;
+    while (waitpid(child, &status, 0) < 0)
+        if (errno != EINTR)
+            return -1;
+    if (WIFEXITED(status) && WEXITSTATUS(status) < 2)
+        return 0;
+    fprintf(stderr, "mount: journal recovery failed on %s\n", source);
+    errno = EIO;
+    return -1;
+}
+
+int manual_mount(const Row& row) {
+    const bool check = !strcmp(row.target, "/");
+    const bool recover = !check && !strcmp(row.type, "ext4") && !(row.flags & TU_MOUNT_RO);
+    // Keep the original media incarnation and layout generation across
+    // recovery. Only retry an explicit refusal before any mount publication.
+    const int handle = authority(recover ? row.source : nullptr);
+    if (handle < 0)
+        return -1;
+    int result = apply(handle, row, check);
+    if (result && recover && errno == ENOTRECOVERABLE && !replay(row.source))
+        result = apply(handle, row);
+    const int error = errno;
+    close(handle);
+    errno = error;
+    return result;
+}
+
+// Consumes fd. The signed parent retains a separate FD only for the private
+// preview, which must survive until the kernel reads the post-replay fstab.
+int run_checker(int fd, const Row& row, bool root, bool replay) {
+    const bool extended = !strcmp(row.type, "ext2") || !strcmp(row.type, "ext4");
+    if (replay) {
+        // Pass zero suppresses checks, not replay of committed operations.
+        // Use the exact descriptor that the checker will inherit.
+        unsigned char super[104];
+        if (pread(fd, super, sizeof(super), 1024) != sizeof(super) || super[56] != 0x53 ||
+            super[57] != 0xef || !(super[96] & 0x40)) {
+            close(fd);
+            errno = EINVAL;
+            return -1;
+        }
+        if (!(super[96] & 0x04) && !(super[102] & 1)) {
+            close(fd);
+            return 0;
+        }
+    }
+    const char* checker = root       ? "/sbin/boot-e2fsck"
+                          : extended ? "/recovery/sbin/boot-e2fsck"
+                                     : "/recovery/sbin/boot-fsck.fat";
     char devfd[32];
     snprintf(devfd, sizeof(devfd), "/dev/fd/%d", fd);
-    dprintf(STDERR_FILENO, "fsck: pass %u checking %s (%s)\n", row.pass, row.source, row.target);
+    if (replay)
+        dprintf(STDERR_FILENO, "fsck: %s ext4 journal on %s\n",
+                *row.source ? "replaying" : "previewing",
+                *row.source ? row.source : "private pages");
+    else
+        dprintf(STDERR_FILENO, "fsck: pass %u checking %s (%s)\n", row.pass, row.source,
+                row.target);
     // Boot's terminal service is not running yet. Relay the checker's stdout
     // and stderr through PID 1's boot console, including loader diagnostics.
     int output[2];
@@ -154,8 +160,12 @@ int check_offline(const Row& row, bool root = false) {
             _exit(8);
         close(output[0]);
         close(output[1]);
-        if (fcntl(fd, F_SETFD, 0) != -1)
-            execl(checker, checker, ext2 ? "-p" : "-a", devfd, (char*)nullptr);
+        if (fcntl(fd, F_SETFD, 0) != -1) {
+            if (replay)
+                execl(checker, checker, "-p", "-E", "journal_only", devfd, (char*)nullptr);
+            else
+                execl(checker, checker, extended ? "-p" : "-a", devfd, (char*)nullptr);
+        }
         perror(checker);
         _exit(8);
     }
@@ -191,10 +201,11 @@ int check_offline(const Row& row, bool root = false) {
     if (WIFEXITED(status)) {
         const int code = WEXITSTATUS(status);
         if (code < 2) {
-            dprintf(STDERR_FILENO, "fsck: %s %s\n", row.source, code ? "repaired" : "clean");
+            if (*row.source)
+                dprintf(STDERR_FILENO, "fsck: %s %s\n", row.source, code ? "repaired" : "clean");
             return 0;
         }
-        if (ext2 && (code == 2 || code == 3)) {
+        if (extended && (code == 2 || code == 3)) {
             fprintf(stderr, "fsck: %s requires reboot after repair\n", row.source);
             tunix_power(TU_POWER_REBOOT);
         }
@@ -202,6 +213,44 @@ int check_offline(const Row& row, bool root = false) {
     }
     errno = EIO;
     return -1;
+}
+
+// The kernel claims one offline partition and keeps its extent leased until
+// the last checker FD closes. The helper never needs a discovery or layout grant.
+int check_offline(const Row& row, bool root = false, bool replay = false) {
+    auto open = request(TU_MOUNT_BOOT_CHECK_FD);
+    if (root)
+        strcpy(open.target, "/");
+    if (!copy(open.source, sizeof(open.source), row.source))
+        return -1;
+    const int fd = tunix_mount_control(&open);
+    return fd < 0 ? -1 : run_checker(fd, row, root, replay);
+}
+
+// The journal may contain a new root policy. Replay it privately before
+// granting real writes, then validate the recovered selector against the same
+// candidate in BOOT_CHECK_FD. Closing preview drops every private block.
+int preview_fstab() {
+    auto open = request(TU_MOUNT_BOOT_PREVIEW_FD);
+    strcpy(open.target, "/");
+    const int fd = tunix_mount_control(&open);
+    if (fd < 0)
+        return -1;
+    auto get = request(TU_MOUNT_BOOT_FSTAB);
+    strcpy(get.target, "/");
+    get.handle = fd;
+    char empty[] = "", type[] = "ext4";
+    Row probe{};
+    probe.source = empty;
+    probe.target = get.target;
+    probe.type = type;
+    const int child = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    const int table =
+        child < 0 || run_checker(child, probe, true, true) ? -1 : tunix_mount_control(&get);
+    const int saved = errno;
+    close(fd);
+    errno = saved;
+    return table;
 }
 
 int snapshot() {
@@ -234,6 +283,15 @@ void flags(unsigned value) {
     printf("%s,%s,%s,%s", value & TU_MOUNT_RO ? "ro" : "rw",
            value & TU_MOUNT_NOSUID ? "nosuid" : "suid", value & TU_MOUNT_NOEXEC ? "noexec" : "exec",
            value & TU_MOUNT_NODEV ? "nodev" : "dev");
+    if (value & TU_MOUNT_DATA_MASK) {
+        const auto mode = value & TU_MOUNT_DATA_MASK;
+        printf(",data=%s,%s,commit=%u",
+               mode == TU_MOUNT_DATA_JOURNAL     ? "journal"
+               : mode == TU_MOUNT_DATA_WRITEBACK ? "writeback"
+                                                 : "ordered",
+               value & TU_MOUNT_FAST_COMMIT ? "fast_commit" : "nofast_commit",
+               value >> TU_MOUNT_COMMIT_SHIFT);
+    }
 }
 
 int list() {
@@ -263,27 +321,47 @@ int list() {
 int activate_fstab_root() {
     auto get = request(TU_MOUNT_BOOT_FSTAB);
     strcpy(get.target, "/");
-    TableFile file;
-    const int fd = tunix_mount_control(&get);
-    if (fd < 0 || !file.read_fd(fd, "boot /etc/fstab"))
-        return -1;
     auto activate = request(TU_MOUNT_BOOT_ACTIVATE);
     strcpy(activate.target, "/");
-    for (unsigned i = 0; i < file.table->count; ++i) {
-        const auto& row = file.table->rows[i];
-        if (strcmp(row.target, "/"))
-            continue;
-        if (!row.automatic || strcmp(row.type, "ext2")) {
+    // A recovered journal can replace fstab itself. Always reread policy
+    // after replay and revalidate its selector at activation.
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        TableFile file;
+        int fd = tunix_mount_control(&get);
+        if (!attempt && fd < 0 && errno == ENOTRECOVERABLE)
+            fd = preview_fstab();
+        if (fd < 0 || !file.read_fd(fd, "boot /etc/fstab"))
+            return -1;
+        const Row* root = nullptr;
+        for (size_t i = 0; i < file.table.count; ++i)
+            if (!strcmp(file.table.rows[i].target, "/"))
+                root = &file.table.rows[i];
+        if (!root && !attempt)
+            break; // Legacy ext2 profile.
+        const bool modern = root && !strcmp(root->type, "ext4");
+        if (!root || !root->automatic || (!modern && strcmp(root->type, "ext2")) ||
+            (attempt && !modern)) {
             errno = EINVAL;
             return -1;
         }
-        if (!copy(activate.source, sizeof(activate.source), row.source) ||
-            (row.pass && check_offline(row, true)))
+        if (!copy(activate.source, sizeof(activate.source), root->source) ||
+            !copy(activate.type, sizeof(activate.type), root->type))
             return -1;
-        activate.options = row.flags;
-        break;
+        activate.options = root->flags;
+        if (attempt || (!root->pass && !modern))
+            break;
+        if (check_offline(*root, true, !root->pass))
+            return -1;
+        if (!modern)
+            break;
     }
     return tunix_mount_control(&activate);
+}
+
+const char* mount_error(const Row& row) {
+    return errno == ENOTRECOVERABLE && !strcmp(row.type, "ext4")
+               ? "journal recovery required (use e2fsck -p on the unmounted partition)"
+               : strerror(errno);
 }
 
 // Init and mount -a share the same preflight/parser and ordered application.
@@ -295,7 +373,7 @@ int mount_fstab(bool boot) {
         perror("/etc/fstab");
         return 1;
     }
-    if (!file.table || !file.table->count)
+    if (!file.table.count)
         return 0;
     const int handle = authority();
     if (handle < 0) {
@@ -303,15 +381,16 @@ int mount_fstab(bool boot) {
         return 1;
     }
     int failed = 0;
-    bool skip[capacity]{};
+    // This table belongs to one invocation. Retire the already activated
+    // root and failed checks from this invocation's automatic mount list.
     if (boot) {
         // Check the running root identity before allowing repairs on any disk.
         // A mistaken root selector must never hand an unrelated volume to fsck.
-        for (unsigned i = 0; i < file.table->count; ++i) {
-            const auto& row = file.table->rows[i];
+        for (size_t i = 0; i < file.table.count; ++i) {
+            auto& row = file.table.rows[i];
             if (!row.automatic || strcmp(row.target, "/"))
                 continue;
-            skip[i] = true;
+            row.automatic = false;
             if (apply(handle, row, true)) {
                 perror("fstab root");
                 if (row.required) {
@@ -320,43 +399,37 @@ int mount_fstab(bool boot) {
                 }
             }
         }
-        // Stable pass order even if fstab is unsorted. Do not allocate or
-        // iterate up to an administrator-supplied (potentially huge) pass.
-        unsigned previous = 0;
-        for (;;) {
-            unsigned pass = 0;
-            for (unsigned i = 0; i < file.table->count; ++i) {
-                const auto& row = file.table->rows[i];
-                if (!skip[i] && row.automatic && row.pass > previous && (!pass || row.pass < pass))
-                    pass = row.pass;
+        for (size_t i = 0; i < file.table.count; ++i) {
+            auto& row = file.table.rows[i];
+            if (!row.automatic || row.pass || strcmp(row.type, "ext4"))
+                continue;
+            if (check_offline(row, false, true) && errno != EBUSY) {
+                fprintf(stderr, "fsck: journal replay on %s: %s\n", row.source, strerror(errno));
+                row.automatic = false;
+                failed |= row.required;
             }
-            if (!pass)
-                break;
-            for (unsigned i = 0; i < file.table->count; ++i) {
-                const auto& row = file.table->rows[i];
-                if (skip[i] || !row.automatic || row.pass != pass)
-                    continue;
-                if (check_offline(row)) {
-                    fprintf(stderr, "fsck: %s on %s: %s%s\n", row.source, row.target,
-                            strerror(errno), row.required ? "" : " (nofail)");
-                    skip[i] = true;
-                    failed |= row.required;
-                }
-            }
-            previous = pass;
         }
+        file.table.check_order([&](Row& row) {
+            if (check_offline(row)) {
+                fprintf(stderr, "fsck: %s on %s: %s%s\n", row.source, row.target, strerror(errno),
+                        row.required ? "" : " (nofail)");
+                row.automatic = false;
+                failed |= row.required;
+            }
+            return true;
+        });
     }
-    for (unsigned i = 0; i < file.table->count; ++i) {
-        const auto& row = file.table->rows[i];
-        if (!row.automatic || skip[i])
+    for (size_t i = 0; i < file.table.count; ++i) {
+        const auto& row = file.table.rows[i];
+        if (!row.automatic)
             continue;
         // Root activation has already completed. A root entry checks
         // the actual source/type/explicit policy; it cannot retarget boot root.
         int result = apply(handle, row, true);
         if (result && strcmp(row.target, "/") && errno == EXDEV)
-            result = apply(handle, row);
+            result = boot ? apply(handle, row) : manual_mount(row);
         if (result) {
-            fprintf(stderr, "mount: %s on %s: %s%s\n", row.source, row.target, strerror(errno),
+            fprintf(stderr, "mount: %s on %s: %s%s\n", row.source, row.target, mount_error(row),
                     row.required ? "" : " (nofail)");
             failed |= row.required;
         }
@@ -423,9 +496,9 @@ int mount_main(int argc, char** argv) {
                 return 1;
             }
             bool found = false;
-            for (unsigned i = 0; i < file.table->count; ++i)
-                if (!strcmp(file.table->rows[i].target, operands[0])) {
-                    row = file.table->rows[i];
+            for (size_t i = 0; i < file.table.count; ++i)
+                if (!strcmp(file.table.rows[i].target, operands[0])) {
+                    row = file.table.rows[i];
                     found = true;
                     break;
                 }
@@ -454,17 +527,8 @@ int mount_main(int argc, char** argv) {
             return 1;
         }
         free(option_copy);
-        const int handle = authority();
-        if (handle < 0) {
-            perror("mount authority");
-            return 1;
-        }
-        const int status = apply(handle, row, !strcmp(row.target, "/"));
-        const int error = errno;
-        close(handle);
-        errno = error;
-        if (status) {
-            perror(row.target);
+        if (manual_mount(row)) {
+            fprintf(stderr, "mount: %s on %s: %s\n", row.source, row.target, mount_error(row));
             return 1;
         }
         return 0;

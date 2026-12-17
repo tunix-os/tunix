@@ -19,14 +19,18 @@ inline bool valid(const tunix_storage_service_request& r, uint64_t next, unsigne
         if (r.password[at++])
             return false;
     if (r.operation == TU_STORAGE_BROKER_OPEN) {
-        if (r.kind == TU_STORAGE_BROKER_UUID_DATA) {
-            if (descriptors || r.device || r.first || r.sectors ||
-                (r.partition != 4 && r.partition != 16) || !r.access ||
+        if (r.kind == TU_STORAGE_BROKER_UUID_DATA || r.kind == TU_STORAGE_BROKER_LABEL_DATA ||
+            r.kind == TU_STORAGE_BROKER_PARTUUID_DATA) {
+            const bool label = r.kind == TU_STORAGE_BROKER_LABEL_DATA;
+            const unsigned short_id = r.kind == TU_STORAGE_BROKER_PARTUUID_DATA ? 5 : 4;
+            if (descriptors || r.device || r.first || r.sectors || !r.access || !r.partition ||
+                r.partition > sizeof(r.slots) ||
+                (!label && r.partition != short_id && r.partition != 16) ||
                 (r.access & ~(TU_STORAGE_READ | TU_STORAGE_WRITE)))
                 return false;
             const auto* id = reinterpret_cast<const unsigned char*>(r.slots);
-            for (unsigned i = r.partition; i < sizeof(r.slots); ++i)
-                if (id[i])
+            for (unsigned i = 0; i < sizeof(r.slots); ++i)
+                if (i < r.partition ? label && !id[i] : id[i] != 0)
                     return false;
             return true;
         }

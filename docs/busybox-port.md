@@ -145,25 +145,23 @@ last command status, so EOF immediately after an interrupted command can produce
 a nonzero shell exit status.
 
 Fresh `ROOT_DISK=1` images install the same applets as hard links to one mode-0755
-binary in the ext2 staging tree. The installer refuses destination collisions,
+binary in the root staging tree. The installer refuses destination collisions,
 including dangling symlinks, and never installs setuid/setgid bits. Existing data
 images remain untouched by rebuilds. If an older disk root lacks `/bin/sh`, init's
 child reports that fact and tries `/recovery/bin/sh`; PATH finds the embedded
 aliases there. Normal upgrade/replacement of existing disk contents remains an
 explicit user action. No kernel service image identity is acquired from disk paths.
 
-FAT32 remains a data-filesystem profile, not a boot-root selection. Its mount policy
-has no executable file bits; BusyBox executes from the embedded root while
-operating on FAT32 data. Ext2 remains the supported writable disk root. Embedded
-root commands can inspect/read the OS, but writes to that immutable root fail;
-select a writable disk root for persistent files.
+Choose [ext4](ext4.md) or [ext2](ext2.md) for a persistent root. The embedded
+root is immutable. FAT32 can store data, but its mount policy denies execution.
+Run BusyBox from the embedded or installed root to access that data.
 
 Installation and startup tests:
 
 | Test target | Coverage |
 | --- | --- |
 | `make test-busybox-default` and `test-busybox-default-uefi` | Default installation, alias identity/modes, ordinary-child authority, PATH applets/pipelines, actual PS/2 input, display pixels, foreground stop/resume/interrupt and EOF/reaping. |
-| `make test-busybox-root` and `test-busybox-root-uefi` | Fresh production ext2 root, signed services, shell writes through real AHCI and offline e2fsck/persistence. |
+| `make test-busybox-root` and `test-busybox-root-uefi` | Fresh production disk root, signed services, shell writes through real AHCI and offline e2fsck/persistence. |
 | `make test-busybox-fat32` and `test-busybox-fat32-uefi` | Production shell with FAT32 cat/cp/mv/sed/grep/head/tail/touch/rm/mkdir/rmdir, expected chmod refusal, explicit VFS sync and offline data/fsck checks. |
 | `make test-busybox-recovery` | Preserves an older disposable root without sh, boots the embedded recovery shell, and verifies source-image preservation. |
 | `make test-busybox-install` | Shared manifest, hard links, non-setuid mode and collision refusal. `test-root-image-tools` retains preservation/locking checks. |
@@ -180,7 +178,7 @@ creates an interactive session and explicitly acquires its controlling terminal.
 stopped pipelines, Ctrl-C and `mode-job` through PS/2. `tests/terminal_mode_job.c`
 checks that a resumed raw-mode job regains its own settings; the echoed shell
 commands between stop and fg exercise restoration of the shell's canonical mode.
-These tests continue using a disposable ext2 root, not the user's normal images.
+The fixture creates its own disposable root image.
 See [direct terminal I/O](terminal-direct.md) for enrollment and fallback.
 Publish tested BusyBox fork commits before publishing their superproject reference.
 

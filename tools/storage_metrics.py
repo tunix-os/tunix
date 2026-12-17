@@ -56,7 +56,12 @@ PROFILE_PHASES = ('user_copy ext2_write ext2_prepare ext2_mutate ext2_promote ex
                   'file_retire ext2_group ext2_publication ext2_sync ahci_worker '
                   'page_free vm_shootdown ext2_scratch ext2_scratch_free ext2_map ext2_validate '
                   'ext2_stage ext2_commit file_reserve file_retire_page ext2_file_prepare '
-                  'file_read_prepare file_write_prepare file_write_complete').split()
+                  'file_read_prepare file_write_prepare file_write_complete '
+                  'jbd2_full jbd2_fast jbd2_checkpoint jbd2_fence '
+                  'file_lifecycle file_domain_wait file_prefill file_submit '
+                  'file_read_fault file_write_fault user_direct '
+                  'vfs_open vfs_close vfs_rename vfs_unlink ext2_lookup ext2_create '
+                  'ext2_rename ext2_unlink ext2_ialloc ext2_insert ext2_store ext2_drop ext2_probe').split()
 PROFILE_FIELDS = ('calls bytes wall_ns cpu_ns exclusive_wall_ns exclusive_cpu_ns '
                   'maximum_wall_ns maximum_cpu_ns').split()
 

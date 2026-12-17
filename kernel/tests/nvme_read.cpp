@@ -22,7 +22,7 @@ void read_test() {
     if (!allocation)
         debug::panic("nvme-read", "scratch allocation failed");
     auto* scratch = new (allocation) Scratch{};
-    unsigned disks = 0, fat_volumes = 0, ext_volumes = 0;
+    unsigned disks = 0, fat_volumes = 0, ext2_volumes = 0, ext4_volumes = 0;
     for (size_t n = 0; n < block::device_count(); ++n) {
         const auto& disk = *block::device(n);
         if (disk.metadata.transport != block::Transport::nvme)
@@ -42,6 +42,7 @@ void read_test() {
                 debug::panic("nvme-read", "partition read failed");
             fat32::Volume fat;
             ext2::Volume ext;
+            const auto format = ext2::format_hint(ext2::htree::u32(scratch->bytes + 1024 + 96));
             if (!fat.open(slice.reader())) {
                 fat32::Volume::Cursor cursor;
                 fat32::Entry item;
@@ -58,32 +59,36 @@ void read_test() {
                     console::printf("nvme-read: FAT32 entry=%s\n", item.name);
                 }
                 ++fat_volumes;
-            } else if (!ext.open(slice.reader(), scratch->ext)) {
+            } else if (!ext.open(slice.reader(), scratch->ext, false, format)) {
+                const char* name = ext2::format_name(format);
                 ext2::Inode root;
                 ext2::Entry item;
                 uint64_t cursor = 0;
                 if (ext.inode(2, root))
-                    debug::panic("nvme-read", "ext2 root failed");
-                console::printf("nvme-read: partition=%u ext2 root verified\n",
-                                uint64_t(entry.number));
+                    debug::panic("nvme-read", "ext root failed");
+                console::printf("nvme-read: partition=%u %s root verified\n",
+                                uint64_t(entry.number), name);
                 for (unsigned i = 0; i < 8; ++i) {
                     const auto result = ext.next(root, cursor, item);
                     if (result < 0)
-                        debug::panic("nvme-read", "ext2 directory failed");
+                        debug::panic("nvme-read", "ext directory failed");
                     if (!result)
                         break;
-                    console::printf("nvme-read: ext2 entry=%s\n", item.name);
+                    console::printf("nvme-read: %s entry=%s\n", name, item.name);
                 }
-                ++ext_volumes;
+                if (format == ext2::Format::ext4)
+                    ++ext4_volumes;
+                else
+                    ++ext2_volumes;
             } else {
                 console::printf("nvme-read: partition=%u filesystem unsupported; left untouched\n",
                                 uint64_t(entry.number));
             }
         }
     }
-    console::printf("nvme-read: complete disks=%u FAT32=%u ext2=%u interrupts=%u\n",
-                    uint64_t(disks), uint64_t(fat_volumes), uint64_t(ext_volumes),
-                    interrupt_count());
+    console::printf("nvme-read: complete disks=%u FAT32=%u ext2=%u ext4=%u interrupts=%u\n",
+                    uint64_t(disks), uint64_t(fat_volumes), uint64_t(ext2_volumes),
+                    uint64_t(ext4_volumes), interrupt_count());
     scratch->~Scratch();
     memory::deallocate(allocation);
 #endif

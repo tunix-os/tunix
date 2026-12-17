@@ -19,6 +19,13 @@
 #include <kernel/clock_references.hpp>
 #include <kernel/timer.hpp>
 
+namespace kernel::block {
+struct Device;
+}
+
+namespace kernel::vfs {
+struct BootTable;
+}
 namespace kernel::storage { struct Volume; }
 namespace kernel::ipc {
 struct PosixQueueNotification;
@@ -173,6 +180,9 @@ long enter_fs_context(FsContext&);
 long mount_control(uintptr_t request);
 /// Boot-only leaf for an offline userspace checker. Mount admission checks the signed init role.
 long open_boot_check_partition(const storage::Volume&);
+/// Read-only candidate lease plus private checker writes. Both calls require signed init.
+long open_boot_preview(const block::Device&, unsigned partition);
+long read_boot_fstab(const block::Device&, unsigned partition, int preview, const vfs::BootTable&);
 long storage_control(uintptr_t request);
 void login_peer_snapshot(Process&, tunix_login_peer&);
 long login_control(uint64_t operation, uintptr_t request);

@@ -83,12 +83,15 @@ const Device* select(const Selector& selection) {
 }
 
 Error submit(const Device& device, const Request& request, const void* data, Io& output,
-             const WriteOwner* owner) {
+             const WriteOwner* owner, WriteSnapshot* snapshot) {
     if (!registered(&device))
         return Error::invalid;
     const auto error = validate(device.geometry, request);
     if (error != Error::none)
         return error;
+    if (snapshot && (!owner || request.operation != Operation::write ||
+                     !snapshot->contains(data, request.bytes)))
+        return Error::invalid;
     if (request.operation == Operation::write && !data)
         return Error::invalid;
     auto& gate = records.find(device.index)->gate;
@@ -101,8 +104,16 @@ Error submit(const Device& device, const Request& request, const void* data, Io&
                      : gate.begin_read_io()))
         return Error::busy;
     Ticket ticket;
-    const auto result = device.operations.submit(device.context, request, data, ticket);
+    // The caller owns the image across submission. Tickets cannot be released
+    // until published to the caller. Reserved progress keeps its prepaid copy.
+    const bool borrow =
+        snapshot && request.service == Service::ordinary && device.operations.submit_snapshot;
+    const auto issue = borrow ? device.operations.submit_snapshot : device.operations.submit;
+    const auto result = issue(device.context, request, data, ticket);
     if (result == Error::none) {
+        if (borrow)
+            snapshot->retain();
+        output.snapshot_ = borrow ? snapshot : nullptr;
         output.device = &device;
         output.ticket = ticket;
         output.mutation_ = mutation;
@@ -132,6 +143,8 @@ Error wait(Io io, void* output, size_t capacity) {
 bool release(Io io) {
     if (!registered(io.device) || !io.device->operations.release(io.device->context, io.ticket))
         return false;
+    if (io.snapshot_)
+        io.snapshot_->put();
     auto& gate = records.find(io.device->index)->gate;
     return io.owner_epoch_ ? gate.end_owned(io.owner_epoch_)
            : io.mutation_  ? gate.end_mutation()

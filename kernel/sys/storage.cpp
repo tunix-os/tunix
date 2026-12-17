@@ -5,6 +5,8 @@
 #include <kernel/ipc.hpp>
 #include <kernel/partition_view.hpp>
 #include <kernel/partition_media.hpp>
+#include <kernel/partition_preview.hpp>
+#include <kernel/boot_root.hpp>
 #include <kernel/heap.hpp>
 #include <tunix/crypto/sha256.hpp>
 #include <new>
@@ -334,7 +336,13 @@ struct Data {
     bool partition_bound = false;
     uint64_t write_first = 0, write_end = 0; ///< Whole-disk data fence, in bytes.
     partition::WritableView writer;
+    partition::Preview* preview = nullptr;
+    unsigned candidate = 0;
     uint8_t scratch[4096]{};
+
+    ~Data() {
+        destroy(preview);
+    }
 };
 
 void release_data(vfs::File& file) {
@@ -387,7 +395,14 @@ long data_transfer(vfs::File& file, vfs::Transfer& transfer, size_t bytes, uint6
         const size_t count =
             bytes - done < sizeof(data.scratch) ? bytes - done : sizeof(data.scratch);
         long error = 0;
-        if (writing) {
+        if (data.preview) {
+            if (writing && !transfer.in(transfer.context, done, data.scratch, count))
+                error = -TU_EFAULT;
+            if (!error)
+                error = data.preview->transfer(offset + done, data.scratch, count, writing);
+            if (!error && !writing && !transfer.out(transfer.context, done, data.scratch, count))
+                error = -TU_EFAULT;
+        } else if (writing) {
             if (!transfer.in(transfer.context, done, data.scratch, count))
                 error = -TU_EFAULT;
             else {
@@ -465,7 +480,9 @@ long write_data(vfs::File& f, vfs::Transfer& t, size_t n) {
 long sync_data(vfs::File& file, vfs::SyncIntent) {
     auto& data = *static_cast<Data*>(file.context);
     Lock lock(data.gate);
-    return !lock.held ? -TU_EINTR : data.access & TU_STORAGE_WRITE ? data.writer.flush() : 0;
+    if (!lock.held)
+        return -TU_EINTR;
+    return !data.preview && (data.access & TU_STORAGE_WRITE) ? data.writer.flush() : 0;
 }
 
 constexpr vfs::Operations data_operations{.read = read_data,
@@ -479,6 +496,17 @@ constexpr vfs::Operations data_operations{.read = read_data,
                                           .read_at = read_data_at,
                                           .write_at = write_data_at,
                                           .seekable = true};
+
+// Default CLOEXEC. Only a forked checker clears it. The preview cannot
+// escape via SCM_RIGHTS or be mistaken for a raw storage-service writer.
+constexpr auto checker_operations = [] {
+    auto ops = data_operations;
+    ops.mandatory_cloexec = false;
+    ops.transferable = false;
+    return ops;
+}();
+constexpr auto checker_rights =
+    TU_RIGHT_READ | TU_RIGHT_WRITE | TU_RIGHT_SEEK | TU_RIGHT_STAT | TU_RIGHT_SYNC | TU_RIGHT_IOCTL;
 
 struct Edit {
     task_resource::Ticket charge;
@@ -673,6 +701,60 @@ long commit(Edit& edit) {
 }
 }
 
+long open_boot_preview(const block::Device& device, unsigned number) {
+    auto* data = make<Data>();
+    if (!data)
+        return -TU_ENOMEM;
+    long error = -TU_ENOMEM;
+    if (charge(data->charge, sizeof(*data) + sizeof(partition::Preview))) {
+        data->preview = make<partition::Preview>();
+        if (data->preview)
+            error = data->preview->open(device, number);
+    }
+    if (error) {
+        destroy(data);
+        return error;
+    }
+    data->device = &device;
+    data->index = device.index;
+    data->candidate = number;
+    data->partition_bound = true;
+    data->sectors = data->preview->reader().sectors;
+    data->access = TU_STORAGE_READ | TU_STORAGE_WRITE;
+    return publish(data, checker_operations, checker_rights, TU_O_RDWR);
+}
+
+long read_boot_fstab(const block::Device& device, unsigned number, int preview,
+                     const vfs::BootTable& output) {
+    if (preview == -1) {
+        partition::ReadOnlyView view;
+        if (auto error = view.open_partition(device, number))
+            return error;
+        return vfs::boot_fstab(view.reader(), output);
+    }
+    vfs::Descriptor pin;
+    if (auto e = vfs::pin_description(*current_task()->process->files, preview, TU_RIGHT_READ, pin))
+        return e;
+
+    struct Drop {
+        vfs::File* file;
+
+        ~Drop() {
+            vfs::put(file);
+        }
+    } drop{pin.file};
+
+    if (pin.file->operations != &checker_operations)
+        return -TU_EINVAL;
+    auto& data = *static_cast<Data*>(pin.file->context);
+    if (!data.preview || data.device != &device || data.candidate != number)
+        return -TU_EXDEV;
+    Lock lock(data.gate);
+    if (!lock.held)
+        return -TU_EINTR;
+    return vfs::boot_fstab(data.preview->reader(), output);
+}
+
 long open_boot_check_partition(const storage::Volume& volume) {
     const auto& device = *volume.device;
     storage::Administration admission(device);
@@ -698,18 +780,7 @@ long open_boot_check_partition(const storage::Volume& volume) {
         destroy(data);
         return error;
     }
-    // Default CLOEXEC; only the forked checker child clears it. Ordinary
-    // storage broker writers retain their mandatory CLOEXEC policy.
-    static constexpr auto checker_operations = [] {
-        auto ops = data_operations;
-        ops.mandatory_cloexec = false;
-        ops.transferable = false;
-        return ops;
-    }();
-    return publish(data, checker_operations,
-                   TU_RIGHT_READ | TU_RIGHT_WRITE | TU_RIGHT_SEEK | TU_RIGHT_STAT | TU_RIGHT_SYNC |
-                       TU_RIGHT_IOCTL,
-                   TU_O_RDWR);
+    return publish(data, checker_operations, checker_rights, TU_O_RDWR);
 }
 
 long storage_control(uintptr_t address) {
@@ -718,7 +789,7 @@ long storage_control(uintptr_t address) {
     if (!copy_from(*process.space, &request, address, sizeof(request)))
         return -TU_EFAULT;
     if (request.version != TUNIX_STORAGE_VERSION || request.size != sizeof(request) ||
-        request.operation > TU_STORAGE_NARROW_UUID || request.reserved ||
+        request.operation > TU_STORAGE_NARROW_PARTUUID || request.reserved ||
         request.rights & ~TU_STORAGE_RIGHTS ||
         request.flags & ~(TU_STORAGE_READ | TU_STORAGE_WRITE))
         return -TU_EINVAL;
@@ -807,8 +878,10 @@ long storage_control(uintptr_t address) {
         return -TU_EINTR;
     if (parent && parent->partition && parent->generation != storage::revision(*device))
         return -TU_ESTALE;
-    if (request.operation == TU_STORAGE_NARROW_UUID) {
-        // Require a complete enrolled disk: scanning UUIDs must not disclose
+    if (request.operation == TU_STORAGE_NARROW_UUID ||
+        request.operation == TU_STORAGE_NARROW_LABEL ||
+        request.operation == TU_STORAGE_NARROW_PARTUUID) {
+        // Require a complete enrolled disk: scanning identifiers must not disclose
         // signatures outside a delegated extent. The normal NARROW checks
         // below still enforce the rights ceiling and outer descriptor rights.
         if (!parent || parent->partition || !(parent->scope.rights & TU_STORAGE_PROBE) ||
@@ -817,11 +890,17 @@ long storage_control(uintptr_t address) {
             request.rights & ~(TU_STORAGE_READ | TU_STORAGE_WRITE))
             return -TU_EPERM;
         const unsigned bytes = request.partition;
-        if ((bytes != 4 && bytes != 16) || request.flags || request.first || request.sectors ||
-            request.device != index + 1)
+        const bool label = request.operation == TU_STORAGE_NARROW_LABEL;
+        const bool part = request.operation == TU_STORAGE_NARROW_PARTUUID;
+        if (!bytes || bytes > sizeof(request.slots) ||
+            (!label && bytes != 16 && bytes != (part ? 5u : 4u)) || request.flags ||
+            request.first || request.sectors || request.device != index + 1)
             return -TU_EINVAL;
-        char selector[42] = "UUID=";
-        char* out = selector + 5;
+        char selector[sizeof("PARTUUID=00000000-0000-0000-0000-000000000000")];
+        const auto* prefix = label ? "LABEL=" : part ? "PARTUUID=" : "UUID=";
+        char* out = selector;
+        while (*prefix)
+            *out++ = *prefix++;
         const auto* id = reinterpret_cast<const uint8_t*>(request.slots);
         for (unsigned i = 0; i < sizeof(request.slots); ++i) {
             if (i >= bytes) {
@@ -829,7 +908,13 @@ long storage_control(uintptr_t address) {
                     return -TU_EINVAL;
                 continue;
             }
-            if (bytes == 4 ? i == 2 : i == 4 || i == 6 || i == 8 || i == 10)
+            if (label) {
+                if (!id[i])
+                    return -TU_EINVAL;
+                *out++ = static_cast<char>(id[i]);
+                continue;
+            }
+            if (bytes == 4 ? i == 2 : bytes == 5 ? i == 4 : i == 4 || i == 6 || i == 8 || i == 10)
                 *out++ = '-';
             constexpr char hex[] = "0123456789abcdef";
             *out++ = hex[id[i] >> 4];

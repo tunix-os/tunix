@@ -34,8 +34,8 @@ enum class Phase : unsigned {
     ahci_copy,
     page_alloc,
     file_retire,
-    ext2_group,       ///< Accounting self-test outer scope, not a production group-lock timer.
-    ext2_publication, ///< Accounting self-test inner scope.
+    ext2_group,       ///< Wait for an allocation group lease.
+    ext2_publication, ///< Wait for publication and dirty throttling.
     ext2_sync,
     ahci_worker,
     page_free,
@@ -52,6 +52,31 @@ enum class Phase : unsigned {
     file_read_prepare,   ///< Detached admission and canonical reservation CPU.
     file_write_prepare,  ///< Snapshot and asynchronous write submission CPU.
     file_write_complete, ///< Completion collection and version publication CPU.
+    jbd2_full,           ///< Descriptor log, commit, checkpoint and head advance.
+    jbd2_fast,           ///< Ordered data drain and sealed fast-commit record.
+    jbd2_checkpoint,     ///< Stable transaction to home and head advance.
+    jbd2_fence,          ///< Media flush, excluding the ordered dirty-file drain.
+    file_lifecycle,      ///< Wait to exclude mount-wide operations from this write.
+    file_domain_wait,    ///< Contended page-domain admission, across all operations.
+    file_prefill,        ///< Copy into unpublished cache frames under inode admission.
+    file_submit,         ///< Detached writeback copy and device submission.
+    file_read_fault,     ///< Fault on mapped file data or instructions.
+    file_write_fault,    ///< Fault on mapped file output, including upgrades.
+    user_direct,         ///< Completed no-fault user/cache copies, excluding admission.
+    // Namespace costs, including staged mutations and final orphan release.
+    vfs_open,
+    vfs_close,
+    vfs_rename,
+    vfs_unlink,
+    ext2_lookup,
+    ext2_create,
+    ext2_rename,
+    ext2_unlink,
+    ext2_ialloc,
+    ext2_insert,
+    ext2_store,
+    ext2_drop,
+    ext2_probe,
     count
 };
 constexpr unsigned banks = 9, phases = unsigned(Phase::count);

@@ -1,3 +1,6 @@
+#if !__STDC_HOSTED__
+#include <kernel/storage_profile.hpp>
+#endif
 #include <kernel/record_locks.hpp>
 #include <kernel/whole_file_lock.hpp>
 #include <kernel/event_set.hpp>
@@ -1524,6 +1527,9 @@ static long publish_alias(Files& files, int alias, unsigned flags, Reservation& 
 long open(Files& files, const Path& base, const char* name, unsigned flags,
           const security::Credentials* credentials, bool confined, unsigned creation_mode,
           unsigned mask, bool secure, MountNamespace* space) {
+#if !__STDC_HOSTED__
+    storage_profile::Scope profile(storage_profile::Phase::vfs_open);
+#endif
     constexpr unsigned allowed = TU_O_ACCMODE | TU_O_NONBLOCK | TU_O_APPEND | TU_O_DIRECTORY |
                                  TU_O_CLOEXEC | TU_O_CREAT | TU_O_EXCL | TU_O_TRUNC |
                                  TU_O_NOFOLLOW | TU_O_IMAGE | TU_O_IMAGE_SOURCE | TU_O_NOCTTY |
@@ -1623,7 +1629,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         if (file->operations->open)
             if (auto error = file->operations->open(*file, flags))
                 return error;
-        if ((flags & TU_O_TRUNC) && (node->node->mode & TU_S_IFMT) == TU_S_IFREG) {
+        if (!created && (flags & TU_O_TRUNC) && (node->node->mode & TU_S_IFMT) == TU_S_IFREG) {
             FileSizeLimit limit;
             if (auto error = truncate(*file, 0, limit))
                 return error;
@@ -1650,7 +1656,12 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         return 0;
     };
     long error;
-    {
+    if ((flags & (TU_O_CREAT | TU_O_EXCL)) == (TU_O_CREAT | TU_O_EXCL)) {
+        // Only a creation can succeed. Acquire the namespace writer once,
+        // avoiding a second walk of the same miss and its credentials.
+        NamespaceWrite topology(space, base);
+        error = prepare(true);
+    } else {
         NamespaceRead topology(space, base);
         error = prepare(false);
     }
@@ -1684,6 +1695,9 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
 }
 
 long close(Files& files, int fd) {
+#if !__STDC_HOSTED__
+    storage_profile::Scope profile(storage_profile::Phase::vfs_close);
+#endif
     if (fd < 0 || unsigned(fd) >= max_descriptors)
         return -TU_EBADF;
     service_binding::FilesChange enrollment(files);
@@ -1841,6 +1855,8 @@ long fcntl(Files& files, int fd, int command, uint64_t value) {
         const auto update_flags = [&]() -> long {
             if (value & ~(uint64_t(TU_O_ACCMODE) | TU_O_NONBLOCK | TU_O_APPEND | TU_O_SYNC))
                 return -TU_EINVAL;
+            if (file->append_only && !(value & TU_O_APPEND))
+                return -TU_EPERM;
             if (!lock(file->flags_lock))
                 return -TU_EINTR;
             __atomic_store_n(&file->flags,
@@ -1988,6 +2004,21 @@ long seek(File& file, int64_t offset, int origin) {
     int64_t old;
     if (!position_begin(file, old))
         return -TU_EINTR;
+    if (origin == TU_SEEK_DATA || origin == TU_SEEK_HOLE) {
+        long result;
+        const bool data = origin == TU_SEEK_DATA;
+        if (offset < 0)
+            result = -TU_ENXIO;
+        else if (file.operations->seek_range)
+            result = file.operations->seek_range(file, offset, data);
+        else {
+            tunix_stat metadata;
+            stat(file, metadata);
+            result = offset >= metadata.st_size ? -TU_ENXIO : data ? offset : metadata.st_size;
+        }
+        position_end(file, result < 0 ? old : result);
+        return result;
+    }
     tunix_stat metadata;
     stat(file, metadata);
     const int64_t base = origin == TU_SEEK_SET   ? 0

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise native filesystem utilities on disposable regular files and NVMe namespaces."""
-from qemu_platform import GUEST_MEMORY_MIB
+from qemu_platform import GUEST_MEMORY_MIB, native_wait_args, native_wait_profile
 import argparse
 import binascii
 import json
@@ -38,9 +38,11 @@ def dosfstools_tests(build, work):
     return out
 
 
-def boot(args, work, serial, volumes, command, marker, boot_image=None):
+def boot(args, work, serial, volumes, command, marker, boot_image=None, *, power_cut=False):
     """Start each guest with private OVMF variables and supplied volumes only."""
     qmp, qtest = work / 'qmp', work / 'qtest'
+    qmp.unlink(missing_ok=True)
+    qtest.unlink(missing_ok=True)
     log = ['-serial', 'file:' + str(serial), '-display', 'none', '-monitor', 'none']
     devices = ['-device', 'pcie-root-port,id=storageport,bus=pcie.0,addr=5,chassis=5,hotplug=off',
                '-device', 'nvme,id=storage,bus=storageport,addr=0,serial=TUNIXFS,max_ioqpairs=4,msix_qsize=5',
@@ -52,8 +54,8 @@ def boot(args, work, serial, volumes, command, marker, boot_image=None):
         devices += ['-drive', f'file={volume},format=raw,if=none,id=data{i},cache=writeback',
                     '-device', f'nvme-ns,drive=data{i},bus=storage,nsid={i + 1},shared=off,'
                                f'logical_block_size={sector},physical_block_size=4096']
-    argv = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm', '-cpu',
-            'host,migratable=off', '-smp', '4', '-m', str(GUEST_MEMORY_MIB), '-nic', 'none', '-no-reboot',
+    argv = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
+            *native_wait_args('host,migratable=off', native_wait_profile()), '-smp', '4', '-m', str(GUEST_MEMORY_MIB), '-nic', 'none', '-no-reboot',
             '-S', '-qmp', f'unix:{qmp},server=on,wait=off', '-qtest', f'unix:{qtest},server=on,wait=off',
             '-qtest-log', '/dev/null', *log, *devices, *uefi.flags(args, work)]
     def read():
@@ -67,7 +69,7 @@ def boot(args, work, serial, volumes, command, marker, boot_image=None):
                 if vm.poll() is not None or time.monotonic() >= end or '[panic]' in read():
                     raise RuntimeError('guest boot failed; see ' + str(serial))
                 time.sleep(.15)
-            if 'ext2 root active;' not in read():
+            if f'{args.root_fs} root active;' not in read():
                 raise RuntimeError('guest did not mount the disk root')
             initial = serial.stat().st_size
             keyboard = Keyboard(qmp)
@@ -87,6 +89,10 @@ def boot(args, work, serial, volumes, command, marker, boot_image=None):
                 time.sleep(.25)
             else:
                 raise RuntimeError('guest command timed out; see ' + str(serial))
+            if power_cut:
+                vm.kill()
+                vm.wait(timeout=10)
+                return
             keyboard.type_text('/bin/shutdown\n')
             if vm.wait(timeout=45):
                 raise RuntimeError('guest shutdown failed')
@@ -145,7 +151,7 @@ def check_fat(part, sector):
         raise RuntimeError('FAT proof file changed')
 
 
-def check_ext2(part, sector):
+def check_extended(part, sector, filesystem, stress):
     subprocess.run(['e2fsck', '-fn', part], check=True)
     data = subprocess.check_output(['debugfs', '-R', 'cat /proof.txt', part])
     acl = subprocess.check_output(['debugfs', '-R', 'ea_list /proof.txt', part])
@@ -153,8 +159,20 @@ def check_ext2(part, sector):
     flags = re.search(r'Flags: 0x([a-fA-F0-9]+)', indexed)
     if not flags or not (int(flags[1], 16) & 0x1000):
         raise RuntimeError('indexed directory flag missing after e2fsck -D')
-    if data != f'guest ext2 {sector}\n'.encode() or b'system.posix_acl_access' not in acl:
-        raise RuntimeError('ext2 data or named ACL missing')
+    if data != f'guest {filesystem} {sector}\n'.encode() or b'system.posix_acl_access' not in acl:
+        raise RuntimeError(f'{filesystem} data or named ACL missing')
+    if filesystem == 'ext4':
+        for index, mode in enumerate(('journal', 'writeback', 'ordered'), start=1):
+            # Both systems run the same unprivileged syscall workload. Compare
+            # stopped guest media independently of its page cache and checker.
+            reference = part.parent / f'expected-{mode}-{sector}'
+            subprocess.run([stress, reference, str(sector + index), '2048'], check=True)
+            data = subprocess.check_output(['debugfs', '-R', f'cat /stress-{mode}', part])
+            if data != reference.read_bytes():
+                raise RuntimeError(f'ext4 data={mode} mixed syscall data differs from Linux')
+            data = subprocess.check_output(['debugfs', '-R', f'cat /index/{mode}', part])
+            if data != bytes(4 << 20) + f'{mode}\n'.encode():
+                raise RuntimeError(f'ext4 data={mode} did not persist exact data')
 
 
 def check_install(args, work, vm, scratch, sector, part, token):
@@ -167,7 +185,7 @@ def check_install(args, work, vm, scratch, sector, part, token):
     if not root_uuid or not any(line.split() == ['multiboot2', '/boot/tunix.elf', 'root=' + selector]
                                 for line in grub.splitlines()):
         raise RuntimeError('installed GRUB entry does not select the destination filesystem UUID')
-    if not any(line.split()[:2] == [selector, '/'] for line in table.splitlines()):
+    if not any(line.split()[:3] == [selector, '/', args.root_fs] for line in table.splitlines()):
         raise RuntimeError('installed root fstab does not select the destination filesystem UUID')
     extract_partition(scratch, sector, 2, part)
     subprocess.run(['fsck.fat', '-n', part], check=True)
@@ -175,7 +193,7 @@ def check_install(args, work, vm, scratch, sector, part, token):
     # Remove the source namespace and bootstrap IDE disk. Fresh OVMF variables
     # force firmware to find the removable boot path on the installation itself.
     # Run one entry point from each port using the installed loader and DSOs.
-    # Only the newly populated ext2 root contains this boot's random token.
+    # Only the newly populated root contains this boot's random token.
     boot(args, work, vm / 'installed-only.serial', [(scratch, sector)],
          'export PATH=/usr/sbin:/usr/bin:/sbin:/bin; '
          'cmake --version && ctest --version && htop --version && fatlabel --version && '
@@ -184,13 +202,16 @@ def check_install(args, work, vm, scratch, sector, part, token):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('stage', choices=['fat', 'ext2', 'install'])
+    parser.add_argument('stage', choices=['fat', 'ext2', 'ext4', 'install'])
+    parser.add_argument('--install-fs', choices=root_image.FILESYSTEM_FEATURES,
+                        default=root_image.DEFAULT_FILESYSTEM)
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--overlay', type=Path, required=True)
     uefi.arguments(parser)
     args = parser.parse_args()
     build = args.build_dir.resolve()
     install = args.stage == 'install'
+    args.root_fs = args.install_fs if install else ('ext4' if args.stage == 'ext4' else 'ext2')
     vm = build / ('fs-install-vm' if install else 'fs-ports-vm')
     subprocess.run(['make', 'disk-uefi', 'root-programs', f'BUILD_DIR={vm}', 'ROOT_DISK=1',
                     'ROOT_TRANSPORT=nvme', 'BUSYBOX=1', 'BASH=0', 'SELF_TESTS=0', 'SCHED_DEBUG=0',
@@ -200,6 +221,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix='fs-ports-', dir=vm) as temporary:
         work = Path(temporary)
         fixtures = [(f'tests/fs-ports/{args.stage}.sh', 'usr/bin/fs-port-test')]
+        if args.stage == 'ext4':
+            for exe in ('extent-stress', 'namespace-stress'):
+                fixtures.append((build / 'fs-port-tests' / exe, 'usr/bin/' + exe, 0o755))
         if args.stage == 'fat':
             fixtures.append((dosfstools_tests(build, work), 'usr/share/dosfstools-tests.tar'))
         if args.stage == 'install':
@@ -207,26 +231,37 @@ def main():
             fixtures.append(('tests/toolchain/cmake-process.cmake', 'usr/share/cmake-process-test.cmake'))
         source = work / 'source.img'
         root_image.create(source, vm / 'userspace', shell='busybox', packages=args.overlay,
-                          login='autologin', fixture_files=fixtures, size_mb=3072 if install else 1536)
+                          login='autologin', fixture_files=fixtures, size_mb=3072 if install else 1536,
+                          filesystem=args.root_fs, workload_mb=256 if install else 0)
+        # Carry the source builder's inode and payload estimate through both
+        # guest partitioning and target capacity. Leave space for the ESP,
+        # GPT copies and alignment outside the root partition.
+        install_mib = (source.stat().st_size - root_image.FIRST) // root_image.MIB
         markers = {'fat': 'Native FAT utilities passed', 'ext2': 'Native ext2 utilities passed',
+                   'ext4': 'Native ext4 utilities passed',
                    'install': 'Native GRUB installation passed'}
         for sector in ((512,) if args.stage == 'install' else (512, 4096)):
             scratch = work / 'target.img'
             with scratch.open('wb') as out:
-                out.truncate((2432 if args.stage == 'install' else 384) << 20)
+                out.truncate(((install_mib + 384) if install else 384) * root_image.MIB)
             # Keep the input root pristine across independent sector-size runs.
             root = work / 'test-root.img'
             subprocess.run(['cp', '--reflink=auto', '--sparse=always', source, root], check=True)
+            if args.stage == 'ext4':
+                boot(args, work, vm / f'ext4-{sector}-prepare.serial', [(root, 512), (scratch, sector)],
+                     f'sh /usr/bin/fs-port-test {sector} prepare', 'Ready for unclean shutdown',
+                     vm / 'images/tunix-uefi.img', power_cut=True)
+                subprocess.run(['cp', '--reflink=auto', '--sparse=always', source, root], check=True)
             token = secrets.token_hex(12)
-            argument = token if args.stage == 'install' else str(sector)
+            argument = f'{token} {args.root_fs} {install_mib}' if install else str(sector)
             boot(args, work, vm / f'{args.stage}-{sector}.serial', [(root, 512), (scratch, sector)],
                  f'sh /usr/bin/fs-port-test {argument}', markers[args.stage], vm / 'images/tunix-uefi.img')
             part = work / 'partition.img'
             extract_partition(scratch, sector, 1, part)
             if args.stage == 'install':
                 check_install(args, work, vm, scratch, sector, part, token)
-            elif args.stage == 'ext2':
-                check_ext2(part, sector)
+            elif args.stage in ('ext2', 'ext4'):
+                check_extended(part, sector, args.stage, build / 'fs-port-tests/extent-stress-host')
             else:
                 check_fat(part, sector)
             print(f'PASS: {args.stage} native tools and host verification ({sector}-byte sectors)')

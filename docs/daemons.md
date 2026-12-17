@@ -75,6 +75,6 @@ checks for crontab file changes when it wakes.
 | Tunix boot or daemon restart | Run `@reboot` jobs once per Tunix boot. Init clears Cronie's marker after mounting the disk root. The marker survives daemon restarts. |
 
 `make -j32 test-daemons` and `make -j32 test-daemons-uefi` exercise the pinned
-packages on a disposable ext2 root. The fixture checks SNTP supervision, runit
+packages on a disposable disk root. The fixture checks SNTP supervision, runit
 restart and control, system and user table execution, credential drop, the
 per-boot marker, and forward and backward UTC steps.

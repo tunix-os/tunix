@@ -28,7 +28,7 @@ help:
 	  'make ports-plan       Explain demo package reuse and rebuilds without compiling' \
 	  'make port-build PORT=bash  Build/stage a package and its dependencies' \
 	  'make port-test PORT=bash   Execute its declared Tunix guest qualification' \
-	  'make demo PORTS="bash"    Add selected packages to the fresh ext2 root' \
+	  'make demo PORTS="bash"    Add selected packages to the fresh root' \
 	  'make live-usb         Build a standalone UEFI USB image with the demo userland' \
 	  'make test-sdk[-uefi]   Test SDK programs, shared libc and plugins in Tunix' \
 	  'make test-userland-tools[-uefi]  Test native archive/compression/text tools' \
@@ -65,11 +65,11 @@ help:
 	  'make test-keyboard-uefi  Validate PS/2 input and rendered framebuffer pixels' \
 	  'make test-login[-uefi]  Type first-boot setup, password changes and four VT logins' \
 	  'make test-user-service[-uefi]  Check native account/auth/store lifecycle' \
-	  'make demo             Fresh ext2 desktop with graphical login (root, empty password)' \
+	  'make demo             Fresh ext4 desktop with graphical login (root, empty password)' \
 	  'make demo DEMO_PANEL=waybar    Use the minimalist Waybar panel' \
 	  'make demo QEMU_GPU_OUTPUTS=1920x1080,1280x800   Try two virtual monitors' \
 	  'make run              Boot with host CPU features and KVM; serial in terminal' \
-	  'make run ROOT_DISK=1   Boot with a persistent separate ext2 root and recovery' \
+	  'make run ROOT_DISK=1   Persistent root and recovery (new images use ext4)' \
 	  'make root-check / root-repair  Check or explicitly repair an offline root image' \
 	  'make root-reset       Explicitly replace root data with newly built programs' \
 	  'make run-headless     Boot raw disk in terminal (Ctrl-a x exits)' \
@@ -79,6 +79,11 @@ help:
 	  'make test-nvme         Check kernel NVMe queues, DMA and containment (also -uefi)' \
 	  'make test-ahci         Check kernel SATA DMA, flush and containment (also -uefi)' \
 	  'make test-block        Check block request lifetime, queueing and cancellation' \
+	  'make test-ext4         Validate ext4 metadata, extent edits and journal encodings' \
+	  'make test-ext4-recovery  Replay simulated power losses with the host checker' \
+	  'make test-ext4-linux   Test both directions of Linux journal compatibility' \
+	  'make test-ext4-write   Guest I/O (EXT4_DATA=ordered, writeback or journal)' \
+	  'make test-ext4-tools   Native mkfs, fsck, resize, tuning and file stress' \
 	  'make test-queued-spinlock  Opt-in 16-thread host contention stress (CPU intensive)' \
 	  'make test-service-signing  Check Ed25519/SHA-512 records and build-key lifetime' \
 	  'make test-service-policy   Check compiled service-role ceilings and denial rules' \

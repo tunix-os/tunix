@@ -2,14 +2,14 @@
 
 The kernel owns VFS, filesystem, cache and block IO. Native `mount`, `umount` and
 `df` use typed namespace operations; they need no `/proc`, mtab or filesystem
-service. The same binaries are installed in `/bin` in recovery and fresh ext2
-roots. Existing disks require an explicit installation update.
+service. The same binaries are installed in `/bin` in recovery and on new
+disk roots. Existing disks require an explicit installation update.
 
 ## Commands and startup
 
 ```
 mount
-mount -t ext2 -o rw,nosuid,nodev disk0p2 /mnt/data
+mount -t ext4 -o rw,nosuid,nodev,data=ordered disk0p2 /mnt/data
 mount -t fat32 -o ro,noexec LABEL=SHARED /mnt/shared
 mount /mnt/data
 mount -a
@@ -33,8 +33,11 @@ are separate operations.
 Ambiguous selectors fail.
 
 Supported options are `ro/rw`, `nosuid/suid`, `noexec/exec`, `nodev/dev`,
-`auto/noauto`, `nofail/fail` and `defaults`. Unknown options fail. Stored ext2
-ownership/modes/ACLs remain authoritative; FAT uses its existing synthetic policy.
+`auto/noauto`, `nofail/fail` and `defaults`. Journaled ext4 also accepts
+`data=ordered|writeback|journal`, `fast_commit`, `nofast_commit` and
+`commit=N`. See [ext4 journal policy](ext4.md#journal-policy). Unknown
+options fail. Ext2 and ext4 store ownership, modes and ACLs. FAT uses
+a synthetic policy.
 Forced/lazy unmount, remount, loop images and bind subtrees are not provided.
 The existing shared/slave propagation graph applies to attachment edits;
 propagation configuration remains a trusted kernel API.
@@ -43,25 +46,29 @@ propagation configuration remains a trusted kernel API.
 
 ```
 # source       target     type  options                  dump pass
-tunix:9ab6cf97-de52-4bf1-8a6b-1200ee066002 / ext2 rw    0    1
+tunix:9ab6cf97-de52-4bf1-8a6b-1200ee066002 / ext4 rw    0    1
 UUID=<uuid>    /mnt/data  ext2  rw,nosuid,nodev           0    2
 LABEL=SHARED   /mnt/share fat32 ro,noauto,nofail          0    0
 ```
 
 Octal escapes such as `\040`, `\011` and `\134` encode field contents. A comment
-begins with `#` after whitespace. Files are bounded to 64 KiB/128 entries. The
-shared parser validates every entry, option and numeric field before any edit.
-Duplicate targets fail. The fifth field is reserved for dump. The sixth field selects the boot-time filesystem check pass.
+begins with `#` after whitespace. The kernel charges the boot snapshot to the
+caller's metadata budget using the inode size under the same read lease.
+The parser grows with the input and validates the entire table before any edit.
+Duplicate targets, allocation failure and invalid fields reject the table.
+The fifth field is reserved for dump. The sixth selects the boot-time check pass.
 
 | Pass | Boot behavior |
 | --- | --- |
-| 0 | Skip the check. |
+| 0 | Skip the general check. A writable ext4 mount still needs journal recovery. |
 | 1 | Conventional for root. When enabled, root is checked first. |
 | 2 | Conventional for other automatic mounts. |
 | Other positive values | Schedule nonroot checks by ascending pass number. Checks within a pass run serially. |
 
 `noauto` skips the volume. A failed `nofail` check skips its mount but permits
-boot to continue. Manual `mount` and `mount -a` do not run repairs.
+boot to continue. Manual mounts skip full checks. A writable ext4 mount
+that needs replay can run `e2fsck -p -E journal_only` through a separately
+authorized storage session and retry the refused mount.
 
 ### Boot and recovery
 
@@ -72,15 +79,22 @@ requires its authorized partition and device to match. Generated roots contain
 their own filesystem UUID and a pass-1 root row. The native installer writes
 the destination UUID after formatting.
 
-1. **Read the candidate table.** Signed init runs from the embedded root. Through a temporary read-only ext2 view, the kernel reads up to 64 KiB from the candidate's regular `/etc/fstab`. It validates layout and metadata even on an unclean volume.
-2. **Match and check root.** Init parses the entire file and verifies the root row selects the admitted candidate. If a check is requested, embedded static `e2fsck -p` runs on an exclusive partition-relative descriptor before activation. A legacy table without a root row uses pass zero and the profile's ext2 root.
-3. **Publish root.** On success the kernel mounts root with its configured options, devfs at `/dev` and the embedded tools at `/recovery`. Init uses the activation result to select disk services.
-4. **Check secondary mounts.** Init runs embedded `e2fsck -p` or `fsck.fat -a` as specified by the pass and options. Mount authority alone cannot open the checker descriptor. Signed init opens it CLOEXEC, enables inheritance for the checker child, and excludes overlapping mounts and raw writers until the descriptor retires.
+| Stage | What init does |
+| --- | --- |
+| Read policy | Signed init starts from embedded recovery. The kernel reads the candidate’s regular `/etc/fstab` through a temporary view. With an outstanding ext4 journal the checker first replays into private pages so the policy reflects committed changes. |
+| Check identity | Parse the complete table and require the root selector to match the admitted media. A legacy table without a root row can select the profile's ext2 root with pass zero. |
+| Check root | Run embedded `e2fsck -p` on an exclusive partition-relative descriptor for a requested check. For pass-zero ext4 use journal-only recovery. Read the recovered ext4 table again before activation. |
+| Publish root | Activate the configured root with devfs at `/dev` and the embedded tools at `/recovery`. Only a successful activation selects disk services. |
+| Check secondary mounts | Run embedded `e2fsck` or `fsck.fat` according to the pass and options. Check the active root before touching another disk. |
+
+Mount authority alone cannot open the boot checker descriptor. Signed init
+opens it CLOEXEC and enables inheritance for the checker child. Overlapping
+mounts and raw writers are excluded until the descriptor retires.
 
 | Check or admission outcome | Boot action |
 | --- | --- |
 | Clean or safely corrected | Continue to mount. |
-| Ext2 checker requests reboot | Invoke the normal reboot path. |
+| e2fsck requests reboot | Invoke the normal reboot path. |
 | Root table unreadable, selector ambiguous, operational failure or manual repair required | Keep the embedded console available for recovery. |
 | Required secondary check fails | Suppress optional services. Previously successful mounts stay available. |
 | Optional (`nofail`) check fails | Skip that mount and continue. |
@@ -136,7 +150,7 @@ A physical-medium session owns one validated partition catalog, metadata-cache
 identity and write epoch. Disjoint volume leases coexist, while overlapping
 leases and raw whole-medium writers are excluded. Compatible repeated mounts
 share one filesystem/inode cache. Dynamic disk backings use a common nonrecycled
-identity allocator, so repeated FAT/ext2 mount cycles cannot collide across
+identity allocator, so repeated filesystem mount cycles cannot collide across
 filesystem types. Readonly aliases of writable backing are
 attachment restrictions; upgrading an initially readonly backing requires a
 future remount implementation. Managed instances are bounded to 32, in addition
@@ -153,7 +167,7 @@ sibling filesystem's dirty bytes. Physical transport/cache failures remain
 medium-wide. Hotplug and external writers are outside this ownership model.
 
 `df` uses `statvfs` and the namespace snapshot without forcing writeback. Ext2
-available blocks exclude reserved space even for root. FAT reports allocatable
+and ext4 available blocks exclude reserved space even for root. FAT reports allocatable
 clusters and actual free clusters: writable counts are maintained by the
 mutator; readonly mounts scan the FAT once and cache the result. FAT has no fixed
 inode pool, represented by `UINT64_MAX` and displayed as unavailable. Unsupported
@@ -166,12 +180,16 @@ pseudo-filesystems are skipped by default; `df -a` displays unavailable columns.
 `test-fstab` runs the production parser under ASan/UBSan. `test-partition-io`
 checks shared epochs, overlap refusal, retained read-only slices and two canonical
 domains on opposite sides of a shared physical page, with host byte comparison.
-`test-mount-fs[-uefi]` uses a disposable ext2/FAT32 same-disk fixture. It exercises
+`test-mount-fs[-uefi]` uses a disposable ext4/FAT32 disk (or ext2/FAT32 with `ROOT_FS=ext2`). It exercises
 startup UUID/LABEL resolution, noauto/nofail, repeated mount -a, backing reuse,
 capability attenuation, confinement, busy refusal, readonly policy, df and
 persistent reopen.
 
 Host e2fsck/fsck.fat and direct payload reads verify results.
+`test-ext4-root[-uefi]` covers crash recovery in each data mode, pass-zero
+replay and a journaled change to the root selector. See the
+[recovery matrix](ext4-validation.md).
+
 `test-boot-fsck[-uefi]` additionally starts with unclean ext2 and FAT32 volumes and exercises the embedded checkers. `test-root-recovery[-uefi]` checks dirty-root repair and persistence. It also verifies that pass-zero and mismatched-root refusals preserve both disks.
 All fixtures operate on regular temporary files and never format host disks.
 

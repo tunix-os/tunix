@@ -33,9 +33,53 @@ static const struct wlr_buffer_impl title_impl = {
     .end_data_ptr_access = title_unlock,
 };
 
+// GTK 3 negotiates via KDE's surface protocol. The request can precede
+// the xdg role or arrive after the first configure. Resolve it once, then
+// sample its mode at surface commits without scanning other windows.
+static void legacy_destroy(struct wl_listener *listener, void *data) {
+    (void)data;
+    struct View *view = wl_container_of(listener, view, legacy_destroy);
+    wl_list_remove(&listener->link);
+    view->legacy_frame = NULL;
+}
+
+static void attach_frame(struct View *view, struct wlr_server_decoration *frame) {
+    if (view->legacy_frame)
+        return;
+    view->legacy_frame = frame;
+    subscribe(&frame->events.destroy, &view->legacy_destroy, legacy_destroy);
+}
+
+void new_legacy_frame(struct wl_listener *listener, void *data) {
+    (void)listener;
+    struct wlr_server_decoration *frame = data;
+    struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(frame->surface);
+    if (xdg && xdg->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL && xdg->data) {
+        struct wlr_scene_tree *content = xdg->data;
+        if (content->node.data)
+            attach_frame(content->node.data, frame);
+    }
+}
+
+void find_legacy_frame(struct View *view) {
+    if (view->legacy_frame || view->decoration)
+        return;
+    struct wlr_server_decoration *frame;
+    wl_list_for_each(frame, &view->desktop->legacy_frames->decorations, link) {
+        if (frame->surface == view->toplevel->base->surface) {
+            attach_frame(view, frame);
+            break;
+        }
+    }
+}
+
 bool framed(const struct View *view) {
-    return view->decoration && !is_fullscreen(view) && !view->background &&
-           view->decoration->current.mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+    if (is_fullscreen(view) || view->background)
+        return false;
+    if (view->decoration)
+        return view->decoration->current.mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+    return view->legacy_frame &&
+           view->legacy_frame->mode == WLR_SERVER_DECORATION_MANAGER_MODE_SERVER;
 }
 
 int button_left(const struct DecorationTheme *theme, int width, int index) {
@@ -163,6 +207,18 @@ static void paint_title(struct View *view, int width, int height) {
 
     for (int i = 0; i < BUTTON_COUNT; ++i) {
         const int center = button_left(theme, width, i) + height / 2;
+        // Inset the visible keycap without shrinking its full-height hit target.
+        if (theme->style != APPEARANCE_CLASSIC) {
+            const int left = center - height / 2 + 2, right = left + height - 5;
+            const uint32_t edge = title_ink(theme->ink, 52);
+            const uint32_t face = title_ink(theme->ink, 11);
+            for (int y = 3; y < height - 3; ++y) {
+                for (int x = left < start ? start : left; x <= right && x < end; ++x) {
+                    const bool rim = x == left || x == right || y == 3 || y == height - 4;
+                    image->pixels[(size_t)y * span + x - start] = rim ? edge : face;
+                }
+            }
+        }
         for (int y = -4; y <= 4; ++y)
             for (int x = -4; x <= 4; ++x) {
                 const bool ink = theme->buttons[i] == CLOSE      ? (x == y || x == -y)
@@ -423,7 +479,7 @@ void load_decoration_theme(struct Desktop *desktop) {
     theme->style = desktop->appearance.style;
     if (theme->style == APPEARANCE_TRACE) {
         theme->border = 1;
-        theme->title_height = 21;
+        theme->title_height = 23;
     } else if (theme->style == APPEARANCE_VECTOR) {
         theme->border = 2;
         theme->title_height = 24;

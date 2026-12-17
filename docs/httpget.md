@@ -49,8 +49,8 @@ zone IDs are unsupported.
 
 `make demo` defaults to QEMU user-mode networking (NAT, with no host
 interface/route changes). Its fresh root enables DHCP to acquire the address,
-gateway and DNS servers. The fresh ext2 root defaults
-to 16 GiB, providing room for ISO downloads:
+gateway and DNS servers. The default 16 GiB [ext4 root](ext4.md)
+provides room for ISO downloads.
 
 ```sh
 make demo
@@ -129,7 +129,7 @@ timeouts, existing partial-file refusal, URL injection and original-file preserv
 
 `make test-httpget-live` and `test-httpget-live-uefi` fetch an 8 MiB binary through
 QEMU NAT, the protected NIC driver, `network-srv`, libc and the native client into
-an ext2 `/home` file. They also test chunked output and truncated-response refusal,
+a file under `/home`. They also test chunked output and truncated-response refusal,
 then read back exact bytes after stopping the VM and run e2fsck. The peer listens
 only on the host loopback interface; these tests do not fetch an external ISO or
 qualify multi-gigabyte transfers or a physical NIC.
@@ -224,7 +224,7 @@ Increase the fixture payload with `HTTPGET_SIZE_MIB` (1–256, default 8):
 make test-httpget-live HTTPGET_PROFILE=1 HTTPGET_SIZE_MIB=64 IOMMU_TEST_VENDOR=amd
 ```
 
-The fixture enlarges its disposable ext2 image to accommodate replacement files.
+The fixture enlarges its disposable root image to accommodate replacement files.
 Profile mode also records three Linux curl samples from the same HTTP peer,
 outside guest timings, in `httpget-linux-baseline.json`.
 
@@ -314,6 +314,6 @@ netcat -w 10 192.168.1.104 8772 < /var/log/kernel-00.log
 Retain disk logs until the receiving host verifies the byte count/hash. This
 ordinary socket client follows the same service-backed libc dispatch as
 `httpget`; it requires no privileged NIC or filesystem grants. Both embedded
-recovery and fresh/updated ext2 root images include it. `make test-netcat` checks
+recovery and new or updated disk images include it. `make test-netcat` checks
 binary duplex transfer, EOF ordering, early peer FIN, timeouts and errors using
 the production relay against host TCP sockets. Native testing is separate.

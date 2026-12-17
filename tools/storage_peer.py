@@ -1,70 +1,66 @@
 #!/usr/bin/env python3
 """Run the shared fsbench source in disposable Linux/FreeBSD VMs, never host mounts."""
-from qemu_platform import GUEST_MEMORY_MIB
+from qemu_platform import GUEST_MEMORY_MIB, native_wait_profile, native_wait_args
+from root_image import FILESYSTEM_FEATURES, copy_sparse
+from storage_linux import initramfs
+from storage_workload import check_report, verify_files, workload
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import time
 from smoke import LOCAL_QEMU
 from qemu_affinity import Qmp, host_topology, validate_pins, pin_vcpus, pin_helpers, verify_affinity
 from prepare_freebsd_tcp_peer import NAME, IMAGE_SHA256, digest
-from httpget_fixture import verify_storage_pattern
 
 SOURCE = Path('userspace/tools/fsbench.cpp')
-COMMANDS = '''
-/fsbench /mnt/bench 8
-/fsbench /mnt/bench2 8
-for n in 1 2 3; do
-    /fsbench /mnt/bench 8 read & a=$!
-    /fsbench /mnt/bench2 8 read & b=$!
-    wait "$a"
-    wait "$b"
-done
-/fsbench /mnt/overwrite 2 overwrite
-/fsbench /mnt/parallel1 2 & a=$!
-/fsbench /mnt/parallel2 2 & b=$!
-wait "$a"
-wait "$b"
-/fsbench /mnt/reclaim 8 remove
-/fsbench /mnt/orphan 8 orphan
-/fsbench /mnt/truncated 8 truncate
-sync
-'''
 
 
 def run(args):
     if args.serial_io and (args.os != 'linux' or args.transport != 'ahci'):
         raise ValueError('--serial-io is a Linux AHCI comparison control')
-    if not 0 <= args.large <= 4096:
-        raise ValueError('--large must be 0..4096 MiB')
-    commands = COMMANDS.replace('/mnt/reclaim 8 remove', f'/mnt/reclaim {args.large or 8} remove')
-    if args.large:
-        commands = commands.replace('sync\n', f'/fsbench /mnt/large {args.large}' + (' profile' if args.profile_large else '') + '\nsync\n')
-    size_mb = max(128, args.large + max(128, args.large // 4))
+    if args.volume_mib < 0:
+        raise ValueError('--volume-mib cannot be negative')
+    if args.large < 0:
+        raise ValueError('--large cannot be negative')
+    if args.format == 'ext4' and (args.os != 'linux' or args.filesystem != 'ext4'):
+        raise ValueError('a journaled ext4 peer requires Linux and --filesystem ext4')
+    if args.streams and (not 0 < args.streams <= args.large or args.large % args.streams
+                         or args.profile_large):
+        raise ValueError('streams require divisible total MiB without phase profiling')
+    if args.data and args.format != 'ext4':
+        raise ValueError('data mode applies to journaled ext4 only')
+    if args.sync4k and not args.streams:
+        raise ValueError('sync4k requires --streams')
+    if args.mixed and (not args.large or args.streams or args.profile_large):
+        raise ValueError('mixed requires a separate positive --large workload')
+    commands = workload(args.large, args.profile_large, args.streams, mixed=args.mixed, sync4k=args.sync4k)
+    size_mb = max(args.volume_mib, 256 if args.format == 'ext4' else 128,
+                  args.large * 5 + 64 if args.mixed else args.large + max(128, args.large // 4))
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    pins, helpers = [1, 2], [0, 8, 16, 24]
+    pins, helpers = args.vcpu_pins, args.helper_cpus
     validate_pins(pins, helpers, host_topology())
     with tempfile.TemporaryDirectory(prefix='tunix-storage-peer-') as temporary:
         work = Path(temporary)
         disk = work / 'data.raw'
         with disk.open('wb') as f:
             f.truncate(size_mb << 20)
-        subprocess.run(['mke2fs', '-q', '-F', '-t', 'ext2', '-b', '4096', '-O',
-                        'none,filetype,sparse_super,large_file', str(disk)], check=True)
+        subprocess.run(['mke2fs', '-q', '-F', '-t', args.format, '-b', '4096', '-O',
+                        FILESYSTEM_FEATURES['ext4'] if args.format == 'ext4' else
+                        'none,filetype,sparse_super,large_file', '-m', '0', str(disk)], check=True)
         trace_events = (['pci_nvme_io_cmd', 'pci_nvme_read', 'pci_nvme_write', 'pci_nvme_enqueue_req_completion'] if args.transport == 'nvme' else ['ide_bus_exec_cmd', 'execute_ncq_command_read', 'execute_ncq_command_write', 'ncq_finish'])
         events = work / 'trace-events'
         events.write_text('\n'.join(trace_events) + '\n')
         qmp, serial = work / 'qmp', output / f'{args.os}.serial'
         serial.unlink(missing_ok=True)
         command = ['taskset', '-c', ','.join(map(str, helpers)), str(LOCAL_QEMU),
-                   '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm', '-cpu',
-                   'host,migratable=off', '-smp', '2', '-m', str(GUEST_MEMORY_MIB), '-display', 'none',
+                   '-machine', 'q35,kernel-irqchip=split', '-accel', 'kvm',
+                   *native_wait_args('host,migratable=off', native_wait_profile()), '-smp', str(len(pins)), '-m', str(args.memory_mib), '-display', 'none',
+                   *(['-mem-prealloc'] if args.preallocate_memory else []),
                    '-monitor', 'none', '-serial', f'file:{serial}', '-nic', 'none',
                    '-trace', f'events={events},file={output / (args.os + ".trace")}',
                    '-qmp', f'unix:{qmp},server=on,wait=off', '-S', '-no-reboot', '-no-shutdown',
@@ -78,52 +74,28 @@ def run(args):
             command += ['-device', 'ich9-ahci,id=storage,bus=storageport,addr=0',
                         '-device', 'ide-hd,drive=data,bus=storage.0,logical_block_size=512,physical_block_size=4096']
         metadata = {'os': args.os, 'transport': args.transport, 'fsbench_sha256': hashlib.sha256(SOURCE.read_bytes()).hexdigest(),
-                    'commands': commands, 'disk_mib': size_mb, 'serial_io': args.serial_io, 'trace_events': trace_events, 'memory': '1G', 'vcpu_count': 2,
-                    'format': 'ext2 4096-byte blocks, filetype/sparse_super/large_file; no journal'}
+                    'preallocate_memory': args.preallocate_memory,
+                    'commands': commands, 'disk_mib': size_mb, 'serial_io': args.serial_io, 'trace_events': trace_events, 'memory': f'{args.memory_mib}M', 'vcpu_count': len(pins), 'data': args.data,
+                    'format': ('ext4 4096-byte blocks, ' + FILESYSTEM_FEATURES['ext4'] if args.format == 'ext4'
+                               else 'ext2 4096-byte blocks, filetype/sparse_super/large_file; no journal')}
         if args.os == 'linux':
             kernel = args.kernel.resolve()
-            version = kernel.name.removeprefix('vmlinuz-')
-            root = work / 'initroot'
-            for directory in ('bin', 'dev', 'proc', 'sys', 'mnt', 'modules', 'tmp'):
-                (root / directory).mkdir(parents=True)
-            shutil.copy2('/bin/busybox', root / 'bin/busybox')
-            (root / 'bin/sh').symlink_to('busybox')
+            benchmark = work / 'fsbench'
             subprocess.run(['g++', '-static', '-std=c++20', '-O2', '-DFSBENCH_STANDALONE',
-                            str(SOURCE), '-o', str(root / 'fsbench')], check=True)
-            modules = []
-            for driver in (() if args.builtin_kernel else ('8250', 'ahci', 'sd_mod', 'nvme')):
-                lines = subprocess.check_output(['modprobe', '--set-version', version,
-                                                  '--show-depends', driver], text=True)
-                for line in lines.splitlines():
-                    if not line.startswith('insmod '):
-                        continue
-                    source = Path(line.split()[1])
-                    target = root / 'modules' / source.name.removesuffix('.zst')
-                    if target.name in modules:
-                        continue
-                    with target.open('wb') as f:
-                        subprocess.run(['zstd', '-dc', str(source)], stdout=f, check=True)
-                    modules.append(target.name)
-            script = '#!/bin/sh\nset -eu\nexport PATH=/bin\n/bin/busybox --install -s /bin\n'
-            script += 'mount -t proc proc /proc\nmount -t sysfs sys /sys\nmount -t devtmpfs dev /dev\n'
-            script += ''.join(f'insmod /modules/{name}\n' for name in modules)
+                            str(SOURCE), '-o', str(benchmark)], check=True)
             device = 'nvme0n1' if args.transport == 'nvme' else 'sda'
-            script += f'exec > /dev/ttyS0 2>&1\nsleep 2\nuname -a\nmount -t {args.filesystem} /dev/{device} /mnt\ncat /proc/mounts\n'
+            options = f'-o data={args.data} ' if args.data else ''
+            script = f'mount {options}-t {args.filesystem} /dev/{device} /mnt\ncat /proc/mounts\n'
             if args.serial_io:
                 script += 'echo 64 > /sys/block/sda/queue/max_sectors_kb\necho 64 > /sys/block/sda/queue/read_ahead_kb\n'
             script += f'echo QUEUE_DEPTH\ncat /sys/block/{device}/device/queue_depth || true\necho MAX_SECTORS_KB\ncat /sys/block/{device}/queue/max_sectors_kb\necho READ_AHEAD_KB\ncat /sys/block/{device}/queue/read_ahead_kb\ncat /proc/diskstats\necho STORAGE_PEER_BEGIN\n'
             script += commands + '\ncat /proc/diskstats\numount /mnt\necho STORAGE_PEER_PASS\npoweroff -f\n'
-            (root / 'init').write_text(script)
-            (root / 'init').chmod(0o755)
-            archive = work / 'init.cpio'
-            names = '\n'.join(['.'] + [str(p.relative_to(root)) for p in root.rglob('*')]) + '\n'
-            with archive.open('wb') as f:
-                subprocess.run(['cpio', '-o', '-H', 'newc'], cwd=root, input=names.encode(), stdout=f, check=True)
+            archive = initramfs(work, kernel, script, [benchmark], args.builtin_kernel)
             command += ['-kernel', str(kernel), '-initrd', str(archive), '-append',
                         'console=ttyS0 rdinit=/init panic=-1 amd_iommu=on iommu.strict=1' + (' libata.force=noncq' if args.serial_io else '')]
             metadata['kernel'] = str(kernel)
             metadata['kernel_sha256'] = digest(kernel)
-            metadata['driver'] = args.filesystem if args.builtin_kernel else 'ext4 compatibility driver for ext2 (host kernel configuration)'
+            metadata['driver'] = args.filesystem if args.builtin_kernel or args.format == 'ext4' else 'ext4 compatibility driver for ext2 (host kernel configuration)'
             metadata['builtin_kernel'] = args.builtin_kernel
         else:
             image = (args.freebsd / NAME.removesuffix('.xz')).resolve()
@@ -166,8 +138,7 @@ def run(args):
                         began = True
                     if 'STORAGE_PEER_PASS' in text:
                         affinity['measurement_end'] = verify_affinity(process, affinity)
-                        if text.count('fsbench: verified') != 14 + bool(args.large):
-                            raise RuntimeError('Incomplete storage workload')
+                        check_report(text, args.large, args.streams, args.mixed, args.sync4k)
                         break
                     if process.poll() is not None:
                         raise RuntimeError('Peer exited before completion')
@@ -180,30 +151,39 @@ def run(args):
                 process.wait(timeout=10)
         with (output / f'{args.os}.fsck.txt').open('w') as f:
             subprocess.run(['e2fsck', '-fn', str(disk)], stdout=f, stderr=subprocess.STDOUT, check=True)
-        files = [('bench', 8, False), ('bench2', 8, False), ('overwrite', 2, True),
-                 ('parallel1', 2, False), ('parallel2', 2, False), ('truncated', 0, False)]
-        if args.large:
-            files.append(('large', args.large, args.profile_large))
-        for name, size, alternate in files:
-            extracted = work / (name + '.bytes')
-            subprocess.run(['debugfs', '-R', f'dump /{name} {extracted}', str(disk)],
-                           check=True, capture_output=True)
-            data = extracted.read_bytes()
-            if len(data) != size << 20 or not verify_storage_pattern(data, alternate):
-                raise RuntimeError(f'{name}: persisted bytes differ')
+        verify_files(disk, '', args.large, args.profile_large, args.streams, args.mixed)
         # Preserve the disposable filesystem for exact independent byte checks.
-        shutil.copyfile(disk, output / f'{args.os}.ext2.raw')
-        print(f'PASS: {args.os} matched source/workload, affinity and clean ext2')
+        with tempfile.TemporaryDirectory(dir=output) as staging:
+            saved = Path(staging) / 'peer.raw'
+            with disk.open('rb') as src, saved.open('xb') as dst:
+                copy_sparse(src, dst, 0, 0)
+            saved.replace(output / f'{args.os}.{args.format}.raw')
+        print(f'PASS: {args.os} matched source/workload, affinity and clean {args.format}')
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--os', choices=('linux', 'freebsd'), required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--transport', choices=('ahci', 'nvme'), default='ahci')
+    parser.add_argument('--format', choices=('ext2', 'ext4'), default='ext2', help='on-disk format')
     parser.add_argument('--filesystem', choices=('ext2', 'ext4'), default='ext2')
     parser.add_argument('--builtin-kernel', action='store_true', help='All guest drivers built in; no host modules')
     parser.add_argument('--serial-io', action='store_true', help='Linux: no NCQ, 64-KiB request/readahead ceiling')
     parser.add_argument('--profile-large', action='store_true')
+    parser.add_argument('--memory-mib', type=int, default=GUEST_MEMORY_MIB,
+                        choices=range(128, 65537), metavar='MiB')
+    parser.add_argument('--preallocate-memory', action='store_true',
+                        help='Populate guest RAM before measurement to separate host demand faults')
+    parser.add_argument('--volume-mib', type=int, default=0, metavar='MiB',
+                        help='Minimum disposable fsbench filesystem size, independent of workload')
+    parser.add_argument('--streams', type=int, default=0)
+    parser.add_argument('--sync4k', action='store_true')
+    parser.add_argument('--mixed', action='store_true')
+    parser.add_argument('--data', choices=('ordered', 'writeback', 'journal'))
+    def cpus(s):
+        return [int(cpu) for cpu in s.split(',')]
+    parser.add_argument('--vcpu-pins', type=cpus, default=[1, 2])
+    parser.add_argument('--helper-cpus', type=cpus, default=[0, 8, 16, 24])
     parser.add_argument('--large', type=int, default=0, help='Additional MiB file and same-sized remove case')
     parser.add_argument('--kernel', type=Path, default=Path('/boot/vmlinuz-' + os.uname().release))
     parser.add_argument('--freebsd', type=Path, default=Path('build/network-peers'))

@@ -1,4 +1,5 @@
 #include <kernel/partition_view.hpp>
+#include <kernel/partition_preview.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/vfs.hpp>
@@ -117,6 +118,29 @@ void self_test() {
                 block::Error::busy); // The final slice still owns admission.
         require(metadata().lease == read_lease);
         alias.reset();
+        require(!metadata().flags);
+
+        // Replay on a private descriptor. A full page, a crossing edit
+        // and the last partial page share a lifetime but never reach media.
+        {
+            Preview preview;
+            require(!preview.open(device, 1));
+            require(competitor.open_partition(device, 1) == -TU_EBUSY);
+            auto& bytes = state->bytes;
+            __builtin_memset(bytes, 0x3a, 4096);
+            require(!preview.transfer(0, bytes, 4096, true));
+            __builtin_memset(bytes, 0x58, 12);
+            require(!preview.transfer(4090, bytes, 12, true));
+            require(!preview.transfer(8192 + 1, bytes, 12, true));
+            require(preview.transfer(17 * 512 - 1, bytes, 2, true) == -TU_EINVAL);
+            const auto view = preview.reader();
+            require(view.read(view.context, 0, bytes, sizeof(bytes)));
+            for (unsigned j = 0; j < sizeof(bytes); ++j)
+                require(bytes[j] == (j < 4090 ? 0x3a : j < 4102 ? 0x58 : uint8_t(j * 17)));
+            require(view.read(view.context, 8192, bytes, 512));
+            for (unsigned j = 0; j < 512; ++j)
+                require(bytes[j] == (j && j <= 12 ? 0x58 : uint8_t(j * 17)));
+        }
         require(!metadata().flags);
 
         // Last-owner release permits writes again. Restore the disposable sector
@@ -493,6 +517,7 @@ void self_test() {
             "partition-test: shared media, disjoint volumes, overlap refusal and retained readonly slices passed\n");
         cache::release(backing);
     }
+    console::write("partition-test: private full, crossing and partial replay pages passed\n");
     console::write(
         "partition-test: selective sync, completed dependencies and fallback closure passed\n");
     state->~State();

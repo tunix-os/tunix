@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host root-image preservation, atomic reset and real ext2 completeness checks."""
+"""Host root-image preservation, atomic reset and ext2 and ext4 completeness checks."""
 import fcntl
 import importlib.util
 from pathlib import Path
@@ -18,12 +18,12 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 
 
-def check_fstab_uuid(volume):
+def check_fstab_uuid(volume, filesystem='ext2'):
     with volume.open('rb') as root:
         root.seek(1024 + 104)
         volume_uuid = uuid.UUID(bytes=root.read(16))
     fstab = module.command('debugfs', '-R', 'cat /etc/fstab', str(volume)).stdout.decode()
-    assert any(row.split() == [f'tunix:{volume_uuid}', '/', 'ext2', 'rw', '0', '1'] for row in fstab.splitlines())
+    assert any(row.split() == [f'tunix:{volume_uuid}', '/', filesystem, 'rw', '0', '1'] for row in fstab.splitlines())
 
 
 with tempfile.TemporaryDirectory() as name:
@@ -75,6 +75,8 @@ with tempfile.TemporaryDirectory() as name:
                 raise AssertionError('accepted an unclean filesystem after successful fsck')
             assert image.read_bytes() == disk
     def repaired(command):
+        if command[:2] == ['e2fsck', '-fn']:
+            return subprocess.CompletedProcess(command, 0)
         assert command[:2] == ['e2fsck', '-fy']
         with Path(command[2]).open('r+b') as volume:
             volume.seek(1024 + 58)
@@ -163,7 +165,7 @@ with tempfile.TemporaryDirectory() as name:
         else:
             raise AssertionError('accepted invalid root size')
         assert image.read_bytes() == b'old demo data'
-    module.create(image, programs, 'busybox', replace=True, include_bash=True, size_mb=256, network='user', packages=packages)
+    module.create(image, programs, 'busybox', replace=True, include_bash=True, size_mb=256, network='user', packages=packages, filesystem='ext2')
     assert image.stat().st_size == module.FIRST + 256 * 1024 * 1024
     with image.open('rb') as disk:
         disk.seek(454)
@@ -173,6 +175,7 @@ with tempfile.TemporaryDirectory() as name:
         volume = directory / 'volume'
         volume.write_bytes(disk.read())
     check_fstab_uuid(volume)
+    assert module.volume_state(image, module.FIRST) == ('ext2', True)
     login = module.command('debugfs', '-R', 'cat /etc/login.conf', str(volume)).stdout
     assert login == b'mode=firstboot\n'
     public = module.command('debugfs', '-R', 'cat /etc/passwd', str(volume)).stdout
@@ -242,10 +245,26 @@ with tempfile.TemporaryDirectory() as name:
     # A second fresh build must pick up changed binary bytes, even with a disk
     # already present. A failed verification must leave that disk untouched.
     (programs / 'terminal-srv.elf').write_bytes(b'new terminal')
+    assert module.DEFAULT_FILESYSTEM == 'ext4'
+    module.validate_root_options('ext4', 'rw,data=writeback,fast_commit')
+    module.validate_root_options('ext4', 'data=journal,fast_commit,nofast_commit')
+    for fs, options in (('ext4', 'data=journal,fast_commit'), ('ext2', 'commit=1'),
+                        ('ext4', 'commit=16777216'), ('ext4', 'rw,,exec'), ('ext4', 'noauto')):
+        try:
+            module.validate_root_options(fs, options)
+        except ValueError:
+            continue
+        raise AssertionError(f'accepted invalid root options {fs} {options}')
     module.create(image, programs, 'busybox', replace=True)
+    assert module.volume_state(image, module.FIRST) == ('ext4', True)
+    module.check(image)
+    module.check(image, True)
     old = image.read_bytes()
     volume.write_bytes(old[module.FIRST:])
-    check_fstab_uuid(volume)
+    check_fstab_uuid(volume, 'ext4')
+    header = module.command('dumpe2fs', '-h', str(volume)).stdout
+    for feature in (b'has_journal', b'extent', b'metadata_csum', b'orphan_file', b'fast_commit'):
+        assert feature in header
     login = module.command('debugfs', '-R', 'cat /etc/login.conf', str(volume)).stdout
     assert login == b'mode=firstboot\n'
     public = module.command('debugfs', '-R', 'cat /etc/passwd', str(volume)).stdout

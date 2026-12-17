@@ -85,12 +85,11 @@ ordinary faults populate the pages outside the topology writer. Failed requests
 return their new charge. Unmap releases the corresponding charge and ordinary
 COW replacements retain the virtual lock.
 
-File cache reclaim distinguishes
-pressure from explicit storage-layout invalidation. Ext2 writes and allocation
-that add extents retain the canonical frame and its translations. Ext2 and FAT32
-keep the surviving partial page resident when changing EOF, including changes
-to its sector ownership. Pages entirely beyond EOF lose their backing and
-fault as usual.
+Memory pressure can evict a file page whose storage layout remains valid.
+A file edit can also change the layout while retaining a resident frame.
+Ext2 and ext4 validate surviving sector mappings before adding backing.
+Ext4, ext2 and FAT32 retain a resident partial page when changing EOF.
+Whole pages beyond the new EOF lose their backing.
 
 `MCL_FUTURE` charges new anonymous, file, shared and executable mappings, and
 main-stack growth. Accessible extents populate before the mapping call returns.

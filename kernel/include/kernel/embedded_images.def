@@ -1,4 +1,4 @@
-// Shared inventory of the immutable recovery files and fresh ext2 root files.
+// Shared inventory of the immutable recovery files and fresh disk root files.
 // Slot/inode numbers preserve the embedded VFS identities. Parent 1 is /bin;
 // parent 11 is /lib; nested directory entries below name their parents. The final argument names the userspace build artifact.
 DIRECTORY(60, 117, 0, "sbin")
@@ -88,7 +88,7 @@ IMAGE(90, 147, 60, "boot-e2fsck", tunix_boot_ext, "boot-e2fsck")
 IMAGE(91, 148, 60, "boot-fsck.fat", tunix_boot_fat, "boot-fsck.fat")
 #endif
 
-// Read-only PCI ID database shared by the embedded and ext2 roots.
+// Read-only PCI ID database shared by the embedded and disk roots.
 DATA(92, 149, 66, "pci.ids", tunix_pci_ids, "data/pci/pci.ids")
 
 IMAGE(93, 150, 1, "sntp", tunix_process, "process.elf")
@@ -101,3 +101,4 @@ IMAGE(97, 154, 60, "display-srv", tunix_display_policy, "display-srv.elf")
 IMAGE(98, 155, 1, "clear", tunix_process, "process.elf")
 IMAGE(99, 156, 1, "workload", tunix_process, "process.elf")
 IMAGE(100, 157, 68, "intel-gpu-drv", tunix_intel_gpu, "intel-gpu-drv.elf")
+IMAGE(101, 158, 63, "fsck", tunix_process, "process.elf")

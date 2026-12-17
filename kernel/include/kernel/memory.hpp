@@ -109,7 +109,9 @@ public:
     uint64_t allocate(size_t count = 1, size_t alignment = 1, uint64_t minimum = 0,
                       uint64_t maximum = UINT64_MAX);
     bool release(uint64_t address, size_t count = 1);
-    // Scattered-frame refill/drain (at most 32), batched by physical shard.
+    /// Fairness quantum per physical shard visit. Callers can refill for longer ranges.
+    static constexpr size_t batch_capacity = 32;
+    // Scattered-frame refill/drain, batched by physical shard.
     // Release validates the whole batch before transferring ownership.
     size_t allocate_batch(uint64_t* frames, size_t capacity);
     bool release_batch(const uint64_t* frames, size_t count);

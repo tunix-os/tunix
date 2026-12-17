@@ -6,9 +6,9 @@
 #include <string.h>
 #if TUNIX_SELF_TESTS
 namespace {
-void check(bool value) {
+void check(bool value, unsigned line = __builtin_LINE()) {
     if (!value) {
-        printf("runtime-tuning: FAILED errno=%d\n", errno);
+        printf("runtime-tuning: FAILED at line %u errno=%d\n", line, errno);
         _exit(97);
     }
 }
@@ -104,17 +104,34 @@ extern "C" void tuning_tests() {
     check(tunix_sysctl(&r) == -1 && errno == ERANGE);
     r.value = reclaim_original;
     check(!tunix_sysctl(&r));
-    r = request(TU_SYSCTL_READ, "fs.ext2.reservation_blocks");
-    check(!tunix_sysctl(&r) && r.minimum == 0 && r.maximum == 256 && !strcmp(r.unit, "blocks"));
-    const auto reservation_original = r.value;
-    r = request(TU_SYSCTL_WRITE, "fs.ext2.reservation_blocks");
-    r.value = 0;
-    check(!tunix_sysctl(&r));
-    r.value = 257;
-    r.flags = 0;
-    check(tunix_sysctl(&r) == -1 && errno == ERANGE);
-    r.value = reservation_original;
-    check(!tunix_sysctl(&r));
+    auto test_window = [](const char* name, const char* unit, uint64_t maximum,
+                          uint64_t minimum = 0) {
+        auto r = request(TU_SYSCTL_READ, name);
+        check(!tunix_sysctl(&r) && r.minimum == minimum && r.maximum == maximum &&
+              !strcmp(r.unit, unit));
+        const auto original = r.value;
+        auto set = [&](uint64_t value, bool valid) {
+            r = request(TU_SYSCTL_WRITE, name);
+            r.value = value;
+            const auto result = tunix_sysctl(&r);
+            check(valid ? !result && r.value == value : result == -1 && errno == ERANGE);
+        };
+        set(minimum, true);
+        if (minimum)
+            set(minimum - 1, false);
+        set(maximum, true);
+        set(maximum + 1, false);
+        set(original, true);
+    };
+    test_window("fs.ext2.reservation_blocks", "blocks", 4096 * 8);
+    test_window("fs.ext4.reservation_kib", "KiB", 4096 * 8 * 4);
+    test_window("fs.ext4.max_batch_time", "us", 1000000);
+    test_window("vm.fault_around_pages", "pages", 512, 1);
+    test_window("vm.page_mkwrite_pages", "pages", 64, 1);
+    // Zero follows the discovered queue. The maximum spans a full I/O
+    // batch split into single 512-byte sectors.
+    test_window("vm.read_inflight", "requests", 128 * (4096 / 512));
+    test_window("vm.write_inflight", "requests", 128 * (4096 / 512));
     r = request(TU_SYSCTL_READ, "vm.dirty_age_ms");
     check(!tunix_sysctl(&r) && r.minimum == 0 && r.maximum == 60000 && !strcmp(r.unit, "ms"));
     const auto age_original = r.value;
@@ -126,19 +143,16 @@ extern "C" void tuning_tests() {
     check(tunix_sysctl(&r) == -1 && errno == ERANGE);
     r.value = age_original;
     check(!tunix_sysctl(&r));
-    r = request(TU_SYSCTL_READ, "vm.read_inflight");
-    check(!tunix_sysctl(&r) && r.minimum == 1 && r.maximum == 4);
-    const auto depth_original = r.value;
-    const unsigned depths[] = {0, 1, 4, 5};
-    for (unsigned depth : depths) {
-        r = request(TU_SYSCTL_WRITE, "vm.read_inflight");
-        r.value = depth;
-        const auto result = tunix_sysctl(&r);
-        check(depth == 0 || depth == 5 ? result == -1 && errno == ERANGE : !result);
+    static const char* const journal_metrics[] = {
+        "fs.ext4.full_commits", "fs.ext4.fast_commits", "fs.ext4.log_bytes",
+        "fs.ext4.checkpoints",  "fs.ext4.aborts",
+    };
+    for (auto* name : journal_metrics) {
+        r = request(TU_SYSCTL_READ, name);
+        check(!tunix_sysctl(&r) && r.maximum == UINT64_MAX);
+        r = request(TU_SYSCTL_WRITE, name);
+        check(tunix_sysctl(&r) == -1 && errno == EPERM);
     }
-    r = request(TU_SYSCTL_WRITE, "vm.read_inflight");
-    r.value = depth_original;
-    check(!tunix_sysctl(&r));
     r = request(TU_SYSCTL_WRITE, "vm.ext2_peak_publishers");
     check(tunix_sysctl(&r) == -1 && errno == EPERM);
     auto* protected_request = static_cast<tunix_sysctl_request*>(

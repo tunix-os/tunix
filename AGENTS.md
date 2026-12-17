@@ -70,7 +70,7 @@ Measure the cost of extra copies, kernel transitions, locking and flushes.
   page domain → frame bucket in that order. Retain no aliases past their
   leases. Wait for TLB acknowledgments before frame reuse. Release descriptor
   and namespace locks before backend I/O or service calls. Preserve canonical
-  cache ownership, buffered ext2 writes and explicit sync semantics. Use
+  cache ownership, buffered writes and explicit sync semantics. Use
   Linux as the filesystem reference. Avoid stronger per-edit durability by default.
 
 ## Build and run
@@ -85,7 +85,7 @@ on other hosts. See [development](docs/development.md) for setup and images.
 | Fresh checkout | Follow README prerequisites. Initialize pinned submodules, then `make -j32 qemu-build QEMU_BUILD_JOBS=32` and `make -j32 check-tools` on the 9950X. |
 | Build and inspect | `make -j32`, `make help`. Targets live in `Makefile` and `mk/`. Host fixtures are in `tests/`, VM and image tooling in `tools/`. |
 | Boot | `make -j32 run` (BIOS), `run-uefi`, `run-headless` or `debug`. GRUB/Multiboot2 loads both. Preserve visible output and serial diagnostics. |
-| Desktop | **`make -j32 demo` recreates the ext2 root on every launch**, including a custom `DEMO_ROOT_IMAGE`. Use a disposable path. Log in as `root` with a blank password. Add `QEMU_GPU_OUTPUTS=1920x1080,1280x800` for two monitors. |
+| Desktop | **`make -j32 demo` recreates the ext4 root on every launch**, including a custom `DEMO_ROOT_IMAGE`. Use a disposable path. Log in as `root` with a blank password. Add `QEMU_GPU_OUTPUTS=1920x1080,1280x800` for two monitors. |
 | Persistent root | Use `make -j32 run ROOT_DISK=1 ROOT_IMAGE=/path/to/root.img` with a prepared image. Preserve existing installations and accounts. |
 | Packages | `make -j32 ports-plan` explains reuse against an existing SDK. Add `TPKG_BINARY_ONLY=1` to fail on misses. Preserve cached archives and saved native products. Avoid bootstrapping GCC for routine builds. |
 | Build profiles | `USER_LTO` and `KERNEL_LTO` independently accept auto/0/1. Development defaults off, demo and production benchmarks on. Read [LTO](docs/build-lto.md) before changing compiler or link boundaries. |
@@ -154,10 +154,11 @@ for related topics and additional tests.
 ### Storage and hardware
 
 - **VFS and storage** — `kernel/fs/`, `kernel/block/`, `vfs.md`, `mount-namespaces.md`,
-  `vm-cache.md`, `filesystem-sync.md`, `ext2.md`, `fat32.md`, `nvme.md`,
+  `vm-cache.md`, `filesystem-sync.md`, `ext4.md`, `ext2.md`, `fat32.md`, `nvme.md`,
   `writable-filesystems.md`. Run relevant host mutation, concurrency and cache
   tests plus live writes, remount and clean filesystem checks. Include 1/2/4 KiB
-  ext2 where supported. See `storage-benchmark.md` for performance work.
+  ext2/ext4 where supported. Run `test-ext4-recovery`, `test-ext4-linux`,
+  `test-ext4-root[-uefi]` and `test-ext4-pressure` for journal changes. See `storage-benchmark.md` for performance work.
 - **Disk administration and shutdown** — `storage-capabilities.md`,
   `mount-filesystems.md`, `power.md`. Use `test-storage-layout`,
   `test-storage-broker-policy`, `test-storage-tools[-uefi]` with AHCI and NVMe.

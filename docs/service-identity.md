@@ -46,7 +46,7 @@ conventionally end in `d` (for example, `sshd`); that convention is advisory.
 | `virtio-gpu-drv` | Protected virtio display control queue and scanout | 11 |
 
 Services live in `/sbin`, device drivers in `/usr/libexec/drivers`; the embedded
-root and fresh ext2 root share these paths. These names also apply to ELF build artifacts and controlled launch
+root and fresh disk root share these paths. These names also apply to ELF build artifacts and controlled launch
 argv. Names do not grant authority: role IDs, signatures, capability ceilings
 and IPC contracts remain independent. Init and client/test commands such as
 `nic-info`, `compat-run` and `service-demo` are not renamed by this convention.
@@ -55,7 +55,7 @@ Each NIC executable has its own authenticated image and uses the NIC role.
 Device launch selects the image from the discovered provider and grants the
 exact catalog record used for that selection.
 
-Fresh recovery and ext2 images use these names without legacy aliases. Existing
+Fresh recovery and disk images use these names without legacy aliases. Existing
 persistent roots are not rewritten by a build: refresh their OS inventory with
 the [root bundle](nvme.md), then remove obsolete service executables once the
 replacement files are verified. Historical test-result filenames retain their

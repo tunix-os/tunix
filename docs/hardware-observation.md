@@ -101,8 +101,8 @@ That flag reports a known view failure, not comprehensive drive-health telemetry
 Identity and generation exhaustion cannot wrap: exhausted generation reads fail
 with EOVERFLOW, and withdrawal still clears claims before medium reuse.
 
-Ext2/FAT32 publish filesystem kind only after successful open, not from guessed
-partition type codes. VFS mount attach/detach updates the mounted flag during the
+Ext4, ext2 and FAT32 publish the filesystem kind after a successful open.
+A partition type code alone cannot establish it. VFS mount attach/detach updates the mounted flag during the
 actual topology transition. Busy unmount leaves it set; detach with retained files
 clears it while preserving catalog ownership until those files retire.
 

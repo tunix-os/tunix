@@ -6,13 +6,17 @@
 #include <vector>
 using namespace kernel::block;
 
+namespace kernel::memory {
+extern bool refuse_allocations;
+}
+
 struct Backend {
     struct Slot {
         Request request{};
         uint64_t generation = 0;
         bool live = false, ready = false;
         unsigned char bytes[4096]{};
-    } slots[4];
+    } slots[13];
 
     unsigned char disk[32 * 8192]{};
     unsigned submitted = 0, retired = 0, active = 0, peak = 0, reserved = 0;
@@ -26,7 +30,7 @@ int main() {
                        auto& b = *static_cast<Backend*>(p);
                        if (b.refuse_ordinary && request.service == Service::ordinary)
                            return Error::no_memory;
-                       for (unsigned i = 0; i < 4; ++i) {
+                       for (unsigned i = 0; i < 13; ++i) {
                            auto& s = b.slots[i];
                            if (s.live)
                                continue;
@@ -101,7 +105,8 @@ int main() {
                        ++b.sequence;
                        return true;
                    }};
-    const auto* device = register_device({512, 512, 128, true, true}, &b, ops);
+    const auto* device =
+        register_device({512, 512, 128, true, true, WritePersistence::flush, 13}, &b, ops);
     WriteOwner owner;
     assert(device && acquire_write(*device, owner));
     unsigned char input[32][4096], output[32][4096], scratch[65536];
@@ -124,6 +129,21 @@ int main() {
         assert(read_scattered(*device, reads, 32, scratch, sizeof(scratch), 4, &owner, copy) ==
                Error::none);
         assert(b.submitted == 32 && b.retired == 32 && !b.active);
+        assert(!std::memcmp(input, output, sizeof(input)));
+    }
+    // A deeper device and a failed slot allocation both preserve exact
+    // completion ownership, even when the newest ticket always finishes first.
+    for (bool pressure : {false, true}) {
+        b = {};
+        kernel::memory::refuse_allocations = pressure;
+        assert(write_scattered(*device, writes, 32, scratch, sizeof(scratch), 0, &owner, copy) ==
+               Error::none);
+        assert(b.peak == (pressure ? 4u : 13u) && b.retired == 32 && !b.active);
+        b.retired = b.submitted = b.peak = 0;
+        assert(read_scattered(*device, reads, 32, scratch, sizeof(scratch), 0, &owner, copy) ==
+               Error::none);
+        kernel::memory::refuse_allocations = false;
+        assert(b.peak == (pressure ? 4u : 13u) && b.retired == 32 && !b.active);
         assert(!std::memcmp(input, output, sizeof(input)));
     }
     // Submission returns with every ticket retained and no destination touched.

@@ -146,6 +146,27 @@ bool scaling_self_test() {
     require(smp::shootdown_count() == warm_shootdowns && scratch_metric(0) == warm_hits + 128);
     require(trim_scratch() == 137 && scratch_metric(2) == 0);
     require(!acquire_scratch(SIZE_MAX).base);
+    // Simultaneous borrows, including collisions between active generations
+    // and lengths. Trimming must discard only returned tokens. Never look
+    // through a stale pointer after the slot itself has been freed.
+    {
+        constexpr unsigned simultaneous = 73;
+        OwnedArray<ScratchAllocation> live;
+        require(live.allocate(simultaneous));
+        for (unsigned i = 0; i < simultaneous; ++i) {
+            live[i] = acquire_scratch(i == 3 ? 65 : 1);
+            require(live[i].base && live[i].slot != SIZE_MAX);
+        }
+        const auto released = live[3];
+        require(release_scratch(live[3]) && trim_scratch() == 65);
+        auto stale_token = released;
+        require(!release_scratch(stale_token));
+        const auto pinned = simultaneous - 1;
+        require(scratch_metric(2) == pinned && !trim_scratch());
+        for (unsigned i = 0; i < simultaneous; ++i)
+            require(release_scratch(live[i]));
+        require(trim_scratch() == pinned && !scratch_metric(2));
+    }
     // Earlier small I/O sizes cannot permanently crowd a later workspace out.
     for (unsigned i = 1; i < 20; ++i) {
         auto small = acquire_scratch(i);

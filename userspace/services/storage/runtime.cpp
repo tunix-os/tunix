@@ -215,13 +215,16 @@ void bootstrap(Runtime& runtime, Conversation& client, control::Received& receiv
 
 // Hold the narrowed handle while checking the other enrolled disks. IO is
 // requested only after uniqueness is established, so duplicate IDs cause no writes.
-int uuid_data(Runtime& runtime, const tunix_storage_service_request& request, int& result) {
+int selector_data(Runtime& runtime, const tunix_storage_service_request& request, int& result) {
     int handle = -1, error = ENOENT;
     for (const auto& candidate : runtime.sources) {
         tunix_storage_request narrow{};
         narrow.version = TUNIX_STORAGE_VERSION;
         narrow.size = sizeof(narrow);
-        narrow.operation = TU_STORAGE_NARROW_UUID;
+        narrow.operation = request.kind == TU_STORAGE_BROKER_LABEL_DATA ? TU_STORAGE_NARROW_LABEL
+                           : request.kind == TU_STORAGE_BROKER_PARTUUID_DATA
+                               ? TU_STORAGE_NARROW_PARTUUID
+                               : TU_STORAGE_NARROW_UUID;
         narrow.handle = candidate.handle;
         narrow.device = candidate.device;
         narrow.rights = request.access;
@@ -295,8 +298,9 @@ void execute(Runtime& runtime, Conversation& client) {
         reply(runtime, client, error);
         return;
     }
-    if (r.kind == TU_STORAGE_BROKER_UUID_DATA) {
-        error = uuid_data(runtime, r, client.result);
+    if (r.kind == TU_STORAGE_BROKER_UUID_DATA || r.kind == TU_STORAGE_BROKER_LABEL_DATA ||
+        r.kind == TU_STORAGE_BROKER_PARTUUID_DATA) {
+        error = selector_data(runtime, r, client.result);
         reply(runtime, client, error);
         return;
     }

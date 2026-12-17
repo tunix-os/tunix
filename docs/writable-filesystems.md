@@ -1,6 +1,13 @@
 # Writable filesystems and disk root
 
-Tunix mounts ext2 and FAT32 in the kernel. The default embedded root needs no disk. `make run ROOT_DISK=1` selects a persistent ext2 image, while `make demo` creates a fresh one. See [block drivers](storage.md) for transport ownership and [mount administration](mount-filesystems.md) for selecting a filesystem in the running system.
+The kernel mounts [ext4](ext4.md), [ext2](ext2.md) and [FAT32](fat32.md).
+`make run` starts from the embedded root. Add `ROOT_DISK=1` for a persistent
+disk. `make demo` creates a fresh ext4 image each time.
+
+Ext2 and ext4 share permission checks, directory operations, inode leases
+and canonical data pages. This page describes the common contracts and
+the unjournaled write paths. For ext4 transactions, data modes and replay,
+see [journal policy](ext4.md#journal-policy).
 
 ## Ownership and concurrency
 
@@ -13,7 +20,7 @@ new owner. Uncertain media failures retain the failed claim. See
 [mount administration](mount-filesystems.md) for user authority and lifetime.
 
 Namespace changes take the VFS topology writer. Each disk mount also has a
-sleepable lifecycle lock plus a file-ownership domain. Ext2 regular-file operations
+sleepable lifecycle lock plus a file-ownership domain. Ext2 and ext4 regular-file operations
 use per-inode admission and ordered allocation-group leases. Independent sessions
 own their staging and can publish concurrently under shared domain/cache leases;
 retirement and durability take exclusive admission.
@@ -197,9 +204,11 @@ make root-repair   # explicit offline e2fsck -fy on the data partition
 make root-reset   # explicitly discard data and populate a fresh root
 ```
 
-`ROOT_IMAGE` defaults to `build/data/root.img` across build variants. Creation
-uses plain ext2 with `filetype,ext_attr,sparse_super,large_file`, 4-KiB blocks,
-256-byte inodes and root-owned populated paths. Existing images are preserved by
+`ROOT_IMAGE` defaults to `build/data/root.img` across build variants. New
+roots use 4 KiB blocks, 256-byte inodes and root-owned populated paths.
+The default [ext4](ext4.md) profile includes metadata checksums, an internal
+journal and fast commits. `ROOT_FS=ext2` selects the legacy
+`filetype,ext_attr,sparse_super,large_file` feature set. Existing images are preserved by
 ordinary builds and launches: rebuilding binaries does not update files already
 on disk. `root-reset` is the explicit replacement operation. `make clean` removes
 the build directory, including its default data image; back up data or choose an
@@ -222,7 +231,7 @@ leave the embedded console available. See [boot checks](mount-filesystems.md#boo
 | --- | --- |
 | `make demo` | Replaces `build/demo/data/root.img` on every successful build. This also applies to a custom `DEMO_ROOT_IMAGE`. |
 | `make run ROOT_DISK=1` | Preserves the existing root. Use this for persistent data. |
-| `make demo-check` | Checks the selected demo disk offline. Also rejects a cleared ext2 clean flag even if `e2fsck -fn` finds no structural errors. |
+| `make demo-check` | Checks the selected demo disk offline. Also rejects unclean filesystem state even if `e2fsck -fn` finds no structural errors. |
 | `make demo-repair` | Explicit offline repair. Stop QEMU and back up valuable data first. Both offline targets honor `DEMO_BUILD_DIR` and `DEMO_ROOT_IMAGE`. |
 
 The shared `embedded_images.def` inventory supplies every recovery program
@@ -239,7 +248,7 @@ the filesystem clean before closing QEMU. `sync` alone leaves a live mount dirty
 ## Validation
 
 Host: `make test test-ext2-mutation test-fat32-mutation test-fat32-mutation-geometries`.
-VM: `test-ext2-write`, `test-privileged-exec`, `test-fat32-write`, `test-disk-root`,
+VM: `test-ext4-write`, `test-ext4-root`, `test-ext2-write`, `test-privileged-exec`, `test-fat32-write`, `test-disk-root`,
 `test-root-recovery`, `test-root-shell`, each also with `-uefi`; select `IOMMU_TEST_VENDOR=amd|intel`.
 Run VMs sequentially. Production and debug profiles retain serial, command, image
 hash and independent e2fsck/fsck.fat/mtools evidence under BUILD_DIR. Recovery tests

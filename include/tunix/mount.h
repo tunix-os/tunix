@@ -25,7 +25,12 @@ enum {
     TU_MOUNT_CHECK = 5,
     TU_MOUNT_BOOT_CHECK_FD = 6, ///< Signed init only: exclusive offline partition FD for fsck.
     TU_MOUNT_BOOT_FSTAB = 7,    ///< Signed init: read the candidate root table before mounting.
-    TU_MOUNT_BOOT_ACTIVATE = 8  ///< Signed init: adopt the checked candidate as the system root.
+    TU_MOUNT_BOOT_ACTIVATE = 8, ///< Signed init: adopt the checked candidate as the system root.
+    TU_MOUNT_SYNC = 9, ///< Flush this namespace. Ambient only, handle=-1.
+    TU_MOUNT_SYNCFS = 10, ///< Flush one filesystem. Handle is an ordinary FD with TU_RIGHT_SYNC.
+    /** Signed init only. Open a disposable checker view of the candidate root.
+     * Submit this FD as BOOT_FSTAB.handle after journal-only recovery. */
+    TU_MOUNT_BOOT_PREVIEW_FD = 11
 };
 
 enum {
@@ -35,6 +40,25 @@ enum {
     TU_MOUNT_NODEV = TU_FS_NODEV,
     TU_MOUNT_OPTIONS = 15
 };
+
+/** Journal policy belongs to the backing filesystem. New attachments may
+ * specify a compatible subset, but cannot reconfigure existing open files.
+ * OPEN/NARROW use ALLOW_JOURNAL in allowed_options to delegate configuration.
+ * CHECK uses the individual field masks. Commit intervals are in seconds. */
+enum {
+    TU_MOUNT_ALLOW_JOURNAL = 1u << 4,
+    TU_MOUNT_DATA_ORDERED = 1u << 4,
+    TU_MOUNT_DATA_WRITEBACK = 2u << 4,
+    TU_MOUNT_DATA_JOURNAL = 3u << 4,
+    TU_MOUNT_DATA_MASK = 3u << 4,
+    TU_MOUNT_FAST_COMMIT = 1u << 6,
+    TU_MOUNT_NOFAST_COMMIT = 2u << 6,
+    TU_MOUNT_FAST_MASK = 3u << 6,
+    TU_MOUNT_COMMIT_SHIFT = 8,
+    TU_MOUNT_COMMIT_DEFAULT = 5
+};
+#define TU_MOUNT_COMMIT_MASK (UINT32_MAX << TU_MOUNT_COMMIT_SHIFT)
+#define TU_MOUNT_JOURNAL_OPTIONS (TU_MOUNT_DATA_MASK | TU_MOUNT_FAST_MASK | TU_MOUNT_COMMIT_MASK)
 
 /** One immutable snapshot row. IDs are descriptive and never authorize edits.
  * target is absolute within the captured namespace. A snapshot does not pin

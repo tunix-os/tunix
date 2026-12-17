@@ -97,7 +97,7 @@ void canonical_pages(const Disk& initial) {
         for (unsigned i = 0; i < count; ++i) {
             assert(pages[i].layout.valid() && pages[i].valid && pages[i].valid <= 4096);
             for (unsigned at = pages[i].valid; at < 4096; ++at)
-                assert(!pages[i].data[at]);
+                assert(!pages[i].bytes()[at]);
         }
         return sink.reject ? -TU_ENOMEM : 0;
     };
@@ -108,8 +108,8 @@ void canonical_pages(const Disk& initial) {
             const auto& page = sink.pages[i];
             for (unsigned j = 0; j < page.layout.count; ++j) {
                 const auto& e = page.layout.extents[j];
-                if (auto error =
-                        sink.disk.writer().write(&sink.disk, e.disk, page.data + e.offset, e.bytes))
+                if (auto error = sink.disk.writer().write(&sink.disk, e.disk,
+                                                          page.bytes() + e.offset, e.bytes))
                     return error;
             }
         }
@@ -172,7 +172,7 @@ int main(int argc, char** argv) {
     // Alternating small writes must preserve each file's placement window across
     // separate calls. Disabling hints demonstrates the same bytes with fragmented
     // placement; neither policy allocates blocks beyond the requested write.
-    for (unsigned window : {0u, 64u, 256u}) {
+    for (unsigned window : {0u, 64u, 256u, 1024u}) {
         ext2::Inode a, b;
         assert(!writer.create(root, "window-a", TU_S_IFREG | 0600, 0, 0, 0, a));
         assert(!writer.create(root, "window-b", TU_S_IFREG | 0600, 0, 0, 0, b));
@@ -194,7 +194,8 @@ int main(int argc, char** argv) {
             assert(!writer.volume().read(b, i * block, readback.data(), block) &&
                    readback == content);
         }
-        assert(writer.write(a, 0, content.data(), block, 1, false, false, 257) == -TU_EINVAL);
+        assert(writer.write(a, 0, content.data(), block, 1, false, false, 4096 * 8 + 1) ==
+               -TU_EINVAL);
         printf("allocation window=%u interleaved file discontinuities=%u\n", window, gaps);
         assert(!writer.unlink(root, "window-a", a, false, 2) && !writer.drop(a, 2));
         assert(!writer.unlink(root, "window-b", b, false, 2) && !writer.drop(b, 2));
@@ -402,8 +403,7 @@ int main(int argc, char** argv) {
         ext2::Inode parent, file;
         assert(!m.volume().inode(2, parent));
         assert(!m.create(parent, "initialization-proof", TU_S_IFREG | 0600, 0, 0, 1, file));
-        for (auto& page : scratch->pages)
-            std::memset(page.data, 0xa7, sizeof(page.data));
+        std::memset(scratch->storage, 0xa7, sizeof(scratch->storage));
         std::vector<uint8_t> expected(16 * block, 0x53);
         assert(m.write(file, 0, expected.data(), expected.size(), 2) == long(expected.size()));
         uint64_t record;
@@ -415,8 +415,7 @@ int main(int argc, char** argv) {
         assert(m.write(file, expected.size(), expected.data(), block, 3) == -TU_EIO);
         assert(proof.bytes == before && file.size == expected.size() && !proof.poisoned);
         proof.deny_begin = proof.deny_end = 0;
-        for (auto& page : scratch->pages)
-            std::memset(page.data, 0xa7, sizeof(page.data));
+        std::memset(scratch->storage, 0xa7, sizeof(scratch->storage));
         const uint8_t tail = 0x91;
         const auto end = expected.size();
         assert(m.write(file, end + 123, &tail, 1, 3) == 1);
@@ -435,14 +434,23 @@ int main(int argc, char** argv) {
         auto scratch = std::make_unique<ext2::MutationWorkspace>();
         ext2::Mutator m;
         assert(!m.open(buffered.writer(), *geo, *scratch));
-        const auto initial = buffered.stable;
-        const auto fences = buffered.syncs;
+        const auto before_strip = buffered.syncs;
         ext2::Inode parent, file, victim;
         assert(!m.volume().inode(2, parent));
         assert(!m.create(parent, "buffered", TU_S_IFREG | 06755, 0, 0, 1, file));
         std::vector<uint8_t> payload(16 * block, 0x53), readback(payload.size());
         assert(m.write(file, 0, payload.data(), payload.size(), 2) == long(payload.size()));
         assert(!(file.mode & 06000));
+        // Privilege removal is the one early fence. Neither new data nor
+        // file length may be published with the prior executable's set-ID bits.
+        const auto initial = buffered.stable;
+        const auto fences = buffered.syncs;
+        assert(fences == before_strip + 1);
+        uint64_t stable_offset;
+        size_t stable_length;
+        assert(!m.volume().inode_storage(file.number, stable_offset, stable_length));
+        assert(!(ext2::htree::u16(initial.data() + stable_offset) & 06000));
+        assert(!ext2::htree::u32(initial.data() + stable_offset + 4));
         assert(!m.volume().read(file, 0, readback.data(), readback.size()) && readback == payload);
         assert(buffered.largest_write >= 4096); // Adjacent sub-page data is published together.
         // Refuse old-data reads: a complete existing block must still overwrite.

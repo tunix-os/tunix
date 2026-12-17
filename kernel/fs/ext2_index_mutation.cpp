@@ -48,24 +48,28 @@ void clear(uint8_t* p, unsigned n) {
         p[i] = 0;
 }
 
-void node_header(uint8_t* p, unsigned bytes, unsigned count) {
-    clear(p, bytes);
-    p16(p + 4, bytes);
-    p16(p + 8, (bytes - 8) / 8);
-    p16(p + 10, count);
+void internal_node(uint8_t* data, unsigned bytes, unsigned tail, const uint8_t* entries,
+                   unsigned count) {
+    clear(data, bytes);
+    p16(data + 4, bytes);
+    copy(data + 8, entries, count * 8);
+    p16(data + 8, (bytes - 8 - tail) / 8);
+    p16(data + 10, count);
 }
 
-void insert(htree::Index& index, unsigned after, uint32_t hash, uint32_t block) {
-    for (unsigned i = index.count; i > after + 1; --i)
-        copy(index.data + index.base + i * 8, index.data + index.base + (i - 1) * 8, 8);
-    p32(index.data + index.base + (after + 1) * 8, hash);
-    p32(index.data + index.base + (after + 1) * 8 + 4, block);
-    p16(index.data + index.base + 2, ++index.count);
+// The first record stores count and capacity in place of the implicit low key.
+void insert(uint8_t* entries, unsigned after, uint32_t hash, uint32_t block) {
+    const auto count = u16(entries + 2);
+    for (unsigned i = count; i > after + 1; --i)
+        copy(entries + i * 8, entries + (i - 1) * 8, 8);
+    p32(entries + (after + 1) * 8, hash);
+    p32(entries + (after + 1) * 8 + 4, block);
+    p16(entries + 2, count + 1);
 }
 }
 
-long Mutator::append_directory(Inode& directory, uint32_t& logical, uint32_t& physical) {
-    if (directory.size >= volume_.max_directory_size())
+long Mutator::append_directory(Inode& directory, uint32_t& logical, uint64_t& physical) {
+    if (directory.size >= volume_.max_directory_size(directory))
         return -TU_ENOSPC;
     logical = uint32_t(directory.size / volume_.block_bytes_);
     if (auto e = ensure(directory, logical, physical, true))
@@ -85,7 +89,7 @@ long Mutator::convert_index(Inode& directory) {
     auto* leaf = work_->index_new;
     clear(leaf, bytes);
     unsigned used = 0, last = 0;
-    for (unsigned at = 12; at < bytes;) {
+    for (unsigned at = 12; at < volume_.leaf_bytes();) {
         if (bytes - at < 8)
             return -TU_EIO;
         const auto* p = old + at;
@@ -101,11 +105,12 @@ long Mutator::convert_index(Inode& directory) {
         }
         at += record;
     }
-    p16(leaf + last + 4, bytes - last);
-    uint32_t logical, physical;
+    p16(leaf + last + 4, volume_.leaf_bytes() - last);
+    uint32_t logical;
+    uint64_t physical;
     if (auto e = append_directory(directory, logical, physical))
         return e;
-    if (auto e = patch(uint64_t(physical) * bytes, leaf, bytes))
+    if (auto e = directory_patch(directory, physical, 0, 0, leaf, bytes))
         return e;
     const uint32_t parent = u32(old + 12);
     clear(old, bytes);
@@ -122,12 +127,12 @@ long Mutator::convert_index(Inode& directory) {
         old[7] = old[19] = 2;
     old[28] = uint8_t(volume_.default_hash_);
     old[29] = 8;
-    p16(old + 32, (bytes - 32) / 8);
+    p16(old + 32, (bytes - 32 - (volume_.checksums_.enabled ? ext4::index_tail : 0)) / 8);
     p16(old + 34, 1);
     p32(old + 36, logical);
     if (auto e = volume_.map(directory, 0, physical))
         return e;
-    if (auto e = patch(uint64_t(physical) * bytes, old, bytes))
+    if (auto e = directory_patch(directory, physical, 32, 0, old, bytes))
         return e;
     directory.flags |= htree::indexed;
     return 0;
@@ -135,75 +140,62 @@ long Mutator::convert_index(Inode& directory) {
 
 long Mutator::index_insert(Inode& directory, htree::Cursor& tree, uint32_t hash, uint32_t block) {
     const unsigned bytes = volume_.block_bytes_;
-    auto write_index = [&](uint32_t logical, const htree::Index& index) -> long {
-        uint32_t physical;
-        if (auto e = volume_.map(directory, logical, physical))
+    const auto levels =
+        volume_.incompat_ & ext4::large_dir ? htree::large_levels : htree::classic_levels;
+    // Propagate a split up the checked path. Every new right sibling and its
+    // parent separator belong to this edit, including a possible new root.
+    for (unsigned depth = tree.level + 1; depth--;) {
+        auto& index = tree.frame(depth);
+        const auto at = tree.positions[depth];
+        uint64_t physical;
+        if (auto e = volume_.map(directory, tree.location(depth), physical))
             return e;
-        return patch(uint64_t(physical) * bytes, index.data, bytes);
-    };
-    if (!tree.level && tree.root.count < tree.root.limit) {
-        insert(tree.root, tree.r, hash, block);
-        return write_index(0, tree.root);
-    }
-    if (!tree.level) {
-        // Promote the full root to an internal node; a classic node has three
-        // more entry slots than the root, so the pending insertion fits.
-        uint32_t logical, physical;
-        if (auto e = append_directory(directory, logical, physical))
-            return e;
-        node_header(tree.node.data, bytes, tree.root.count);
-        copy(tree.node.data + 8, tree.root.data + 32, tree.root.count * 8);
-        p16(tree.node.data + 8, (bytes - 8) / 8);
-        if (auto e = tree.node.check(bytes, unsigned(directory.size / bytes), false))
-            return e;
-        tree.n = tree.r;
-        tree.r = 0;
-        tree.level = 1;
-        tree.root.data[30] = 1;
-        p16(tree.root.data + 34, 1);
-        p32(tree.root.data + 36, logical);
-        tree.root.count = 1;
-        if (auto e = write_index(0, tree.root))
-            return e;
-        if (auto e = patch(uint64_t(physical) * bytes, tree.node.data, bytes))
-            return e;
-    }
-    if (tree.node.count == tree.node.limit) {
-        if (tree.root.count == tree.root.limit)
+        if (index.count < index.limit) {
+            insert(index.data + index.base, at, hash, block);
+            return directory_patch(directory, physical, index.base, 0, index.data, bytes);
+        }
+        if (!depth && tree.level + 1 == levels)
             return -TU_ENOSPC;
-        const auto old_block = tree.root.block(tree.r);
-        const unsigned cut = tree.node.count / 2, right_count = tree.node.count - cut;
-        const uint32_t split = tree.node.key(cut);
-        uint32_t logical, physical;
-        if (auto e = append_directory(directory, logical, physical))
+        uint32_t logical;
+        uint64_t added;
+        if (auto e = append_directory(directory, logical, added))
             return e;
         auto* right = work_->index_new;
-        node_header(right, bytes, right_count);
-        copy(right + 8, tree.node.data + 8 + cut * 8, right_count * 8);
-        p16(right + 8, (bytes - 8) / 8);
-        p16(right + 10, right_count);
-        tree.node.count = cut;
-        p16(tree.node.data + 10, cut);
-        if (auto e = write_index(old_block, tree.node))
-            return e;
-        if (auto e = patch(uint64_t(physical) * bytes, right, bytes))
-            return e;
-        insert(tree.root, tree.r, split, logical);
-        if (auto e = write_index(0, tree.root))
-            return e;
-        if (tree.n >= cut) {
-            copy(tree.node.data, right, bytes);
-            tree.n -= cut;
-            ++tree.r;
-            if (auto e = tree.node.check(bytes, unsigned(directory.size / bytes), false, split))
+        if (!depth) {
+            // The shorter internal header leaves three more record slots,
+            // enough for the entire old root plus the pending separator.
+            internal_node(right, bytes, tree.tail, index.data + 32, index.count);
+            insert(right + 8, at, hash, block);
+            if (auto e = directory_patch(directory, added, 8, 0, right, bytes))
                 return e;
+            index.data[30] = tree.level + 1;
+            clear(index.data + 34, bytes - 34);
+            p16(index.data + 34, 1);
+            p32(index.data + 36, logical);
+            return directory_patch(directory, physical, 32, 0, index.data, bytes);
         }
+        const unsigned cut = index.count / 2;
+        const auto split = index.key(cut);
+        auto* entries = index.data + 8;
+        internal_node(right, bytes, tree.tail, entries + cut * 8, index.count - cut);
+        clear(entries + cut * 8, (index.count - cut) * 8);
+        p16(entries + 2, cut);
+        if (at < cut)
+            insert(entries, at, hash, block);
+        else
+            insert(right + 8, at - cut, hash, block);
+        if (auto e = directory_patch(directory, physical, 8, 0, index.data, bytes))
+            return e;
+        if (auto e = directory_patch(directory, added, 8, 0, right, bytes))
+            return e;
+        hash = split;
+        block = logical;
     }
-    insert(tree.node, tree.n, hash, block);
-    return write_index(tree.root.block(tree.r), tree.node);
+    return -TU_EIO;
 }
 
-long Mutator::indexed_add(Inode& directory, const char* name, const Inode& entry) {
+long Mutator::indexed_add(Inode& directory, const char* name, unsigned length, const Inode& entry,
+                          NameState state) {
     const unsigned bytes = volume_.block_bytes_;
     htree::Cursor tree;
     if (auto e = volume_.index_cursor(directory, tree))
@@ -219,20 +211,19 @@ long Mutator::indexed_add(Inode& directory, const char* name, const Inode& entry
                    return c.volume->read(*c.inode, uint64_t(block) * c.volume->block_bytes(), out,
                                          c.volume->block_bytes());
                }};
-    unsigned length = 0;
-    while (name[length])
-        ++length;
     uint32_t value;
     if (!htree::hash(name, length, volume_.hash_seed_, tree.version, value))
         return -TU_EIO;
-    if (auto e = tree.seek(value))
-        return e;
-    const auto target = tree.block();
-    uint32_t physical;
-    if (auto e = volume_.map(directory, target, physical))
-        return e;
     auto* old = work_->index_old;
-    if (auto e = tree.io.read(tree.io.context, target, old))
+    Volume::DirectoryMatch match{};
+    Volume::Space room;
+    if (auto e = volume_.probe(tree, value, name, length, old,
+                               state == NameState::check ? &match : nullptr, &room))
+        return e;
+    if (match.inode)
+        return -TU_EEXIST;
+    uint64_t physical;
+    if (auto e = volume_.map(directory, tree.block(), physical))
         return e;
     uint8_t added[264]{};
     const unsigned needed = (8 + length + 3) & ~3u;
@@ -243,22 +234,17 @@ long Mutator::indexed_add(Inode& directory, const char* name, const Inode& entry
         added[7] = file_type(entry.mode);
     for (unsigned i = 0; i < length; ++i)
         added[8 + i] = uint8_t(name[i]);
-    for (unsigned at = 0; at < bytes;) {
-        const unsigned record = u16(old + at + 4),
-                       size = volume_.incompat_ & 2 ? old[at + 6] : u16(old + at + 6);
-        const unsigned used = u32(old + at) ? (8 + size + 3) & ~3u : 0;
-        if (record - used >= needed) {
-            if (used)
-                p16(old + at + 4, used);
-            copy(old + at + used, added, needed);
-            p16(old + at + used + 4, record - used);
-            return patch(uint64_t(physical) * bytes, old, bytes);
-        }
-        at += record;
+    if (room.bytes) {
+        if (room.used)
+            p16(old + room.offset + 4, room.used);
+        auto* target = old + room.offset + room.used;
+        copy(target, added, needed);
+        p16(target + 4, room.bytes);
+        return directory_patch(directory, physical, 0, 0, old, bytes);
     }
     auto* entries = work_->hash_entries;
     unsigned count = 0, total = 0;
-    for (unsigned at = 0; at < bytes;) {
+    for (unsigned at = 0; at < volume_.leaf_bytes();) {
         const unsigned record = u16(old + at + 4),
                        length = volume_.incompat_ & 2 ? old[at + 6] : u16(old + at + 6);
         if (u32(old + at)) {
@@ -304,13 +290,14 @@ long Mutator::indexed_add(Inode& directory, const char* name, const Inode& entry
     unsigned cut = 0, used = 0;
     while (cut + 1 < count && used + entries[cut].size <= total / 2)
         used += entries[cut++].size;
-    if (!cut || used > bytes || total - used > bytes)
+    if (!cut || used > volume_.leaf_bytes() || total - used > volume_.leaf_bytes())
         return -TU_EIO;
     const uint32_t split = entries[cut].hash | (entries[cut - 1].hash == entries[cut].hash);
-    uint32_t logical, new_physical;
+    uint32_t logical;
+    uint64_t new_physical;
     if (auto e = append_directory(directory, logical, new_physical))
         return e;
-    auto pack = [&](unsigned begin, unsigned end, uint32_t destination) -> long {
+    auto pack = [&](unsigned begin, unsigned end, uint64_t destination) -> long {
         auto* out = work_->index_new;
         clear(out, bytes);
         unsigned at = 0, last = 0;
@@ -322,8 +309,8 @@ long Mutator::indexed_add(Inode& directory, const char* name, const Inode& entry
             last = at;
             at += item.size;
         }
-        p16(out + last + 4, bytes - last);
-        return patch(uint64_t(destination) * bytes, out, bytes);
+        p16(out + last + 4, volume_.leaf_bytes() - last);
+        return directory_patch(directory, destination, 0, 0, out, bytes);
     };
     if (auto e = pack(0, cut, physical))
         return e;

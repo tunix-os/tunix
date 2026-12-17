@@ -1,13 +1,16 @@
 # Buffered I/O and synchronization semantics
 
-This is the implemented kernel filesystem contract, following the
-[desktop performance priorities](design.md#project-priorities). Ordinary ext2
-data, allocation and namespace edits are buffered. Prepared canonical pages,
-completion-only writeback and per-device pressure keep live state coherent;
-explicit synchronization closes per-inode dependencies, with a whole-mount
-fallback when necessary. FAT32 retains synchronous structural edits. Narrower
-interfaces and persistence limits are described below and in
-[writable filesystems](writable-filesystems.md).
+Ordinary writes update canonical pages. Applications choose when to request
+durability. The filesystem determines how much related work must complete.
+
+| Filesystem | What a synchronization request closes |
+| --- | --- |
+| [ext4](ext4.md) with journal | Data dependencies and the relevant journal transaction. A durable log can satisfy the request before checkpoint. Full data journaling includes file blocks in the transaction. |
+| Buffered [ext2](ext2.md) | Per-inode dependencies with a whole-mount fallback. |
+| [FAT32](fat32.md) | Synchronous structural edits and explicit file-data completion. |
+
+See [desktop priorities](design.md#project-priorities) and
+[writable filesystems](writable-filesystems.md) for scope.
 
 ## Visibility and persistence
 

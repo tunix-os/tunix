@@ -123,16 +123,15 @@ The synthetic
 aliases allocate a name only while a lookup retains it. Enumeration generates
 the same synthetic inode and name directly without allocating an alias.
 
-Ext2 supports
-persistent FIFO names and transient pipe buffers. Their access and lifetime
+Ext4 and ext2 support persistent FIFO names and transient pipe buffers. Their access and lifetime
 rules are described in [IPC](ipc.md).
 
 Exec obtains an owning immutable `vfs::Image` after VFS permission checks.
-Embedded spans remain permanent; ext2 snapshots retain source/media ownership
+Embedded spans remain permanent; ext2 and ext4 snapshots retain source/media ownership
 through lazy VM and fork lifetimes. See [disk execution](disk-exec.md) for the
 image callback, reclaimer, quotas and native copied-snapshot and leased-source dependency opens.
 
-[FAT32](fat32.md) and [ext2](ext2.md) share kernel file caching and [block I/O](storage.md). Embedded files read directly from permanent bytes. See [writable filesystems](writable-filesystems.md) for mutation, permissions and synchronization, and [mount administration](mount-filesystems.md) for the native userspace commands and namespace authority.
+[FAT32](fat32.md), [ext2](ext2.md) and [ext4](ext4.md) share kernel file caching and [block I/O](storage.md). Embedded files read directly from permanent bytes. See [writable filesystems](writable-filesystems.md) for mutation, permissions and synchronization, and [mount administration](mount-filesystems.md) for the native userspace commands and namespace authority.
 
 Immutable nodes are root-owned
 with fixed modes; process credentials now enforce search/open/execute permissions.
@@ -425,7 +424,7 @@ read-only files, path/buffer/flag errors, delegated lookup and rights removal.
 
 ## Disk authorization and symlink resolution
 
-Ext2 supplies cached backend authorization and metadata callbacks to the
+Ext2 and ext4 supply cached backend authorization and metadata callbacks to the
 common Filesystem interface. Search, open, access/faccessat and chdir/fchdir use
 `vfs::permitted`; do not bypass it with a direct mode-only Credentials check.
 Callbacks consume cached metadata without I/O or allocation; writable mounts

@@ -75,19 +75,14 @@
  
 --- a/src/sync.c
 +++ b/src/sync.c
-@@ -220,7 +220,15 @@
+@@ -220,7 +220,10 @@
      mode = MODE_DATA;
  
    if (mode == MODE_SYNC)
 -    sync ();
 +    {
-+#if HAVE_SYNC
-+      sync ();
-+#else
-+      /* A successful no-op would lie about persistence. File operands use the
-+         native fsync/fdatasync paths; global sync is not implemented yet. */
-+      error (EXIT_FAILURE, ENOSYS, _("global synchronization is unavailable"));
-+#endif
++      if (tunix_sync () < 0)
++        error (EXIT_FAILURE, errno, _("cannot synchronize mounted filesystems"));
 +    }
    else
      {

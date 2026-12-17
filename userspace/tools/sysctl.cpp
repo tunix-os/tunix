@@ -172,8 +172,10 @@ int sysctl_main(int argc, char** argv) {
             }
             r.operation = TU_SYSCTL_WRITE;
         }
-        if (!equal && single && !describe && strncmp(r.name, "vm.", 3) &&
-            strncmp(r.name, "kern.sched.", 11) && strncmp(r.name, "net.", 4))
+        // Confined compatibility clients have access to this file but no
+        // native query rights. Let the native catalog recognize all other
+        // settings without maintaining a second list of supported prefixes.
+        if (!equal && single && !describe && !strcmp(r.name, "kernel.ostype"))
             execv("/bin/busybox", argv);
         if (query(r)) {
             // Preserve read-only Linux compatibility nodes through BusyBox and

@@ -76,7 +76,7 @@ The GNU package excludes `arch`, the single-binary `coreutils`, `hostname`, `kil
 ## Validation
 
 `test-coreutils[-uefi]` installs the actual package and a native C fixture on a
-fresh ext2 root, boots Tunix and executes through the real shell. It checks all
+fresh disk root, boots Tunix and executes through the real shell. It checks all
 89 program startups and exercises file/directory operations, failed operations,
 hard links/symlinks, modes/ownership, ACL copying, timestamps, sparse/large
 copies, text/number/date parsing, hashes and binary data. The directory test

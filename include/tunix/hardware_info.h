@@ -144,7 +144,7 @@ enum { TU_PART_MBR = 1, TU_PART_GPT = 2 };
 
 enum { TU_PART_SELECTED = 1, TU_PART_MOUNTED = 2, TU_PART_BOOT_ROOT = 4, TU_PART_FAILED = 8 };
 
-enum { TU_FS_UNKNOWN = 0, TU_FS_EXT2 = 1, TU_FS_FAT32 = 2 };
+enum { TU_FS_UNKNOWN = 0, TU_FS_EXT2 = 1, TU_FS_FAT32 = 2, TU_FS_EXT4 = 3 };
 
 // Zero the entire request, set version/bytes/kind. generation=cursor=0 starts
 // traversal. Reuse returned header for continuation; count=0 marks the end.

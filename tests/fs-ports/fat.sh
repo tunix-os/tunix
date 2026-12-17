@@ -7,6 +7,7 @@ mkdir -p /tmp/fat-tests
 cd /tmp/fat-tests
 mkfs.fat -C -F 32 -n TUFAT image 65536
 fsck.vfat -n image
+fsck -n image
 test "$(fatlabel image)" = TUFAT
 
 # Run the pinned upstream byte-for-byte checks, including repair and recheck.

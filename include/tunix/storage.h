@@ -33,7 +33,9 @@ enum tunix_storage_operation {
     TU_STORAGE_REQUESTER_PROOF = 6, ///< Storage-role only: immutable proof of its accepted peer.
     TU_STORAGE_LAYOUT_VIEW =
         7, ///< PROBE-only, immutable table-byte FD; no content or commit rights.
-    TU_STORAGE_NARROW_UUID = 8 ///< Derive a full partition data grant by filesystem UUID.
+    TU_STORAGE_NARROW_UUID = 8, ///< Derive a full partition data grant by filesystem UUID.
+    TU_STORAGE_NARROW_LABEL = 9, ///< Same grant by filesystem label.
+    TU_STORAGE_NARROW_PARTUUID = 10 ///< Same grant by GPT or MBR partition identifier.
 };
 
 /** Fixed v1 input. Unused scalars are zero; handle=-1 for OPEN. IDs match the
@@ -45,8 +47,10 @@ enum tunix_storage_operation {
  * CLOEXEC. Native edits cannot overwrite boot code and do not promise crash
  * atomicity. Mandatory rights and backing checks apply equally to compatibility
  * descriptors and SCM_RIGHTS recipients.
- * NARROW_UUID uses partition as the UUID byte count (16 for ext2, 4 for FAT)
- * and slots as 16 raw identifier bytes, zero-padded, in display order. first
+ * NARROW_UUID, NARROW_LABEL and NARROW_PARTUUID use partition as the byte
+ * count and slots as the raw identifier in display order, zero-padded. Use
+ * 16 bytes for ext or GPT, 4 for FAT serials, 5 for an MBR signature and
+ * partition number, or 1..16 non-NUL bytes for a filesystem label. first
  * and sectors must be zero. The parent must cover a whole device with PROBE
  * and DELEGATE. The returned handle retains the observed layout generation. */
 struct tunix_storage_request {

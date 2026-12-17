@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/block_device.hpp>
+#include <kernel/owned_array.hpp>
 
 namespace kernel::block::detail {
 /** Persistent completion-driven read/write window. The owner retains Device,
@@ -7,8 +8,8 @@ namespace kernel::block::detail {
  * advance(false) submits/reaps available work without waiting for device I/O;
  * finish drains every accepted ticket, including after admission failure.
  * Single caller at a time; no lock or worker ownership crosses calls. Scratch
- * is temporary gather/scatter space: submit snapshots writes into driver storage,
- * so accepted requests never borrow this buffer between calls. The enclosing
+ * is temporary gather/scatter space. Only independent WriteSnapshot ranges
+ * can be borrowed, never the shared scratch buffer. The enclosing
  * owner serializes access if several windows share scratch.
  *
  * Check done(), not result()==none, for completion. Drain before destruction;
@@ -19,9 +20,10 @@ template <bool Write, typename Span> class RangeWindow {
 public:
     RangeWindow(const Device& d, const Span* s, unsigned n, void* buffer, size_t bytes,
                 unsigned concurrency, const WriteOwner* authority,
-                void (*copier)(void*, const void*, size_t), Service kind, bool reserve = true)
+                void (*copier)(void*, const void*, size_t), Service kind, bool reserve = true,
+                WriteSnapshot* snapshot = nullptr)
         : device(d), spans(s), count(n), scratch(buffer), capacity(bytes), depth(concurrency),
-          owner(authority), copy(copier), service(kind), allow_reserve(reserve) {
+          owner(authority), copy(copier), service(kind), allow_reserve(reserve), image(snapshot) {
         error = validate();
     }
 
@@ -77,24 +79,9 @@ public:
             uint64_t sequence = 0;
             const bool observable = observe(device, sequence) == Error::none;
             while (error == Error::none && active < depth && cursor < count) {
-                unsigned slot = 0;
-                while (pending[slot].live)
-                    ++slot;
-                auto& p = pending[slot];
-                p.first = cursor;
-                p.end = cursor + 1;
-                p.bytes = spans[cursor].bytes;
-                while (p.end < count && spans[p.end].offset == spans[p.first].offset + p.bytes &&
-                       spans[p.end].bytes <= limit - p.bytes)
-                    p.bytes += spans[p.end++].bytes;
-                if constexpr (Write) {
-                    gather(p);
-                }
-                auto result = submit(device,
-                                     {Write ? Operation::write : Operation::read,
-                                      spans[p.first].offset / sector, uint32_t(p.bytes / sector),
-                                      p.bytes, service},
-                                     Write ? scratch : nullptr, p.io, owner);
+                auto& p = pending[active];
+                plan(p, cursor, limit);
+                auto result = issue(p, service);
                 // Bulk requests use ordinary credits. A fully refused window may
                 // borrow one prepaid progress slot; no accepted work is resubmitted.
                 if (allow_reserve && (result == Error::busy || result == Error::no_memory) &&
@@ -104,20 +91,8 @@ public:
                     // negotiate a larger payload. Split only the unsubmitted suffix.
                     const auto reserved_limit =
                         limit < Queue::reserve_bytes ? limit : Queue::reserve_bytes;
-                    p.end = p.first + 1;
-                    p.bytes = spans[p.first].bytes;
-                    while (p.end < count &&
-                           spans[p.end].offset == spans[p.first].offset + p.bytes &&
-                           spans[p.end].bytes <= reserved_limit - p.bytes)
-                        p.bytes += spans[p.end++].bytes;
-                    if constexpr (Write) {
-                        gather(p);
-                    }
-                    result = submit(device,
-                                    {Write ? Operation::write : Operation::read,
-                                     spans[p.first].offset / sector, uint32_t(p.bytes / sector),
-                                     p.bytes, Service::writeback},
-                                    Write ? scratch : nullptr, p.io, owner);
+                    plan(p, cursor, reserved_limit);
+                    result = issue(p, Service::writeback);
                 }
                 if (result != Error::none) {
                     if (active && (result == Error::busy || result == Error::no_memory))
@@ -128,16 +103,14 @@ public:
                     error = result;
                     break;
                 }
-                p.live = true;
                 ++active;
                 submitted = true;
                 cursor = p.end;
             }
             if (error != Error::none) {
                 if (blocking)
-                    for (auto& p : pending)
-                        if (p.live)
-                            complete(p);
+                    while (active)
+                        complete(pending[active - 1]);
                 return;
             }
             if (!active)
@@ -146,9 +119,8 @@ public:
                 return;
             bool retired = false, contention = false;
             if (observable)
-                for (auto& p : pending) {
-                    if (!p.live)
-                        continue;
+                for (unsigned i = 0; i < active; ++i) {
+                    auto& p = pending[i];
                     Lifecycle::State state;
                     Error result;
                     const auto polled = poll(p.io, state, result);
@@ -179,11 +151,7 @@ public:
             } else {
                 // Legacy adapters and transient ledger-lock contention retain a
                 // bounded blocking fallback. No poll-only busy loop or lost wakeup.
-                for (auto& p : pending)
-                    if (p.live) {
-                        complete(p);
-                        break;
-                    }
+                complete(pending[0]);
             }
         }
     }
@@ -199,15 +167,51 @@ private:
     void (*copy)(void*, const void*, size_t);
     Service service;
     bool allow_reserve;
+    WriteSnapshot* image;
     unsigned sector = 0;
-    size_t limit = 0;
+    size_t limit = 0; ///< Maximum command size including contiguous snapshot loans.
 
-    struct Pending {
+    struct Run {
+        unsigned first, end;
+        size_t bytes;
+        bool direct;
+    };
+
+    struct Pending : Run {
         Io io;
-        unsigned first = 0, end = 0;
-        size_t bytes = 0;
-        bool live = false;
-    } pending[read_depth_limit];
+    };
+
+    // The device limit applies to every request. Scratch limits only
+    // commands that need gather/scatter. Two distinct slices can bypass
+    // gather only when both the media and the sealed allocation line up.
+    bool append(Run& r, unsigned next, size_t maximum) const {
+        const auto& s = spans[next];
+        if (s.offset != spans[r.first].offset + r.bytes || s.bytes > maximum - r.bytes)
+            return false;
+        const auto start = uintptr_t(spans[r.first].data);
+        const auto address = uintptr_t(s.data);
+        const bool direct =
+            Write && image && r.direct && address >= start && address - start == r.bytes;
+        if (!direct && r.bytes + s.bytes > capacity)
+            return false;
+        r.direct = direct;
+        r.bytes += s.bytes;
+        ++r.end;
+        return true;
+    }
+
+    void plan(Run& r, unsigned first, size_t maximum) const {
+        r = {first, first + 1, spans[first].bytes, true};
+        while (r.end < count && append(r, r.end, maximum)) {
+        }
+    }
+
+    // Keep the common contiguous path allocation-free. Extra ticket metadata
+    // belongs to this flight only, even when another flight shares scratch.
+    static constexpr unsigned inline_depth = 4;
+    Pending local[inline_depth];
+    OwnedArray<Pending> extra;
+    Pending* pending = local;
 
     unsigned cursor = 0; ///< First unsubmitted span; accepted work never rewinds this cursor.
     unsigned active = 0; ///< Number of live Pending slots, not device execution depth.
@@ -217,22 +221,45 @@ private:
     Error validate() {
         sector = device.geometry.sector_bytes;
         if (!spans || !count || count > read_span_limit || !scratch || !capacity ||
-            capacity > range_scratch_limit || !depth || depth > read_depth_limit || !sector ||
+            capacity > range_scratch_limit || depth > read_span_limit || !sector ||
             (Write && !copy))
             return Error::invalid;
         const auto maximum = uint64_t(device.geometry.max_sectors) * sector;
         const auto admitted = maximum < capacity ? size_t(maximum) : capacity;
-        limit = service == Service::writeback && admitted > Queue::reserve_bytes
-                    ? Queue::reserve_bytes
-                    : admitted;
+        limit = admitted;
+        if (service == Service::writeback && limit > Queue::reserve_bytes)
+            limit = Queue::reserve_bytes;
+        else if (Write && image && service == Service::ordinary &&
+                 device.operations.submit_snapshot)
+            limit = maximum;
+        // Preflight precedes any submission. Count only commands that
+        // survive adjacency and transfer-limit merging, not raw fragments.
+        unsigned commands = 0;
+        Run run{};
         for (unsigned i = 0; i < count; ++i) {
             const auto& s = spans[i];
-            if (!s.data || !s.bytes || s.bytes > limit || s.offset % sector || s.bytes % sector ||
-                s.bytes > UINT64_MAX - s.offset || s.offset / sector >= device.geometry.sectors ||
+            if (image && (!Write || !image->contains(s.data, s.bytes)))
+                return Error::invalid;
+            if (!s.data || !s.bytes || s.bytes > capacity || s.bytes > limit || s.offset % sector ||
+                s.bytes % sector || s.bytes > UINT64_MAX - s.offset ||
+                s.offset / sector >= device.geometry.sectors ||
                 s.bytes / sector > device.geometry.sectors - s.offset / sector)
                 return Error::range;
+            if (!i || !append(run, i, limit)) {
+                ++commands;
+                run = {i, i + 1, s.bytes, true};
+            }
         }
-
+        if (!depth)
+            depth = device.geometry.queue_depth ? device.geometry.queue_depth : inline_depth;
+        if (depth > commands)
+            depth = commands;
+        if (depth > inline_depth) {
+            if (extra.allocate(depth))
+                pending = extra.data;
+            else
+                depth = inline_depth; // Still drain the same plan under memory pressure.
+        }
         return Error::none;
     }
 
@@ -244,14 +271,26 @@ private:
                 static_cast<unsigned char*>(out)[i] = static_cast<const unsigned char*>(in)[i];
     }
 
-    // Shared by ordinary and reserved submissions. Only the refused suffix may
-    // be regrouped; accepted payloads already belong to driver-owned staging.
-    void gather(const Pending& p) {
-        auto* out = static_cast<unsigned char*>(scratch);
-        for (unsigned j = p.first; j < p.end; ++j) {
-            bytes_copy(out, spans[j].data, spans[j].bytes);
-            out += spans[j].bytes;
+    Error issue(Pending& p, Service kind) {
+        const void* data = nullptr;
+        WriteSnapshot* loan = nullptr;
+        if constexpr (Write) {
+            if (p.direct) {
+                data = spans[p.first].data;
+                loan = image;
+            } else {
+                auto* out = static_cast<unsigned char*>(scratch);
+                for (unsigned j = p.first; j < p.end; ++j) {
+                    bytes_copy(out, spans[j].data, spans[j].bytes);
+                    out += spans[j].bytes;
+                }
+                data = scratch;
+            }
         }
+        return submit(device,
+                      {Write ? Operation::write : Operation::read, spans[p.first].offset / sector,
+                       uint32_t(p.bytes / sector), p.bytes, kind},
+                      data, p.io, owner, loan);
     }
 
     void complete(Pending& p) {
@@ -259,7 +298,7 @@ private:
         if constexpr (Write) {
             result = wait(p.io);
         } else {
-            const bool direct = !discard_read && p.end == p.first + 1;
+            const bool direct = !discard_read && p.direct;
             result = wait(p.io, direct ? spans[p.first].data : scratch, p.bytes);
             if (result == Error::none && !direct && !discard_read) {
                 auto* in = static_cast<unsigned char*>(scratch);
@@ -273,8 +312,13 @@ private:
             error = Error::uncertain;
         else if (error != Error::uncertain && result != Error::none)
             error = result;
-        p.live = false;
+        // A ticket is identified by the backend and generation, never by
+        // our slot's address. Keep active slots dense across out-of-order
+        // completions so refilling a deep queue takes constant time.
         --active;
+        if (&p != &pending[active])
+            p = pending[active];
+        pending[active] = {};
     }
 };
 

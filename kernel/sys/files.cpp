@@ -1,7 +1,12 @@
 #include "../proc/user_internal.hpp"
 #include <kernel/vfs.hpp>
+#include <kernel/memory.hpp>
 #include <kernel/user_iovecs.hpp>
 #include <kernel/user_buffer.hpp>
+#include <kernel/heap.hpp>
+#include <kernel/xattr.hpp>
+#include <tunix/file_attributes.h>
+#include <tunix/fiemap.h>
 #include <kernel/record_locks.hpp>
 #include <kernel/whole_file_lock.hpp>
 #include <kernel/vfs_nodes.hpp>
@@ -60,13 +65,23 @@ struct Pin {
 };
 
 long pathname(Space& space, uintptr_t address, char* output, size_t capacity) {
-    // Stop exactly at NUL; never demand that bytes beyond a valid string are
-    // mapped. Bounded byte copies avoid a speculative read into the next page.
-    for (size_t i = 0; i < capacity; ++i) {
-        if (i > UINTPTR_MAX - address || !copy_from(space, output + i, address + i, 1))
+    // VM permissions are page granular. Snapshot up to one cache line at
+    // a time through the checked copy path, never requiring a byte on a
+    // subsequent page until this page is known to contain no terminator.
+    for (size_t i = 0; i < capacity;) {
+        if (i > UINTPTR_MAX - address)
             return -TU_EFAULT;
-        if (!output[i])
-            return 0;
+        const auto at = address + i;
+        const auto left = memory::page_size - at % memory::page_size;
+        auto bytes = capacity - i < left ? capacity - i : left;
+        if (bytes > 64)
+            bytes = 64;
+        if (!copy_from(space, output + i, at, bytes))
+            return -TU_EFAULT;
+        const auto end = i + bytes;
+        while (i < end)
+            if (!output[i++])
+                return 0;
     }
     return -TU_ENAMETOOLONG;
 }
@@ -165,6 +180,108 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             return -TU_EPERM;
         return base_directory(process, fd, name, base, TU_RIGHT_LOOKUP | rights);
     };
+    if (operation == TU_IOCTL &&
+        (b == TU_FS_IOC_GETFLAGS || b == TU_FS_IOC_SETFLAGS || b == TU_FS_IOC_GETVERSION)) {
+        const bool setting = b == TU_FS_IOC_SETFLAGS;
+        Pin pin{};
+        const auto rights = TU_RIGHT_IOCTL | (setting ? TU_RIGHT_METADATA : TU_RIGHT_STAT);
+        if (auto error = vfs::get(files, int(a), rights, pin.file))
+            return error;
+        const auto& path = pin.file->entry;
+        if (!path || !path->node || !path->node->mount->filesystem->file_attributes)
+            return -TU_ENOTTY;
+        uint32_t word = 0;
+        if (setting) {
+            if (vfs::mount_restrictions(path) & vfs::mount_readonly)
+                return -TU_EROFS;
+            if (!copy_from(*process.space, &word, c, sizeof(word)))
+                return -TU_EFAULT;
+        }
+        auto& node = *path->node;
+        if (auto error =
+                node.mount->filesystem->file_attributes(node, credentials(process), b, word))
+            return error;
+        if (!setting && !copy_to(*process.space, c, &word, sizeof(word)))
+            return -TU_EFAULT;
+        return 0;
+    }
+    if (operation == TU_XATTR) {
+        using Request = vfs::UserAttribute;
+        constexpr auto conditions = TU_XATTR_CREATE | TU_XATTR_REPLACE;
+        const auto op = f & TU_XATTR_OP_MASK;
+        const bool descriptor = f & TU_XATTR_DESCRIPTOR;
+        if (f & ~uint64_t(conditions | TU_XATTR_OP_MASK | TU_XATTR_NOFOLLOW |
+                          TU_XATTR_DESCRIPTOR) ||
+            (descriptor && (b || (f & TU_XATTR_NOFOLLOW))) || (f & conditions) == conditions ||
+            (op != TU_XATTR_SET && (f & conditions)) || (op == TU_XATTR_REMOVE && (d || e)) ||
+            (op == TU_XATTR_LIST && c))
+            return -TU_EINVAL;
+        if (op == TU_XATTR_SET && e > TU_XATTR_SIZE_MAX)
+            return -TU_E2BIG;
+
+        char attr[TU_XATTR_NAME_MAX + 1];
+        const size_t limit = op == TU_XATTR_LIST ? TU_XATTR_LIST_MAX : TU_XATTR_SIZE_MAX;
+        Request request{unsigned(f), nullptr, 0, nullptr, e < limit ? e : limit};
+        if (op != TU_XATTR_LIST) {
+            if (auto error = pathname(*process.space, c, attr, sizeof(attr)))
+                return error == -TU_ENAMETOOLONG ? -TU_ERANGE : error;
+            for (unsigned i = 0; i < Request::prefix_bytes; ++i)
+                if (attr[i] != Request::prefix[i])
+                    return -TU_ENOTSUP;
+            request.name = reinterpret_cast<uint8_t*>(attr + Request::prefix_bytes);
+            while (request.name[request.length])
+                ++request.length;
+            if (!request.length)
+                return -TU_EINVAL;
+        }
+        const auto rights = request.changes() ? TU_RIGHT_METADATA : TU_RIGHT_STAT;
+        auto authority = credentials(process);
+        vfs::Path node;
+        if (descriptor) {
+            Pin pin{};
+            if (auto error = vfs::get(files, int(a), rights, pin.file))
+                return error;
+            if (!pin.file->entry)
+                return -TU_ENOTSUP;
+            node = pin.file->entry;
+        } else {
+            char name[TU_PATH_MAX];
+            vfs::Path base;
+            if (auto error = at_base(int(a), b, name, base, rights))
+                return error;
+            if (auto error = vfs::resolve(base, name, node, &authority, capability,
+                                          !(f & TU_XATTR_NOFOLLOW), mounts))
+                return error;
+        }
+        auto& inode = *node->node;
+        const auto callback = inode.mount->filesystem->xattr;
+        if (!callback)
+            return -TU_ENOTSUP;
+        if (request.changes() && (vfs::mount_restrictions(node) & vfs::mount_readonly))
+            return -TU_EROFS;
+
+        // Both user copies can fault through the same filesystem. The path
+        // stays pinned, but no descriptor, namespace or backend lock survives.
+        struct Storage {
+            void* data;
+
+            ~Storage() {
+                memory::deallocate(data);
+            }
+        } storage{request.size ? memory::allocate(request.size) : nullptr};
+
+        request.buffer = static_cast<uint8_t*>(storage.data);
+        if (request.size && !request.buffer)
+            return -TU_ENOMEM;
+        if (op == TU_XATTR_SET && e && !copy_from(*process.space, request.buffer, d, e))
+            return -TU_EFAULT;
+        const auto result = callback(inode, authority, request);
+        if (result <= 0 || !request.size || request.changes())
+            return result;
+        if (size_t(result) > request.size)
+            return -TU_ERANGE;
+        return copy_to(*process.space, d, request.buffer, result) ? result : -TU_EFAULT;
+    }
     if (operation == TU_ACL_GET || operation == TU_ACL_SET) {
         const bool vector = f == TU_ACL_VECTOR;
         constexpr auto entry_bytes = sizeof(tunix_acl_entry);
@@ -343,25 +460,18 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             uint64_t now;
             if (!clock::realtime(now))
                 return -TU_EIO;
-            if (now / 1000000000 > UINT32_MAX)
-                return -TU_EOVERFLOW;
             value.fields = vfs::Attributes::times_bit;
             for (unsigned i = 0; i < 2; ++i) {
-                const auto& t = times[i];
-                uint32_t seconds;
+                auto t = times[i];
                 if (t.tv_nsec == TU_UTIME_OMIT) {
                     value.fields |= i ? vfs::Attributes::mtime_omit : vfs::Attributes::atime_omit;
-                    seconds = 0;
-                } else if (t.tv_nsec == TU_UTIME_NOW)
-                    seconds = now / 1000000000;
-                else {
-                    if (t.tv_nsec < 0 || t.tv_nsec >= 1000000000)
-                        return -TU_EINVAL;
-                    if (t.tv_sec < 0 || uint64_t(t.tv_sec) > UINT32_MAX)
-                        return -TU_EOVERFLOW;
-                    seconds = uint32_t(t.tv_sec);
+                    continue;
                 }
-                (i ? value.mtime : value.atime) = seconds;
+                if (t.tv_nsec == TU_UTIME_NOW)
+                    t = {int64_t(now / 1000000000), int64_t(now % 1000000000)};
+                if (t.tv_nsec < 0 || t.tv_nsec >= 1000000000)
+                    return -TU_EINVAL;
+                (i ? value.mtime : value.atime) = t;
             }
             if (times[0].tv_nsec == TU_UTIME_NOW && times[1].tv_nsec == TU_UTIME_NOW)
                 value.fields |= vfs::Attributes::times_now;
@@ -580,6 +690,9 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         return terminal::pty::open_peer(*pin.file, unsigned(c), description.rights);
     Buffer buffer{*process.space, operation == TU_IOCTL ? c : b};
     vfs::Transfer transfer{&buffer, Buffer::out, Buffer::in};
+    if (operation == TU_READ || operation == TU_WRITE || operation == TU_PREAD ||
+        operation == TU_PWRITE)
+        transfer.resident = Buffer::resident;
     switch (operation) {
     case TU_PREAD:
         return vfs::positioned(*pin.file, transfer, c, d, false);
@@ -595,8 +708,11 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
                       transfer.file_size);
     case TU_FALLOCATE:
         transfer.file_size.ceiling = file_size_limit(process);
-        return finish(vfs::allocate(*pin.file, int64_t(b), int64_t(c), transfer.file_size),
-                      transfer.file_size);
+        if (d > UINT32_MAX)
+            return -TU_EINVAL;
+        return finish(
+            vfs::allocate(*pin.file, int64_t(b), int64_t(c), transfer.file_size, unsigned(d)),
+            transfer.file_size);
     case TU_FSYNC:
     case TU_FDATASYNC:
         return vfs::sync(*pin.file, operation == TU_FDATASYNC ? vfs::SyncIntent::data
@@ -626,6 +742,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         transfer.file_size.ceiling = file_size_limit(process);
         return finish(vfs::write(*pin.file, transfer, c), transfer.file_size);
     case TU_IOCTL:
+        if (b == TU_FS_IOC_FIEMAP)
+            return vfs::file_extents(*pin.file, transfer, description.rights);
         if (b == TU_RENDER_DERIVE)
             return device::render_allocation::derive(*pin.file, transfer, description.rights);
         return vfs::ioctl(*pin.file, b, transfer, c);

@@ -3,3 +3,4 @@
 0003-scoped-storage.patch
 0004-optional-interface-ioctl.patch
 0005-configure-renice.patch
+0006-native-mkfs.patch

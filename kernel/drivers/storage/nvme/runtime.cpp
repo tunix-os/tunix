@@ -29,14 +29,17 @@ Lane* decode(Namespace& ns, block::Ticket& ticket) {
 }
 
 // Caller owns the lane; the short namespace lock protects only fence counters.
-bool finish_order(Namespace& ns, Pending& pending, bool cancelled = false) {
+using OrderResult = block::Order::Result;
+
+bool finish_order(Namespace& ns, Pending& pending, OrderResult result) {
     LockedIrq guard(ns.ordering);
     const bool waiting = ns.order.waiting();
-    if (!ns.order.finish(pending.order, cancelled))
+    if (!ns.order.finish(pending.order, result))
         debug::panic("nvme", "lost namespace ordering charge");
     return waiting;
 }
 
+template <bool Snapshot>
 block::Error submit(void* context, const block::Request& request, const void* source,
                     block::Ticket& ticket) {
     kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::nvme_submit,
@@ -49,7 +52,9 @@ block::Error submit(void* context, const block::Request& request, const void* so
         return block::Error::read_only;
     const bool reserved = request.service == block::Service::writeback;
     memory::ScratchAllocation staging;
-    if (!reserved && request.bytes) {
+    if (Snapshot && (reserved || request.operation != block::Operation::write || !source))
+        return block::Error::invalid;
+    if (!Snapshot && !reserved && request.bytes) {
 #if TUNIX_NVME_TEST
         if (__atomic_load_n(&c.deny_staging, __ATOMIC_ACQUIRE))
             return block::Error::no_memory;
@@ -70,7 +75,8 @@ block::Error submit(void* context, const block::Request& request, const void* so
             LockedIrq guard(ns.ordering);
             if (!failed(c) && !__atomic_load_n(&c.stopping, __ATOMIC_ACQUIRE) &&
                 ns.order.can_submit(request.operation) && lane.ledger->submit(request, ticket)) {
-                if (!ns.order.submit(request.operation, stamp))
+                const bool durable = request.fua || !c.identity.volatile_cache;
+                if (!ns.order.submit(request.operation, stamp, durable))
                     debug::panic("nvme", "ordering admission changed under lock");
                 accepted = true;
             }
@@ -85,7 +91,8 @@ block::Error submit(void* context, const block::Request& request, const void* so
             }
             const auto bank = storage_profile::bank();
             lane.pending[ticket.slot] = {
-                staging, request, ticket.generation, bank ? clock::now() : 0, bank, stamp};
+                staging, request, ticket.generation,          bank ? clock::now() : 0,
+                bank,    stamp,   Snapshot ? source : nullptr};
         }
     }
     if (!accepted) {
@@ -162,7 +169,7 @@ void notify(Namespace& ns) {
 
 bool publish_devices(Controller& c) {
     const block::Operations operations{
-        submit,
+        submit<false>,
         [](void* p, block::Ticket ticket) {
             auto& ns = *static_cast<Namespace*>(p);
             auto* lane = decode(ns, ticket);
@@ -173,7 +180,7 @@ bool publish_devices(Controller& c) {
                 Lock lock(lane->mutex);
                 result = lane->ledger->cancel(ticket);
                 if (result)
-                    finish_order(ns, lane->pending[ticket.slot], true);
+                    finish_order(ns, lane->pending[ticket.slot], OrderResult::cancelled);
             }
             notify(ns);
             wake_workers(*ns.controller);
@@ -200,7 +207,16 @@ bool publish_devices(Controller& c) {
         [](void* p) {
             return __atomic_load_n(&static_cast<Namespace*>(p)->sequence, __ATOMIC_ACQUIRE);
         },
-        activity};
+        activity,
+        nullptr,
+        submit<true>,
+        [](void* p) {
+            auto& ns = *static_cast<Namespace*>(p);
+            LockedIrq guard(ns.ordering);
+            return !failed(*ns.controller) &&
+                   !__atomic_load_n(&ns.controller->stopping, __ATOMIC_ACQUIRE) &&
+                   ns.order.persistent();
+        }};
     const auto& address = pci::platform_inventory().functions[c.index].address;
     for (unsigned i = 0; i < c.namespace_count; ++i) {
         auto& ns = c.namespaces[i];
@@ -246,7 +262,7 @@ void worker(void* context) {
                 Lock lock(lane.mutex);
                 for (unsigned s = 0; s < lane.pending.size; ++s)
                     if (lane.ledger->cancel({s, lane.pending[s].generation}))
-                        finish_order(ns, lane.pending[s], true);
+                        finish_order(ns, lane.pending[s], OrderResult::cancelled);
                 notify(ns);
             }
             return; // Flight records and every hardware-visible allocation retained.
@@ -301,7 +317,9 @@ void worker(void* context) {
                 if (!failed(c) && c.lifetime.finish(flight.publication)) {
                     if (!lane.ledger->finish(flight.ticket, error))
                         debug::panic("nvme", "lost completed lane ticket");
-                    barrier_progress |= finish_order(ns, lane.pending[flight.ticket.slot]);
+                    const auto status =
+                        error == block::Error::none ? OrderResult::completed : OrderResult::failed;
+                    barrier_progress |= finish_order(ns, lane.pending[flight.ticket.slot], status);
                     flight.ns = nullptr;
                 }
             }
@@ -377,8 +395,7 @@ void worker(void* context) {
             }
             if (flight.request.operation == block::Operation::write)
                 copy(area + list_pages(c.identity.transfer_bytes) * page_bytes,
-                     flight.ns->lanes[q.id - 1].pending[flight.ticket.slot].staging.base,
-                     flight.request.bytes);
+                     pending.image ? pending.image : pending.staging.base, flight.request.bytes);
             bool published = false;
             {
                 LockedIrq guard(c.state);

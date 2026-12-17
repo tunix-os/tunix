@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/partition_view.hpp>
+#include <kernel/ext2.hpp>
 #include <kernel/vfs_namespace.hpp>
 
 namespace kernel::ext2 {
@@ -13,9 +14,11 @@ public:
     ~Filesystem();
     Filesystem(const Filesystem&) = delete;
     Filesystem& operator=(const Filesystem&) = delete;
-    long open(const partition::ReadOnlyView&, const partition::Entry&);
-    long open_readonly(const block::Device&, unsigned partition, bool nosuid = true);
-    long open_writable(const block::Device&, unsigned partition, bool nosuid = true);
+    long open(const partition::ReadOnlyView&, const partition::Entry&, Format = Format::ext2);
+    long open_readonly(const block::Device&, unsigned partition, bool nosuid = true,
+                       Format = Format::ext2, unsigned options = 0);
+    long open_writable(const block::Device&, unsigned partition, bool nosuid = true,
+                       Format = Format::ext2, unsigned options = 0);
     long attach(const vfs::Path&);
 
     vfs::Path root() const {

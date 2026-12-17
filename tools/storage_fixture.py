@@ -6,7 +6,7 @@ import time
 from terminal_fixture import Keyboard, has_shell_prompt
 
 
-def exercise(qmp, serial, disks=2):
+def exercise(qmp, serial, disks, root_fs):
     start = serial.stat().st_size
     Keyboard(qmp).type_text('/usr/bin/storage-smoke\n')
     deadline = time.monotonic() + 45
@@ -33,7 +33,7 @@ def exercise(qmp, serial, disks=2):
             observed += command("printf 'label: gpt\\n,8M,L\\n' | /usr/sbin/sfdisk --wipe never --wipe-partitions never tunix:disk1 && echo native-commit-passed", 'native-commit-passed')
             observed += command('/usr/sbin/fdisk -l tunix:disk1', 'Disklabel type: gpt')
             observed += command('/usr/sbin/blkid -p -s PTTYPE -o value tunix:disk1', 'gpt')
-            observed += command('/usr/sbin/blkid -p -s TYPE -o value tunix:disk0p1', 'ext2')
+            observed += command('/usr/sbin/blkid -p -s TYPE -o value tunix:disk0p1', root_fs)
             if disks > 16:
                 observed += command(f'/usr/sbin/fdisk -l tunix:disk{disks - 1} && echo native-many-disks-passed',
                                     'native-many-disks-passed')

@@ -1,22 +1,83 @@
 #include <kernel/scratch.hpp>
 #include <kernel/boot_cpu_array.hpp>
+#include <kernel/heap.hpp>
+#include <new>
 #include <kernel/memory_lock.hpp>
 #include <kernel/tuning.hpp>
 
 namespace kernel::memory {
 namespace {
-constexpr unsigned slots_per_shard = 8;
-
+// Hashing bounds the common lookup cost, never the number of borrowers.
+// The page budget pays for both active and idle extents. Each retained
+// allocation owns one small record until pressure returns it to the VM.
 struct Slot {
     PageAllocation pages;
-    uint64_t generation = 0;
-    bool busy = false; // Includes allocation outside the lock.
+    uint64_t generation;
+    Slot* next;
+    Slot** link;
+    Slot* older;
+    Slot* newer;
+
+    void insert(Slot*& head) {
+        next = head;
+        link = &head;
+        if (next)
+            next->link = &next;
+        head = this;
+    }
+
+    void unlink() {
+        if (next)
+            next->link = link;
+        *link = next;
+    }
 };
 
 struct alignas(64) Shard {
     SpinLock lock;
-    Slot slots[slots_per_shard];
-    uint64_t hits = 0, misses = 0;
+    static constexpr unsigned bins = 64;
+    Slot* active[bins]{}; ///< Keyed by a never-reused borrower generation.
+    Slot* idle[bins]{};   ///< Exact lengths, most recently used first.
+    Slot* oldest = nullptr;
+    Slot* newest = nullptr;
+    size_t idle_count = 0;
+    uint64_t serial = 0, hits = 0, misses = 0;
+
+    // No stale token ever dereferences an address retained by its caller.
+    // Only a matching active generation in this shard can return a mapping.
+    ScratchAllocation lend(unsigned id, Slot& slot) {
+        slot.generation = ++serial;
+        slot.insert(active[serial % bins]);
+        ScratchAllocation result(slot.pages);
+        result.slot = id;
+        result.generation = serial;
+        return result;
+    }
+
+    void retain(Slot& slot) {
+        slot.insert(idle[slot.pages.count % bins]);
+        slot.older = newest;
+        slot.newer = nullptr;
+        if (newest)
+            newest->newer = &slot;
+        else
+            oldest = &slot;
+        newest = &slot;
+        ++idle_count;
+    }
+
+    void detach(Slot& slot) {
+        slot.unlink();
+        if (slot.older)
+            slot.older->newer = slot.newer;
+        else
+            oldest = slot.newer;
+        if (slot.newer)
+            slot.newer->older = slot.older;
+        else
+            newest = slot.older;
+        --idle_count;
+    }
 };
 
 BootCpuArray<Shard> shards;
@@ -44,11 +105,56 @@ bool charge(size_t count) {
     return false;
 }
 
-ScratchAllocation token(unsigned shard, unsigned index, const Slot& slot) {
-    ScratchAllocation result(slot.pages);
-    result.slot = size_t(shard) * slots_per_shard + index;
-    result.generation = slot.generation;
-    return result;
+bool discard(Slot& slot) {
+    const auto pages = slot.pages;
+    slot.~Slot();
+    deallocate(&slot);
+    __atomic_sub_fetch(&retained, pages.count, __ATOMIC_RELEASE);
+    return free_pages(pages);
+}
+
+// One pass over the initial idle population. No lock spans an unmap and
+// no amount of concurrent returning traffic can keep this pass running.
+size_t trim(Shard& shard, size_t goal) {
+    size_t remaining;
+    {
+        LockedIrq guard(shard.lock);
+        remaining = shard.idle_count;
+    }
+    size_t released = 0;
+    while (remaining-- && released < goal) {
+        Slot* victim;
+        {
+            LockedIrq guard(shard.lock);
+            victim = shard.oldest;
+            if (!victim)
+                break;
+            shard.detach(*victim);
+        }
+        const auto count = victim->pages.count;
+        if (discard(*victim))
+            released += count;
+    }
+    return released;
+}
+
+bool reserve(size_t count, size_t limit, unsigned home) {
+    if (count > limit)
+        return false;
+    if (charge(count))
+        return true;
+    // Rotate through idle backing only when the page budget is full.
+    // An active owner (possibly DMA quarantine) can never be displaced.
+    const auto n = shards.size();
+    for (size_t i = 0; i < n; ++i) {
+        const auto used = __atomic_load_n(&retained, __ATOMIC_RELAXED);
+        const auto goal = used > limit - count ? used - (limit - count) : 0;
+        if (goal)
+            trim(shards[(home + i) % n], goal);
+        if (charge(count))
+            return true;
+    }
+    return false;
 }
 }
 
@@ -62,75 +168,49 @@ ScratchAllocation acquire_scratch(size_t count) {
         x86::IrqGuard guard;
         home = x86::current_cpu().id.value;
     }
-    const size_t shard_count = shards.size();
-    unsigned vacant = slots_per_shard, victim = slots_per_shard;
-    // First try the local shard. A migrated owner may reuse another CPU's idle
-    // backing; locks are never nested, and a token remembers its original shard.
-    for (size_t n = 0; n < shard_count; ++n) {
-        const auto id = (size_t(home) + n) % shard_count;
-        auto& shard = shards[id];
-        LockedIrq guard(shard.lock);
-        for (unsigned i = 0; i < slots_per_shard; ++i) {
-            auto& slot = shard.slots[i];
-            if (!slot.busy && slot.pages.base && slot.pages.count == count &&
-                slot.generation != UINT64_MAX && tuning::get(tuning::scratch_pages)) {
-                slot.busy = true;
-                ++slot.generation;
+    const auto limit = tuning::get(tuning::scratch_pages);
+    const auto n = shards.size();
+    // Prefer local buffers. Migrated threads can reuse remote mappings.
+    // A shard lock covers list membership only, never backing allocation.
+    if (count <= limit)
+        for (size_t i = 0; i < n; ++i) {
+            const auto id = (home + i) % n;
+            auto& shard = shards[id];
+            LockedIrq guard(shard.lock);
+            if (shard.serial == UINT64_MAX)
+                continue;
+            for (auto* s = shard.idle[count % Shard::bins]; s; s = s->next) {
+                if (s->pages.count != count)
+                    continue;
+                shard.detach(*s);
                 ++shard.hits;
-                return token(id, i, slot);
-            }
-            if (!n && !slot.busy && !slot.pages.base && slot.generation != UINT64_MAX)
-                vacant = i;
-            if (!n && !slot.busy && slot.pages.base && slot.generation != UINT64_MAX)
-                victim = i;
-        }
-    }
-    auto& shard = shards[home];
-    if (vacant == slots_per_shard)
-        vacant = victim;
-    PageAllocation displaced;
-    bool pooled = false;
-    {
-        LockedIrq guard(shard.lock);
-        ++shard.misses;
-        if (vacant != slots_per_shard) {
-            auto& slot = shard.slots[vacant];
-            // Another borrower can win the vacancy between the two locks.
-            if (!slot.busy && slot.generation != UINT64_MAX) {
-                // A sequence of small requests must not permanently fill every
-                // slot and force later bulk I/O back to mapping per syscall.
-                displaced = slot.pages;
-                slot.pages = {};
-                if (displaced.base)
-                    __atomic_sub_fetch(&retained, displaced.count, __ATOMIC_RELEASE);
-                if (charge(count)) {
-                    slot.busy = true;
-                    ++slot.generation;
-                    pooled = true;
-                }
+                return shard.lend(id, *s);
             }
         }
-    }
-    if (displaced.base)
-        free_pages(displaced);
+
+    const auto charged = reserve(count, limit, home);
     auto pages = backing(count);
     if (!pages.base) {
-        // Only idle backing participates; this operation never waits for an
-        // active owner's memory or consumes a driver's prepaid progress reserve.
         trim_scratch();
         pages = backing(count);
     }
-    if (!pooled)
-        return ScratchAllocation(pages);
-    LockedIrq guard(shard.lock);
-    auto& slot = shard.slots[vacant];
-    slot.pages = pages;
-    if (!pages.base) {
-        slot.busy = false;
-        __atomic_sub_fetch(&retained, count, __ATOMIC_RELEASE);
-        return {};
+    auto* storage = charged && pages.base ? allocate(sizeof(Slot), alignof(Slot)) : nullptr;
+    auto& shard = shards[home];
+    {
+        LockedIrq guard(shard.lock);
+        ++shard.misses;
+        if (storage && shard.serial != UINT64_MAX) {
+            auto* slot = new (storage) Slot{};
+            slot->pages = pages;
+            return shard.lend(home, *slot);
+        }
     }
-    return token(home, vacant, slot);
+    // No descriptor is required for the ordinary allocate/release path.
+    if (charged)
+        __atomic_sub_fetch(&retained, count, __ATOMIC_RELEASE);
+    if (storage)
+        deallocate(storage);
+    return ScratchAllocation(pages);
 }
 
 bool release_scratch(ScratchAllocation& allocation) {
@@ -138,49 +218,39 @@ bool release_scratch(ScratchAllocation& allocation) {
         return false;
     if (!allocation.base)
         return true;
-    PageAllocation retire;
     if (allocation.slot == SIZE_MAX) {
-        retire = allocation;
-    } else {
-        if (allocation.slot / slots_per_shard >= shards.size())
-            return false;
-        auto& shard = shards[allocation.slot / slots_per_shard];
+        const auto pages = allocation;
+        allocation = {};
+        return free_pages(pages);
+    }
+    if (allocation.slot >= shards.size() || !allocation.generation)
+        return false;
+    auto& shard = shards[allocation.slot];
+    Slot* slot;
+    {
         LockedIrq guard(shard.lock);
-        auto& slot = shard.slots[allocation.slot % slots_per_shard];
-        if (!slot.busy || slot.pages.base != allocation.base ||
-            slot.pages.count != allocation.count || slot.generation != allocation.generation)
+        slot = shard.active[allocation.generation % Shard::bins];
+        while (slot && slot->generation != allocation.generation)
+            slot = slot->next;
+        if (!slot || slot->pages.base != allocation.base || slot->pages.count != allocation.count)
             return false;
-        slot.busy = false;
-        if (__atomic_load_n(&retained, __ATOMIC_RELAXED) > tuning::get(tuning::scratch_pages)) {
-            retire = slot.pages;
-            slot.pages = {};
-            __atomic_sub_fetch(&retained, retire.count, __ATOMIC_RELEASE);
+        slot->unlink();
+        allocation = {};
+        if (shard.serial != UINT64_MAX &&
+            __atomic_load_n(&retained, __ATOMIC_RELAXED) <= tuning::get(tuning::scratch_pages)) {
+            shard.retain(*slot);
+            return true;
         }
     }
-    allocation = {};
-    return !retire.base || free_pages(retire);
+    return discard(*slot);
 }
 
 size_t trim_scratch() {
     if (!allocation_context())
         return 0;
     size_t reclaimed = 0;
-    for (unsigned cpu = 0, online = smp::online_count(); cpu < online; ++cpu) {
-        auto& shard = shards[cpu];
-        for (auto& slot : shard.slots) {
-            PageAllocation retire;
-            {
-                LockedIrq guard(shard.lock);
-                if (!slot.busy && slot.pages.base) {
-                    retire = slot.pages;
-                    slot.pages = {};
-                    __atomic_sub_fetch(&retained, retire.count, __ATOMIC_RELEASE);
-                }
-            }
-            if (retire.base && free_pages(retire))
-                reclaimed += retire.count;
-        }
-    }
+    for (unsigned cpu = 0, online = smp::online_count(); cpu < online; ++cpu)
+        reclaimed += trim(shards[cpu], SIZE_MAX);
     return reclaimed;
 }
 

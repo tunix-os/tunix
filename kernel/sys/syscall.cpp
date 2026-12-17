@@ -1,4 +1,5 @@
 #include <tunix/scheduling.h>
+#include <tunix/xattr.h>
 #include <tunix_build_version.h>
 #include <kernel/tuning.hpp>
 #include <kernel/file_pages.hpp>
@@ -563,6 +564,7 @@ long dispatch(x86::InterruptFrame& frame) {
         }
         return memory_lock(*p.space, a, b, c, limit);
     }
+    case TU_XATTR:
     case TU_ACL_GET:
     case TU_ACL_SET:
     case TU_PREAD:
@@ -661,7 +663,7 @@ long dispatch(x86::InterruptFrame& frame) {
                     // Executable mappings use the separately admitted immutable
                     // image-source path; mutable file aliases cannot grant execute.
                     if (d == TU_MAP_PRIVATE ||
-                        (mode == TU_O_RDWR && (rights & TU_RIGHT_WRITE) &&
+                        (mode == TU_O_RDWR && !file.append_only && (rights & TU_RIGHT_WRITE) &&
                          (rights & TU_RIGHT_MAP_WRITE) && !(restrictions & vfs::mount_readonly)))
                         allowed |= user::write;
                 }

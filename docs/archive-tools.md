@@ -1,7 +1,7 @@
 # Archive, compression and supporting utilities {#archive_tools}
 
 The archive/text profile builds upstream tools against Tunix's native libc and SDK.
-Packages live on the ext2 root under `/usr`; BusyBox remains the embedded
+Packages live under `/usr` on disk. BusyBox remains the embedded
 bootstrap/recovery shell. These are source ports, not Linux binaries.
 
 | Package | Version | Installed profile |
@@ -67,7 +67,7 @@ make -j32 test-userland-tools BUILD_DIR=build/userland-lto USER_LTO=1 KERNEL_LTO
 make -j32 benchmark-userland BUILD_DIR=build/userland-performance
 ```
 
-Tests execute real packaged tools on disposable writable ext2 roots. The native
+Tests execute real packaged tools on disposable writable disk roots. The native
 fixture covers shared codec round trips/corrupt streams, popen ownership and
 concurrent fork, GNU text/search tools, binary compression and threaded xz,
 pax archives with links/metadata/ACLs, and Linux-created compressed archives.

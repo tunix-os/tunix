@@ -11,6 +11,17 @@ int main() {
     assert(pressure_budget(1000000, 32768, 32768, 8192, 4096) == 8192);
     assert(pressure_budget(1u << 20, 65536, 65536, UINT32_MAX, 4096) == 81920);
     assert(pressure_budget(4100, 65536, 65536, UINT32_MAX, 4096) == 65540);
+    // At the 75% growth threshold, empty slots need backing first.
+    assert(pressure_budget(4096 + 16384, 49152, 65536, UINT32_MAX, 4096) == 65536);
+    assert(pressure_budget(4096 + 16391, 49152, 65536, UINT32_MAX, 4096) == 65543);
+    assert(pressure_budget(4096 + 32768, 49152, 65536, UINT32_MAX, 4096) == 81920);
+    assert(pressure_budget(4096 + 13, 49152, 65536, 1024, 4096) == 1024);
+    using kernel::cache::dirtyable_pages;
+    assert(dirtyable_pages(8192, 128, 1024, 128, 65536) == 7296);
+    assert(dirtyable_pages(256, 512, 1024, 128, 65536) == 512);
+    assert(dirtyable_pages(0, 3, 1024, 128, 65536) == 128);
+    assert(dirtyable_pages(UINT64_MAX, UINT32_MAX, 1024, 128, UINT32_MAX) == UINT32_MAX);
+    assert(kernel::cache::dirty_limits(1u << 24, 50, 25, 0).hard == (1u << 23));
     assert(kernel::cache::dirty_limits(1u << 24, 75, 25, 32768).hard == 32768);
     for (unsigned free = 0; free < 100000; free += 113)
         for (unsigned current = 128; current <= 32768; current *= 2) {

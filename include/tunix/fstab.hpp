@@ -1,7 +1,9 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
-#include <tunix/mount.h>
+#include <stdlib.h>
+#include <string.h>
+#include <tunix/mount_options.hpp>
 
 namespace tunix::fstab {
 /** Six-field fstab parser. Text is decoded in place, including octal escapes.
@@ -12,34 +14,84 @@ struct Row {
     char *source, *target, *type, *options;
     unsigned dump, pass, flags, specified;
     bool automatic, required;
+    size_t line = 0;
 };
 
-constexpr unsigned capacity = 128;
-
+/** Rows stay in mount order. A second view validates unique targets and
+ * then orders the offline checks. Both borrow strings from the caller. */
 struct Table {
-    Row rows[capacity]{};
-    unsigned count = 0, error_line = 0;
-};
+    Row* rows = nullptr;
+    size_t count = 0, error_line = 0;
 
-inline bool equal(const char* a, const char* b) {
-    while (*a && *a == *b) {
-        ++a;
-        ++b;
+    Table() = default;
+    Table(const Table&) = delete;
+    Table& operator=(const Table&) = delete;
+
+    ~Table() {
+        free(order);
+        free(rows);
     }
-    return *a == *b;
-}
 
-inline bool number(const char* p, unsigned& out) {
-    out = 0;
-    if (!*p)
-        return false;
-    while (*p) {
-        if (*p < '0' || *p > '9' || out > (UINT32_MAX - unsigned(*p - '0')) / 10)
+    /// Visit eligible rows by pass and source order. False stops the walk.
+    template <typename F> void check_order(F check) {
+        for (size_t i = 0; i < count; ++i) {
+            auto& row = *order[i];
+            if (row.automatic && row.pass && !check(row))
+                return;
+        }
+    }
+
+private:
+    friend bool parse(char*, Table&);
+    Row** order = nullptr;
+    size_t reserved = 0;
+
+    bool append(const Row& row) {
+        if (count == reserved) {
+            const auto next = reserved ? 2 * reserved : 8;
+            auto* p = static_cast<Row*>(reallocarray(rows, next, sizeof(Row)));
+            if (!p)
+                return false;
+            rows = p;
+            reserved = next;
+        }
+        rows[count++] = row;
+        return true;
+    }
+
+    static const Row& item(const void* entry) {
+        return **static_cast<Row* const*>(entry);
+    }
+
+    bool finish() {
+        if (!count)
+            return true;
+        // count already fits in an allocation of Row objects.
+        order = static_cast<Row**>(malloc(count * sizeof(Row*)));
+        if (!order)
             return false;
-        out = out * 10 + unsigned(*p++ - '0');
+        for (size_t i = 0; i < count; ++i)
+            order[i] = &rows[i];
+        qsort(order, count, sizeof(Row*), [](const void* a, const void* b) {
+            const int by_name = strcmp(item(a).target, item(b).target);
+            return by_name ? by_name
+                           : (item(a).line > item(b).line) - (item(a).line < item(b).line);
+        });
+        for (size_t i = 1; i < count; ++i)
+            if (equal(order[i - 1]->target, order[i]->target)) {
+                error_line = order[i]->line;
+                return false;
+            }
+        qsort(order, count, sizeof(Row*), [](const void* a, const void* b) {
+            const auto& x = item(a);
+            const auto& y = item(b);
+            if (x.pass != y.pass)
+                return x.pass < y.pass ? -1 : 1;
+            return (x.line > y.line) - (x.line < y.line);
+        });
+        return true;
     }
-    return true;
-}
+};
 
 inline bool options(char* value, unsigned& flags, unsigned& specified, bool& automatic,
                     bool& required) {
@@ -80,7 +132,7 @@ inline bool options(char* value, unsigned& flags, unsigned& specified, bool& aut
         else if (equal(at, "fail"))
             required = true;
         else if (!equal(at, "defaults"))
-            valid = false;
+            valid = journal_option(at, set, clear);
         *end = saved;
         if (!valid || (saved && !end[1]))
             return false;
@@ -88,12 +140,17 @@ inline bool options(char* value, unsigned& flags, unsigned& specified, bool& aut
         specified |= set | clear;
         at = saved ? end + 1 : end;
     }
-    return true;
+    const auto data = flags & TU_MOUNT_DATA_MASK;
+    return !(flags & TU_MOUNT_FAST_COMMIT) || data != TU_MOUNT_DATA_JOURNAL;
 }
 
+/// On failure, error_line identifies invalid syntax. Zero means allocation failed.
+/// A failed table must not be used to mount or repair any volume.
 inline bool parse(char* text, Table& table) {
+    free(table.order);
+    table.order = nullptr;
     table.count = table.error_line = 0;
-    unsigned line = 0;
+    size_t line = 0;
     while (*text) {
         ++line;
         char* end = text;
@@ -144,20 +201,20 @@ inline bool parse(char* text, Table& table) {
             *write++ = 0;
         }
         if (count && valid) {
-            valid = count == 6 && table.count < capacity;
+            valid = count == 6;
             if (valid) {
                 Row row{fields[0], fields[1], fields[2], fields[3], 0, 0, 0, 0, true, true};
                 valid =
                     row.target[0] == '/' && number(fields[4], row.dump) &&
                     number(fields[5], row.pass) &&
                     options(row.options, row.flags, row.specified, row.automatic, row.required) &&
-                    (equal(row.type, "ext2") || equal(row.type, "fat32") ||
-                     equal(row.type, "vfat"));
-                for (unsigned i = 0; i < table.count && valid; ++i)
-                    if (equal(table.rows[i].target, row.target))
-                        valid = false;
-                if (valid)
-                    table.rows[table.count++] = row;
+                    (equal(row.type, "ext4") ||
+                     (!(row.flags & TU_MOUNT_JOURNAL_OPTIONS) &&
+                      (equal(row.type, "ext2") || equal(row.type, "fat32") ||
+                       equal(row.type, "vfat"))));
+                row.line = line;
+                if (valid && !table.append(row))
+                    return false;
             }
         }
         if (!valid) {
@@ -166,6 +223,6 @@ inline bool parse(char* text, Table& table) {
         }
         text = more ? end + 1 : end;
     }
-    return true;
+    return table.finish();
 }
 }

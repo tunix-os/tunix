@@ -144,9 +144,11 @@ int main(int argc, char **argv) {
     desktop.decorations = wlr_xdg_decoration_manager_v1_create(desktop.display);
     desktop.tasks = wlr_foreign_toplevel_manager_v1_create(desktop.display);
     desktop.appearance = appearance_get_themes();
+    desktop.legacy_frames = wlr_server_decoration_manager_create(desktop.display);
     load_decoration_theme(&desktop);
     desktop.layout = wlr_output_layout_create(desktop.display);
-    if (!desktop.xdg || !desktop.layer_shell || !desktop.tasks || !desktop.decorations ||
+    if (!desktop.legacy_frames || !desktop.xdg || !desktop.layer_shell || !desktop.tasks ||
+        !desktop.decorations ||
         !desktop.layout ||
         !wlr_xdg_wm_dialog_v1_create(desktop.display, 1) ||
         !wlr_fractional_scale_manager_v1_create(desktop.display, 1) ||
@@ -158,6 +160,10 @@ int main(int argc, char **argv) {
         goto done;
     subscribe(&desktop.layout->events.change, &desktop.layout_changed, layout_changed);
     wl_display_set_global_filter(desktop.display, visible_global, &desktop);
+    wlr_server_decoration_manager_set_default_mode(
+        desktop.legacy_frames, WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
+    subscribe(&desktop.legacy_frames->events.new_decoration, &desktop.new_legacy_frame,
+              new_legacy_frame);
     subscribe(&desktop.decorations->events.new_toplevel_decoration, &desktop.new_decoration,
               new_decoration);
     subscribe(&desktop.xdg->events.new_toplevel, &desktop.toplevel, new_view);
@@ -244,6 +250,7 @@ done:
         wl_list_remove(&desktop.keyboard_grab_begin.link);
         wl_list_remove(&desktop.keyboard_grab_end.link);
         wl_list_remove(&desktop.layer.link);
+        wl_list_remove(&desktop.new_legacy_frame.link);
         wl_list_remove(&desktop.new_decoration.link);
         wl_list_remove(&desktop.input.selection.link);
     }

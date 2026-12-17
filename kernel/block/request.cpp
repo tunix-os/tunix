@@ -8,6 +8,12 @@ Error validate(const Geometry& geometry, const Request& request) {
     if (!geometry.sectors || !geometry.max_sectors ||
         !block::supported_sector_bytes(geometry.sector_bytes))
         return Error::invalid;
+    if (request.fua) {
+        if (request.operation != Operation::write)
+            return Error::invalid;
+        if (geometry.persistence != WritePersistence::fua)
+            return Error::unsupported;
+    }
     // Flush has no payload or sector range; FIFO ordering supplies its fence.
     if (request.operation == Operation::flush) {
         if (request.lba || request.sectors || request.bytes)

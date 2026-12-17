@@ -7,7 +7,11 @@ namespace kernel::cap_profile { struct Generation; struct RemoteSession; }
 #include <kernel/user_regions.hpp>
 #include <kernel/vfs_image.hpp>
 
-namespace kernel::vfs { struct File; struct FileSizeLimit; }
+namespace kernel::vfs {
+struct File;
+struct FileSizeLimit;
+struct ResidentIo;
+}
 namespace kernel::file_pages { struct Source; }
 namespace kernel::user::owned { struct Page; }
 namespace kernel::vm::compressed { struct Scratch; }
@@ -316,6 +320,10 @@ constexpr bool valid_shadow_stack(uintptr_t base, uintptr_t ssp) {
 bool unmap(Space& space, uintptr_t address, size_t bytes);
 long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
 bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions);
+/** Copy a whole leased window through private resident RAM aliases. Thread
+ * context, no faulting or waiting on VM locks. Returns EAGAIN before touching
+ * any bytes if staged I/O is needed, or a filesystem admission error. */
+long copy_resident(Space&, uintptr_t address, const vfs::ResidentIo&);
 bool copy_from(Space& space, void* output, uintptr_t address, size_t bytes);
 bool copy_to(Space& space, uintptr_t address, const void* input, size_t bytes);
 enum class FaultResult { resolved, unmapped, protection, backing_eof, backing_allocation, allocation, retry };

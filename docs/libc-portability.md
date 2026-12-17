@@ -179,14 +179,16 @@ attachment's readonly/nosuid/nodev/noexec policies. Borrowed or detached directo
 FDs continue to describe their original view. Unsupported backends return ENOTSUP
 rather than fabricating capacity or available-space values.
 
-Ext2 reports canonical live allocation counters, including temporary allocation
-reservations, under its existing lifecycle and accounting gates. Invalidated
-counters are refreshed from buffered superblock bytes. Counts are in filesystem
-fragment units; totals include metadata blocks. Available blocks exclude reserved
-blocks, even for root. These observations neither synchronize writes nor reserve
-space, and concurrent allocation can change them immediately afterward. Writable
-and readonly ext2 use the same query. FAT32, embedded/device/service backends and
-mount-table enumeration do not yet publish allocation information.
+| Backend | Space accounting |
+| --- | --- |
+| ext4 | Use live superblock counters including the pending journal view. Read wide counts on `64bit` volumes. |
+| ext2 | Count live allocation reservations. Refresh invalidated counters from buffered superblock bytes. |
+| FAT32 | Report allocatable and free clusters. The absence of an inode pool is reported as `UINT64_MAX`. |
+
+The ext filesystems include metadata in the totals and exclude reserved
+blocks from the available count even for root. The query neither reserves
+space nor forces a writeback. See [mounts and df](mount-filesystems.md)
+for namespace behavior.
 
 ## Validation
 
@@ -195,7 +197,7 @@ under ASan/UBSan. `test-userspace` checks native wide conversion, identity, cloc
 counts, wall-time conversion, recursive stream exclusion and fork repair.
 `test-sdk-tools` audits relocated headers, flag values, native record sizes,
 compiler/linker isolation and shared/static ELF boundaries. `test-coreutils` and
-`test-coreutils-uefi` exercise the packaged tools on ext2, including native
+`test-coreutils-uefi` exercise the packaged tools on disk, including native
 filesystem queries, confinement, FD rights, multi-batch enumeration and ACL copies.
 Use the qualified service hardware/AUTO/masked profiles and explicit LTO builds
 after changing libc wait, TLS, runtime or mapping contracts.

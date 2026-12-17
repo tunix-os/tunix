@@ -109,9 +109,9 @@ int clamp_axis(int64_t value, int minimum, int maximum) {
 // All management geometry includes server chrome. Client constraints do not.
 struct SizeHints size_hints(struct View *view) {
     const struct DecorationTheme *theme = &view->desktop->decor_theme;
-    bool frame =
-        view->decoration && !is_fullscreen(view) &&
-        view->decoration->scheduled_mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+    bool frame = framed(view);
+    if (view->decoration && !is_fullscreen(view) && !view->background)
+        frame = view->decoration->scheduled_mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
     const int x = frame ? 2 * theme->border : 0, y = frame ? x + theme->title_height : 0;
     const struct wlr_xdg_toplevel_state *client = &view->toplevel->current;
     int w = clamp_axis((int64_t)client->min_width + x, x + 1, INT_MAX);

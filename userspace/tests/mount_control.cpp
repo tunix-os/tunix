@@ -179,11 +179,18 @@ extern "C" void mount_storage_tests() {
         return;
     wide_storage_test();
     mount_capability_tests();
-    struct statvfs initial, unmounted;
+    struct statvfs initial, root;
+    check(!statvfs("/", &root), "identify the boot filesystem");
+    const char* root_type = root.f_fstypename;
+    check(!strcmp(root_type, "ext2") || !strcmp(root_type, "ext4"), "disk root type");
+    auto on_root = [&](const char* path) {
+        struct statvfs current;
+        return !statvfs(path, &current) && current.f_fsid == root.f_fsid &&
+               !strcmp(current.f_fstypename, root_type);
+    };
     check(!statvfs("/mnt/startup", &initial) && !strcmp(initial.f_fstypename, "fat32"),
           "fstab startup mount");
-    check(!statvfs("/mnt/noauto", &unmounted) && !strcmp(unmounted.f_fstypename, "ext2"),
-          "fstab noauto");
+    check(on_root("/mnt/noauto"), "fstab noauto");
     command("/bin/mount", "-a");
     command("/bin/mount", "-a");
     const int startup_admin = grant("/");
@@ -203,8 +210,7 @@ extern "C" void mount_storage_tests() {
               write(config, invalid, sizeof(invalid) - 1) == sizeof(invalid) - 1,
           "fstab invalid suffix");
     command("/bin/mount", "-a", false);
-    check(!statvfs("/mnt/startup", &unmounted) && !strcmp(unmounted.f_fstypename, "ext2"),
-          "no partial syntax publication");
+    check(on_root("/mnt/startup"), "no partial syntax publication");
     check(!ftruncate(config, 0) && lseek(config, 0, SEEK_SET) == 0 &&
               write(config, saved_fstab, saved_bytes) == saved_bytes && !close(config),
           "fstab restore");
@@ -212,15 +218,15 @@ extern "C" void mount_storage_tests() {
           "targets");
     const int handle = grant("/");
     check(handle >= 0, "admin");
-    // Fixture's first disk is the persistent ext2 root; the second partition
-    // shares that exact medium and cache epoch, exercising real FS coexistence.
+    // The root and the FAT partition share a device and a cache epoch.
+    // The second disk is an independent instance of the fixture's root format.
     check(mount(handle, "disk0p2", "/", "fat32") == -1 && errno == EBUSY,
           "failed root-cover publication retires prepared backing");
-    check(mount(handle, "disk0p2", "/mnt/fat", "ext2") == -1,
+    check(mount(handle, "disk0p2", "/mnt/fat", root_type) == -1,
           "wrong filesystem factory rolls back lease and power enrollment");
     const unsigned policy_options[] = {TU_MOUNT_NOEXEC, TU_MOUNT_NODEV};
     for (unsigned option : policy_options) {
-        check(!mount(handle, "disk0p1", "/mnt/alias", "ext2", option),
+        check(!mount(handle, "disk0p1", "/mnt/alias", root_type, option),
               "individual mount restriction");
         struct statvfs policy;
         check(!statvfs("/mnt/alias", &policy) && (policy.f_flag & (ST_NODEV | ST_NOEXEC)) == option,
@@ -240,8 +246,9 @@ extern "C" void mount_storage_tests() {
         }
         check(!unmount(handle, "/mnt/alias"), "individual policy retirement");
     }
-    check(!mount(handle, "tunix:disk0p1", "/mnt/alias", "ext2"), "compatible root instance reuse");
-    check(!mount(handle, "disk0p2", "/mnt/fat", "fat32"), "same-disk FAT beside ext2");
+    check(!mount(handle, "tunix:disk0p1", "/mnt/alias", root_type),
+          "compatible root instance reuse");
+    check(!mount(handle, "disk0p2", "/mnt/fat", "fat32"), "same-disk FAT beside root");
     DIR* parent = opendir("/mnt");
     struct stat covered{}, ordinary{};
     check(parent && !stat("/mnt/alias", &covered) && !stat("/mnt/other", &ordinary),
@@ -255,7 +262,7 @@ extern "C" void mount_storage_tests() {
     }
     check(!closedir(parent) && saw_cover && saw_ordinary, "namespace-visible dirent identities");
     check(!mkdir("/mnt/fat/nested", 0755) &&
-              !mount(handle, "disk0p1", "/mnt/fat/nested", "ext2", TU_MOUNT_RO),
+              !mount(handle, "disk0p1", "/mnt/fat/nested", root_type, TU_MOUNT_RO),
           "nested mount on writable FAT");
     check(unmount(handle, "/mnt/fat") == -1 && errno == EBUSY,
           "FAT parent busy with nested attachment");
@@ -285,7 +292,7 @@ extern "C" void mount_storage_tests() {
     check(!statvfs("/mnt/fat", &stats) && stats.f_bfree == allocated_free &&
               (stats.f_flag & ST_RDONLY),
           "readonly FAT scan matches maintained counters");
-    check(!mount(handle, "disk0p1", "/mnt/fat/nested", "ext2", TU_MOUNT_RO) &&
+    check(!mount(handle, "disk0p1", "/mnt/fat/nested", root_type, TU_MOUNT_RO) &&
               !unmount(handle, "/mnt/fat/nested"),
           "nested mount on readonly FAT");
     file = open("/mnt/fat/persistent.txt", O_RDONLY);
@@ -300,11 +307,11 @@ extern "C" void mount_storage_tests() {
           "readonly policy");
     check(!unmount(handle, "/mnt/fat"), "readonly retirement");
     check(!mkdir("/mnt/readonly", 0755) &&
-              !mount(handle, "disk1p1", "/mnt/readonly", "ext2", TU_MOUNT_RO),
-          "independent readonly ext2 factory");
+              !mount(handle, "disk1p1", "/mnt/readonly", root_type, TU_MOUNT_RO),
+          "independent readonly root format factory");
     check(!statvfs("/mnt/readonly", &stats) && (stats.f_flag & ST_RDONLY) &&
               !(stats.f_flag & ST_NOSUID),
-          "readonly ext2 honors admitted suid policy");
+          "readonly root format honors admitted suid policy");
     check(!mount(handle, "disk0p2", "/mnt/readonly/mnt", "fat32", TU_MOUNT_RO),
           "nested readonly attachment");
     check(unmount(handle, "/mnt/readonly") == -1 && errno == EBUSY, "nested mount busy");
@@ -361,11 +368,12 @@ extern "C" void mount_storage_tests() {
     scope.allowed_options = 0;
     const int scoped = tunix_mount_control(&scope);
     check(scoped >= 0, "volume/subtree delegation");
-    check(!mount(handle, "disk0p1", "/mnt/alias", "ext2"), "foreign-volume alias setup");
+    check(!mount(handle, "disk0p1", "/mnt/alias", root_type), "foreign-volume alias setup");
     check(unmount(scoped, "/mnt/alias") == -1 && errno == EPERM,
           "detach respects delegated volume scope");
     check(!unmount(handle, "/mnt/alias"), "foreign-volume alias retirement");
-    check(mount(scoped, "disk0p1", "/mnt/other", "ext2") == -1 && errno == EPERM, "volume scope");
+    check(mount(scoped, "disk0p1", "/mnt/other", root_type) == -1 && errno == EPERM,
+          "volume scope");
     check(mount(scoped, "disk0p2", "/var", "fat32") == -1 && errno == EPERM, "target scope");
     const auto delegate = fork();
     check(delegate >= 0, "delegated child");

@@ -39,23 +39,27 @@ def grow_root(stick, volume):
         raise RuntimeError('partition resize changed the disk or partition identity')
     subprocess.run(['sgdisk', '-v', stick], check=True)
 
-    # Run the same ext2 tools used by GParted against a detached copy, avoiding
+    # Run the same e2fsprogs tools used by GParted against a detached copy, avoiding
     # loop devices or writes to any host device.
     copy_range(stick, volume, start, 0, old_size)
     original_uuid = filesystem_uuid(volume)
+    filesystem = subprocess.check_output(
+        ['blkid', '-p', '-s', 'TYPE', '-o', 'value', volume], text=True).strip()
+    if filesystem not in ('ext2', 'ext4'):
+        raise ValueError(f'unexpected root filesystem {filesystem}')
     subprocess.run(['e2fsck', '-fn', volume], check=True)
     new_size = sectors * sector
     with volume.open('r+b') as image:
         image.truncate(new_size)
     subprocess.run(['resize2fs', volume], check=True)
     if filesystem_uuid(volume) != original_uuid:
-        raise RuntimeError('resize2fs changed the ext2 UUID')
+        raise RuntimeError('resize2fs changed the filesystem UUID')
     # Clear the old extent so the sparse copy also replaces blocks now zeroed.
     subprocess.run(['fallocate', '--punch-hole', '--keep-size', '--offset', str(start),
                     '--length', str(new_size), stick], check=True)
     copy_range(volume, stick, 0, start, new_size)
     volume.unlink()
-    return start, old_size, new_size
+    return start, old_size, new_size, filesystem
 
 
 def main():
@@ -85,8 +89,8 @@ def main():
         # Model flashing to larger media and resizing in Linux before booting.
         with stick.open('r+b') as medium:
             medium.truncate(media_size)
-        volume = work / 'ext2'
-        first, old_size, size = grow_root(stick, volume)
+        volume = work / 'volume'
+        first, old_size, size, args.filesystem = grow_root(stick, volume)
 
         def boot_and_check(number):
             def check(process, _qmp, send, wait, transcript, _placement):
@@ -129,7 +133,7 @@ def main():
         saved = subprocess.check_output(['debugfs', '-R', 'cat /root/live-usb-check', volume])
         if saved != b'tunix-live-usb-persisted\n':
             raise RuntimeError('unexpected data on the USB root')
-    print('PASS: offline GPT/ext2 growth before first boot, USB login, zsh, GCC and persistent ext2')
+    print(f'PASS: offline GPT/{args.filesystem} growth before first boot, USB login, zsh, GCC and persistence')
 
 
 if __name__ == '__main__':

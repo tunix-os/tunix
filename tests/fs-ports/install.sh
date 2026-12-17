@@ -4,11 +4,12 @@ set -eu
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 cmake -P /usr/share/cmake-process-test.cmake
 dest=/mnt/install
-printf 'label: gpt\n,2048M,L\n,300M,U\n' | sfdisk --wipe never --wipe-partitions never tunix:disk1
-mkfs.ext2 -q -F -L TUNIX tunix:disk1p1
+case "$2" in ext2|ext4) ;; *) exit 2 ;; esac
+printf 'label: gpt\n,%sM,L\n,300M,U\n' "$3" | sfdisk --wipe never --wipe-partitions never tunix:disk1
+mkfs."$2" -q -F -L TUNIX tunix:disk1p1
 mkfs.fat -F 32 -s 1 -n TUNIXESP tunix:disk1p2
 mkdir -p "$dest"
-mount -t ext2 disk1p1 "$dest"
+mount -t "$2" disk1p1 "$dest"
 # Copy the installation tree, excluding mounted devices, recovery and scratch.
 cp -a /bin /sbin /etc /lib /usr /var /home /root "$dest/"
 mkdir -p "$dest"/boot/efi "$dest"/dev "$dest"/proc "$dest"/sys "$dest"/tmp \
@@ -28,6 +29,7 @@ mv "$dest/etc/fstab.new" "$dest/etc/fstab"
 mkdir -p "$dest/boot/grub"
 grub-mkconfig --root-directory="$dest" -o "$dest/boot/grub/grub.cfg"
 grub-script-check "$dest/boot/grub/grub.cfg"
+# GRUB's ext2 module also implements the ext4 reader.
 grub-install --target=x86_64-efi --efi-directory="$dest/boot/efi" \
     --boot-directory="$dest/boot" --removable --no-nvram --fonts= --locales= \
     --modules='part_gpt search search_fs_uuid fat ext2 multiboot2 all_video'

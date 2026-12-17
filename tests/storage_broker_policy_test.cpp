@@ -75,6 +75,22 @@ int main() {
     assert(valid(request, 1, 0));
     request.first = 1;
     assert(!valid(request, 1, 0));
+    request.first = 0;
+    request.kind = TU_STORAGE_BROKER_PARTUUID_DATA;
+    assert(valid(request, 1, 0));
+    request.partition = 4;
+    assert(!valid(request, 1, 0));
+    request.slots[1] = 0;
+    request.partition = 5;
+    assert(valid(request, 1, 0));
+    request.kind = TU_STORAGE_BROKER_LABEL_DATA;
+    assert(!valid(request, 1, 0)); // embedded NUL
+    request.slots[0] = 0x4142434445;
+    assert(valid(request, 1, 0));
+    request.partition = 4;
+    assert(!valid(request, 1, 0)); // nonzero padding
+    request.partition = 17;
+    assert(!valid(request, 1, 0));
     request = {};
     request.version = TUNIX_STORAGE_SERVICE_VERSION;
     request.size = sizeof(request);

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Create/check a regular-file ext2 data image without mounts or loop devices."""
+"""Create/check a regular-file ext2 or ext4 data image without mounts or loop devices."""
 import argparse
+import errno
 import fcntl
 import json
 import os
@@ -18,6 +19,15 @@ import recovery_manifest
 
 FIRST = 2048 * 512
 MIB = 1024 * 1024
+# Keep the disk ABI reproducible even if the host enables features such as
+# inline_data, encryption or bigalloc by default. See ports/e2fsprogs/mke2fs.conf.
+DEFAULT_FILESYSTEM = "ext4"
+FILESYSTEM_FEATURES = {
+    'ext2': 'none,filetype,ext_attr,sparse_super,large_file',
+    'ext4': ('none,filetype,ext_attr,sparse_super,large_file,resize_inode,dir_index,'
+             'has_journal,extent,huge_file,flex_bg,metadata_csum,metadata_csum_seed,'
+             '64bit,dir_nlink,extra_isize,orphan_file,fast_commit'),
+}
 LOGIN_POLICIES = ('firstboot', 'autologin', 'demo', 'graphical', 'demo-graphical')
 
 
@@ -39,7 +49,32 @@ def debugfs_path(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated", packages=None, login="firstboot", package_seed=None, *, root_uuid):
+def validate_root_options(filesystem, root_options):
+    """Validate the bootable subset of tunix/fstab.hpp before publishing an image."""
+    if filesystem not in FILESYSTEM_FEATURES:
+        raise ValueError('unsupported root filesystem')
+    mode, fast = 'ordered', False
+    for option in root_options.split(','):
+        if option in ('defaults', 'auto', 'fail', 'ro', 'rw', 'dev', 'nodev', 'suid',
+                      'nosuid', 'exec'):
+            continue
+        if filesystem == 'ext4':
+            if option in ('data=ordered', 'data=writeback', 'data=journal'):
+                mode = option[5:]
+                continue
+            if option in ('fast_commit', 'nofast_commit'):
+                fast = option == 'fast_commit'
+                continue
+            # The upper 24 bits of the mount options word hold the interval.
+            if re.fullmatch('commit=[0-9]+', option) and int(option[7:]) < 1 << 24:
+                continue
+        raise ValueError(f'invalid {filesystem} root option {option!r}')
+    if fast and mode == 'journal':
+        raise ValueError('fast_commit conflicts with data=journal')
+
+
+def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated", packages=None, login="firstboot", package_seed=None, *, root_uuid,
+               filesystem=DEFAULT_FILESYSTEM, root_options="rw", root_pass=1):
     """Populate a fresh OS tree from the shared recovery inventory."""
     if login not in LOGIN_POLICIES:
         raise ValueError("unsupported root login policy")
@@ -139,10 +174,13 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     (tree / 'etc/services').write_text('ssh 22/tcp\nhttp 80/tcp\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\n')
     for path in ('etc/network/resolver.conf', 'etc/profile', 'etc/hosts', 'etc/services'):
         (tree / path).chmod(0o644)
+    validate_root_options(filesystem, root_options)
+    if root_pass not in (0, 1):
+        raise ValueError('invalid root pass number')
     root_source = f'tunix:{uuid.UUID(str(root_uuid))}'
     (tree / 'etc/fstab').write_text(
         '# source target type options dump pass\n'
-        f'{root_source} / ext2 rw 0 1\n'
+        f'{root_source} / {filesystem} {root_options} 0 {root_pass}\n'
         '# UUID=<filesystem-uuid> /mnt/data ext2 defaults,noauto 0 0\n'
         '# disk0p2 /mnt/shared fat32 rw,nosuid,nodev,noexec,nofail 0 0\n'
         '# Pass 0 skips checking; use pass 2 to check secondary volumes before mount.\n')
@@ -250,7 +288,24 @@ def enable_demo_sshd(tree, image, work):
     (service / 'down').unlink()
 
 
-def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=None, network="isolated", packages=None, login="firstboot", package_seed=None, fixture_files=(), demo_sshd=False, partition_only=False, system_packages=None, tvvt_panel=None, tvvt_gpu=False):
+def finalize_volume(raw, tree, inventory, work):
+    """Install trusted root ownership in a newly populated volume, then verify it.
+
+    mke2fs -d preserves the host user's IDs. The prepared tree may contain
+    login policy, privileged executables and service configuration. Verify
+    the actual volume before publishing it or incorporating it into a GPT.
+    """
+    paths = ['/', '/lost+found'] + ['/' + str(p.relative_to(tree)) for p in tree.rglob('*')]
+    batch = work / 'owners'
+    batch.write_text('\n'.join(f'set_inode_field {debugfs_path(p)} {field} 0'
+                               for p in paths for field in ('uid', 'gid')) + '\n')
+    command('debugfs', '-w', '-f', str(batch), str(raw))
+    command('e2fsck', '-fn', str(raw))
+    verify_contents(raw, tree, inventory)
+
+
+def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=None, network="isolated", packages=None, login="firstboot", package_seed=None, fixture_files=(), demo_sshd=False, partition_only=False, system_packages=None, tvvt_panel=None, tvvt_gpu=False, *,
+           filesystem=DEFAULT_FILESYSTEM, root_options="rw", root_pass=1, workload_mb=0):
     """Caller holds the image lock; replacement publishes only after verification."""
     if size_mb is not None:
         if size_mb < 128:
@@ -272,7 +327,8 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
         root_uuid = uuid.uuid4()
         registration = tmp / 'seed.json' if package_seed or system_packages else None
         inventory = stage_tree(programs, tree, shell, include_bash, network, packages, login,
-                               registration, root_uuid=root_uuid)
+                               registration, root_uuid=root_uuid, filesystem=filesystem,
+                               root_options=root_options, root_pass=root_pass)
         if tvvt_panel or tvvt_gpu:
             session = tree / 'etc/tvvt-wc'
             if session.is_symlink() or not session.resolve().is_relative_to(tree):
@@ -294,28 +350,23 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
             if mode:
                 permissions, = mode
                 target.chmod(permissions)
-        if size_mb is None:
+        if size_mb is None or workload_mb:
             # Allow space for block rounding, indirect blocks, inode tables and
             # writes by the fixture. Many small files may need more inodes than
             # their byte count alone would provision at mke2fs's default density.
             entries = [p.lstat() for p in tree.rglob('*')]
             payload = sum((st.st_size + 4095) // 4096 * 4096 for st in entries)
-            required = max(payload * 5 // 4, len(entries) * 16384) + 16 * MIB
-            size_mb = max(128, (required + MIB - 1) // MIB)
+            required = max((payload + workload_mb * MIB) * 5 // 4, len(entries) * 16384) + 16 * MIB
+            size_mb = max(size_mb or 128, (required + MIB - 1) // MIB)
         size = size_mb * MIB
         if not partition_only and FIRST + size > (1 << 32) * 512:
             raise ValueError("staged root exceeds the MBR sector range")
         raw = tmp / 'volume'
         with raw.open('wb') as out:
             out.truncate(size)
-        command('mke2fs','-q','-F','-t','ext2','-b','4096','-I','256','-m','0',
-                '-O','none,filetype,ext_attr,sparse_super,large_file','-U',str(root_uuid),'-d',str(tree),str(raw))
-        paths = ['/','/lost+found'] + ['/' + str(p.relative_to(tree)) for p in tree.rglob('*')]
-        batch = tmp / 'owners'
-        batch.write_text('\n'.join(f'set_inode_field {debugfs_path(p)} {field} 0' for p in paths for field in ('uid','gid'))+'\n')
-        command('debugfs','-w','-f',str(batch),str(raw))
-        command('e2fsck','-fn',str(raw))
-        verify_contents(raw, tree, inventory)
+        command('mke2fs','-q','-F','-t',filesystem,'-b','4096','-I','256','-m','0',
+                '-O',FILESYSTEM_FEATURES[filesystem],'-U',str(root_uuid),'-d',str(tree),str(raw))
+        finalize_volume(raw, tree, inventory, tmp)
         result = raw
         if not partition_only:
             header = bytearray(FIRST)
@@ -345,7 +396,7 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
             os.replace(result, path)
         else:
             os.link(result, path)
-        print(f'Created ext2 root image: {path}')
+        print(f'Created {filesystem} root image: {path}')
 
 
 def verify_contents(volume, tree, required=()):
@@ -384,15 +435,15 @@ def verify_contents(volume, tree, required=()):
                 raise
             if reader.wait():
                 diagnostics.seek(0)
-                raise RuntimeError(f'ext2 root readback failed: {os.fsdecode(diagnostics.read())}')
-    print('Verified ext2 root contains every recovery file and staged extra')
+                raise RuntimeError(f'root readback failed: {os.fsdecode(diagnostics.read())}')
+    print('Verified root contains every recovery file and staged extra')
 
 
 def check_debugfs_stream(stream, volume, entries):
     """Use command echoes for metadata only. File contents are length-delimited."""
     echo = stream.readline()
     for expected, path, quoted, status in entries:
-        failure = f'ext2 root missing or mismatched recovery/staged content: {path}'
+        failure = f'root missing or mismatched recovery/staged content: {path}'
         if echo != b'debugfs: stat ' + quoted:
             raise RuntimeError(failure)
         target = os.fsencode(os.readlink(expected)) if stat.S_ISLNK(status.st_mode) else None
@@ -437,39 +488,98 @@ def check_debugfs_stream(stream, volume, entries):
                         raise RuntimeError(failure)
             echo = stream.readline()
     if echo != b'debugfs: quit\n' or stream.read(1):
-        raise RuntimeError('unexpected end of ext2 verification stream')
+        raise RuntimeError('unexpected end of filesystem verification stream')
+
+
+def copy_sparse(source, destination, start, offset):
+    """Copy into a new file preserving holes, including a possible final hole."""
+    src, dst = source.fileno(), destination.fileno()
+    destination.flush()
+    end = os.fstat(src).st_size
+    os.ftruncate(dst, offset + end - start)
+    cursor = start
+    while cursor < end:
+        try:
+            cursor = os.lseek(src, cursor, os.SEEK_DATA)
+            limit = min(os.lseek(src, cursor, os.SEEK_HOLE), end)
+        except OSError as error:
+            if error.errno == errno.ENXIO:
+                break
+            if error.errno not in (errno.EINVAL, errno.EOPNOTSUPP):
+                raise
+            limit = end
+        if limit <= cursor:
+            raise ValueError('invalid sparse image extent')
+        while cursor < limit:
+            amount = min(limit - cursor, 16 * MIB)
+            write_at = offset + cursor - start
+            try:
+                done = os.copy_file_range(src, dst, amount, cursor, write_at)
+            except OSError as error:
+                if error.errno not in (errno.EINVAL, errno.ENOSYS, errno.EXDEV, errno.EOPNOTSUPP):
+                    raise
+                done = os.pwrite(dst, os.pread(src, amount, cursor), write_at)
+            if done <= 0:
+                raise OSError('short image copy')
+            cursor += done
+
+
+def publish_volume(path, header, volume):
+    """A failed repair or interrupted copy must leave the existing disk unchanged."""
+    replacement = volume.parent / 'image'
+    with replacement.open('xb') as out, volume.open('rb') as data:
+        out.write(header)
+        copy_sparse(data, out, 0, FIRST)
+        os.fchmod(out.fileno(), stat.S_IMODE(path.stat().st_mode))
+        os.fsync(out.fileno())
+    os.replace(replacement, path)
+
+
+def volume_state(path, offset=0):
+    """Inspect an ext-family superblock at a known regular-file fixture offset.
+
+    Only for selecting fixture checks. The kernel independently validates
+    the feature masks, geometry, checksums and boot policy.
+    """
+    regular(path)
+    with path.open('rb') as source:
+        source.seek(offset + 1024)
+        superblock = source.read(1024)
+    if len(superblock) != 1024 or struct.unpack_from('<H', superblock, 56)[0] != 0xef53:
+        raise ValueError('missing ext filesystem superblock')
+    state = struct.unpack_from('<H', superblock, 58)[0]
+    incompat, ro_compat = struct.unpack_from('<II', superblock, 96)
+    # EXTENTS identifies our ext4 format. RECOVER and ORPHAN_PRESENT can
+    # both require recovery while VALID_FS remains set on journaled media.
+    filesystem = 'ext4' if incompat & 0x40 else 'ext2'
+    clean = state == 1 and not (incompat & 4 or ro_compat & 0x10000)
+    return filesystem, clean
 
 
 def check(path, repair=False):
     regular(path)
     with path.open('rb') as disk:
-        header=disk.read(512)
-        if len(header)!=512 or header[510:] != b'\x55\xaa' or header[450]!=0x83:
+        header = disk.read(FIRST)
+        if len(header) != FIRST or header[510:512] != b'\x55\xaa' or header[450] != 0x83:
             raise ValueError('unsupported root image partition table')
-        first,count=struct.unpack_from('<II',header,454)
-        if first!=FIRST//512 or count*512!=path.stat().st_size-FIRST:
+        first, count = struct.unpack_from('<II', header, 454)
+        if first != FIRST // 512 or count * 512 != path.stat().st_size - FIRST:
             raise ValueError('root partition bounds mismatch')
-        with tempfile.TemporaryDirectory(prefix='root-check-',dir=path.parent) as tmp:
-            raw=Path(tmp)/'volume'
-            disk.seek(FIRST)
-            with raw.open('wb') as out: shutil.copyfileobj(disk,out)
-            result=subprocess.run(['e2fsck','-fy' if repair else '-fn',str(raw)])
-            if result.returncode not in ((0,1) if repair else (0,)):
-                raise RuntimeError(f'filesystem check failed: {result.returncode}')
-            # e2fsck -fn can return success for a structurally sound image whose
-            # clean-shutdown flag is still clear. Tunix deliberately refuses it.
-            with raw.open('rb') as checked:
-                checked.seek(1024 + 56)
-                magic, state = struct.unpack('<HH', checked.read(4))
-            if magic != 0xef53 or state != 1:
-                raise RuntimeError(f'ext2 is not clean (state=0x{state:x}); '
-                                   'offline repair is required before Tunix can mount it')
+        with tempfile.TemporaryDirectory(prefix='root-check-', dir=path.parent) as tmp:
+            raw = Path(tmp) / 'volume'
+            with raw.open('wb') as out:
+                copy_sparse(disk, out, FIRST, 0)
+            for option in (('-fy', '-fn') if repair else ('-fn',)):
+                result = subprocess.run(['e2fsck', option, str(raw)])
+                if result.returncode and not (option == '-fy' and result.returncode == 1):
+                    raise RuntimeError(f'filesystem check failed: {result.returncode}')
+            # e2fsck -fn can report success with a dirty state or pending replay.
+            filesystem, clean = volume_state(raw)
+            if not clean:
+                raise RuntimeError(f'{filesystem} filesystem is not clean, '
+                                   'run offline recovery before use')
             if repair:
-                with path.open('r+b') as out, raw.open('rb') as data:
-                    out.seek(FIRST)
-                    shutil.copyfileobj(data,out)
-                    out.flush()
-                    os.fsync(out.fileno())
+                publish_volume(path, header, raw)
 
 
 def update_tools(path, programs):
@@ -481,7 +591,7 @@ def update_tools(path, programs):
         volume = temp / 'volume'
         with path.open('rb') as disk, volume.open('wb') as out:
             header = disk.read(FIRST)
-            shutil.copyfileobj(disk, out)
+            copy_sparse(disk, out, FIRST, 0)
         # Registered native tools must change through tpkg, which also updates
         # their hashes, install reasons and capability profile dependencies.
         database = temp / 'installed.db'
@@ -520,15 +630,8 @@ def update_tools(path, programs):
         if b'"/bin/shutdown"' not in result.stdout:
             raise RuntimeError('failed to install poweroff symlink')
         command('e2fsck', '-fn', str(volume))
-        replacement = temp / 'image'
-        with replacement.open('wb') as out, volume.open('rb') as data:
-            out.write(header)
-            shutil.copyfileobj(data, out)
-            out.flush()
-            os.fsync(out.fileno())
-        replacement.chmod(stat.S_IMODE(path.stat().st_mode))
-        os.replace(replacement, path)
-        print(f'Updated managed commands in ext2 root: {path}')
+        publish_volume(path, header, volume)
+        print(f'Updated managed commands in root: {path}')
 
 
 def main():
@@ -538,6 +641,8 @@ def main():
     parser.add_argument('--programs',type=Path)
     parser.add_argument('--include-bash', action='store_true')
     parser.add_argument('--size-mb', type=int, help='explicit volume size; otherwise fit the staged tree')
+    parser.add_argument('--filesystem', choices=FILESYSTEM_FEATURES, default=DEFAULT_FILESYSTEM)
+    parser.add_argument('--root-options', default='rw', help='mount options in the new fstab')
     parser.add_argument('--network', choices=('isolated', 'user', 'user-dhcp'), default='isolated')
     parser.add_argument('--tvvt-panel', choices=('waybar', 'quickshell', 'none'))
     parser.add_argument('--tvvt-gpu', action='store_true')
@@ -556,7 +661,7 @@ def main():
             create(args.image, args.programs, args.shell, replace=args.action == 'reset',
                    include_bash=args.include_bash, size_mb=args.size_mb, network=args.network, packages=args.packages, login=args.login, package_seed=args.package_seed, demo_sshd=args.demo_sshd,
                    system_packages=args.system_packages, tvvt_panel=args.tvvt_panel,
-                   tvvt_gpu=args.tvvt_gpu)
+                   tvvt_gpu=args.tvvt_gpu, filesystem=args.filesystem, root_options=args.root_options)
         elif args.action == 'update-tools':
             if args.programs is None: parser.error('--programs required')
             update_tools(args.image, args.programs)

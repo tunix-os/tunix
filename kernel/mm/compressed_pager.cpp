@@ -128,7 +128,11 @@ void worker(void* context) {
                 __atomic_exchange_n(&active_workers, concurrency, __ATOMIC_RELEASE);
             if (concurrency > previous)
                 helper_event.wake_all();
-            if (pressure || memory::scratch_metric(2) > tuning::get(tuning::scratch_pages))
+            // Restore the emergency reserve immediately. Above that floor
+            // let the pager age the file cache without repeatedly unmapping
+            // every hot transfer buffer during the hysteresis interval.
+            if (urgent || free_pages < floor ||
+                memory::scratch_metric(2) > tuning::get(tuning::scratch_pages))
                 (void)memory::trim_scratch();
             if (pressure || urgent) {
                 const auto deficit = free_pages < floor ? floor - free_pages : 0;
@@ -336,10 +340,27 @@ bool recover() {
         if (memory::pages.free_pages() > free_before)
             return true;
     }
-    if (!tuning::get(tuning::compression_enabled) || !admission() || !reclaim_gate.try_lock())
+    if (!tuning::get(tuning::compression_enabled) || !admission())
         return false;
-    __atomic_add_fetch(&direct_attempts, uint64_t(1), __ATOMIC_RELAXED);
+    // Like Linux throttle_direct_reclaim(), slow allocating threads when
+    // reserves are threatened. A failed try_lock means another fault is
+    // already reclaiming. Let it restore headroom before consuming the last
+    // frame. A bounded wait also prevents a stalled alias from blocking all
+    // other faults indefinitely. Only outer, sleepable faults enter here.
     const auto before = memory::pages.free_pages();
+    if (!reclaim_gate.try_lock()) {
+        // Allow one sweep budget for scanning and one for handoff.
+        const auto sweep_ns = tuning::get(tuning::compression_budget_us) * 1000;
+        const auto deadline = clock::now() + 2 * sweep_ns;
+        if (!reclaim_gate.lock(deadline))
+            return memory::pages.free_pages() > before;
+        const bool relieved = memory::pages.free_pages() > before;
+        if (relieved || !admission()) {
+            reclaim_gate.unlock();
+            return relieved;
+        }
+    }
+    __atomic_add_fetch(&direct_attempts, uint64_t(1), __ATOMIC_RELAXED);
     for (unsigned retry = 0; retry < 8; ++retry) {
         (void)sweep(*reclaim_scratch, 128, false, false);
         if (memory::pages.free_pages() > before)
@@ -363,7 +384,7 @@ bool start() {
     const auto cpus = smp::online_count();
     if (!worker_scratch.allocate(cpus))
         return false;
-    tuning::compression_defaults(memory::pages.managed_pages() * 1024, cpus);
+    tuning::memory_defaults(memory::pages.managed_pages() * 1024, cpus);
     for (unsigned i = 0; i < cpus; ++i) {
         auto* task = thread::create(worker, reinterpret_cast<void*>(uintptr_t(i)));
         if (!task)

@@ -16,15 +16,17 @@ struct ScratchAllocation : PageAllocation {
     // reserve and must never be passed to release_scratch().
     ScratchAllocation(PageAllocation allocation) : PageAllocation(allocation) {}
 
-    size_t slot = SIZE_MAX; ///< Pool identity; SIZE_MAX denotes uncached backing.
+    size_t slot = SIZE_MAX;     ///< Origin shard; SIZE_MAX denotes uncached backing.
     uint64_t generation = 0;    ///< Reject stale tokens after a pooled extent is borrowed again.
 };
 
 /** Sleepable kernel context, no spinlocks. Cache misses allocate ordinary
  * managed pages; no waiting for another borrower. Failure returns an empty token.
- * Retention is bounded separately from active uncached allocations. */
-bool prepare_scratch_shards(size_t aps);
+ * The page budget covers pooled mappings, including active borrowers.
+ * Metadata pressure falls back to an uncached allocation. */
 ScratchAllocation acquire_scratch(size_t pages);
+/// Prepare per-CPU lookup shards before starting secondary CPUs.
+bool prepare_scratch_shards(size_t aps);
 /** Return an exclusive token, clearing it on success. Never call for uncertain
  * device retirement. Idle mappings survive return until reuse or trim. */
 bool release_scratch(ScratchAllocation&);

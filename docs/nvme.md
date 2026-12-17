@@ -1,9 +1,9 @@
 # Kernel NVMe storage
 
 The NVMe backend implements the common [block API](storage.md); partitions,
-cache, FAT32/ext2 and executable loading use the same interfaces as AHCI.
+cache, FAT32, ext2, ext4 and executable loading use the same interfaces as AHCI.
 `NVME_BOOT=1` enables enrollment through a reviewed platform provider.
-`make demo ROOT_TRANSPORT=nvme` builds a fresh ext2 root and opens the graphical
+`make demo ROOT_TRANSPORT=nvme` builds a fresh ext4 root and opens the graphical
 login for the TVVT desktop.
 AHCI remains the default transport. No raw userspace disk nodes or hardware
 queue mappings are exposed.
@@ -101,7 +101,19 @@ or queued cancellation, independently of retained result buffers. Cancelling a
 queued flush retains its boundary until earlier charges retire, so two unfinished
 epochs never alias. At most one pending barrier is admitted; another flush returns
 `busy` without effects. Namespaces have independent ordering, and a successful
-write alone does not imply persistence.
+ordinary write alone does not imply persistence.
+
+The namespace can answer a narrower question under the ordering lock.
+Does it have any outstanding work or writes that might still be volatile?
+The answer starts as unknown. A successful flush establishes a clean
+baseline. An ordinary write on volatile media, a failed command or a
+pending operation prevents the cache from relying on that baseline.
+
+An FUA write makes **only its own bytes** durable. When the namespace is
+already clean, a final isolated file write can use FUA. The cache checks
+the namespace again at the next durability boundary. Competing traffic
+can still require a physical flush. Devices without this proof use their
+ordinary flush path.
 
 Lane mutexes protect tickets and payload snapshots; they do not serialize copies
 on other queues. The namespace ordering lock and controller lifecycle lock cover
@@ -183,8 +195,8 @@ Filesystem fixtures reuse the AHCI test runner with `--transport nvme`, includin
 an independent NIC service and external filesystem checks. `POWER_MIXED=1`
 adds an unused disk on the other transport and checks it remains untouched.
 `test-nvme-read-uefi` checks the physical probe code on disposable read-only
-FAT32/ext2 images. `nvme-hardware-uefi` only builds an exact-board read-only USB
-shell payload; it never installs or selects a boot entry. Physical writes require
+FAT32, ext2 and ext4 images. `nvme-hardware-uefi` builds a read-only USB
+shell payload. It never installs or selects a boot entry. Physical writes require
 separately approved destination selection and qualification.
 
 Host parser/queue tests use production code under ASan/UBSan. Runtime evidence
@@ -195,7 +207,7 @@ remain outside this initial driver.
 
 ## Explicit native persistence qualification
 
-`make nvme-persist-uefi NVME_PERSIST_PARTUUID=... NVME_PERSIST_FSUUID=...` builds
+`make -j32 nvme-persist-uefi NVME_PERSIST_PARTUUID=... NVME_PERSIST_FSUUID=...` builds
 an isolated USB shell with `NVME_PERSIST_TEST=1`. Both identities are exactly 32
 lowercase hex digits in raw on-disk byte order (GPT GUID fields use little-endian
 encoding; filesystem UUID bytes use their ordinary order). No defaults identify
@@ -203,7 +215,9 @@ a physical disk. The target only builds; deployment remains separate.
 
 Bootstrap requires an unambiguous NVMe NSID 1, valid primary/backup GPT, matching
 partition GUID, zero partition attributes, matching filesystem UUID, exact TUNIX
-label and an admitted clean ext2 layout. It retires its read leases, opens one
+label and an admitted clean ext2 or ext4 layout. The extent feature selects
+the format validator. It grants no authority by itself. After validation,
+the kernel retires its read leases, opens one
 immutable, page-aligned write window and mounts that partition at `/mnt` with
 nosuid. The embedded root and shell remain unchanged. No files are automatically
 created, and no filesystem is formatted or repaired.
@@ -219,7 +233,7 @@ this mount through the normal power registry before controller shutdown.
 
 `test-nvme-write-window` checks bounds, overflow, one-shot publication and identity
 matching under sanitizers. With the same UUID arguments, `test-nvme-persist-uefi`
-checks a disposable GPT/ext2 image over two guest boots, disk-backed shell execution,
+checks disposable ext2 and ext4 partitions over two guest boots, disk-backed shell execution,
 external e2fsck and unchanged bytes outside the partition. A mismatched-identity
 boot must refuse without modifying any disk byte. `IOMMU_TEST_VENDOR` selects the
 virtual remapper; this fixture never opens a host block device.
@@ -231,7 +245,10 @@ builds `build/n100-root/images/tunix-root.efi` and the complete userspace tree.
 It selects the reviewed N100 handoff, USB keyboard and NVMe namespace 1, GPT
 partition 3. Both explicit identities use the raw-byte format described above.
 The persistence gate verifies that the root selector matches its authorized
-partition, then the ordinary root owner mounts it at `/` instead of `/mnt`.
+partition before opening the write window. The ordinary root owner then
+activates it at `/`. An interrupted ext4 root first requires the signed
+checker's [private recovery preview](ext4.md#recovery-and-boot).
+The standalone `/mnt` qualification profile cannot perform that handoff.
 Self-tests and diagnostic replay are disabled. Init retains its authenticated
 embedded image; the shell, applications and libraries use the disk root, with
 embedded `/recovery` retained. Writes remain restricted to the verified partition.
@@ -244,6 +261,9 @@ python3 tools/root_bundle.py --programs build/n100-root/userspace \
   --output build/root-bundle
 ```
 
+For an existing ext4 destination pass `--filesystem ext4` when building
+the archive. The bundle defaults to ext2 for existing installations.
+The option selects the fstab type and does not change the volume.
 The optional `--interfaces FILE` stages an explicit network policy before manifest
 hashing. Without it, the archive retains the default loopback policy.
 
@@ -256,7 +276,8 @@ requires separately verifying the destination identities and clean filesystem,
 installing the archive without following existing destination symlinks, and
 verifying the manifest after copying. Preserve unrelated files and Linux boot.
 
-`tools/nvme_persist_test.py --root` uses the built profile's userspace tree in a
-disposable GPT/ext2 fixture. With the existing disk/UUID/UEFI arguments it checks
-root activation, two clean boots, persisted writes, copied executable contents,
+`make -j32 test-nvme-installed-uefi` takes the same two identity arguments
+and creates disposable GPT disks with those identifiers in QEMU. Use synthetic
+values for this test. It checks clean boots of both formats, mismatched identity
+refusal, interrupted ext4 recovery, persisted writes, copied executable contents,
 external e2fsck and unchanged bytes outside the selected partition.

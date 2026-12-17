@@ -23,7 +23,7 @@ make demo PORTS="bash"
 
 Select parallelism for the build host. Use `BUILD_DIR` to isolate a build
 profile and `SDK_DIR` to override the SDK output. Demo recreates its selected
-ext2 image. Refresh an existing persistent root explicitly to install a new layout.
+root image. Refresh an existing persistent root explicitly to install a new layout.
 
 | Demo disk contents | Packages and behavior |
 | --- | --- |
@@ -251,7 +251,7 @@ checked for PIE/shared form, SHSTK, the native interpreter and unsupported host
 or versioned/COPY-relocation conventions.
 
 Fresh root assembly merges this payload with the base inventory and verifies
-the formatted ext2 files against the complete staging tree. Recovery contents
+the formatted disk files against the complete staging tree. Recovery contents
 must remain present. Use [native tpkg transactions](tpkg.md) to update an
 existing installation.
 
@@ -264,7 +264,7 @@ build inputs, cached alternatives, saved products and legacy archive migration.
 `test-sdk-tools` copies the SDK outside the checkout and checks real compilation,
 ELF properties, partial links, host-path rejection and pkg-config isolation.
 
-`test-sdk` and `test-sdk-uefi` install a native fixture on disposable ext2 roots.
+`test-sdk` and `test-sdk-uefi` install a native fixture on disposable disk roots.
 It checks startup dependencies in `/usr/lib`, allocation/errno across libraries,
 an explicit-path plugin, constructors, per-thread module TLS, fork/exec of a
 static program and quiescent dlclose. `port-test PORT=bash` additionally executes

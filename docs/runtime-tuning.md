@@ -36,7 +36,7 @@ A restarted provider uses its service defaults until an authorized caller reappl
 | `vm.cache_free_pages` | 4096; 128–65536 pages | Free-RAM reserve triggering bounded writeback/reclaim; no allocator recursion |
 | `vm.inode_cache_entries` | 0 (VM pressure) | Optional per-mount inode threshold on miss/create |
 | `vm.dentry_cache_entries` | 0 (VM pressure) | Optional per-mount name threshold on miss/create |
-| `vm.parallel_reads` | 1; 0–1 | Next ext2 read admission; resident file-data copies bypass the mount gate, cold fills can overlap |
+| `vm.parallel_reads` | 1; 0–1 | Next ext2 or ext4 read admission; resident file-data copies bypass the mount gate, cold fills can overlap |
 | `vm.storage_profile` | 0; 0–8 banks | Zero disables diagnostic storage scopes; nonzero selects a global collection bank. Stopped-guest fixtures read per-CPU CPU/wall, latency and queue counters; see [storage profiling](storage-measurements.md#v157-nvme-layer-attribution). |
 | `vm.domain_profile` | 0; 0–1 | Enables timing of contended exclusive Domain::lock acquisition |
 | `vm.domain_wait_ns`, `vm.domain_read_peak` | Read-only | Cumulative timed waits; maximum simultaneous shared owners of one domain |
@@ -49,12 +49,12 @@ A restarted provider uses its service defaults until an authorized caller reappl
 | `vm.read_zero_full` | 0; 0–1 | Diagnostic comparison: clear entire read destinations instead of only sparse holes; successful I/O supplies allocated bytes in either mode |
 | `vm.write_ahead_windows` | 2; 0–2 windows | Versioned canonical write snapshots, up to 128 pages each; zero leaves writeback to existing background/pressure/sync paths |
 | `vm.io_completion_pages` | 32; 1–64 pages | Ordered write-version completion and read/write pin retirement chunks; one selects scalar completion, retaining affected-shard locking |
-| `vm.read_inflight` | 4; 1–4 requests | Maximum outstanding canonical batched reads; sampled per batch, demand fallback remains depth one |
-| `vm.write_inflight` | 4; 1–4 requests | Canonical write batch submission depth; accepted requests are drained before releasing layouts/snapshots |
+| `vm.read_inflight` | 0 (automatic), 0–1024 requests | Read window depth after merging adjacent spans. Zero follows the advertised queue depth. Demand fallback uses one request |
+| `vm.write_inflight` | 0 (automatic), 0–1024 requests | Write window depth after merging. Zero follows the advertised queue depth. Drain accepted work before releasing a layout or snapshot |
 | `vm.writeback_pages` | 128; 1–128 pages | New synchronous background/producer batches; retained asynchronous windows have separate bounds; explicit sync drains all |
 | `vm.dirty_background_percent` | 25; 1–74 percent | Early writeback threshold; clamped below the effective device hard limit |
-| `vm.dirty_device_pages` | 32768; 128–32768 pages | Caps each device's aggregate dirty/publication budget, additionally limited by `vm.dirty_percent` |
-| `vm.dirty_pause_us` | 100; 0–10000 us | Maximum proportional ext2 producer delay above background threshold; zero disables early producer help/delay, not hard admission |
+| `vm.dirty_device_pages` | 0 (automatic), optional cap of at least 128 pages | Limits dirty pages and reservations across all files on a device. Zero uses the RAM and percentage budget |
+| `vm.dirty_pause_us` | 100; 0–10000 us | Maximum proportional ext2 or ext4 producer delay above background threshold; zero disables early producer help/delay, not hard admission |
 | `vm.dirty_percent` | 50; 25–75 percent | Per-device admission aggregates physical pages, managed inode pages and separately owned publication credits; the global progress reserve remains enforced |
 | `vm.dirty_age_ms` | 100; 0–60000 ms | Minimum age for new background selections; zero allows immediate eligibility. Explicit sync, pressure and per-device dirty limits bypass the delay |
 
@@ -106,11 +106,19 @@ A restarted provider uses its service defaults until an authorized caller reappl
 | --- | --- | --- |
 | `vm.ext2_peak_publishers` | Read-only, initially 0 | Boot-long maximum of simultaneous ext2 publication leases |
 | `fs.ext2.reclaim_blocks` | 4096; 1–4096 blocks | Sampled once at VFS truncate/final orphan reclamation; target retired blocks per edit, with scratch limits and up to three empty ancestors retired during unwind |
-| `fs.ext2.reservation_blocks` | 64; 0–256 filesystem blocks | Sampled per bounded write/mapped admission; zero bypasses data-window hints, positive values renew advisory placement windows. Allocation remains immediate; default ext2 disk persistence is buffered, with explicit synchronization |
+| `fs.ext2.reservation_blocks` | 64, 0–32768 filesystem blocks | Sampled per bounded write/mapped admission; zero bypasses data-window hints, positive values renew advisory placement windows. Allocation remains immediate; default ext2 disk persistence is buffered, with explicit synchronization |
+| `fs.ext4.reservation_kib` | 8192 KiB, 0–131072 | Growing-file locality goal, capped by one block-group bitmap. Zero disables the hint. This does not preallocate blocks. |
+| `fs.ext4.max_batch_time` | 15000 µs, 0–1000000 | Caps how long a synchronous caller may wait for active writers to join its commit. The moving average of previous commits sets the actual budget. Zero disables waiting for new joiners. |
+| `fs.ext4.full_commits`, `fast_commits`, `checkpoints`, `log_bytes`, `aborts` | Read-only | Boot-wide [journal counters](ext4.md#what-a-commit-does). Each name has the `fs.ext4.` prefix. |
 | `vm.range_mapping` | 1; 0–1 | Use optional range/hole backends and inode-local mapping reuse; zero selects the one-page callback. Mutation-private metadata reuse is independent |
-| `vm.scratch_pages` | 2048; 0–16384 pages | Retained operation-buffer backing, including active pooled borrows; zero selects uncached allocation. Idle backing is reclaimable, active buffers are never revoked |
+| `vm.scratch_pages` | 1/64 of managed pages, adjustable from zero to managed RAM | Retained operation-buffer backing, including active pooled borrows; zero selects uncached allocation. Idle backing is reclaimable, active buffers are never revoked |
 | `vm.scratch_hits`, `vm.scratch_misses` | Read-only | Boot-long reused/new-backing borrow counts; misses include allocation failures |
 | `vm.scratch_backing` | Read-only pages | Charged pooled backing, including allocations in progress; excludes uncached overflow borrowers |
+
+Scratch records grow with demand in CPU-local shards. Size-indexed idle
+records can be borrowed on another CPU. Only active generations can release
+a buffer. Lowering the page budget or reclaiming idle buffers cannot revoke
+live I/O.
 
 ## Socket buffers and IP limits
 

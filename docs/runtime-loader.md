@@ -130,7 +130,7 @@ Only image descriptors with READ and MAP_READ rights qualify. Metadata views
 cannot be upgraded beyond read-only; ordinary mutable-file mappings still cannot
 supply executable pages. No general `MAP_FIXED` operation is required.
 
-Clean complete ext2 pages use the existing canonical inode/page cache, shared
+Clean complete ext4 and ext2 pages use the existing canonical inode/page cache, shared
 across independent processes and load addresses. Permanent embedded images have
 bounded boot-long source identities in the same reclaimable clean cache. Private
 writable segments initially share clean frames read-only; relocations and data
@@ -306,7 +306,7 @@ ASan/UBSan. They cover malformed metadata, transactional source cleanup, RELRO
 padding/overflow, opaque identity reuse, capacity and destructor/dependency pins.
 
 `test-image-layout` checks shared kernel/loader geometry validation under sanitizers.
-`test-sdk` and `test-sdk-uefi` cover real ext2 shared-libc startup, dynamic TLS,
+`test-sdk` and `test-sdk-uefi` cover disk-backed shared-libc startup, dynamic TLS,
 IFUNC, independent execs, sparse plugin/BSS touches, read-only metadata ceilings,
 descriptor attenuation/closure and ETXTBSY. Disk-exec tests compare physical
 frames in independently created spaces, verify private COW/zero tails, and retain

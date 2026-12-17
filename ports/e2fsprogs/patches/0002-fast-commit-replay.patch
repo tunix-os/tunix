@@ -1,0 +1,563 @@
+--- a/e2fsck/e2fsck.h
++++ b/e2fsck/e2fsck.h
+@@ -250,7 +250,13 @@
+ };
+ 
+ /* State structure for fast commit replay */
++struct fc_region {
++	blk64_t first, end;
++};
++
+ struct e2fsck_fc_replay_state {
++	struct fc_region *regions;
++	size_t nr_regions, capacity, committed;
+ 	struct extent_list fc_extent_list;
+ 	int fc_replay_num_tags;
+ 	int fc_replay_expected_off;
+@@ -582,6 +588,7 @@
+ 					struct problem_context *pctx,
+ 					struct extent_tree_info *eti,
+ 					struct ext2_extent_info *info);
++errcode_t e2fsck_fc_set_blocks(ext2_filsys, ext2_ino_t, struct ext2_inode *);
+ errcode_t e2fsck_read_extents(e2fsck_t ctx, struct extent_list *extents);
+ errcode_t e2fsck_rewrite_extent_tree(e2fsck_t ctx,
+ 				     struct extent_list *extents);
+--- a/e2fsck/journal.c
++++ b/e2fsck/journal.c
+@@ -275,6 +275,142 @@
+ 	return 0;
+ }
+ 
++/*
++ * Follow Linux fs/ext4/fast_commit.c's exclusion rule. Rebuilding a
++ * fragmented inode can allocate new tree blocks before ADD_RANGE for a
++ * second inode reaches the on-disk bitmap. Never allocate over those data.
++ * Store only log ranges, with a committed prefix ending at the last valid
++ * TAIL. Neither stale records nor our exclusions become filesystem state.
++ */
++static int fc_exclude(e2fsck_t ctx, const struct ext2fs_extent *ex)
++{
++	struct e2fsck_fc_replay_state *s = &ctx->fc_replay_state;
++	blk64_t end = ext2fs_blocks_count(ctx->fs->super);
++
++	if (!ex->e_len || ex->e_pblk < ctx->fs->super->s_first_data_block ||
++	    ex->e_pblk >= end || ex->e_len > end - ex->e_pblk)
++		return -EFSCORRUPTED;
++	if (s->nr_regions == s->capacity) {
++		size_t n = s->capacity ? 2 * s->capacity : 16;
++		struct fc_region *r;
++
++		if (n < s->capacity || n > (size_t)-1 / sizeof(*r))
++			return -ENOMEM;
++		r = realloc(s->regions, n * sizeof(*r));
++		if (!r)
++			return -ENOMEM;
++		s->regions = r;
++		s->capacity = n;
++	}
++	s->regions[s->nr_regions].first = ex->e_pblk;
++	s->regions[s->nr_regions++].end = ex->e_pblk + ex->e_len;
++	return 0;
++}
++
++static int fc_compare_regions(const void *a, const void *b)
++{
++	const struct fc_region *x = a, *y = b;
++	return (x->first > y->first) - (x->first < y->first);
++}
++
++static errcode_t fc_alloc(ext2_filsys fs, blk64_t goal, blk64_t *block)
++{
++	e2fsck_t ctx = fs->priv_data;
++	struct e2fsck_fc_replay_state *s = &ctx->fc_replay_state;
++	blk64_t first = fs->super->s_first_data_block;
++	blk64_t end = ext2fs_blocks_count(fs->super), pos;
++	int pass;
++
++	if (goal < first || goal >= end)
++		goal = first;
++	for (pass = 0; pass < 2; pass++, end = goal) {
++		pos = pass ? first : goal;
++		while (pos < end) {
++			size_t l = 0, h = s->committed;
++			errcode_t err = ext2fs_find_first_zero_block_bitmap2(
++					fs->block_map, pos, end - 1, &pos);
++			if (err == ENOENT)
++				break;
++			if (err)
++				return err;
++			while (l < h) {
++				size_t m = l + (h - l) / 2;
++				if (s->regions[m].end <= pos)
++					l = m + 1;
++				else
++					h = m;
++			}
++			if (l == s->committed || pos < s->regions[l].first)
++				return ext2fs_new_block2(fs, pos, fs->block_map, block);
++			pos = s->regions[l].end;
++		}
++	}
++	return EXT2_ET_BLOCK_ALLOC_FAIL;
++}
++
++static int fc_protect_data(e2fsck_t ctx)
++{
++	struct e2fsck_fc_replay_state *s = &ctx->fc_replay_state;
++	size_t i, n = 0;
++
++	if (!s->committed)
++		return 0;
++	if (ctx->fs->priv_data != ctx || ctx->fs->get_alloc_block ||
++	    ctx->fs->get_alloc_block2 || ctx->fs->cluster_ratio_bits)
++		return -EOPNOTSUPP;
++	qsort(s->regions, s->committed, sizeof(*s->regions), fc_compare_regions);
++	for (i = 0; i < s->committed; i++) {
++		struct fc_region r = s->regions[i];
++		if (!n || r.first > s->regions[n - 1].end)
++			s->regions[n++] = r;
++		else if (r.end > s->regions[n - 1].end)
++			s->regions[n - 1].end = r.end;
++	}
++	s->committed = n;
++	ctx->fs->get_alloc_block = fc_alloc;
++	return 0;
++}
++
++static int fc_valid_tag(ext2_filsys fs, struct ext4_fc_tl *tl, const __u8 *val,
++			size_t remaining)
++{
++	unsigned int len = ext4_fc_tag_len(tl);
++	__le16 extra;
++
++	if (len > remaining)
++		return 0;
++	switch (le16_to_cpu(tl->fc_tag)) {
++	case EXT4_FC_TAG_ADD_RANGE:
++		return len == sizeof(struct ext4_fc_add_range);
++	case EXT4_FC_TAG_DEL_RANGE:
++		return len == sizeof(struct ext4_fc_del_range);
++	case EXT4_FC_TAG_LINK:
++	case EXT4_FC_TAG_UNLINK:
++	case EXT4_FC_TAG_CREAT:
++		return len > sizeof(struct ext4_fc_dentry_info) &&
++			len <= sizeof(struct ext4_fc_dentry_info) + EXT2_NAME_LEN;
++	case EXT4_FC_TAG_INODE:
++		if (len < sizeof(__le32) + EXT2_GOOD_OLD_INODE_SIZE)
++			return 0;
++		len -= sizeof(__le32);
++		if (len == EXT2_GOOD_OLD_INODE_SIZE)
++			return 1;
++		if (len > EXT2_INODE_SIZE(fs->super) ||
++		    len < EXT2_GOOD_OLD_INODE_SIZE + 2 * sizeof(extra))
++			return 0;
++		memcpy(&extra, val + sizeof(__le32) + EXT2_GOOD_OLD_INODE_SIZE,
++			sizeof(extra));
++		return le16_to_cpu(extra) <= len - EXT2_GOOD_OLD_INODE_SIZE;
++	case EXT4_FC_TAG_TAIL:
++		return len >= sizeof(struct ext4_fc_tail);
++	case EXT4_FC_TAG_HEAD:
++		return len == sizeof(struct ext4_fc_head);
++	case EXT4_FC_TAG_PAD:
++		return 1;
++	}
++	return 0;
++}
++
+ static int ext4_fc_replay_scan(journal_t *j, struct buffer_head *bh,
+ 				int off, tid_t expected_tid)
+ {
+@@ -311,8 +447,12 @@
+ 
+ 	state->fc_replay_expected_off++;
+ 	for (cur = start; cur < end; cur = cur + le16_to_cpu(tl.fc_len) + sizeof(tl)) {
++		if ((size_t)(end + 1 - cur) < sizeof(tl))
++			return state->fc_replay_num_tags ? JBD2_FC_REPLAY_STOP : -EFSCORRUPTED;
+ 		memcpy(&tl, cur, sizeof(tl));
+ 		val = cur + sizeof(tl);
++		if (!fc_valid_tag(ctx->fs, &tl, val, end + 1 - val))
++			return state->fc_replay_num_tags ? JBD2_FC_REPLAY_STOP : -EFSCORRUPTED;
+ 
+ 		jbd_debug(3, "Scan phase, tag:%s, blk %lld\n",
+ 			  tag2str(le16_to_cpu(tl.fc_tag)), bh->b_blocknr);
+@@ -323,9 +463,13 @@
+ 						   (void *)&ext.fc_ex,
+ 						   sizeof(ext.fc_ex));
+ 			if (ret)
+-				ret = JBD2_FC_REPLAY_STOP;
+-			else
+-				ret = JBD2_FC_REPLAY_CONTINUE;
++				return state->fc_replay_num_tags ? JBD2_FC_REPLAY_STOP : -EFSCORRUPTED;
++			ret = fc_exclude(ctx, &ext2fs_ex);
++			if (ret == -EFSCORRUPTED && state->fc_replay_num_tags)
++				return JBD2_FC_REPLAY_STOP;
++			if (ret)
++				return ret;
++			ret = JBD2_FC_REPLAY_CONTINUE;
+ 			/* fallthrough */
+ 		case EXT4_FC_TAG_DEL_RANGE:
+ 		case EXT4_FC_TAG_LINK:
+@@ -348,6 +492,7 @@
+ 				  le32_to_cpu(tail.fc_tid), expected_tid);
+ 			if (le32_to_cpu(tail.fc_tid) == expected_tid &&
+ 			    le32_to_cpu(tail.fc_crc) == state->fc_crc) {
++				state->committed = state->nr_regions;
+ 				state->fc_replay_num_tags = state->fc_cur_tag;
+ 			} else {
+ 				ret = state->fc_replay_num_tags ?
+@@ -356,14 +501,17 @@
+ 			state->fc_crc = 0;
+ 			break;
+ 		case EXT4_FC_TAG_HEAD:
++			if (state->fc_cur_tag)
++				return state->fc_replay_num_tags ? JBD2_FC_REPLAY_STOP : -EFSCORRUPTED;
+ 			memcpy(&head, val, sizeof(head));
+ 			if (le32_to_cpu(head.fc_features) &
+ 			    ~EXT4_FC_SUPPORTED_FEATURES) {
+ 				ret = -EOPNOTSUPP;
+ 				break;
+ 			}
++			/* Old FC records are normal after a Linux full commit. */
+ 			if (le32_to_cpu(head.fc_tid) != expected_tid) {
+-				ret = -EINVAL;
++				ret = JBD2_FC_REPLAY_STOP;
+ 				break;
+ 			}
+ 			state->fc_cur_tag++;
+@@ -551,7 +699,9 @@
+ 	}
+ 
+ 	if (add_ex.e_len && !del) {
+-		make_room(list, list->count);
++		ret = make_room(list, list->count);
++		if (ret)
++			return ret;
+ 		list->extents[list->count - 1] = add_ex;
+ 	}
+ 
+@@ -597,15 +747,17 @@
+  * for the inode so that we can flush all of them at once and it also saves us
+  * from continuously growing and shrinking the extent tree.
+  */
+-static void ext4_fc_flush_extents(e2fsck_t ctx, ext2_ino_t ino)
++static int ext4_fc_flush_extents(e2fsck_t ctx, ext2_ino_t ino)
+ {
+ 	struct extent_list *extent_list = &ctx->fc_replay_state.fc_extent_list;
+ 
++	int err;
+ 	if (extent_list->ino == ino || extent_list->ino == 0)
+-		return;
+-	e2fsck_rewrite_extent_tree(ctx, extent_list);
++		return 0;
++	err = errcode_to_errno(e2fsck_rewrite_extent_tree(ctx, extent_list));
+ 	ext2fs_free_mem(&extent_list->extents);
+ 	memset(extent_list, 0, sizeof(*extent_list));
++	return err;
+ }
+ 
+ /* Helper struct for dentry replay routines */
+@@ -650,7 +802,11 @@
+ 	ret = tl_to_darg(&darg, tl, val);
+ 	if (ret)
+ 		return ret;
+-	ext4_fc_flush_extents(ctx, darg.ino);
++	ret = ext4_fc_flush_extents(ctx, darg.ino);
++	if (ret) {
++		free(darg.dname);
++		return ret;
++	}
+ 	ret = errcode_to_errno(ext2fs_unlink(ctx->fs, darg.parent_ino,
+ 					     darg.dname, darg.ino, 0));
+ 	/* It's okay if the above call fails */
+@@ -669,7 +825,11 @@
+ 	ret = tl_to_darg(&darg, tl, val);
+ 	if (ret)
+ 		return ret;
+-	ext4_fc_flush_extents(ctx, 0);
++	ret = ext4_fc_flush_extents(ctx, 0);
++	if (ret) {
++		free(darg.dname);
++		return ret;
++	}
+ 	ret = errcode_to_errno(ext2fs_read_inode(fs, darg.ino,
+ 						 (struct ext2_inode *)&inode_large));
+ 	if (ret)
+@@ -734,39 +894,32 @@
+ 	}
+ }
+ 
+-static int ext4_fc_handle_inode(e2fsck_t ctx, __u8 *val)
+-{
+-	int ino, inode_len = EXT2_GOOD_OLD_INODE_SIZE;
++static int ext4_fc_handle_inode(e2fsck_t ctx, __u8 *val, unsigned inode_len)
++{
++	ext2_ino_t ino;
+ 	struct ext2_inode_large *inode = NULL, *fc_inode = NULL;
+ 	__le32 fc_ino;
+ 	__u8 *fc_raw_inode;
+ 	errcode_t err;
+-	blk64_t blks;
+ 
+ 	memcpy(&fc_ino, val, sizeof(fc_ino));
+ 	fc_raw_inode = val + sizeof(fc_ino);
+ 	ino = le32_to_cpu(fc_ino);
+ 
+-	if (EXT2_INODE_SIZE(ctx->fs->super) > EXT2_GOOD_OLD_INODE_SIZE) {
+-		__u16 extra_isize = ext2fs_le16_to_cpu(
+-			((struct ext2_inode_large *)fc_raw_inode)->i_extra_isize);
+-
+-		if ((extra_isize < (sizeof(inode->i_extra_isize) +
+-				    sizeof(inode->i_checksum_hi))) ||
+-		    (extra_isize > (EXT2_INODE_SIZE(ctx->fs->super) -
+-				    EXT2_GOOD_OLD_INODE_SIZE))) {
+-			err = EFSCORRUPTED;
+-			goto out;
+-		}
+-		inode_len += extra_isize;
+-	}
++	/* fc_valid_tag checked the available bytes. In particular a 128-byte
++	 * record has no i_extra_isize field, even on a 256-byte filesystem. */
+ 	err = ext2fs_get_mem(inode_len, &inode);
+ 	if (err)
+ 		goto out;
+ 	err = ext2fs_get_mem(inode_len, &fc_inode);
+ 	if (err)
+ 		goto out;
+-	ext4_fc_flush_extents(ctx, ino);
++	err = ext4_fc_flush_extents(ctx, ino);
++	if (err) {
++		ext2fs_free_mem(&inode);
++		ext2fs_free_mem(&fc_inode);
++		return err;
++	}
+ 
+ 	err = ext2fs_read_inode_full(ctx->fs, ino, (struct ext2_inode *)inode,
+ 					inode_len);
+@@ -780,12 +933,15 @@
+ 	memcpy(&inode->i_generation, &fc_inode->i_generation,
+ 		inode_len - offsetof(struct ext2_inode_large, i_generation));
+ 	ext4_fc_replay_fixup_iblocks(inode, fc_inode);
+-	err = ext2fs_count_blocks(ctx->fs, ino, EXT2_INODE(inode), &blks);
+-	if (err)
+-		goto out;
+-	ext2fs_iblk_set(ctx->fs, EXT2_INODE(inode), blks);
+-	ext2fs_inode_csum_set(ctx->fs, ino, inode);
+-
++	/* Pending ranges are recounted after their tree is rebuilt. */
++	if (ctx->fc_replay_state.fc_extent_list.ino != ino &&
++	    (inode->i_flags & EXT4_EXTENTS_FL)) {
++		err = e2fsck_fc_set_blocks(ctx->fs, ino, EXT2_INODE(inode));
++		if (err)
++			goto out;
++	}
++	/* write_inode_full updates the checksum over the complete disk inode.
++	 * The abbreviated FC record does not cover the xattr area. */
+ 	err = ext2fs_write_inode_full(ctx->fs, ino, (struct ext2_inode *)inode,
+ 					inode_len);
+ 	if (err)
+@@ -814,7 +970,9 @@
+ 
+ 	memcpy(&add_range, val, sizeof(add_range));
+ 	ino = le32_to_cpu(add_range.fc_ino);
+-	ext4_fc_flush_extents(ctx, ino);
++	ret = ext4_fc_flush_extents(ctx, ino);
++	if (ret)
++		return ret;
+ 
+ 	ret = ext4_fc_read_extents(ctx, ino);
+ 	if (ret)
+@@ -840,7 +998,9 @@
+ 
+ 	memcpy(&del_range, val, sizeof(del_range));
+ 	ino = le32_to_cpu(del_range.fc_ino);
+-	ext4_fc_flush_extents(ctx, ino);
++	ret = ext4_fc_flush_extents(ctx, ino);
++	if (ret)
++		return ret;
+ 
+ 	memset(&extent, 0, sizeof(extent));
+ 	extent.e_lblk = le32_to_cpu(del_range.fc_lblk);
+@@ -875,6 +1035,9 @@
+ 		goto replay_done;
+ 
+ 	if (state->fc_current_pass != pass) {
++		ret = fc_protect_data(ctx);
++		if (ret)
++			return ret;
+ 		/* Starting replay phase */
+ 		state->fc_current_pass = pass;
+ 		/* We will reset checksums */
+@@ -901,11 +1064,14 @@
+ 	end = (__u8 *)bh->b_data + journal->j_blocksize - 1;
+ 
+ 	for (cur = start; cur < end; cur = cur + le16_to_cpu(tl.fc_len) + sizeof(tl)) {
++		if (state->fc_replay_num_tags == 0)
++			goto replay_done;
++		if ((size_t)(end + 1 - cur) < sizeof(tl))
++			return -EFSCORRUPTED;
+ 		memcpy(&tl, cur, sizeof(tl));
+ 		val = cur + sizeof(tl);
+-
+-		if (state->fc_replay_num_tags == 0)
+-			goto replay_done;
++		if (!fc_valid_tag(ctx->fs, &tl, val, end + 1 - val))
++			return -EFSCORRUPTED;
+ 		jbd_debug(3, "Replay phase processing %s tag\n",
+ 				tag2str(le16_to_cpu(tl.fc_tag)));
+ 		state->fc_replay_num_tags--;
+@@ -924,10 +1090,11 @@
+ 			ret = ext4_fc_handle_del_range(ctx, val);
+ 			break;
+ 		case EXT4_FC_TAG_INODE:
+-			ret = ext4_fc_handle_inode(ctx, val);
++			ret = ext4_fc_handle_inode(ctx, val, ext4_fc_tag_len(&tl) - sizeof(__le32));
+ 			break;
+ 		case EXT4_FC_TAG_TAIL:
+-			ext4_fc_flush_extents(ctx, 0);
++			ret = ext4_fc_flush_extents(ctx, 0);
++			break;
+ 		case EXT4_FC_TAG_PAD:
+ 		case EXT4_FC_TAG_HEAD:
+ 			break;
+@@ -939,19 +1106,28 @@
+ 			break;
+ 		ret = JBD2_FC_REPLAY_CONTINUE;
+ 	}
+-	return ret;
++	if (ret < 0 || state->fc_replay_num_tags)
++		return ret;
+ replay_done:
+ 	jbd_debug(1, "End of fast commit replay\n");
+ 	if (state->fc_current_pass != pass)
+ 		return JBD2_FC_REPLAY_STOP;
+ 
+-	ext2fs_calculate_summary_stats(ctx->fs, 0 /* update bg also */);
+-	ext2fs_write_block_bitmap(ctx->fs);
+-	ext2fs_write_inode_bitmap(ctx->fs);
++	/* Keep the error marker until every reconstructed bitmap is stable. */
++	ret = errcode_to_errno(ext2fs_calculate_summary_stats(ctx->fs, 0));
++	if (!ret)
++		ret = errcode_to_errno(ext2fs_write_block_bitmap(ctx->fs));
++	if (!ret)
++		ret = errcode_to_errno(ext2fs_write_inode_bitmap(ctx->fs));
++	if (!ret)
++		ret = errcode_to_errno(ext2fs_set_gdt_csum(ctx->fs));
++	if (ret)
++		return ret;
+ 	ext2fs_mark_super_dirty(ctx->fs);
+-	ext2fs_set_gdt_csum(ctx->fs);
+ 	ctx->fs->super->s_state = state->fc_super_state;
+-	ext2fs_flush(ctx->fs);
++	ret = errcode_to_errno(ext2fs_flush(ctx->fs));
++	if (ret)
++		return ret;
+ 
+ 	return JBD2_FC_REPLAY_STOP;
+ }
+@@ -1666,6 +1842,11 @@
+ 		goto errout;
+ 
+ 	retval = -jbd2_journal_recover(journal);
++	if (ctx->fs->get_alloc_block == fc_alloc)
++		ctx->fs->get_alloc_block = NULL;
++	free(ctx->fc_replay_state.regions);
++	free(ctx->fc_replay_state.fc_extent_list.extents);
++	memset(&ctx->fc_replay_state, 0, sizeof(ctx->fc_replay_state));
+ 	if (retval)
+ 		goto errout;
+ 
+--- a/e2fsck/recovery.c
++++ b/e2fsck/recovery.c
+@@ -224,10 +224,7 @@
+ /* Make sure we wrap around the log correctly! */
+ #define wrap(journal, var)						\
+ do {									\
+-	unsigned long _wrap_last =					\
+-		jbd2_has_feature_fast_commit(journal) ?			\
+-			(journal)->j_fc_last : (journal)->j_last;	\
+-									\
++	unsigned long _wrap_last = (journal)->j_last;			\
+ 	if (var >= _wrap_last)						\
+ 		var -= (_wrap_last - (journal)->j_first);		\
+ } while (0)
+@@ -244,7 +241,7 @@
+ 	if (!journal->j_fc_replay_callback)
+ 		return 0;
+ 
+-	while (next_fc_block <= journal->j_fc_last) {
++	while (next_fc_block < journal->j_fc_last) {
+ 		jbd_debug(3, "Fast commit replay: next block %ld\n",
+ 			  next_fc_block);
+ 		err = jread(&bh, journal, next_fc_block);
+@@ -256,6 +253,7 @@
+ 		err = journal->j_fc_replay_callback(journal, bh, pass,
+ 					next_fc_block - journal->j_fc_first,
+ 					expected_commit_id);
++		brelse(bh);
+ 		next_fc_block++;
+ 		if (err < 0 || err == JBD2_FC_REPLAY_STOP)
+ 			break;
+@@ -512,8 +510,7 @@
+ 
+ 		jbd_debug(2, "Scanning for sequence ID %u at %lu/%lu\n",
+ 			  next_commit_ID, next_log_block,
+-			  jbd2_has_feature_fast_commit(journal) ?
+-			  journal->j_fc_last : journal->j_last);
++			  journal->j_last);
+ 
+ 		/* Skip over each chunk of the transaction looking
+ 		 * either the next descriptor block or the final commit
+--- a/e2fsck/extents.c
++++ b/e2fsck/extents.c
+@@ -286,10 +286,37 @@
+ 	return retval;
+ }
+ 
++/*
++ * Count each index block once, on descent. ext2fs_count_blocks drops I/O
++ * errors and does not include a separate xattr block. Both matter during
++ * recovery, where we cannot rely on a later full filesystem scan.
++ */
++errcode_t e2fsck_fc_set_blocks(ext2_filsys fs, ext2_ino_t ino,
++			      struct ext2_inode *inode)
++{
++	ext2_extent_handle_t handle;
++	struct ext2fs_extent ex;
++	errcode_t err;
++	blk64_t count = ext2fs_file_acl_block(fs, inode) != 0;
++
++	err = ext2fs_extent_open2(fs, ino, inode, &handle);
++	if (err)
++		return err;
++	err = ext2fs_extent_get(handle, EXT2_EXTENT_ROOT, &ex);
++	while (!err) {
++		if (!(ex.e_flags & EXT2_EXTENT_FLAGS_SECOND_VISIT))
++			count += (ex.e_flags & EXT2_EXTENT_FLAGS_LEAF) ? ex.e_len : 1;
++		err = ext2fs_extent_get(handle, EXT2_EXTENT_NEXT, &ex);
++	}
++	ext2fs_extent_free(handle);
++	if (err != EXT2_ET_EXTENT_NO_NEXT)
++		return err;
++	return ext2fs_iblk_set(fs, inode, count);
++}
++
+ errcode_t e2fsck_rewrite_extent_tree(e2fsck_t ctx, struct extent_list *list)
+ {
+ 	struct ext2_inode_large inode;
+-	blk64_t blk_count;
+ 	errcode_t err;
+ 
+ 	memset(&inode, 0, sizeof(inode));
+@@ -306,11 +333,7 @@
+ 	if (err)
+ 		return err;
+ 
+-	err = ext2fs_count_blocks(ctx->fs, list->ino, EXT2_INODE(&inode),
+-				  &blk_count);
+-	if (err)
+-		return err;
+-	err = ext2fs_iblk_set(ctx->fs, EXT2_INODE(&inode), blk_count);
++	err = e2fsck_fc_set_blocks(ctx->fs, list->ino, EXT2_INODE(&inode));
+ 	if (err)
+ 		return err;
+ 	return ext2fs_write_inode_full(ctx->fs, list->ino, EXT2_INODE(&inode),

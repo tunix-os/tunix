@@ -1,7 +1,8 @@
-#include <kernel/owned_pages.hpp>
+#include <kernel/resident_page.hpp>
 #include <kernel/compression.hpp>
 #include <kernel/object_index.hpp>
 #include <kernel/file_cache.hpp>
+#include <kernel/page_index.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/virtual_memory.hpp>
@@ -20,21 +21,14 @@ struct Mapping {
 };
 }
 
-/** Physical lookup is only an index. The descriptor and its logical references
- * survive removal of the resident PFN; protected nonpresent PTEs retain it. */
-struct Page {
-    uint64_t physical = 0;   ///< Current PFN, stable only under a Pin or isolated operation.
-    unsigned references = 1; ///< Atomic logical PTE/object/Ref/Pin ownership, not RSS.
+// Only a VM-owned frame can outlive its PFN in compressed storage. The
+// cache-backed variant uses the filesystem's reverse mappings instead.
+struct Managed final : Page {
+    Managed() : Page(Origin::vm) {}
     ObjectNode index;
-    SpinLock lock; ///< Never acquire VM topology or allocate while held.
-    unsigned pins = 0;
-    bool shadow = false;
-    cache::FramePin cache_pin{};
     uint64_t identity = 0;
     uint64_t young_ns = 0, retry_ns = 0, compressed_ns = 0;
     unsigned refaults = 0; ///< Cold generations and rejected-page backoff.
-    Kind kind = Kind::unclassified;
-    State phase = State::resident;
     Mapping first{}; ///< Single-alias pages need no separate membership allocation.
     Mapping* aliases = nullptr;
     Mapping* retired = nullptr; ///< Cursor-visible nodes freed after isolation traversal.
@@ -43,12 +37,38 @@ struct Page {
 };
 
 namespace {
+Managed& managed(Page& page) {
+    if (page.loan())
+        debug::panic("owned-pages", "file page used as anonymous storage");
+    return static_cast<Managed&>(page);
+}
+
+// Mapped cache frames are never anonymous compression candidates. Keep
+// their dense PFNs in a sparse radix index so fault-around, unmap and
+// compression scans do not each walk a tree of unrelated file mappings.
+using Loans = cache::PageIndex<Page>;
+constexpr unsigned bucket_count = 64;
+
+// Low PFN bits already select a shard. Keep adjacent members of its
+// cache-loan index adjacent in a radix node as well.
+constexpr uint64_t loan_key(uint64_t physical) {
+    return (physical >> 12) / bucket_count;
+}
+
 struct alignas(64) Bucket {
     SpinLock lock;
     ObjectIndex frames;
+    Loans loans;
+
+    Page* find(uint64_t physical) const {
+        if (auto* page = loans.find(loan_key(physical)); page && page->physical == physical)
+            return page;
+        auto* node = frames.find(physical);
+        return node ? static_cast<Page*>(node->object) : nullptr;
+    }
 };
 
-Bucket buckets[64];
+Bucket buckets[bucket_count];
 thread::WaitQueue changed[64];
 uint64_t identities = 0;
 #if TUNIX_SELF_TESTS
@@ -56,7 +76,7 @@ size_t alias_budget = SIZE_MAX;
 #endif
 
 Bucket& bucket(uint64_t physical) {
-    return buckets[(physical >> 12) % 64];
+    return buckets[(physical >> 12) % bucket_count];
 }
 
 bool try_retain(Page& page) {
@@ -71,24 +91,39 @@ bool try_retain(Page& page) {
     return false;
 }
 
+// The bucket owns publication and final retirement of a cache loan.
+// Keep reference zero invisible to prospective mappers. Dropping the
+// cache pin and releasing any retired branches must happen after unlock.
+bool detach_loan(Page& page, Bucket& bucket, Loans::Changes& retired) {
+    const auto previous = __atomic_fetch_sub(&page.references, 1u, __ATOMIC_ACQ_REL);
+    if (!previous)
+        debug::panic("owned-pages", "cache loan reference underflow");
+    if (previous != 1)
+        return false;
+    if (page.vm_pins || !bucket.loans.replace(page, nullptr, retired))
+        debug::panic("owned-pages", "invalid cache loan retirement");
+    return true;
+}
+
 // Borrow only when a protected PTE/object/pin already owns a logical reference.
 Page& borrow(uint64_t physical) {
     auto& b = bucket(physical);
     LockedIrq lock(b.lock);
-    auto* node = b.frames.find(physical);
-    if (!node)
+    auto* page = b.find(physical);
+    if (!page)
         debug::panic("owned-pages", "missing physical owner");
-    return *static_cast<Page*>(node->object);
+    return *page;
 }
 
-void insert_physical(Page& page, uint64_t physical) {
+void insert_physical(Managed& page, uint64_t physical) {
     auto& b = bucket(physical);
     LockedIrq lock(b.lock);
-    if (!b.frames.insert(page.index, physical, &page))
+    if (b.loans.find(loan_key(physical)) ||
+        !b.frames.insert(page.index, physical, static_cast<Page*>(&page)))
         debug::panic("owned-pages", "physical owner collision");
 }
 
-void remove_physical(Page& page, uint64_t physical) {
+void remove_physical(Managed& page, uint64_t physical) {
     auto& b = bucket(physical);
     LockedIrq lock(b.lock);
     if (!b.frames.remove(page.index))
@@ -109,7 +144,7 @@ Mapping* allocate_mapping() {
 // Admission stays closed until all cursor-visible retired nodes are gone. Free
 // bounded batches outside the page lock, then publish the final phase atomically
 // with observing an empty retired list. An unmapper never waits for this worker.
-void finish(Page& page, State phase) {
+void finish(Managed& page, State phase) {
     for (;;) {
         Mapping* retired[32];
         unsigned count = 0;
@@ -138,13 +173,17 @@ void finish(Page& page, State phase) {
 }
 }
 
+uint64_t Page::index_key() const {
+    return loan_key(physical);
+}
+
 bool create(uint64_t physical) {
     if (!physical || (physical & 4095))
         return false;
-    auto* storage = memory::allocate(sizeof(Page));
+    auto* storage = memory::allocate(sizeof(Managed));
     if (!storage)
         return false;
-    auto& page = *new (storage) Page;
+    auto& page = *new (storage) Managed;
     page.physical = physical;
     page.young_ns = clock::now();
     page.identity = __atomic_add_fetch(&identities, uint64_t(1), __ATOMIC_RELAXED);
@@ -157,12 +196,8 @@ bool create(uint64_t physical) {
 Ref reference(uint64_t physical) {
     auto& b = bucket(physical);
     LockedIrq lock(b.lock);
-    auto* node = b.frames.find(physical);
-    if (node) {
-        auto* page = static_cast<Page*>(node->object);
-        if (try_retain(*page))
-            return Ref(page);
-    }
+    if (auto* page = b.find(physical); page && try_retain(*page))
+        return Ref(page);
     return {};
 }
 
@@ -176,26 +211,37 @@ void retain(uint64_t physical) {
 }
 
 void release(Page& page) {
+    if (page.loan()) {
+        Loans::Changes retired;
+        {
+            auto& b = bucket(page.physical);
+            LockedIrq lock(b.lock);
+            if (!detach_loan(page, b, retired))
+                return;
+        }
+        cache::FramePin::return_loan(page);
+        return;
+    }
     const auto previous = __atomic_fetch_sub(&page.references, 1u, __ATOMIC_ACQ_REL);
     if (!previous)
         debug::panic("owned-pages", "reference underflow");
     if (previous != 1)
         return;
-    // Zero references forbid new index leases. Existing index readers finish
-    // before removal; no index/page lock covers final VM or cache reclamation.
-    if (page.mapping_count || page.pins || page.retired || page.phase == State::isolating ||
-        page.phase == State::restoring)
-        debug::panic("owned-pages", "live page at final release");
+    if (page.vm_pins || page.phase == State::isolating || page.phase == State::restoring)
+        debug::panic("owned-pages", "busy page at final release");
     const auto physical = page.physical;
+    auto& owned = managed(page);
+    if (owned.mapping_count || owned.retired)
+        debug::panic("owned-pages", "live page at final release");
     if (physical)
-        remove_physical(page, physical);
+        remove_physical(owned, physical);
     if (page.shadow && !memory::protect_shadow_backing({physical}, false))
         debug::panic("owned-pages", "shadow alias retirement failed");
-    if (physical && !page.cache_pin && !memory::pages.release(physical))
+    if (physical && !memory::pages.release(physical))
         debug::panic("owned-pages", "physical retirement failed");
-    vm::compressed::release(page.encoded);
-    page.~Page();
-    memory::deallocate(&page);
+    vm::compressed::release(owned.encoded);
+    owned.~Managed();
+    memory::deallocate(&owned);
 }
 
 void release(uint64_t physical) {
@@ -206,53 +252,42 @@ uint64_t adopt_cache(cache::FramePin&& pin) {
     const auto physical = pin.physical();
     if (!physical)
         return 0;
-    Page* prepared = nullptr;
     auto& b = bucket(physical);
+    Loans::Changes branches;
+    auto& page = pin.owner();
     for (;;) {
-        bool ready = false, inserted = false, missing = false;
         {
             LockedIrq lock(b.lock);
-            if (auto* node = b.frames.find(physical)) {
-                auto& page = *static_cast<Page*>(node->object);
-                if (try_retain(page)) {
-                    if (!page.cache_pin)
-                        debug::panic("owned-pages", "cache owner collision");
-                    ready = true;
-                }
-            } else if (prepared) {
-                prepared->cache_pin = static_cast<cache::FramePin&&>(pin);
-                if (!b.frames.insert(prepared->index, physical, prepared))
-                    debug::panic("owned-pages", "cache publication collision");
-                ready = inserted = true;
-            } else
-                missing = true;
-        }
-        if (ready) {
-            if (prepared && !inserted) {
-                prepared->~Page();
-                memory::deallocate(prepared);
+            if (auto* existing = b.loans.find(loan_key(physical))) {
+                if (existing != &page || !try_retain(page))
+                    debug::panic("owned-pages", "invalid existing cache owner");
+                return physical;
             }
-            return physical;
+            if (b.frames.find(physical) || page.references)
+                debug::panic("owned-pages", "cache owner collision");
+            switch (b.loans.insert(page, branches)) {
+            case Loans::Result::inserted:
+                // One pin backs every reference until final retirement.
+                __atomic_store_n(&page.references, 1u, __ATOMIC_RELEASE);
+                pin.entry_ = nullptr;
+                return physical;
+            case Loans::Result::need_branch:
+                break;
+            case Loans::Result::exists:
+                debug::panic("owned-pages", "cache publication collision");
+            }
         }
-        if (missing) {
-            auto* storage = memory::allocate(sizeof(Page));
-            if (!storage)
-                return 0;
-            prepared = new (storage) Page;
-            prepared->physical = physical;
-        } else {
-            // A zero-ref descriptor still indexed during final retirement cannot
-            // be resurrected. The separate cache loan keeps the PFN alive.
-            thread::yield();
-        }
+        // Our short cache pin retains the PFN while the bucket is open.
+        if (!branches.prepare())
+            return 0;
     }
 }
 
 bool cached(uint64_t physical) {
     auto& b = bucket(physical);
     LockedIrq lock(b.lock);
-    auto* node = b.frames.find(physical);
-    return node && static_cast<Page*>(node->object)->cache_pin.physical();
+    auto* page = b.loans.find(loan_key(physical));
+    return page && page->physical == physical;
 }
 
 State state(Page& page) {
@@ -269,14 +304,14 @@ bool pin(Page& page, bool acquire) {
     if (acquire) {
         if (page.phase != State::resident)
             return false;
-        if (page.pins == UINT32_MAX)
+        if (page.vm_pins == UINT32_MAX)
             debug::panic("owned-pages", "pin overflow");
         retain(page);
-        ++page.pins;
+        ++page.vm_pins;
     } else {
-        if (!page.pins)
+        if (!page.vm_pins)
             debug::panic("owned-pages", "pin underflow");
-        --page.pins;
+        --page.vm_pins;
     }
     return true;
 }
@@ -290,13 +325,13 @@ bool pinned(uint64_t physical) {
     if (!ref)
         return false;
     LockedIrq lock(ref.get()->lock);
-    return ref.get()->pins != 0;
+    return ref.get()->vm_pins != 0;
 }
 
 bool seal_shadow(uint64_t physical) {
-    if (!memory::protect_shadow_backing({physical}, true))
-        return false;
     auto& page = borrow(physical);
+    if (page.loan() || !memory::protect_shadow_backing({physical}, true))
+        return false;
     LockedIrq lock(page.lock);
     page.shadow = true;
     page.kind = Kind::wired;
@@ -306,25 +341,24 @@ bool seal_shadow(uint64_t physical) {
 bool exclusive(uint64_t physical) {
     auto& page = borrow(physical);
     LockedIrq lock(page.lock);
-    if (page.phase != State::resident || page.cache_pin || page.pins)
+    if (page.phase != State::resident || page.loan() || page.vm_pins)
         return false;
     // Logical leases (fault waiters/observers) do not read resident bytes. Only
     // another alias or a residency/content pin requires a private COW copy.
-    return page.kind == Kind::anonymous ? page.mapping_count == 1
+    return page.kind == Kind::anonymous ? managed(page).mapping_count == 1
                                         : __atomic_load_n(&page.references, __ATOMIC_ACQUIRE) == 1;
 }
 
-bool map(Page& page, Space& space, uintptr_t address, bool pageable, bool* blocked) {
-    if (page.cache_pin)
+bool map(Page& frame, Space& space, uintptr_t address, bool pageable, bool* blocked) {
+    if (frame.loan())
         return true; // Canonical loans use the existing cache reverse-map registry.
+    auto& page = managed(frame);
     Mapping* prepared = nullptr;
     for (;;) {
         bool done = false, busy = false;
         {
             LockedIrq lock(page.lock);
-            if (page.cache_pin)
-                done = true;
-            else if (page.phase == State::isolating || page.phase == State::restoring)
+            if (page.phase == State::isolating || page.phase == State::restoring)
                 busy = true;
             else {
                 Mapping* record = !page.first.space ? &page.first : prepared;
@@ -358,14 +392,13 @@ bool map(uint64_t physical, Space& space, uintptr_t address, bool pageable, bool
     return map(borrow(physical), space, address, pageable, blocked);
 }
 
-void unmap(Page& page, Space& space, uintptr_t address) {
-    if (page.cache_pin)
+void unmap(Page& frame, Space& space, uintptr_t address) {
+    if (frame.loan())
         return; // Immutable for this descriptor's lifetime, which caller already owns.
+    auto& page = managed(frame);
     Mapping* retired = nullptr;
     {
         LockedIrq lock(page.lock);
-        if (page.cache_pin)
-            return;
         auto** link = &page.aliases;
         address &= ~uintptr_t(4095);
         while (*link && ((*link)->space != &space || (*link)->address != address))
@@ -392,9 +425,26 @@ void unmap(uint64_t physical, Space& space, uintptr_t address) {
 }
 
 void unmap_and_release(uint64_t physical, Space& space, uintptr_t address) {
-    auto& page = borrow(physical);
-    unmap(page, space, address);
-    release(page);
+    // The PTE's reference lasts through the TLB acknowledgement. File
+    // aliases need no per-page mapping removal. Look up and drop that
+    // reference together, even for the last PTE in the last process.
+    Page* page;
+    Loans::Changes retired;
+    {
+        auto& b = bucket(physical);
+        LockedIrq lock(b.lock);
+        page = b.find(physical);
+        if (!page)
+            debug::panic("owned-pages", "missing mapping owner");
+        if (page->loan() && !detach_loan(*page, b, retired))
+            return;
+    }
+    if (page->loan())
+        cache::FramePin::return_loan(*page);
+    else {
+        unmap(*page, space, address);
+        release(*page);
+    }
 }
 
 void unpin(uint64_t physical) {
@@ -405,9 +455,11 @@ void unpin(uint64_t physical) {
 
 Info inspect(Page& page) {
     LockedIrq lock(page.lock);
-    return {page.identity,      __atomic_load_n(&page.references, __ATOMIC_RELAXED),
-            page.mapping_count, page.pins,
-            page.kind,          page.phase};
+    const auto refs = __atomic_load_n(&page.references, __ATOMIC_RELAXED);
+    if (page.loan())
+        return {0, refs, 0, page.vm_pins, page.kind, page.phase};
+    auto& m = managed(page);
+    return {m.identity, refs, m.mapping_count, page.vm_pins, page.kind, page.phase};
 }
 
 bool inspect(uint64_t physical, Info& info) {
@@ -421,10 +473,10 @@ bool inspect(uint64_t physical, Info& info) {
 
 bool mapped(uint64_t physical, const Space& space, uintptr_t address) {
     auto ref = reference(physical);
-    if (!ref)
+    if (!ref || ref.get()->loan())
         return false;
     LockedIrq lock(ref.get()->lock);
-    for (auto* m = ref.get()->aliases; m; m = m->next)
+    for (auto* m = managed(*ref).aliases; m; m = m->next)
         if (m->space == &space && m->address == (address & ~uintptr_t(4095)))
             return true;
     return false;
@@ -445,7 +497,9 @@ Page* entry_page(uint64_t value) {
 }
 
 void wait(Page& page) {
-    changed[page.identity % 64].wait(
+    if (page.loan())
+        return;
+    changed[managed(page).identity % 64].wait(
         [](void* p) {
             const auto phase = state(*static_cast<Page*>(p));
             return phase != State::isolating && phase != State::restoring;
@@ -456,7 +510,7 @@ void wait(Page& page) {
 Ref next(Scan& scan) {
     // Even zero-ref descriptors awaiting index removal consume a bounded visit.
     // Drop the index lock between visits so their final owners can make progress.
-    for (unsigned work = 0; scan.bucket < 64 && work < 64; ++work) {
+    for (unsigned work = 0; scan.bucket < bucket_count && work < 64; ++work) {
         auto& b = buckets[scan.bucket];
         LockedIrq lock(b.lock);
         if (auto* node = b.frames.lower_bound(scan.physical)) {
@@ -472,31 +526,41 @@ Ref next(Scan& scan) {
     return {};
 }
 
-bool cold(Page& page, uint64_t now, uint64_t interval) {
+bool cold(Page& frame, uint64_t now, uint64_t interval) {
+    if (frame.loan())
+        return false;
+    auto& page = managed(frame);
     LockedIrq lock(page.lock);
     return page.phase == State::resident && now >= page.retry_ns &&
            now - page.young_ns >= interval * (1 + page.refaults);
 }
 
-void young(Page& page, uint64_t now) {
+void young(Page& frame, uint64_t now) {
+    auto& page = managed(frame);
     LockedIrq lock(page.lock);
     page.young_ns = now;
 }
 
-void backoff(Page& page, uint64_t until) {
+void backoff(Page& frame, uint64_t until) {
+    auto& page = managed(frame);
     LockedIrq lock(page.lock);
     page.retry_ns = until;
 }
 
 void shared(Page& page, bool pageable) {
+    if (page.loan())
+        debug::panic("owned-pages", "reclassifying cache frame");
     LockedIrq lock(page.lock);
     page.kind = pageable ? Kind::shared : Kind::wired;
 }
 
-bool isolate(Page& page, uint64_t* physical) {
+bool isolate(Page& frame, uint64_t* physical) {
+    if (frame.loan())
+        return false;
+    auto& page = managed(frame);
     LockedIrq lock(page.lock);
     if ((page.kind != Kind::anonymous && page.kind != Kind::shared) ||
-        page.phase != State::resident || page.pins ||
+        page.phase != State::resident || page.vm_pins ||
         (page.kind == Kind::anonymous && !page.mapping_count) ||
         __atomic_load_n(&page.references, __ATOMIC_ACQUIRE) <= page.mapping_count)
         return false;
@@ -506,7 +570,8 @@ bool isolate(Page& page, uint64_t* physical) {
     return true;
 }
 
-unsigned snapshot(Page& page, Cursor& cursor, Alias* output, unsigned capacity, bool& stale) {
+unsigned snapshot(Page& frame, Cursor& cursor, Alias* output, unsigned capacity, bool& stale) {
+    auto& page = managed(frame);
     LockedIrq lock(page.lock);
     if (page.phase != State::isolating)
         debug::panic("owned-pages", "snapshot outside isolation");
@@ -539,15 +604,19 @@ unsigned snapshot(Page& page, Cursor& cursor, Alias* output, unsigned capacity, 
     return count;
 }
 
-void abandon(Page& page) {
+void abandon(Page& frame) {
+    auto& page = managed(frame);
     finish(page, State::resident);
 }
 
-bool compressed(Page& page, vm::compressed::Handle* handle) {
+bool compressed(Page& frame, vm::compressed::Handle* handle) {
+    if (frame.loan())
+        return false;
+    auto& page = managed(frame);
     uint64_t physical;
     {
         LockedIrq lock(page.lock);
-        if (page.phase != State::isolating || page.pins ||
+        if (page.phase != State::isolating || page.vm_pins ||
             __atomic_load_n(&page.references, __ATOMIC_ACQUIRE) <= page.mapping_count)
             return false;
         physical = page.physical;
@@ -565,7 +634,10 @@ bool compressed(Page& page, vm::compressed::Handle* handle) {
     return true;
 }
 
-vm::compressed::Handle* begin_restore(Page& page) {
+vm::compressed::Handle* begin_restore(Page& frame) {
+    if (frame.loan())
+        return nullptr;
+    auto& page = managed(frame);
     LockedIrq lock(page.lock);
     if (page.phase != State::compressed)
         return nullptr;
@@ -574,7 +646,8 @@ vm::compressed::Handle* begin_restore(Page& page) {
     return page.encoded;
 }
 
-void finish_restore(Page& page, uint64_t physical) {
+void finish_restore(Page& frame, uint64_t physical) {
+    auto& page = managed(frame);
     insert_physical(page, physical);
     vm::compressed::Handle* retired;
     {
@@ -595,7 +668,8 @@ void finish_restore(Page& page, uint64_t physical) {
     vm::compressed::release(retired);
 }
 
-void abandon_restore(Page& page) {
+void abandon_restore(Page& frame) {
+    auto& page = managed(frame);
     finish(page, State::compressed);
 }
 

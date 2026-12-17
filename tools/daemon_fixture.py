@@ -1,4 +1,4 @@
-"""Stage runit and Cronie and verify them in the ordinary ext2 boot profile."""
+"""Stage runit and Cronie and verify them in the ordinary disk boot profile."""
 import argparse
 from pathlib import Path
 import re

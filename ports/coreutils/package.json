@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "package_revision": 4,
+  "package_revision": 5,
   "package_version": "9.12",
   "name": "coreutils",
   "source": {

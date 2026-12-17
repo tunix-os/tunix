@@ -1,10 +1,13 @@
 # VFS ownership and cache foundations
 
-The VFS provides owning paths, a bounded mutable namespace manager, kernel mount
-publication and a shared cache with reserved block I/O resources. Normal boot
-uses the immutable embedded root/devfs; explicit [FAT32](fat32.md) and [ext2](ext2.md)
-mounts provide disk storage. Public mutation syscalls, writable mount admission
-and disk root are described in [writable filesystems](writable-filesystems.md).
+The VFS owns paths, manages namespaces, publishes mounts and shares a cache
+with reserved block I/O resources. Boot starts from the embedded root.
+On disk boots, init checks the selected volume before activating it.
+New images default to [ext4](ext4.md). [Ext2](ext2.md) roots and
+[FAT32](fat32.md) data mounts are also supported.
+
+See [writable filesystems](writable-filesystems.md) for mutation, admission
+and synchronization.
 
 ## Owning paths
 
@@ -34,11 +37,11 @@ and release the displaced path afterward. Exit drops cwd after tasks retire,
 while failed creation and final destruction also clean it up. `CLONE_FILES`
 continues to share descriptor tables without sharing cwd between processes.
 
-Unknown node types are rejected. The shared resolver now provides bounded,
-confined traversal for ext2 disk symlinks. The in-memory managed inode factory
-still accepts only regular files and directories.
-`vfs::image` supports permanent embedded backing and owning immutable ext2
-snapshots; see [disk execution](disk-exec.md) for leases and authorization.
+The resolver rejects unknown node types and confines ext2 and ext4 symlink
+traversal. The in-memory managed inode factory accepts regular files and
+directories. `vfs::image` uses permanent embedded backing or a lease on
+an immutable disk image. See [disk execution](disk-exec.md) for lifetime
+and authorization.
 
 ## Namespace synchronization and publication
 
@@ -71,7 +74,7 @@ change what a continuing enumeration sees, without exposing borrowed storage.
 
 `MountBinding` owns the root before publishing the cover edge. It accepts only
 roots from backends that explicitly opt into kernel mount publication (currently
-managed namespaces, FAT32 and ext2), and gives each mount one publication lifetime.
+managed namespaces, FAT32, ext2 and ext4), and gives each mount one publication lifetime.
 It rejects mount covers in backends without stable dentry identity (`Filesystem::mountpoints`),
 stacking, bind aliases and cycles, including ownership cycles through detached
 covers.

@@ -6,7 +6,17 @@
 
 extern "C" void mount_storage_tests();
 
-int main() {
+// Minimal shell fixtures do not install coreutils. Exercise syncfs on the
+// actual marker's mount before deliberately cutting power in the VM.
+int main(int argc, char** argv) {
+    if (argc == 3 && !strcmp(argv[1], "--sync")) {
+        const int fd = open(argv[2], O_RDONLY);
+        if (fd < 0)
+            return 1;
+        const int result = syncfs(fd);
+        return close(fd) || result;
+    }
+
     mount_storage_tests();
     if (tunix_service_role() != TU_ROLE_NONE)
         return 1;
@@ -40,7 +50,8 @@ int main() {
             if (!(partition.flags & TU_PART_BOOT_ROOT) || partition.mount_device != root.st_dev)
                 continue;
             if (disk_identity || !partition.disk || !partition.number ||
-                partition.filesystem != TU_FS_EXT2 || !(partition.flags & TU_PART_MOUNTED))
+                (partition.filesystem != TU_FS_EXT2 && partition.filesystem != TU_FS_EXT4) ||
+                !(partition.flags & TU_PART_MOUNTED))
                 return 12;
             disk_identity = partition.disk;
         }

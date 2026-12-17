@@ -1133,6 +1133,27 @@ ssize_t pwrite(int fd, const void* buffer, size_t size, off_t offset) {
     return call_cancel(TU_PWRITE, fd, pointer(buffer), size, offset);
 }
 
+static int sync_mount(unsigned operation, int fd) {
+    tunix_mount_request request{};
+    request.version = TU_MOUNT_VERSION;
+    request.bytes = sizeof(request);
+    request.operation = operation;
+    request.handle = fd;
+    return tunix_mount_control(&request);
+}
+
+int tunix_sync(void) {
+    return sync_mount(TU_MOUNT_SYNC, -1);
+}
+
+void sync(void) {
+    (void)tunix_sync();
+}
+
+int syncfs(int fd) {
+    return sync_mount(TU_MOUNT_SYNCFS, fd);
+}
+
 int fsync(int fd) {
     return call_cancel(TU_FSYNC, fd);
 }
@@ -1143,6 +1164,10 @@ int fdatasync(int fd) {
 
 int posix_fadvise(int fd, off_t offset, off_t length, int advice) {
     return -int(tunix_syscall6(TU_FADVISE, fd, offset, length, advice, 0, 0));
+}
+
+int fallocate(int fd, int mode, off_t offset, off_t length) {
+    return call(TU_FALLOCATE, fd, offset, length, unsigned(mode));
 }
 
 int posix_fallocate(int fd, off_t offset, off_t length) {

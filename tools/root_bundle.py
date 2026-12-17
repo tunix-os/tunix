@@ -18,12 +18,16 @@ def main():
     parser.add_argument('--loader', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--interfaces', type=Path, help='Explicit network interfaces policy to stage')
-    parser.add_argument('--root-uuid', required=True, help='Filesystem UUID of the destination ext2 partition')
+    parser.add_argument('--root-uuid', required=True, help='Filesystem UUID of the destination partition')
+    # This exports files to a pre-existing installation, historically ext2.
+    parser.add_argument('--filesystem', choices=root_image.FILESYSTEM_FEATURES, default='ext2',
+                        help='Actual destination format for fstab (default: ext2)')
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='root-bundle-', dir=args.output) as temp:
         tree = Path(temp) / 'root'
-        inventory = root_image.stage_tree(args.programs, tree, root_uuid=args.root_uuid)
+        inventory = root_image.stage_tree(args.programs, tree, root_uuid=args.root_uuid,
+                                          filesystem=args.filesystem)
         # Disk ports load this SONAME on exec. Keep both sides of service-backed
         # libc dispatch in the same installation and checksum inventory.
         libc = tree / 'lib/libc.so.1'

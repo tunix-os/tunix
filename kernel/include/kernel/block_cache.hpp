@@ -40,7 +40,7 @@ private:
     Object* object_ = nullptr;
 };
 
-/** Immutable write-flight owner. submit snapshots into driver-owned staging;
+/** Immutable write-flight owner. Tickets may retain the sealed kernel image;
  * unsubmitted spans retain their operation snapshot until definitive retirement.
  * Foreground drain may borrow progress credits, background admission cannot.
  * Retain the span array, immutable source bytes and layout admission until
@@ -56,7 +56,8 @@ public:
     DeviceWrite& operator=(const DeviceWrite&) = delete;
     ~DeviceWrite();
     /// Exact writable media-owner token required. A failed start may still be active.
-    long start(Object&, const block::WriteSpan*, unsigned count, unsigned depth, uint64_t owner);
+    long start(Object&, const block::WriteSpan*, unsigned count, unsigned depth, uint64_t owner,
+               block::WriteSnapshot&);
     /** Collect/refill; wait=true also permits reserved progress and drains.
      * Zero is not a completion predicate: check active(). Error retirement and
      * mutex admission can sleep even when wait=false. Never replay accepted I/O. */
@@ -81,15 +82,23 @@ Object* block_object(const block::Device&);
 /// Sector-aligned inode-owner I/O bypasses physical residency, under the same media epoch.
 long device_io(Object&, uint64_t offset, void*, size_t bytes, bool write, uint64_t owner);
 long device_flush(Object&, uint64_t owner);
-/// Submit a bounded write plan concurrently, then drain all accepted requests.
+/** Make one isolated, complete metadata page durable under the exclusive
+ * media epoch. The caller holds layout exclusion, retains immutable data
+ * through completion and has fenced all dependencies. ENOTSUP is a clean
+ * refusal before submission. Never retry any other error. */
+long device_durable_page(Object&, uint64_t byte_offset, const void* data, uint64_t owner);
+/** Submit a bounded write plan and retire accepted requests. For a single
+ * final data range before a fence the adapter may request FUA. The caller
+ * still requests the fence, even on success. */
 long device_write_ranges(Object&, const block::WriteSpan*, unsigned count, unsigned depth,
-                         uint64_t owner);
-/// Parallel cold fills use ordinary queue slots. A refused fill re-enters its
-/// serialized domain, where the demand reader can use prepaid progress slots.
+                         uint64_t owner, bool final_data = false);
+/// Parallel fills target slices of one private contiguous allocation. They
+/// use ordinary queue slots. A refusal re-enters the serialized demand path
+/// where the reader can borrow prepaid progress slots. Bulk and progress
+/// reads can span unrelated frames and must never infer virtual contiguity.
 enum class ReadAdmission { bulk, parallel, progress };
 
 /// Direct canonical destinations; no physical-cache page is created by these reads.
 long device_read_ranges(Object&, const block::ReadSpan*, unsigned count, unsigned depth,
-                        uint64_t owner, ReadAdmission);
-
+                        uint64_t owner, ReadAdmission, block::ReadDestination = {});
 }

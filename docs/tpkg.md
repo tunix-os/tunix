@@ -3,7 +3,7 @@
 The same `.tpkg` archive serves source builds, signed binary repositories and
 live installations. The host build cache and image builder share the archive
 format. The native `tpkg` command manages packages added to its installed
-database on a local ext2 root.
+database on a local [ext4](ext4.md) or [ext2](ext2.md) root.
 ```sh
 make -j32 port-build PORT=less
 make ports-plan
@@ -260,7 +260,7 @@ also builds programs and selected saved package products inside Tunix.
 
 ## Image inventory
 
-`make demo` includes the native manager. A fresh ext2 root assembled with the
+`make demo` includes the native manager. A fresh disk root assembled with the
 ports stage receives the installed SQLite database before formatting. The
 image builder registers the selected runtime packages and marks explicitly
 selected ports as manual. Build-only dependencies do not enter the inventory.
@@ -314,12 +314,12 @@ differs. Registering unmanaged files is always explicit on an existing root.
 ## Installed database
 
 Build the native initializer with `make -j32 port-build PORT=tpkg`, or include
-`tpkg` in the ports staged for a local ext2 root. Run `tpkg init-db` on that
+`tpkg` in the ports staged for a writable disk root. Run `tpkg init-db` on that
 root to create `/var/lib/tpkg/installed.db`. Initialization is repeatable and
 requires write access to the database directory. The initializer creates
 private database files.
 
-Tpkg uses SQLite's Unix VFS with WAL on local ext2. Initialization verifies
+Tpkg uses SQLite's Unix VFS with WAL on local ext4 and ext2. Initialization verifies
 that SQLite actually selected WAL. Journal mode persists with the database.
 Writable tpkg connections use `synchronous=FULL` and SQLite's default
 automatic checkpoint policy. Independent readers can coexist with one writer.
@@ -374,8 +374,8 @@ before reuse and the last batch finishes before intent retirement.
 
 Query commands can read
 the last committed package inventory while a writer works. After an abrupt
-machine stop, run the normal offline ext2 check before mounting the disk, then
-run `tpkg repair`. Mutating commands also replay a pending intent before
+machine stop, let the [boot checker](mount-filesystems.md) recover the
+filesystem before running `tpkg repair`. Mutating commands also replay a pending intent before
 beginning new work.
 
 Each replacement is atomic at its pathname. A group of
@@ -461,7 +461,7 @@ extensions. The image builder regenerates the Info index during assembly.
 `tunix-core` is the system release unit. The kernel boot image, signed core
 `-srv` services, and their mutual interfaces share one build identity and ship
 together. The base inventory also owns init, the runtime and other base system
-files on the ext2 root. Disk-installed drivers have separate package owners:
+files on the disk root. Disk-installed drivers have separate package owners.
 
 | Package | Payload |
 | --- | --- |
@@ -472,7 +472,7 @@ files on the ext2 root. Disk-installed drivers have separate package owners:
 Executable names still end in `-drv` and install under
 `/usr/libexec/drivers`. Group packages according to how drivers are built
 and updated. Keep embedded boot and recovery copies in the boot image so
-they can start before the ext2 root is available.
+they can start before the disk root is available.
 
 Build the bundled packages alongside the system by default. Give each driver
 package its own version and build identity so it can ship a fix against a
@@ -553,12 +553,13 @@ core dependency solver used by the native planner. The fixture checks
 versioned provider selection and unsatisfiable requests.
 
 `make -j32 test-tpkg-tools` and `test-tpkg-tools-uefi` build a disposable
-ext2 root and run the native library fixture. The SQLite tests cover rollback
+disk root and run the native library fixture. The SQLite tests cover rollback
 journal recovery, writer contention, concurrent snapshots, checkpoint progress,
 and recovery after killing a writer. The VM is also stopped with both committed
-and uncommitted frames in the WAL. Host SQLite verifies the crashed image. After
-the standard offline ext2 check, Tunix boots from that disk, checks the recovered
-rows and checkpoints the WAL.
+and uncommitted frames in the WAL. Host SQLite checks an independently
+recovered copy. With ext4, Tunix boots the original crash image, replays the
+filesystem journal, checks the recovered rows and checkpoints the SQLite WAL.
+With ext2, the harness runs the offline checker before rebooting.
 
 The tests also install host-generated archives, refuse ownership and dependency
 conflicts, solve upgrades from signed repositories, verify transport and
@@ -575,7 +576,7 @@ symbols, changed symbol kinds and a coordinated ABI migration.
 directory tree and SQLite database in a host user namespace. It interrupts
 replay immediately before and after every destination fence and checks the
 pending intent, contents, inventory and a second repair. The native guest suite
-also exercises WAL recovery and offline ext2 verification.
+also exercises WAL recovery and offline filesystem verification.
 
 ### Keeping a demo package snapshot
 

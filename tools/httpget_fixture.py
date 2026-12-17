@@ -1,4 +1,4 @@
-"""Deterministic host-local HTTP peer for the protected NIC/ext2 integration test."""
+"""Deterministic host-local HTTP peer for the protected NIC and filesystem integration test."""
 import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
@@ -108,16 +108,20 @@ def dns_server(ipv6=False, hostname=b'tunix-http.test'):
         print(f'DNS fixture: received={len(queries)} errors={errors}', flush=True)
         assert not thread.is_alive() and not errors, errors
 
-def guest_command(qmp, serial, line, expected=None, profile_large=False, *, timeout=None):
+def guest_command(qmp, serial, line, expected=None, profile_large=False, *, timeout=None, command=None):
     start = len(serial.read_bytes())
-    Keyboard(qmp).type_text(line + '\n')
+    Keyboard(qmp, command=command).type_text(line + '\n')
     deadline = time.monotonic() + (timeout if timeout is not None else (300 if profile_large else 150))
     while time.monotonic() < deadline:
         text = SGR.sub(b'', serial.read_bytes()[start:]).decode(errors='replace')
+        if '[panic]' in text or (expected == 'storage-suite-passed' and
+                                 ('periodic checkpoint failed' in text or
+                                  'vm: out of memory pid=' in text)):
+            raise RuntimeError('guest failed before returning to shell: ' + text)
         if has_shell_prompt(text):
             if expected and expected not in text:
                 raise RuntimeError('HTTP guest command failed: ' + text)
-            if '[panic]' in text or 'FAILED' in text:
+            if 'FAILED' in text:
                 raise RuntimeError('HTTP guest failure: ' + text)
             return text
         time.sleep(.025)
@@ -301,14 +305,22 @@ def exercise6(qmp, serial, port, profile=False):
             {'bytes': len(PAYLOAD), 'guest': samples, 'linux_ipv6': baseline}, indent=2) + '\n')
 
 
-def verify_storage_pattern(data, alternate=False):
-    """Check every byte using the pattern's 64-KiB repetition within each MiB."""
-    base = bytes((i ^ (i >> 8)) & 255 for i in range(65536)) * 16
+def verify_storage_pattern(data, alternate=False, offset=0):
+    """Independently reconstruct the payload and each little-endian sector tag."""
+    assert offset % (1 << 20) == 0
+    base = bytearray((i ^ (i >> 8)) & 255 for i in range(65536)) * 16
     view = memoryview(data)
     for start in range(0, len(view), len(base)):
-        key = ((start >> 20) & 255) ^ (0x5a if alternate else 0)
+        key = (((offset + start) >> 20) & 255) ^ (0x5a if alternate else 0)
         expected = base.translate(bytes(i ^ key for i in range(256)))
-        if view[start:start + len(base)] != expected[:min(len(base), len(view) - start)]:
+        mask = 0x5a5a5a5a5a5a5a5a if alternate else 0
+        size = min(len(base), len(view) - start)
+        for pos in range(0, size, 512):
+            struct.pack_into('<Q', expected, pos + 504, (offset + start + pos) ^ mask)
+        # bytearray compares contiguous buffers as bytes. memoryview on
+        # the left would walk each element in Python's generic array logic.
+        del expected[size:]
+        if expected != view[start:start + size]:
             return False
     return True
 

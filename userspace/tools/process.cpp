@@ -176,6 +176,7 @@ int posix_ps(int, char**);
 int user_admin_main(int, char**);
 int mount_main(int, char**);
 int df_main(int, char**);
+int fsck_main(int, char**);
 
 int kernel_log_main(int, char**);
 int displayctl_main(int, char**);
@@ -202,6 +203,8 @@ extern "C" int main(int argc, char** argv) {
         return user_admin_main(argc, argv);
     if (!strcmp(name, "mount") || !strcmp(name, "umount")) return mount_main(argc, argv);
     if (!strcmp(name, "df")) return df_main(argc, argv);
+    if (!strcmp(name, "fsck"))
+        return fsck_main(argc, argv);
     if (!strcmp(name, "ip") || !strcmp(name, "ifup") || !strcmp(name, "ifdown"))
         return network_admin_main(argc, argv);
     if (!strcmp(name, "resolve"))

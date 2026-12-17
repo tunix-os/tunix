@@ -1,4 +1,5 @@
 #include <kernel/tuning.hpp>
+#include <kernel/block_device.hpp>
 #include <kernel/pty.hpp>
 #include <kernel/mount_namespace.hpp>
 #include <kernel/storage_profile.hpp>
@@ -40,9 +41,16 @@ Setting settings[] = {
     {"kern.sched.protect_ns", "ns", 0, 1000000000, TUNIX_SCHED_PROTECT_NS, TUNIX_SCHED_PROTECT_NS},
     {"vm.ext2_peak_publishers", "operations", 0, UINT32_MAX, 0, 0, false},
     {"fs.ext2.reclaim_blocks", "blocks", 1, 4096, 4096, 4096},
-    {"fs.ext2.reservation_blocks", "blocks", 0, 256, 64, 64},
+    {"fs.ext2.reservation_blocks", "blocks", 0, 4096 * 8, 64, 64},
+    {"fs.ext4.reservation_kib", "KiB", 0, 4096 * 8 * 4, 8192, 8192},
+    {"fs.ext4.max_batch_time", "us", 0, 1000000, 15000, 15000},
+    {"fs.ext4.full_commits", "transactions", 0, UINT64_MAX, 0, 0, false},
+    {"fs.ext4.fast_commits", "transactions", 0, UINT64_MAX, 0, 0, false},
+    {"fs.ext4.log_bytes", "bytes", 0, UINT64_MAX, 0, 0, false},
+    {"fs.ext4.checkpoints", "checkpoints", 0, UINT64_MAX, 0, 0, false},
+    {"fs.ext4.aborts", "filesystems", 0, UINT64_MAX, 0, 0, false},
     {"vm.dirty_age_ms", "ms", 0, 60000, 100, 100},
-    {"vm.read_inflight", "requests", 1, 4, 4, 4},
+    {"vm.read_inflight", "requests", 0, block::read_span_limit, 0, 0},
     {"vm.cache_max_pages", "pages", 0, cache::maximum_capacity, 0, 0},
     {"vm.cache_free_pages", "pages", 128, 65536, 4096, 4096},
     {"vm.cache_refaults", "pages", 0, UINT64_MAX, 0, 0, false},
@@ -56,9 +64,9 @@ Setting settings[] = {
     {"vm.domain_profile", "bool", 0, 1, 0, 0},
     {"vm.domain_wait_ns", "ns", 0, UINT64_MAX, 0, 0, false},
     {"vm.domain_read_peak", "readers", 0, UINT32_MAX, 0, 0, false},
-    {"vm.write_inflight", "requests", 1, 4, 4, 4},
+    {"vm.write_inflight", "requests", 0, block::read_span_limit, 0, 0},
     {"vm.dirty_background_percent", "percent", 1, 74, 25, 25},
-    {"vm.dirty_device_pages", "pages", 128, 32768, 32768, 32768},
+    {"vm.dirty_device_pages", "pages", 0, cache::maximum_capacity, 0, 0},
     {"vm.dirty_pause_us", "us", 0, 10000, 100, 100},
     {"vm.storage_profile", "bank", 0, 8, 0, 0},
     {"vm.scratch_pages", "pages", 0, 16384, 2048, 2048},
@@ -67,6 +75,10 @@ Setting settings[] = {
     {"vm.scratch_backing", "pages", 0, 16384, 0, 0, false},
     {"vm.range_mapping", "bool", 0, 1, 1, 1},
     {"vm.page_batch_pages", "pages", 1, 64, 32, 32},
+    // Linux mm/memory.c defaults to 64 KiB. A fault window never spans
+    // more than one x86 leaf page table. One means demand only.
+    {"vm.fault_around_pages", "pages", 1, 512, 16, 16},
+    {"vm.page_mkwrite_pages", "pages", 1, cache::io_pages, 16, 16},
     {"vm.read_ahead_windows", "windows", 0, 4, 4, 4},
     {"vm.write_ahead_windows", "windows", 0, 2, 2, 2},
     {"vm.read_zero_full", "bool", 0, 1, 0, 0},
@@ -248,11 +260,19 @@ uint64_t get(Key key) {
     return value;
 }
 
-void compression_defaults(uint64_t bytes, unsigned cpu_count) {
+void memory_defaults(uint64_t bytes, unsigned cpu_count) {
     if (!gate.lock())
         debug::panic("pager", "default publication failed");
     settings[compression_pool_bytes].initial = settings[compression_pool_bytes].value = bytes;
     settings[compression_workers].maximum = cpu_count;
+
+    // I/O buffers follow outstanding operations, including sleeping callers
+    // and device queues. A per-CPU limit caused mapping churn with several
+    // streams per CPU. Retain up to 1/64 of managed RAM on demand. Pressure
+    // can reclaim any idle loan. Excess active borrowers still allocate.
+    auto& scratch = settings[scratch_pages];
+    scratch.maximum = settings[scratch_backing].maximum = memory::pages.managed_pages();
+    scratch.initial = scratch.value = scratch.maximum / 64;
     vm::compressed::configure(bytes);
     ++generation;
     gate.unlock();
@@ -268,6 +288,22 @@ void domain_reader(unsigned active) {
     while (old < active && !__atomic_compare_exchange_n(&peak, &old, uint64_t(active), false,
                                                         __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
     }
+}
+
+// Counts are observational, never a durability or progress predicate.
+// Keep accounting off the hot per-block path.
+void ext4_commit(bool fast, uint64_t bytes) {
+    auto& count = settings[fast ? ext4_fast_commits : ext4_full_commits].value;
+    __atomic_add_fetch(&count, uint64_t(1), __ATOMIC_RELAXED);
+    __atomic_add_fetch(&settings[ext4_log_bytes].value, bytes, __ATOMIC_RELAXED);
+}
+
+void ext4_checkpoint() {
+    __atomic_add_fetch(&settings[ext4_checkpoints].value, uint64_t(1), __ATOMIC_RELAXED);
+}
+
+void ext4_abort() {
+    __atomic_add_fetch(&settings[ext4_aborts].value, uint64_t(1), __ATOMIC_RELAXED);
 }
 
 void reclaimed_metadata() {
@@ -344,7 +380,8 @@ long control(tunix_sysctl_request& request) {
         if (request.value < setting.minimum || request.value > setting.maximum)
             return -TU_ERANGE;
         if (request.value && ((index == file_pages && request.value < 32) ||
-                              (index == cache_max_pages && request.value < cache::capacity)))
+                              ((index == cache_max_pages || index == dirty_device_pages) &&
+                               request.value < cache::capacity)))
             return -TU_ERANGE;
         if (generation == UINT64_MAX)
             return -TU_EOVERFLOW;

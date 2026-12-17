@@ -1,7 +1,7 @@
 #pragma once
 #include <kernel/file_cache.hpp>
 #include <kernel/file_layout.hpp>
-#include <kernel/object_index.hpp>
+#include <kernel/page_index.hpp>
 #include <kernel/block_device.hpp>
 #include <kernel/spinlock.hpp>
 
@@ -23,8 +23,37 @@ class ReadOnlyView;
 namespace kernel::file_pages {
 struct Source;
 struct Resident;
+struct ResidentSlab;
+
+/** Optional scalar destination for an entire resident read window. Once a
+ * prefix has gone to private scratch, finish there to preserve fault/short
+ * read semantics. Set delivered only after publishing the whole window. */
+struct DirectRead {
+    vfs::Transfer& target;
+    size_t position;
+    bool delivered = false;
+};
 struct ReadAhead;
 struct WriteBehind;
+struct WriteFlight;
+
+/** Pinned writeback selected under domain admission. A caller holding the
+ * inode exclusively through submission can defer the copy and device submit
+ * past domain release. Never wait for the domain while holding a dispatch. */
+class WriteDispatch {
+public:
+    WriteDispatch() = default;
+    WriteDispatch(const WriteDispatch&) = delete;
+    WriteDispatch& operator=(const WriteDispatch&) = delete;
+    ~WriteDispatch();
+    /// Submit prepared flights in thread context. Collection reports failures.
+    void submit();
+
+private:
+    friend struct Source;
+    WriteFlight* first_ = nullptr;
+    WriteFlight* last_ = nullptr;
+};
 
 enum class WritePolicy {
     byte_edit,             ///< Backend needs existing page contents.
@@ -43,21 +72,34 @@ struct Domain {
     /// Borrowed writable partition; outlives bound sources.
     partition::WritableView* writer = nullptr;
     const partition::ReadOnlyView* reader = nullptr;
+    /// Optional backend transaction barrier for fsync/msync. Must drain
+    /// canonical data and metadata. Domain::sync itself does not recurse here.
+    void* transaction = nullptr;
+    long (*sync_transaction)(void*) = nullptr;
+    /// Optional per-source data log. Each aligned slice is borrowed only
+    /// during this call. Its offset is relative to the mounted partition.
+    /// Valid bytes come first, followed by implicit zeroes through EOF.
+    long (*stage_data)(void*, uint64_t offset, const void*, size_t bytes, size_t valid) = nullptr;
+    /// Complete even an already captured batch before returning its pages to reclaim.
+    long (*commit_data)(void*) = nullptr;
     Source* sources = nullptr;
     Source* writable_sources = nullptr; ///< Only inodes that may have writable shared PTEs.
     Resident* resident = nullptr;
     Resident* oldest = nullptr;
-    Resident* spare_residents =
-        nullptr; ///< At most io_pages detached descriptors, enough for one fill window.
-    unsigned spare_count = 0; ///< Pressure callbacks and destruction release idle descriptors.
+    /// Non-full descriptor slabs. Exclusive gate ownership covers allocation
+    /// and retirement. The last release immediately returns the frame.
+    ResidentSlab* partial = nullptr;
     /// Buffered structural metadata uses per-inode ranges plus conservative
     /// whole-domain closure for mutations without a complete owner proof.
     bool metadata_dependencies = false;
     bool full_sync_required = true; ///< Unknown/retired dependency owners require closure.
+    unsigned indexed = 0;        ///< Cache-index accounting for pressure, including prepared pins.
     unsigned pages = 0;          ///< Published and pending logical residents charged to this mount.
     unsigned pending_writes = 0; ///< Versioned snapshots still charged to dirty residency.
     unsigned pending_reads = 0;  ///< Included in pages; capped to preserve demand headroom.
-    cache::DirtySet dirty_sources;
+    cache::DirtySet dirty_sources;  ///< Home writeback only. May merge across inodes.
+    cache::DirtySet logged_sources; ///< Excluded from ordered commit dependencies.
+    bool prefer_logged = false;     ///< Share pressure assistance between the two queues.
     bool prefer_physical = true; ///< Alternate inode and physical work when both are dirty.
     unsigned readers = 0;        ///< Current shared domain owners, diagnostic only.
     block::ReadSpan reads[block::read_span_limit]{};   ///< Direct fill plan, exclusive gate held.
@@ -75,12 +117,16 @@ struct Domain {
     struct Alias;
     /// Physical page -> list of disjoint sector owners (at most eight).
     /// The representative's intrusive index node lives with its logical resident.
-    ObjectIndex alias_index;
+    cache::PageIndex<Alias> alias_index;
     SpinLock alias_lock;
     /// Cold demand readers coalesce by inode/page; no mount gate spans media I/O.
     thread::Mutex demand_gates[64];
     alignas(16) uint8_t staging[4096]{};
     uint8_t admission[4096]{};
+    /// Scratch for one authorized write fault. All pins must be transferred
+    /// to mappings or dropped before releasing exclusive domain admission.
+    cache::FramePin fault_pins[cache::io_pages];
+    cache::WritebackBatch tail_batch; ///< Cross-inode foreground writeback under the gate.
     uint8_t write_batch[cache::write_io_pages *
                         4096]{}; ///< Domain-serialized contiguous writeback staging.
     ~Domain();
@@ -96,12 +142,23 @@ struct Domain {
     void unlock_shared(unsigned token);
     void bind(partition::WritableView&, thread::Mutex&);
     void bind(const partition::ReadOnlyView&, thread::Mutex&);
-    long sync(); ///< Caller owns gate; drains inode data before physical metadata.
+    long sync(); ///< Caller owns gate. Drain both log and home queues.
+    /// Flush ordered dependencies during a log commit. Never recurse into
+    /// the log or touch its pinned input. Requires exclusive admission.
+    long sync_home();
+    /** Stage sector-aligned journal or checkpoint bytes, partition-relative.
+     * Caller owns the domain exclusively, outside backing publication. May
+     * write back prior physical pages. Never enters the logical dirty list
+     * or issues a durability fence. Fails on aliases or storage errors. */
+    long stage_metadata(uint64_t offset, const void*, size_t bytes);
     cache::WritebackResult writeback(unsigned maximum); ///< Gate held; no persistence fence.
     long reserve(unsigned pages);
     long revoke_writers();
-    /// Reclaim one cold candidate and eligible adjacent pages; zero means progress.
-    long trim_one(Source* except = nullptr);
+    /** Exclusive domain. Retire a cold run or return a negative errno.
+     * Demand may grow capacity, write back or revoke mappings. A nonzero
+     * prediction permits only that many clean, unmapped pages and limits
+     * the aging walk to a read window per pass. */
+    long trim_one(unsigned prediction = 0);
     long route_read(uint64_t offset, void*, size_t);
     long route_write(uint64_t offset, const void*, size_t);
     unsigned owned_mask(uint64_t physical_page);
@@ -112,10 +169,13 @@ struct Domain {
  * admission and a backing publication credit; it allocates nothing. No content
  * lock survives a callback. Cancelled new pages never mask physical writeback. */
 struct WriteBatch {
-    static constexpr unsigned capacity = 18;
+    static constexpr unsigned capacity = WritePage::batch_pages;
     Source* source = nullptr;         ///< Bound inode; retained by the enclosing operation.
     const WritePage* input = nullptr; ///< Borrowed immutable replacements through finish().
     unsigned used = 0; ///< Prepared prefix requiring release, including failed preparation.
+    Source* append = nullptr; ///< Inode-exclusive, outside the old EOF. No owner claims yet.
+    uint64_t first_append = 0;
+    unsigned prepaid = 0;
     bool layout_change = false; ///< Relayout publication requires an exclusive Domain gate.
 
     struct Page {
@@ -126,12 +186,19 @@ struct WriteBatch {
     } pages[capacity];
 
     ~WriteBatch(); ///< Requires finish under Domain admission before destruction.
+    /** Optionally prefill whole new pages from immutable kernel memory before
+     * taking the domain. Caller holds the inode exclusively. A miss simply
+     * selects ordinary admission. Call cancel_append before dropping the inode
+     * if a failed edit never reached prepare/finish. */
+    void prefill_append(Source&, uint64_t offset, const uint8_t* data, size_t bytes);
+    void cancel_append();
     /// Reserve/initialize without exposing bytes; finish() is required even on partial failure.
     long prepare(Source&, const WritePage*, unsigned);
     /// Publish without allocation. Hold Domain exclusive if layout_change is set.
     long publish();
-    /// Exclusive Domain admission; release reservations and schedule eligible write snapshots.
-    void finish();
+    /// Exclusive Domain admission. Release reservations and schedule eligible
+    /// snapshots. A supplied dispatch must be submitted before leaving this inode.
+    void finish(WriteDispatch* deferred = nullptr);
 };
 
 /** Stable inode incarnation, owned by its node. Final node release retires every
@@ -147,10 +214,11 @@ struct Source {
     Source* next = nullptr;
     Source** previous_link = nullptr; ///< Constant-time retirement from the domain.
     Source* writable_next = nullptr;
-    Source** writable_link =
-        nullptr; ///< Non-null after first shared write fault, under domain exclusion.
+    Source** writable_link = nullptr; ///< Non-null while any shared alias may be writable.
+    uint64_t writable_first = 0,
+             writable_end = 0; ///< Conservative page interval, domain-exclusive.
     Resident* pages = nullptr;
-    ObjectIndex page_index; ///< Sparse ordered logical offsets; nodes live in residents.
+    cache::PageIndex<Resident> page_index; ///< Sparse logical offsets, owned by this inode.
     uint64_t size = 0;
     void* context = nullptr;
     long (*layout)(void*, uint64_t, Layout&) = nullptr;
@@ -163,7 +231,12 @@ struct Source {
      * sleep on admission/error retirement. Device completion is not a fence. */
     long collect_writes(bool wait, unsigned* completed = nullptr);
     /// Best-effort full-window admission under exclusive Domain/backend ownership.
-    void schedule_writes();
+    /// A cursor is for foreground sync only, after write-protecting all aliases.
+    void schedule_writes(WriteDispatch* deferred = nullptr, uint64_t* cursor = nullptr);
+    /// Use the same snapshot pipeline for dense dirty ranges at sync. Caller
+    /// holds exclusive domain and has revoked writers. Always drain residual
+    /// pages through ordinary cache writeback before the final device fence.
+    long drain_dense();
     /// Domain-protected observation of retained read/write windows, not an I/O barrier.
     bool pending_io() const;
     ReadAhead* read_ahead = nullptr; ///< Lazy persistent request ledger; Domain-exclusive.
@@ -183,12 +256,35 @@ struct Source {
     }
 
     long (*admit_write)(void*, uint64_t, const uint8_t*, size_t) = nullptr;
+    /// Optional metadata-only update for an in-place write. Must not start
+    /// I/O, allocate storage or reclaim pages under the page contents lock.
+    long (*admit_overwrite)(void*) = nullptr;
+    /** Reuse initialized resident storage for buffered I/O or shared write
+     * faults. Hold inode and exclusive Domain admission. Supply checked kernel
+     * bytes, one empty output pin per page or one no-fault scalar transfer
+     * at the given user buffer position. EAGAIN requests full preparation
+     * with no bytes changed, including on a partial hit. */
+    long overwrite(uint64_t offset, size_t bytes, const void* data, cache::FramePin* pins = nullptr,
+                   unsigned count = 0, vfs::Transfer* transfer = nullptr, size_t position = 0);
+    /// Enroll a nonempty fault window in file pages before installing writable PTEs.
+    /// Hold the exclusive domain through PTE publication.
+    void remember_writable(uint64_t first, unsigned count);
+    /** Protect all shared aliases intersecting [first, first + count) in file pages.
+     * Hold the exclusive domain through the edit or writeback snapshot. An error
+     * preserves the conservative bounds and requires abandoning the snapshot. */
+    long protect_writes(uint64_t first = 0, uint64_t count = UINT64_MAX);
     // Optional filesystem lifecycle/inode admission, acquired before the domain.
     // The source context remains pinned by its open-file/image owner.
     long (*enter)(void*, bool writer, uint64_t& token) = nullptr;
     void (*leave)(void*, bool writer, uint64_t token) = nullptr;
     long (*try_enter_read)(void*,
                            uint64_t& token) = nullptr; ///< Optional nonblocking backend lease.
+    /// Bind at creation or after draining the previous mode under the domain gate.
+    void set_data_log(bool enabled);
+
+    bool logs_data() const {
+        return cache.local_dirty == &domain->logged_sources;
+    }
     bool closed = false;
     bool dead = false; ///< Final unlinked owner only: no future byte observer or retry.
     void initialize(Domain&, vfs::Node&, void*, uint64_t, long (*)(void*, uint64_t, Layout&),
@@ -214,17 +310,30 @@ struct Source {
      * EOF. Report a resident partial page at the earlier EOF for replacement
      * in place when that page's valid bytes or sector ownership change. */
     long prepare_truncate(uint64_t new_size, bool& resident_boundary);
-    /** Ext2 inode read lease held, Domain unlocked. Populate one random/faulted
-     * range from its stable layout. EAGAIN selects the canonical batch path. */
-    long warm_demand(uint64_t page, unsigned maximum = 1);
+
+    struct DemandOutput {
+        uint8_t* data;     ///< Private kernel buffer, starting at this file page.
+        size_t capacity;   ///< Writable bytes. No user or cache aliases permitted.
+        size_t copied = 0; ///< Valid prefix only after successful canonical publication.
+    };
+
+    /** Inode read lease held, Domain unlocked. Populate a cold range from its
+     * stable layout. EAGAIN selects the canonical batch path. If a competing
+     * fill won, the caller must use the winning pages (copied stays zero). */
+    long warm_demand(uint64_t page, unsigned maximum = 1, DemandOutput* output = nullptr);
     long acquire(uint64_t page, cache::Lease&); ///< Domain held; read/fill canonical data.
     /// Enter with Domain held; admitted sources release it around pinned copies.
     long read(uint64_t offset, void*, size_t, unsigned advice = TU_FADV_NORMAL);
     /// Inode lease held. Resident-only probes never fill. fill_misses enables
     /// independent I/O and requires Domain unlocked. An EAGAIN may leave a
     /// private prefix; retry before exposing the buffer to the caller.
-    long read_resident(uint64_t offset, void*, size_t, bool fill_misses = false);
-    long writable(uint64_t page, cache::FramePin&); ///< Mutation reservation and domain held.
+    long read_resident(uint64_t offset, void*, size_t, bool fill_misses = false,
+                       DirectRead* direct = nullptr);
+    /** Admit an aligned shared write fault with inode and domain held.
+     * count (1..cache::io_pages) supplies pin capacity and receives the number
+     * of dirty mappings. Speculation never allocates storage or starts I/O.
+     * A miss retries just the requested page. Errors leave no live pins. */
+    long writable(uint64_t page, cache::FramePin* pins, unsigned& count);
     /** Retire a page-index range under exclusive Domain and filesystem mutation
      * admission. Revokes translations, drains writes/I/O and removes aliases before
      * storage reuse; failure leaves remaining backing owned. May retire a prefix.

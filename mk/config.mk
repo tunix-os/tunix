@@ -499,7 +499,7 @@ ifeq ($(strip $(NVME_PERSIST_PARTUUID)),)
 $(error NVME_PERSIST_PARTUUID must specify the approved partition's raw GUID bytes as hex)
 endif
 ifeq ($(strip $(NVME_PERSIST_FSUUID)),)
-$(error NVME_PERSIST_FSUUID must specify the approved ext2 UUID bytes as hex)
+$(error NVME_PERSIST_FSUUID must specify the approved filesystem UUID bytes as hex)
 endif
 endif
 endif

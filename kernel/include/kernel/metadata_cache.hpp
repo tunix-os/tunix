@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/file_pages.hpp>
+#include <kernel/memory.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/vfs_topology.hpp>
 #include <kernel/tuning.hpp>
@@ -11,6 +12,7 @@ struct MetadataShrinker {
     MetadataShrinker* next = nullptr;
     void* context = nullptr;
     void (*prune)(void*) = nullptr;
+    unsigned pressure_misses = 0; ///< Pace local pressure scans across allocating threads.
 };
 
 void register_metadata(MetadataShrinker&, void*, void (*)(void*));
@@ -139,9 +141,21 @@ template <class State> bool cache_idle(State& s, bool check_paths = false, unsig
  * reference release happens after every backend lock is dropped. */
 template <class State, class Linked>
 void prune_metadata(State& state, Linked linked, bool pressure = false) {
-    if (pressure)
+    // A burst of create/lookup misses can consume the VM's reserve
+    // before the next pager tick. As in Linux slab reclaim, let the
+    // allocating threads pay for bounded local shrink work. Two scans per
+    // batch of misses leave room for busy or referenced objects. This is
+    // a rate, never a ceiling on names or open files.
+    constexpr unsigned scan_batch = 64;
+    if (pressure) {
         state.names.prune_absent();
-    else {
+    } else if (memory::pages.free_pages() < tuning::get(tuning::cache_free_pages)) {
+        const auto misses =
+            __atomic_fetch_add(&state.shrinker.pressure_misses, 1u, __ATOMIC_RELAXED);
+        if (misses % (scan_batch / 2))
+            return;
+        // Preserve the creator's negative lookup and insertion hint.
+    } else {
         const auto inodes = tuning::get(tuning::inode_cache_entries);
         const auto names = tuning::get(tuning::dentry_cache_entries);
         if (!inodes && !names)
@@ -182,7 +196,7 @@ void prune_metadata(State& state, Linked linked, bool pressure = false) {
     if (!enter())
         return;
     decltype(state.entries) names = nullptr;
-    const unsigned scan = state.entry_count < 64 ? state.entry_count : 64;
+    const unsigned scan = state.entry_count < scan_batch ? state.entry_count : scan_batch;
     for (unsigned i = 0; i < scan; ++i) {
         auto* item = state.oldest_name;
         unlink_name(state, *item);
@@ -204,7 +218,7 @@ void prune_metadata(State& state, Linked linked, bool pressure = false) {
     if (!enter())
         return;
     decltype(state.inodes.head()) nodes = nullptr;
-    const auto candidates = state.inodes.count() < 64 ? state.inodes.count() : 64;
+    const auto candidates = state.inodes.count() < scan_batch ? state.inodes.count() : scan_batch;
     for (size_t i = 0; i < candidates; ++i) {
         auto* item = state.inodes.next_candidate();
         auto& source = item->pages;

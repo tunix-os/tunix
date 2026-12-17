@@ -96,7 +96,7 @@ and wait pins.
 | --- | --- |
 | Ordinary private or POSIX/System V shared page | Eligible for pressure compression. Disk swap is unimplemented. |
 | CET or service/driver transport page | Remains wired. |
-| Regular ext2/FAT32 mapping | Uses a reclaimable canonical file page. A `MAP_PRIVATE` write creates anonymous COW backing. |
+| Regular ext4, ext2 or FAT32 mapping | Uses a reclaimable canonical file page. A `MAP_PRIVATE` write creates anonymous COW backing. |
 | Anonymous allocation still fails after bounded reclaim | Report OOM and deliver `SIGKILL`. |
 | File EOF or file I/O fault | Deliver `SIGBUS`. |
 | Guard or permission fault | Deliver `SIGSEGV`. |
@@ -157,7 +157,7 @@ IOPL, NT, or VM flags. User RIP must be executable; ordinary user pages obey W^X
 
 #### File mappings and ELF image admission
 
-Anonymous and regular ext2/FAT32 `mmap`, `munmap`, and `mprotect`, including
+Anonymous and regular ext4, ext2 or FAT32 `mmap`, `munmap`, and `mprotect`, including
 PROT_NONE, are supported. File mappings also support `msync`; see
 [permission and synchronization limits](vm-cache.md).
 

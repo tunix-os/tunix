@@ -1,14 +1,9 @@
 Allow the reduced native build to opt into renice.
 
---- a/configure.ac
-+++ b/configure.ac
-@@ -2181,3 +2181,5 @@
- 
--UL_BUILD_INIT([renice], [yes])
-+AC_ARG_ENABLE([renice], AS_HELP_STRING([--enable-renice], [build renice]),
-+  [], [UL_DEFAULT_ENABLE([renice], [yes])])
-+UL_BUILD_INIT([renice])
- AM_CONDITIONAL([BUILD_RENICE], [test "x$build_renice" = xyes])
+Patch the release configure script only. Touching configure.ac makes the
+out-of-tree make rule regenerate aclocal and Makefile.in in tpkg's immutable
+source, so a subsequent filesystem tool build fails its integrity check.
+
 --- a/configure
 +++ b/configure
 @@ -1485,2 +1485,3 @@

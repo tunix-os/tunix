@@ -287,6 +287,7 @@ bool start_io(Controller& c) {
             auto& lane = ns.lanes[i];
             // One hardware entry stays empty. Keep four software requests for
             // very shallow rings (Linux BLKDEV_MIN_RQ) and separate writeback credits.
+            ns.identity.geometry.queue_depth = depth - 1;
             const unsigned ordinary = depth > 4 ? depth - 1 : 4;
             const unsigned slots = ordinary + block::Queue::reserve;
             if (uint64_t(slots) * c.queue_count > uint64_t(UINT32_MAX) + 1 ||

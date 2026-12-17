@@ -17,7 +17,8 @@ def run(*args):
     return result.stdout + result.stderr
 
 
-def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None, indexed=False):
+def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None, indexed=False,
+           ext4_features=None, blocks_per_group=None):
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     root = directory / 'root'
@@ -88,8 +89,15 @@ def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None,
             (root / (f'index-{n:03d}-' + 'x' * 80)).write_bytes(b'indexed fixture\n')
     path = directory / 'ext2.raw'
     with path.open('wb') as f: f.truncate(64 * 1024 * 1024)
-    log = run('mke2fs', '-q', '-F', '-t', 'ext2', '-b', str(block), '-I', str(inode_bytes),
-              '-O', 'none,filetype,ext_attr,sparse_super,large_file' + (',resize_inode,dir_index' if indexed else ''), '-d', str(root), str(path))
+    if ext4_features is None:
+        fs = ['-t', 'ext2', '-O', 'none,filetype,ext_attr,sparse_super,large_file' +
+              (',resize_inode,dir_index' if indexed else '')]
+    else:
+        fs = ['-t', 'ext4', '-i', '16384'] + (['-O', ext4_features] if ext4_features else [])
+    if blocks_per_group:
+        fs += ['-g', str(blocks_per_group)]
+    log = run('mke2fs', '-q', '-F', '-b', str(block), '-I', str(inode_bytes),
+              *fs, '-d', str(root), str(path))
     (directory / 'mkfs.txt').write_bytes(log)
     commands = ['set_inode_field /acl uid 2000', 'set_inode_field /acl gid 3000',
                 'set_inode_field /search uid 2000', 'set_inode_field /search gid 3000',
@@ -118,8 +126,14 @@ def volume(directory, block=1024, inode_bytes=256, executables=None, tools=None,
     return path
 
 
-def disk(directory, executables=None, tools=None, indexed=False, block=1024):
-    data = volume(directory, block=block, executables=executables, tools=tools, indexed=indexed).read_bytes()
+def disk(directory, executables=None, tools=None, indexed=False, block=1024, ext4_features=None,
+         ext4_data=None):
+    path = volume(directory, block=block, executables=executables, tools=tools, indexed=indexed,
+                  ext4_features=ext4_features)
+    if ext4_data:
+        option = 'journal_data' if ext4_data == 'journal' else 'journal_data_' + ext4_data
+        run('tune2fs', '-o', option, str(path))
+    data = path.read_bytes()
     prefix = bytearray(2048 * 512)
     prefix[510:512] = b'\x55\xaa'
     prefix[450] = 0x83

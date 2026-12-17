@@ -29,6 +29,11 @@ long namespace_detach(MountNamespace&, const Path& attachment);
 long namespace_unmount(MountNamespace&, const Path& attachment, const Path& boundary);
 /// Null rows measure storage; EAGAIN reports the required size if capture outgrows it.
 long namespace_snapshot(MountNamespace&, tunix_mount_record*, unsigned capacity, unsigned& count);
+/** Synchronize the namespace's writable backings once each. May sleep.
+ * Visits backings in stable address order, pinning only the current root.
+ * Concurrent mounts are outside the guarantee. Returns the first backend
+ * error after attempting all remaining backings. Caller holds no locks. */
+long namespace_sync(MountNamespace&);
 bool namespace_beneath(MountNamespace&, const Path& boundary, const Path& target);
 long namespace_resolve(MountNamespace&, const Path& base, const char*, Path& result,
                        const security::Credentials* = nullptr, bool confined = false,

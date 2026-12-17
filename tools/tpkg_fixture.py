@@ -609,7 +609,7 @@ def verify(raw, *, checkpointed=False):
             dump(WAL_DB + '-wal', wal)
             assert wal.stat().st_size > 32, 'missing WAL frames on crashed disk'
             inspect(database, 4)
-            print('PASS: Linux SQLite recovered WAL from the crashed ext2 image')
+            print('PASS: Linux SQLite recovered WAL from the crashed filesystem')
         else:
             print('PASS: host verified the database checkpointed by the rebooted Tunix guest')
 

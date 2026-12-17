@@ -1,15 +1,13 @@
 # VM and filesystem cache
 
-The shared kernel cache owns coherent file pages, physical metadata, bounded
-range I/O and writeback. Ext2 reserves canonical pages before publication, uses
-completion-driven read/write windows and buffers ordinary structural edits.
-FAT32 shares cache ownership and range I/O while retaining synchronous structural
-edits. Explicit synchronization drains data and metadata dependencies before a
-device fence; see [filesystem synchronization](filesystem-sync.md).
+The kernel cache owns coherent file pages, physical metadata, range I/O and
+writeback. Ext2 and ext4 reserve canonical pages before publication. Ext4
+also owns a [journal](ext4.md) when present. FAT32 shares page ownership and
+range I/O while retaining synchronous structural edits.
 
-The contracts below describe current behavior. Completed implementation history
-and qualified performance results live in [storage measurements](storage-benchmark.md);
-[runtime tuning](runtime-tuning.md) lists controls and their application boundaries.
+For persistence see [filesystem synchronization](filesystem-sync.md). For
+experiments use [storage measurements](storage-benchmark.md) and the
+[runtime controls](runtime-tuning.md).
 
 ## Identity and authority
 
@@ -20,7 +18,7 @@ Two aliases of one backing must obtain the same Object. Namespace views, open
 files and capabilities determine access independently; a cache hit grants none.
 
 The disk adapter publishes one physical Object per registered device. Metadata
-and nonresident file data use that object. Each ext2/FAT32 regular inode also owns
+and nonresident file data use that object. Each ext2/ext4/FAT32 regular inode also owns
 a stable file Object keyed by logical 4-KiB page. A resident file page takes sole
 ownership of its allocated 512-byte disk slices. Partition reads/writes route
 those slices to the file page; physical writeback masks them out. Stale physical
@@ -33,7 +31,7 @@ then returns slices to physical ownership. Recorded extents let file writeback
 submit sector-aligned I/O without recursively entering the filesystem. Sparse
 holes have no disk extent; shared write faults allocate them before granting a
 writable PTE. Extent validation rejects logical/physical overlap and overflow.
-Filesystem blocks must be at least the device logical sector size: ext2 1/2-KiB
+Filesystem blocks must be at least the device logical sector size: ext2 and ext4 1/2-KiB
 blocks remain valid on 512e, but not on 4Kn. Read-only sources retain frozen media
 leases, so their clean physical copies cannot diverge through another writer.
 
@@ -122,14 +120,14 @@ introduced by this mechanism.
 
 ## File mappings and lock order
 
-Regular ext2/FAT32 descriptors support MAP_SHARED and MAP_PRIVATE. Both require
+Regular ext2/ext4/FAT32 descriptors support MAP_SHARED and MAP_PRIVATE. Both require
 readable descriptions and READ/MAP_READ rights. Shared writable admission also
 requires a writable description, WRITE/MAP_WRITE rights and a writable original
 attachment. Private COW writes require no disk-write authority. The permission ceiling survives mprotect, fork and descriptor close.
 
 Regular
 file mappings are nonexecutable in this stage: mutable shared aliases cannot
-back executable translations. Ext2 executables retain an immutable inode image lease and read canonical
+back executable translations. Ext2 and ext4 executables retain an immutable inode image lease and read canonical
 source pages on demand. ELF headers and CET properties use bounded fallible reads;
 VM faults prepare/pin complete canonical executable pages outside topology locks
 and revalidate before installation; writable image pages use private COW. Partial
@@ -149,7 +147,7 @@ admission and writable-PTE publication. Writeback first write-protects shared
 aliases and waits for shootdowns. The next store must fault and mark dirty again;
 no dirty-bit sampling race can silently lose an already writable alias.
 
-Ext2 lock order is whole-call inode write reservation (writers), filesystem
+Ext2 and ext4 lock order is whole-call inode write reservation (writers), filesystem
 lifecycle lease, inode data lease, ascending allocation-group leases, then cache
 domain/publication and page locks. Read faults do not acquire the write reservation.
 Structural operations and mapped-write admission take the lifecycle writer;
@@ -162,7 +160,22 @@ a short membership lock; retirement snapshots space pins before taking topology.
 Fork retries outside topology when retirement closes new-space publication.
 Splits in an already pinned space reserve membership capacity before commit.
 
-Truncate withdraws cached aliases before block reuse; complete pages beyond EOF
+### Buffered and mapped writers
+
+Each source tracks the interval that can contain writable shared PTEs.
+Write faults expand that interval under exclusive domain admission before
+installing PTEs. A fork can inherit an alias in the same interval.
+
+| Operation | Protection required |
+| --- | --- |
+| Resident overwrite | Protect aliases intersecting the pages being replaced. Writes outside the interval skip the reverse-map walk. |
+| Writeback and layout changes | Withdraw the writers needed for the snapshot or layout change, including fork aliases. |
+| Partial withdrawal | Shrink an edge after the TLB acknowledgments arrive. Keep a conservative interval over any hole in the middle. |
+| Failed withdrawal | Retain the interval and abandon the edit or snapshot. |
+
+### Truncation and reclaim
+
+Truncate withdraws cached aliases before block reuse. Complete pages beyond EOF
 are removed even from private COW mappings and later accesses deliver SIGBUS.
 Private prefixes survive; partial-page tails are zeroed without modifying a fork
 sibling's private frame. OOM during private tail copying can return ENOMEM after
@@ -184,7 +197,7 @@ use available RAM under the shared cache policy.
 Eviction selects the oldest
 eligible resident. Exclusive alias retirement and coarse sync scope remain
 deliberate limits.
-Contiguous logical reads use bounded demand warming; regular ext2 writes use
+Contiguous logical reads use bounded demand warming; regular ext2 and ext4 writes use
 concurrent inode/group sessions as described below.
 Shared file-backed futex keys are rejected; process-private futexes remain usable.
 Inode-keyed shared wait subscriptions and truncate cancellation are separate work.
@@ -198,14 +211,31 @@ publishing capacity. Shrink fences new admissions out of the tail, checks it in
 bounded slices, and releases empty trailing chunks. A contents waiter, mapping,
 or I/O pin keeps its slot alive. Payload frames can be returned independently.
 
-Resident hits and pin releases take one of sixteen hash shards. Linear hashing
-splits individual buckets as occupancy increases. Each object links its own
-residents for media transitions. Per-inode page offsets and per-mount physical
-ownership keys use intrusive ordered indexes. Physical ownership is tracked to
-the sector; contiguous pages need one ownership record, fragmented layouts
-allocate their additional records on demand. Membership changes take the
-coordinator and affected shards in order. Clock selection yields IRQ exclusion
-between scan slices. No I/O or final object release runs under those locks.
+The design draws on the Linux [XArray](https://github.com/torvalds/linux/blob/v6.12/lib/xarray.c)
+and [file cache](https://github.com/torvalds/linux/blob/v6.12/mm/filemap.c).
+Tunix keeps 4 KiB as the unit of identity, dirty tracking and reclamation.
+It groups pages for a specific operation. This gives the VM a range to work
+on without requiring a physically contiguous large folio. Individual pages
+can still have separate mappings, holes, sector owners and I/O results.
+
+| Index | Ownership and lifetime |
+| --- | --- |
+| Logical residency | An object has a sparse radix index striped across shards. Adjacent pages share a leaf. A single page needs no branch. Compressed paths let an insertion split at most one branch. |
+| Physical ownership | A sector mask describes each 4 KiB page. Contiguous pages need one ownership record. Fragmented layouts allocate extra records on demand. |
+| VM mappings | A file page embeds the VM page header. The first mapping supplies a cache pin. The final release removes the frame index entry before returning that pin. |
+| Replacement | A dense clock indexes candidates that the cache can retire directly. Managed file pages stay with their owner, which must revoke aliases first. The metadata clock need not walk all those file pages to reclaim one buffer. |
+
+Resident hits and pin returns lock only the relevant shard. Membership
+changes take the coordinator and affected shards in order. Clock selection
+yields IRQ exclusion between scan slices. No I/O or final object release runs
+under those locks.
+
+| Batch | Work shared across pages | Exit condition |
+| --- | --- | --- |
+| `FrameBatch` | Acquire frames for a run of cache misses. | Transfer only the frames claimed by new entries and return the rest. |
+| `ResidentBatch` | Pin a resident range and lock contents in order. | Release all contents locks before returning index pins. Never fault on user memory under the lease. |
+| `ReadBatch` | Reserve destinations and submit a detached fill. | Revalidate each destination before publishing. A later writer or competing fill keeps its bytes. |
+| `WritebackBatch` | Snapshot dirty pages and group adjacent I/O. | Retire after completion. Only matching versions become clean. |
 
 Repeated hits promote pages to hot state. Replacement first clears reference
 bits, then demotes hot pages, and finally selects cold unpinned pages. Managed
@@ -219,6 +249,13 @@ tests. The cache can use spare RAM above the configured free-page reserve. The
 writeback worker samples demand every 10 ms and provisions additional slots
 as the current pool fills. A demand miss can initiate the same growth if it outruns the worker.
 
+Descriptor count alone cannot establish available memory. Empty slots still
+need frames. At admission the cache counts all backed frames, including
+metadata and pending fills. Above the free-page reserve it can allocate
+more. At the reserve a domain with a full demand window must recycle a
+frame or retire cold aliases. This leaves headroom for checkpoint I/O and
+lets a new domain start making progress.
+
 Independent global and per-mount caps are optional.
 Dirty writeback watermarks limit outstanding work independently of clean cache
 residency. Under pressure the VM daemon rotates through cache pages and metadata
@@ -228,15 +265,20 @@ their usual lifetime guarantees.
 
 ### Metadata caches
 
-Ext2 and FAT32 cache canonical names in mount-local shards indexed by parent
+Ext2, ext4 and FAT32 cache canonical names in mount-local shards indexed by parent
 identity and name hash. Positive hits acquire a dentry reference in the shard;
 collisions compare full names. A definitive ENOENT can populate a separate,
 demand-allocated negative index with a RAM-proportional ceiling per shard.
 Entries hold the spelling and parent epoch. A directory edit invalidates its
 misses, while interning or pruning an existing positive dentry preserves them.
 
-Pressure reclaims negative entries before scanning positive names and inodes.
-Ext2 scans a linear directory one block at a time under shared lifecycle and
+The pressure worker drops negative entries before scanning positive names
+and inodes. When free RAM falls below `vm.cache_free_pages`, allocating
+threads help with local scans. This lets a burst of creates recycle idle
+entries before the worker runs again. The local pass preserves negative
+lookup hints, skips contended mounts and retains active or dirty objects.
+
+The ext2/ext4 backend scans a linear directory one block at a time under shared lifecycle and
 file-domain admission. A positive disk lookup retains lifecycle admission through
 inode loading and publication under the exclusive domain. Concurrent cold lookups for the same spelling coalesce at
 a fill mutex and recheck the result. FAT alternate spellings go through the
@@ -267,7 +309,7 @@ unlink removes the record without recycling its number. The ledger is bounded
 to 65536 linked identities and released at final mount destruction. Metadata
 reclamation does not turn an inode number into authority or reconnect old paths.
 
-### Shared ext2 reads
+### Shared ext2 and ext4 reads
 
 `vm.parallel_reads=1` keeps resident regular-file reads under the inode
 lease and cache-entry contents lock. Executable faults can pin an immutable
@@ -277,6 +319,12 @@ The lifecycle and inode leases exclude block reuse. Publication rechecks the
 layout generation, available capacity and existing canonical owners. A pending
 read-ahead window, dirty physical alias or capacity refusal uses the coherent
 domain-serialized fill.
+
+A buffered reader can lend its private transfer area to cold I/O. When
+both disk and destination spans are contiguous and fit one device request,
+the block adapter can submit that range without gathering it first. Only
+the revalidated, published prefix counts as a completed read. Overlapping
+fills, partial reads and mapping faults retain the coherent fallback.
 
 Parallel file data fills and single-page physical cache misses use ordinary
 block queue slots. Directory and inode reads can run concurrently, including
@@ -310,26 +358,34 @@ writeback is described below.
 
 ## Range I/O and speculative reads
 
-An Object may advertise up to 16 adjacent pages per request, further limited by
-its device geometry. Missing pages in a buffered multi-page read are filled in
-contiguous runs; already initialized pages split those runs. Writeback sorts its
-pinned snapshot by backing page and merges adjacent pages within the same bound.
+A cache object advertises separate read and write batch sizes. Missing
+pages in a buffered read form contiguous runs. Already resident pages break
+the run. Writeback sorts pinned pages by backing offset before merging them.
 There is no merging across devices, media epochs or durability fences.
 
 Internal range operations lock contents in increasing backing-page order; public
 leases still must not nest. Each callback retains its buffers and layout admission
 through completion. Both physical-cache and canonical-file adapters use the same
-completion-driven block window. It merges adjacent disk spans, keeps up to
-`vm.read_inflight` or `vm.write_inflight` (1–4, default 4) requests outstanding,
-and refills after any definitive completion instead of draining the entire batch.
+completion-driven block window.
+
+| Step | How the window adapts |
+| --- | --- |
+| Plan | Merge adjacent disk spans within the transfer limit. Count resulting commands, including splits at the device's maximum transfer size. |
+| Size | Limit concurrency to useful commands and the advertised queue depth. If depth is unknown, start with four slots. A specific `vm.read_inflight` or `vm.write_inflight` overrides automatic depth. |
+| Allocate | Keep four inline slots. Allocate more only if needed. An allocation failure reduces concurrency to four without dropping work. |
+| Run | Refill slots after individual completions. Keep the layout and every submitted buffer alive through retirement. |
+
 A captured device activity sequence prevents lost wakeups; adapters without
 activity support retain a blocking completion fallback.
 
 Cache batch size is independent of one device command. Readahead and canonical
 fills cover up to 64 pages, while writeback groups up to 128 adjacent logical
 pages. The physical adapter preserves canonical sector masks, including partial
-physical-page ownership. Each device command is still limited by its geometry
-and the prepaid gather/scatter area (up to 256 KiB for NVMe, 64 KiB for AHCI).
+physical-page ownership. Commands respect device geometry. Scattered
+requests also fit the prepaid gather/scatter buffer (up to 256 KiB for
+NVMe and 64 KiB for AHCI). A driver that borrows an immutable write image
+can take a larger contiguous run. Both the sector range and the bytes
+inside that one image must be adjacent.
 AHCI remains non-NCQ; the common window does not invent hardware concurrency there.
 
 Bulk reads and writes use ordinary credits. When a window is entirely refused,
@@ -358,7 +414,7 @@ source context. Low-residency admission may drop speculation; demand reads still
 make progress. Completed bytes populate canonical frames directly, but driver
 DMA staging and gather/scatter copies remain; this is not zero-copy DMA.
 
-| Advice | Effect on ext2 buffered reads |
+| Advice | Effect on ext2 and ext4 buffered reads |
 | --- | --- |
 | Sequential | Record on the open-file description. Sequential reads may start a speculative window immediately. |
 | Random | Record on the open-file description. Skip speculation while retaining batched demand fills. |
@@ -380,11 +436,11 @@ speculation before releasing its media lease.
 
 All range layouts validate before I/O, and aliases publish only after the whole
 fill succeeds. Failed fills remain uninitialized and retryable. Demand warming
-makes room before taking range contents locks. Predicted windows can reclaim
-clean, unmapped pages under demand admission before enqueueing; ordinary eviction
-preserves the predictor. Workers never evict or wait for filesystem admission.
-Windows can still be dropped when dirty/mapped residency or contention prevents
-headroom. Dynamic budgets and shared resident-read admission do not imply
+makes room before taking range contents locks. Predicted windows can
+recycle retained frames or make room for one window of clean, unmapped
+pages. The aging walk is bounded for speculation. A competing reservation
+can still cause the prediction to be dropped. Workers never evict or wait
+for filesystem admission. Dynamic budgets and shared resident-read admission do not imply
 multiple hardware queues or parallel filesystem fills.
 
 ## Dirty admission and publication
@@ -413,6 +469,10 @@ completes at most `vm.writeback_pages` (1--128) pages per step; explicit
 synchronization visits all dirty batches and fences. Completion-only backends do
 not fence background or pressure batches. Selection rotates through backing candidates. This is bounded
 background progress, not an unbounded per-device drain or a journal.
+
+The [ext4 journal](ext4.md) holds new metadata privately and coordinates
+data ordering with the file domain. A clean data cache alone does not
+establish that its transaction has committed.
 
 Ext2 and FAT32 bracket staged publication through the optional paired
 `partition::Writer` callbacks. Default ext2 buffers both data and structural
@@ -522,10 +582,11 @@ read shadow. Partial metadata neighbors retain masks until ownership retirement.
 and filesystem mutation admission. It revokes affected translations and retires
 cache aliases before storage may be reused, preserving resident pages outside the
 range. The caller must ensure those retained pages keep their storage mappings.
-Ext2 and FAT32 truncate retire from the smaller old/new EOF's page onward, including
-the partial boundary page. Failure may retire a prefix; it never authorizes reuse
-of remaining backing. Truncate preserves dirty bytes through the conservative flush path. Final unlinked
-ext2 inode destruction additionally marks the source irreversibly dead, allowing
+When shrinking a file, ext4, ext2 and FAT32 retire whole pages beyond the
+new EOF. A surviving partial page keeps its resident frame through the layout
+update. Failure can retire a prefix without authorizing reuse of the remaining
+backing. Final destruction of an unlinked ext2 or ext4 inode additionally
+marks the source irreversibly dead, allowing
 canonical dirty data to be forgotten after all observers disappear. This does not
 bypass failed/pinned/frozen state or physical-neighbor alias retirement. Cache dirty
 accounting is decremented only after atomic admission succeeds.
@@ -534,7 +595,7 @@ policy is documented in [runtime tuning](runtime-tuning.md).
 
 ## Range mapping and write preparation
 
-`Source::map_range` resolves up to sixteen logical pages under exclusive Domain
+`Source::map_range` resolves up to 64 logical pages under exclusive domain
 and filesystem admission. Layouts describe partition-relative allocated slices;
 empty layouts describe holes. Their lease is the caller's admission: do not retain
 borrowed outputs across unlock, mutation or backend replacement. A failed call
@@ -552,7 +613,7 @@ shared lock is needed for a cache hit. FAT32 retains the page callback.
 
 Call `invalidate_layout()` before layout mutation/reuse, including preparations
 that can fail. `retire_range` invalidates before its first fallible action; discard
-and final Source retirement therefore invalidate too. Ext2 publication additionally
+and final source retirement therefore invalidate too. Ext2 and ext4 publication also
 invalidates on size, sector-count or root-pointer changes. Content-only overwrites
 preserve proofs. The backend must serialize these hooks with mapping queries and
 cover every alias of the same inode; layout generations are not device authority
@@ -561,13 +622,17 @@ range backend/cache and selects the original page callback for comparison.
 
 ### Preparing filesystem writes
 
-`Source::prepare_write` is shared by ext2 and FAT32. Overwrites retain existing
-canonical pages. Ext2 opts into `replace_in_place`: complete 4-KiB logical pages skip
-cold fills; partial boundaries still acquire their old contents. FAT32 retains
+Ext2, ext4 and FAT32 use `Source::prepare_write`. Overwrites retain existing
+canonical pages. Ext2 and ext4 select `replace_in_place`. Complete 4 KiB pages
+skip cold fills. Partial boundaries still acquire their old contents. FAT32 retains
 bounded range warming with single-page demand fallback. Growth and hole filling
 retire only affected layouts, including a former EOF tail exposed by sparse
 extension. Earlier pages remain resident. Failed preparation can retire a prefix
 but does not discard dirty bytes or allocate storage.
+
+Ext4 can reserve unwritten extents. Reads return zero until the corresponding
+blocks have been initialized and converted. Hole punching and zeroing have to
+retire incompatible cached layouts before republishing a range.
 
 Ext2 `posix_fallocate` uses the regular inode writer and stages only missing
 filesystem blocks. Fresh blocks are zeroed before publication. The former EOF
@@ -576,7 +641,7 @@ The write workspace sets a transaction size, so large requests use multiple
 edits. A later error can leave earlier reservations and EOF growth committed.
 Success covers the whole requested range and does not move the file offset.
 
-An ext2 edit can publish an updated resident layout without dropping its
+An ext2 or ext4 edit can publish an updated resident layout without dropping its
 canonical frame. Preparation reserves inactive physical ownership records,
 validates that surviving sectors stay at their old offsets and drains old write
 snapshots. A partial-page shrink can release sectors beyond the new EOF after
@@ -592,25 +657,32 @@ fresh-data fence before publishing that layout alongside the FAT and directory
 changes. The operation also covers extension by write. Cold EOF pages need no
 replacement.
 
-The caller copies input before admission, performs its transactional backend
-edit, and publishes only committed size/bytes. Ext2 stages complete filesystem
-blocks without reading their old contents; partial blocks retain read/modify/write.
-Adjacent fully staged 1/2-KiB blocks publish as one aligned physical cache page
-when ownership and publication phase permit. Packed metadata records remain
-independently merged. Fragmented or partially covered physical pages may still
-need old neighboring sectors.
+A transaction normally copies input before backend admission. A resident
+ext4 overwrite can instead take a nonfaulting transfer lease. If the VM
+cannot provide that lease, the caller drops filesystem locks before using
+the ordinary checked copy. Only an admitted edit can publish bytes or size.
+
+Ext2 and ext4 stage complete filesystem blocks without reading the old
+contents. Partial blocks retain read/modify/write. Adjacent staged 1 or
+2 KiB blocks can publish as one aligned physical cache page when ownership
+and publication phase permit. Packed metadata records merge independently.
+Fragmented or partial physical pages may still need neighboring sectors.
 
 ### Publishing canonical pages
 
-Ext2 regular writes and truncate-tail edits use `WritePage`/`WriteBatch`.
-The filesystem prepares complete logical page images and allocation layouts,
-including unchanged sub-blocks, holes and zero EOF tails. VM reserves canonical
-frames and sector ownership before publication, reclaiming cold residency when
-needed. Detached descriptors reuse a bounded 64-entry domain pool (one maximum fill window); pressure and
-domain destruction release idle descriptors. Small retirement ranges use the
-inode index instead of scanning every resident page. Indexed dirty-range queries
-avoid writeback for clean targets; bounded writeback selects matching identity
-buckets instead of walking a whole dirty list.
+Ext2 and ext4 regular writes and truncate-tail edits use `WritePage` and
+`WriteBatch`. The filesystem prepares complete logical page images and
+allocation layouts, including unchanged sub-blocks, holes and zero EOF tails.
+The VM reserves canonical frames and sector ownership before publication.
+It can reclaim cold pages to make room.
+
+Each domain allocates resident descriptors from one-page slabs. Partial
+slabs supply free slots. The last release returns the frame to the allocator.
+An index entry or a live alias keeps the descriptor at a stable address.
+
+Small retirement ranges use the inode index. Dirty-range queries skip clean
+targets. Bounded writeback selects matching identity buckets without walking
+the whole dirty list.
 
 New reservations are inactive: they neither route physical accesses nor mask
 physical writeback. A non-mappable `ReplacementPin` reserves uninitialized
@@ -624,13 +696,14 @@ later VFS inode metadata copy. Equivalent layouts may merge extents differently;
 ownership comparison uses sectors, not extent counts.
 
 After publication, finish releases pins and retires fully superseded physical
-shadows. Partial physical pages retain neighboring metadata. Regular ext2 data
-no longer goes through physical-cache writes followed by optional promotion;
-metadata still uses the physical cache. Both buffered and synchronous edits use
-the canonical path. FAT32 retains its existing coherent physical writer/routing.
-Private mutation staging remains; this is neither zero-copy nor delayed allocation.
-Shared copies use the GPR-only RAM-copy helper. Short writes preserve accepted
-prefixes, and failed user copies/preparation cannot publish replacement data.
+shadows. Partial physical pages retain neighboring metadata. Both buffered
+and synchronous ext2 and ext4 edits use the canonical path. Journaled
+edits also retain the snapshots needed for replay. FAT32 routes physical
+writes through the same ownership checks.
+
+Private staging and shared copies use general registers. Short writes
+preserve accepted prefixes. Failed copies and failed preparation leave
+the replacement unpublished.
 
 
 ## Dirty scheduling and completion
@@ -722,21 +795,26 @@ contents lease. Dirty/PTE admission follows under the normal publication gate.
 ## Reusable operation scratch
 
 `memory::acquire_scratch` / `release_scratch` provide exclusive mapped storage
-for VFS transfer buffers, ext2 mutation sessions and ordinary AHCI/NVMe staging.
+for VFS transfer buffers, ext2 and ext4 mutation sessions and ordinary AHCI/NVMe staging.
 These are private temporary bytes, not another filesystem data cache. A warm
 borrow/return performs no page-table allocation or TLB retirement. The operation
-may sleep or migrate; the token identifies its original pool slot and generation.
-Ext2 reconstructs its workspace object on every borrow, resetting ownership and
+can sleep or migrate. Its token identifies the lending shard and generation.
+Each mutation session reconstructs its workspace on borrow, resetting ownership and
 transaction bookkeeping while leaving unused byte arrays unspecified.
 
-CPU-preferred shards retain eight slots each. Matching idle backing can be reused
-from another shard; idle local entries can be replaced when request sizes change.
-New mappings are bounded by `vm.scratch_pages` (2048 pages by default), including
-active/preparing pooled entries. Excess concurrent borrowers use uncached managed
-allocations. This is a retention bound, not a reservation or total active-memory
-limit. Zero disables retention. `vm.scratch_hits`, `vm.scratch_misses` and
-`vm.scratch_backing` expose reuse and charged pages; counters are boot-long and
-independently sampled.
+Each retained allocation owns a descriptor. A borrower first looks for
+matching idle backing on its local shard, then on other CPUs. If the page
+budget is full it can replace idle entries. Active entries stay with their
+owners, including quarantined DMA backing.
+
+| Control | Meaning |
+| --- | --- |
+| `vm.scratch_pages` | Retention budget in pages, including preparing and active pooled loans. See [runtime tuning](runtime-tuning.md) for sizing. |
+| `vm.scratch_hits`, `vm.scratch_misses` | Boot-long counts of reuse and requests for new backing, sampled independently. |
+| `vm.scratch_backing` | Pages currently charged to the pool. |
+
+Excess borrowers allocate directly. Setting the budget to zero disables
+reuse. Neither case imposes a new limit on concurrent operations.
 
 `trim_heap`, allocation-failure recovery and the cache pressure worker reclaim
 only idle entries. A lower runtime limit takes effect as borrowers return and the
@@ -881,7 +959,8 @@ change synchronization semantics.
 
 ## Compilation and memory-pressure qualification
 
-`make -j32 test-cache-scale` installs a 1 GiB file on an 8 GiB ext2 guest.
+`make -j32 test-cache-scale` installs a 1 GiB file on an 8 GiB guest.
+The default is ext4. Set `ROOT_FS=ext2` to test the legacy format.
 Each page carries its disk offset. The guest checks every byte on a cold read
 and reread, faults anonymous memory until at least a quarter of the cached
 frames have yielded, then releases the anonymous mapping and reads the file
@@ -895,7 +974,7 @@ the same checks with half the guest RAM in file data.
 
 ### Native compile benchmark
 
-`make -j32 benchmark-compile` boots a fresh ext2 root with the packaged GCC
+`make -j32 benchmark-compile` boots a fresh disk root with the packaged GCC
 and CMake sources, configures Release with Unix Makefiles, then forces the
 same 24 translation units to rebuild twice at 1, 4, 12 and 24 jobs. It samples
 cache counters at each boundary. The first and repeat samples describe passes in the
@@ -957,8 +1036,8 @@ cache. The last pass checks every byte again after releasing anonymous memory.
 | Operation | Synchronization cost |
 | --- | --- |
 | Cached pathname component | One name shard for the dentry pin, plus namespace and search-permission checks |
-| Cached executable or ext2 data page | One page-index shard for the pin, followed by its contents lock |
-| Independent cold ext2 data | Inode/lifecycle read lease spanning I/O, short mount admission for layout and publication |
+| Cached executable, ext2 or ext4 data page | One page-index shard for the pin, followed by its contents lock |
+| Independent cold ext2 or ext4 data | Inode/lifecycle read lease spanning I/O, short mount admission for layout and publication |
 | Shared writable page fault | Inode mutation and domain exclusion through mapping publication |
 | New directory entry or rename | Namespace mutation admission and backend structural transaction; independent directories still serialize |
 | Explicit whole-mount sync | Visits sources for outstanding windows, dirty bytes and dependencies, then fences the device |

@@ -1,6 +1,6 @@
 # Architecture and ownership map
 
-Firmware and GRUB load the kernel. Architecture code establishes paging, interrupts, clocks and CPU state before starting the scheduler. The first authenticated init comes from the embedded image. When an ext2 disk becomes root, the embedded tree remains accessible at `/recovery`.
+Firmware and GRUB load the kernel. Architecture code establishes paging, interrupts, clocks and CPU state before starting the scheduler. The first authenticated init comes from the embedded image. When a disk becomes root, the embedded tree remains accessible at `/recovery`.
 
 Use this map to find the code responsible for a change. For the reasons behind the kernel/service split, see [project priorities](design.md#project-priorities).
 

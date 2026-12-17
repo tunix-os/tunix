@@ -166,6 +166,7 @@ static void view_commit(struct wl_listener *listener, void *data) {
     (void)data;
     struct View *view = wl_container_of(listener, view, commit);
     if (view->toplevel->base->initial_commit) {
+        find_legacy_frame(view);
         if (view->decoration)
             select_decoration(view);
         if (view->background) {
@@ -279,6 +280,8 @@ static void view_destroy(struct wl_listener *listener, void *data) {
     wl_list_remove(&view->resize.link);
     wl_list_remove(&view->title.link);
     wl_list_remove(&view->app_id.link);
+    if (view->legacy_frame)
+        wl_list_remove(&view->legacy_destroy.link);
     if (view->decoration) {
         wl_list_remove(&view->decoration_mode.link);
         wl_list_remove(&view->decoration_destroy.link);

@@ -430,6 +430,30 @@ bool namespace_beneath(MountNamespace& space, const Path& boundary, const Path& 
     return namespace_topology_locked(space).beneath(boundary, target);
 }
 
+long namespace_sync(MountNamespace& space) {
+    long first_error = 0;
+    uintptr_t next = 0;
+    for (;;) {
+        Path root;
+        {
+            Read topology(space);
+            // The secondary key is the view identity. Advance past every
+            // alias of this backing without staging a copy of the namespace.
+            auto* view = space.topology.view_by_backing_at_least(next);
+            if (!view)
+                break;
+            next = uintptr_t(view->backing) + 1;
+            if (!view->backing->filesystem->sync_backing || view->backing->read_only)
+                continue;
+            root = Path(*view, view->root); // Keep final-view retirement behind the flush.
+        }
+        const auto error = root->node->mount->filesystem->sync_backing(*root->node);
+        if (error && !first_error)
+            first_error = error;
+    }
+    return first_error;
+}
+
 long namespace_snapshot(MountNamespace& space, tunix_mount_record* rows, unsigned capacity,
                         unsigned& count) {
     if (!rows) {
@@ -454,7 +478,8 @@ long namespace_snapshot(MountNamespace& space, tunix_mount_record* rows, unsigne
         row.filesystem = view->backing->device;
         row.parent = view->covered ? view->covered.view()->identity : 0;
         const Path root(*view, view->root);
-        row.options = mount_information_flags(mount_restrictions(root));
+        row.options =
+            mount_information_flags(mount_restrictions(root)) | view->backing->filesystem_options;
         const auto* name = view->backing->filesystem->name;
         unsigned n = 0;
         while (name[n] && n + 1 < sizeof(row.type)) {

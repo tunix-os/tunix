@@ -213,7 +213,7 @@ includes a group with 16,000 members and caller-buffer exhaustion.
 credential separation and retired physical TTY descriptions.
 
 `test-user-service`
-uses a real ext2 root for auth, setup, privacy, account tools, 64 live
+uses a writable disk root for auth, setup, privacy, account tools, 64 live
 conversations, 192 roster entries and provider replacement. `test-login` types
 first-boot setup, failed/successful login,
 logout/relogin and simultaneous VTs, checking physical text cells; `-uefi`

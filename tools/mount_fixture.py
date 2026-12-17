@@ -1,11 +1,11 @@
-"""Disposable same-medium ext2/FAT mount fixture; regular files only."""
+"""Disposable same-medium ext/FAT mount fixture; regular files only."""
 import struct
 import uuid
 import subprocess
 from pathlib import Path
 
 
-def prepare(image, work, checker=False):
+def prepare(image, work, root_fs, checker=False):
     """Append a FAT32 volume. The checker fixture also sets up ext2 and a test fstab."""
     image, work = Path(image), Path(work)
     fat = work / 'mount-fat.raw'
@@ -65,7 +65,7 @@ def prepare(image, work, checker=False):
     extracted.write_bytes(root)
     root_uuid = str(uuid.UUID(bytes=root[1024+104:1024+120]))
     fstab = work / 'fstab'
-    fstab.write_text(f'tunix:{root_uuid} / ext2 rw 0 {1 if checker else 0}\n'
+    fstab.write_text(f'tunix:{root_uuid} / {root_fs} rw 0 {1 if checker else 0}\n'
                      f'LABEL=MOUNTFAT /mnt/startup fat32 rw,nosuid,nodev,noexec 0 {2 if checker else 0}\n'
                      'disk0p127 /mnt/missing ext2 nofail 0 0\n'
                      'tunix:disk0p2 /mnt/noauto fat32 noauto 0 2\n'
@@ -73,7 +73,7 @@ def prepare(image, work, checker=False):
     for command in ('mkdir /mnt/startup', 'mkdir /mnt/noauto', 'mkdir /mnt/ext2-preen', 'rm /etc/fstab', f'write {fstab} /etc/fstab'):
         subprocess.run(['debugfs', '-w', '-R', command, str(extracted)], check=True, capture_output=True)
     marker = work / 'mount-test.txt'
-    marker.write_text('same-medium ext2/FAT mount fixture\n')
+    marker.write_text('same-medium root/FAT mount fixture\n')
     subprocess.run(['debugfs', '-w', '-R', f'write {marker} /etc/mount-test', str(extracted)], check=True, capture_output=True)
     with image.open('r+b') as disk:
         disk.seek(start * 512)

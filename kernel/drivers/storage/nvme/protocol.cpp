@@ -85,7 +85,15 @@ bool identify_namespace(const uint8_t* p, size_t size, const ControllerIdentity&
         sectors > UINT64_MAX / bytes)
         return false;
     NamespaceIdentity next;
-    next.geometry = {sectors, bytes, controller.transfer_bytes / bytes, !(p[99] & 1), true};
+    // Identify Controller VWC reports whether writes can complete from
+    // volatile cache. The NVM Write command supports Force Unit Access.
+    next.geometry = {sectors,
+                     bytes,
+                     controller.transfer_bytes / bytes,
+                     !(p[99] & 1),
+                     true,
+                     controller.volatile_cache ? block::WritePersistence::fua
+                                               : block::WritePersistence::nonvolatile};
     for (unsigned i = 0; i < 16; ++i)
         next.nguid[i] = p[104 + i];
     for (unsigned i = 0; i < 8; ++i)
@@ -171,7 +179,8 @@ bool encode_io(uint32_t nsid, uint16_t cid, const block::Geometry& geometry,
     if (!flush) {
         next.words[10] = uint32_t(request.lba);
         next.words[11] = uint32_t(request.lba >> 32);
-        next.words[12] = request.sectors - 1;
+        // NVM Read/Write CDW12 contains zero-based NLB [15:0] and FUA [30].
+        next.words[12] = (request.sectors - 1) | (request.fua ? 1u << 30 : 0);
     }
     out = next;
     return true;

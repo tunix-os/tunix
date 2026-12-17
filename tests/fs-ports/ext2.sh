@@ -10,15 +10,15 @@ cd /tmp/ext2-tests
 truncate -s 64M image
 mke2fs -q -F -t ext2 -b 4096 image
 printf '\000\000' | dd of=image bs=1 seek=4108 conv=notrunc status=none
-rc=0; e2fsck -fn image || rc=$?
+rc=0; fsck -fn image || rc=$?
 test "$rc" -eq 4
-rc=0; e2fsck -fy image || rc=$?
+rc=0; fsck -t ext2 -fy image || rc=$?
 test "$rc" -eq 1
 e2fsck -fn image
 
 printf 'label: gpt\n,300M,L\n' | sfdisk --wipe never --wipe-partitions never tunix:disk1
 if mke2fs -q -F -t ext2 tunix:disk0p1 || mke2fs -q -F -t ext2 tunix:disk1; then exit 1; fi
-if mke2fs -q -F -t ext4 "$partition" || mke2fs -q -F -O extent "$partition"; then exit 1; fi
+if mke2fs -q -F -t ext4 -O inline_data "$partition" || mke2fs -q -F -t ext3 "$partition"; then exit 1; fi
 uuid=9ab6cf97-de52-4bf1-8a6b-1200ee066002
 mkfs.ext2 -q -F -U "$uuid" -L TESTROOT "$partition"
 partition=tunix:$uuid

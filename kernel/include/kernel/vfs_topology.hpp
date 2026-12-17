@@ -20,7 +20,13 @@ public:
     MountTopology& operator=(const MountTopology&) = delete;
 
     /// Borrow the parent-before-child publication list under the topology lease.
-    MountView* first() const { return root_; }
+    MountView* first() const {
+        return root_;
+    }
+
+    /// Borrow the first published view with backing address >= key under
+    /// the topology lease. Pin the view before dropping that lease for IO.
+    MountView* view_by_backing_at_least(uintptr_t key) const;
     Mount* backing_at_least(uintptr_t) const;
     Mount* backing_at_most(uintptr_t) const;
 

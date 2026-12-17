@@ -8,16 +8,19 @@
 #include <kernel/vfs_topology.hpp>
 
 namespace kernel::vfs {
+struct NoInsertionHint {};
+
 /** Mount-local canonical names. Item embeds Dentry first and owns an index
  * node. Namespace traversal still checks search permission and mount covers.
  * FAT short names and alternate spellings fall through to the directory decoder.
  */
-template <class Item> class NameCache {
+template <class Item, class Hint = NoInsertionHint> class NameCache {
     struct Miss {
         ObjectNode index;
         Miss* next = nullptr;
         char name[256]{};
         uint64_t epoch = 0;
+        [[no_unique_address]] Hint hint{};
     };
 
     struct Shard {
@@ -80,6 +83,15 @@ template <class Item> class NameCache {
         return nullptr;
     }
 
+    // A negative hit is exact even on hash collision and pointer reuse.
+    // The non-repeating parent epoch is withdrawn on every membership edit.
+    static const Miss* absent(Shard& shard, unsigned __int128 k, Dentry& parent, const char* name) {
+        const auto epoch = __atomic_load_n(&parent.name_epoch, __ATOMIC_ACQUIRE);
+        const auto* entry = epoch ? shard.negative.find(k) : nullptr;
+        const auto* miss = entry ? static_cast<const Miss*>(entry->object) : nullptr;
+        return miss && miss->epoch == epoch && equal(miss->name, name) ? miss : nullptr;
+    }
+
     static Miss* pop_oldest(Shard& shard) {
         auto* miss = shard.oldest;
         if (miss) {
@@ -125,13 +137,8 @@ public:
             if (shard.closed)
                 return -TU_ENOENT;
             hit = find_locked(shard, k, name);
-            if (!hit) {
-                const auto epoch = __atomic_load_n(&parent.name_epoch, __ATOMIC_ACQUIRE);
-                const auto* entry = epoch ? shard.negative.find(k) : nullptr;
-                const auto* miss = entry ? static_cast<const Miss*>(entry->object) : nullptr;
-                return miss && miss->epoch == epoch && equal(miss->name, name) ? -TU_ENOENT
-                                                                               : -TU_EAGAIN;
-            }
+            if (!hit)
+                return absent(shard, k, parent, name) ? -TU_ENOENT : -TU_EAGAIN;
             retain(*hit);
         }
         out = Path::adopt(hit);
@@ -144,7 +151,18 @@ public:
         return find_locked(shards[uint64_t(k) % 64], k, name);
     }
 
-    void remember_absent(Dentry& parent, const char* name) {
+    /** Retrieve a lookup result under exclusive directory admission, held
+     * through the subsequent insertion. No pointers into reclaimable storage
+     * escape. A missing, retired or superseded entry returns a cold hint. */
+    Hint insertion_hint(Dentry& parent, const char* name) {
+        const auto k = key(parent, name);
+        auto& shard = shards[uint64_t(k) % 64];
+        LockedIrq lock(shard.lock);
+        const auto* miss = !shard.closed ? absent(shard, k, parent, name) : nullptr;
+        return miss ? miss->hint : Hint{};
+    }
+
+    void remember_absent(Dentry& parent, const char* name, Hint hint = {}) {
         const auto k = key(parent, name);
         auto& shard = shards[uint64_t(k) % 64];
         unsigned length = 0;
@@ -170,9 +188,11 @@ public:
                     auto* miss = static_cast<Miss*>(entry->object);
                     __builtin_memcpy(miss->name, name, length + 1);
                     miss->epoch = epoch;
+                    miss->hint = hint;
                 } else {
                     auto* retired = shard.negative.count() >= ceiling ? pop_oldest(shard) : nullptr;
                     fresh->epoch = epoch;
+                    fresh->hint = hint;
                     shard.negative.insert(fresh->index, k, fresh);
                     if (shard.newest)
                         shard.newest->next = fresh;

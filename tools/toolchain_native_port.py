@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+import root_image
 import tpkg
 from native_package_extract import recover
 from port_sources import fetch_file
@@ -38,7 +39,7 @@ def build_native(name, build, overlay, lock):
         subprocess.run([sys.executable, 'tools/sdk_guest_test.py', '--build-dir', build,
                         '--toolchain-root', overlay, '--' + name + '-source', archive],
                        check=True, close_fds=False)
-        volume = build / 'ports-vm/sdk-results/bios-amd-root-shell-one-disk.ext2.raw'
+        volume = build / f'ports-vm/sdk-results/bios-amd-root-shell-one-disk.{root_image.DEFAULT_FILESYSTEM}.raw'
         recover(volume, name, directory)
         atomic_json(receipt, dict(inputs=inputs, tree=digest(product)))
 

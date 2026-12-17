@@ -187,37 +187,69 @@ void Completion::reset() {
     __atomic_store_n(&done_, false, __ATOMIC_RELEASE);
 }
 
+static_assert(alignof(Thread) >= 2);
+
 bool Mutex::try_lock() {
     if (!preempt::can_block())
         return false;
-    Thread* empty = nullptr;
-    return __atomic_compare_exchange_n(&owner_, &empty, current(), false, __ATOMIC_ACQUIRE,
+    const auto self = reinterpret_cast<uintptr_t>(current());
+    uintptr_t expected = 0;
+    if (__atomic_compare_exchange_n(&owner_, &expected, self, false, __ATOMIC_ACQUIRE,
+                                    __ATOMIC_RELAXED))
+        return true;
+    // An ownerless contended mutex may be acquired while a woken thread
+    // retries. Preserve the next wake obligation for any remaining sleepers.
+    return expected == waiters &&
+           __atomic_compare_exchange_n(&owner_, &expected, self | waiters, false, __ATOMIC_ACQUIRE,
                                        __ATOMIC_RELAXED);
 }
 
-// The predicate claims ownership with CAS; a wake grants a chance to retry,
-// not ownership of the mutex. Recursive acquisition is a contract violation.
 bool Mutex::lock(uint64_t deadline) {
+    if (try_lock())
+        return true;
     if (!preempt::can_block())
         return false;
-    if (__atomic_load_n(&owner_, __ATOMIC_RELAXED) == current())
+    if ((__atomic_load_n(&owner_, __ATOMIC_RELAXED) & ~waiters) ==
+        reinterpret_cast<uintptr_t>(current()))
         debug::panic("mutex", "recursive mutex");
+
+    // Set the waiter bit before parking, under the same queue lock as
+    // slow unlock. Either fast unlock wins first and we retry acquisition,
+    // or it sees the bit and waits for our registration. A wake only retries.
     return queue_.wait(
                [](void* p) {
-                   Thread* empty = nullptr;
-                   return __atomic_compare_exchange_n(&static_cast<Mutex*>(p)->owner_, &empty,
-                                                      current(), false, __ATOMIC_ACQUIRE,
-                                                      __ATOMIC_RELAXED);
+                   auto& m = *static_cast<Mutex*>(p);
+                   const auto self = reinterpret_cast<uintptr_t>(current());
+                   auto old = __atomic_load_n(&m.owner_, __ATOMIC_RELAXED);
+                   for (;;) {
+                       const bool free = !(old & ~waiters);
+                       if (!free && (old & waiters))
+                           return false;
+                       const auto next =
+                           free ? self | (m.queue_.head_ ? waiters : 0) : old | waiters;
+                       if (__atomic_compare_exchange_n(&m.owner_, &old, next, false,
+                                                       __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+                           return free;
+                   }
                },
                this, deadline) == WaitResult::ready;
 }
 
 void Mutex::unlock() {
-    auto* self = current();
-    if (!self || !__atomic_compare_exchange_n(&owner_, &self, static_cast<Thread*>(nullptr), false,
-                                              __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+    const auto self = reinterpret_cast<uintptr_t>(current());
+    auto owner = self;
+    if (self && __atomic_compare_exchange_n(&owner_, &owner, uintptr_t(0), false, __ATOMIC_RELEASE,
+                                            __ATOMIC_RELAXED))
+        return;
+    if (!self || owner != (self | waiters))
         debug::panic("mutex", "unlock by non-owner");
-    queue_.wake_one();
+    LockedIrq guard(queue_.lock_);
+    auto* next = queue_.head_;
+    // A timeout may have withdrawn the last registration. Only a second
+    // waiter needs a later owner to come back through this slow path.
+    __atomic_store_n(&owner_, next && next->wait_next ? waiters : 0, __ATOMIC_RELEASE);
+    if (next)
+        queue_.wake(*next, WaitResult::ready);
 }
 
 template <unsigned Stripes> bool StripedRwLock<Stripes>::lock_shared(unsigned& token) {

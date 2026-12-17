@@ -161,7 +161,7 @@ private inactive address spaces. The native suite additionally exercises live
 direct retirement, raw fork, threads, descriptor races and bounded fallback.
 
 `make test-keyboard` and `test-keyboard-uefi` exercise real PS/2 input and rendered
-output. `make test-busybox` uses a disposable ext2 root and drives the interactive
+output. `make test-busybox` uses a disposable disk root and drives the interactive
 ash job-control cases through QMP key injection. The maintained BusyBox fork has
 a TUNIX_NATIVE-only per-job termios preservation change; normal upstream behavior
 is unchanged. The host runner accepts Tunix's signal-name job statuses (TSTP/TTIN)

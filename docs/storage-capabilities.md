@@ -123,12 +123,24 @@ connections cannot silently authorize through an unrelated incarnation.
 
 ### Selecting a disk or partition
 
-Partition-content tools also accept `tunix:<filesystem-uuid>`. The broker
-authenticates the caller before searching enrolled whole-disk grants. Each
-matching partition is narrowed under the device layout gate; duplicates return
-`EEXIST`. The broker opens I/O only after finding one match, and the normal
-mounted-volume exclusion and layout generation checks still apply. A filesystem
-UUID cannot select a whole disk for partition-table editing.
+Partition-content tools such as `fsck.ext4` accept the following broker
+selectors. Use an explicit `tunix:` prefix when passing a device to a ported
+utility. [Mount administration](mount-filesystems.md) also accepts the
+conventional fstab forms.
+
+| Selector | Identity |
+| --- | --- |
+| `tunix:disk1p2` | Partition 2 of disk 1 in the current inventory |
+| `tunix:<uuid>` or `tunix:UUID=<uuid>` | Filesystem UUID for ext4 or ext2, or a FAT serial in `XXXX-XXXX` form |
+| `tunix:LABEL=DATA` | Filesystem label, up to 16 bytes in the broker request |
+| `tunix:PARTUUID=<id>` | GPT partition UUID in display order or an MBR signature and partition number in `XXXXXXXX-XX` form |
+
+The broker authenticates the caller before searching enrolled whole-disk
+grants. It narrows each candidate under the device layout gate. Duplicates
+return `EEXIST`. A unique match still requires an authorized operation,
+a current layout generation and a compatible lease. Formatting and repair
+require an unmounted volume. Partition identities cannot authorize a
+whole-disk partition-table edit.
 
 The util-linux adaptation accepts explicit `tunix:disk0` names, matching native
 inventory indices. `fdisk -l` obtains a PROBE-only immutable table-byte view;

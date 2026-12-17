@@ -24,7 +24,7 @@ Addresses on an attachment share its MTU. A configuration transaction supplies t
 
 ## Persistent policy inspection
 
-Run `ifquery` to validate and display `/etc/network/interfaces` from recovery or a fresh ext2 root. For the running configuration, use the [live management interface](network-configuration.md).
+Run `ifquery` to validate and display `/etc/network/interfaces` from recovery or a fresh disk root. For the running configuration, use the [live management interface](network-configuration.md).
 
 | `ifquery` selection | Output |
 | --- | --- |

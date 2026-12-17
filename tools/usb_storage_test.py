@@ -120,7 +120,7 @@ def boot(args, work, stick, number, check, peer=None, *, wait_for_fixture=True):
                 wait_for('disk-root: disk executable, devfs, recovery and persistent write passed')
                 wait_for('tunix$ ')
             else:
-                wait_for('root: ext2 root active')
+                wait_for(f"root: {getattr(args, 'filesystem', 'ext2')} root active")
             speed = 3 if args.high_speed else 4
             if f'sector-bytes={args.root_sector} writable=1 speed={speed}' not in transcript():
                 raise RuntimeError(f'Unexpected USB speed or write protection. See {serial}.')
@@ -186,7 +186,7 @@ def main():
                 file.write(rng.randbytes(1 << 20))
         root = work / 'root'
         root_image.create(root, args.programs, 'busybox', size_mb=512, login='autologin',
-                          fixture_files=[(payload, 'var/usb-source')])
+                          filesystem='ext2', fixture_files=[(payload, 'var/usb-source')])
         stick = work / 'stick.img'
         offset, size = make_stick(args.disk, root, stick, args.root_sector)
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Bounded NVMe VM fixture; uses disposable regular files, never host disks."""
-from qemu_platform import GUEST_MEMORY_MIB
+from qemu_platform import GUEST_MEMORY_MIB, native_wait_args, native_wait_profile
 import argparse
 import hashlib
 import json
@@ -74,14 +74,20 @@ def run(args):
             content[:65536] = bytes((i * 17 + n * 31) & 255 for i in range(65536))
             if args.profile == 'filesystems-read':
                 import fat32_fixture, ext2_fixture
-                content = bytearray((fat32_fixture if n == 0 else ext2_fixture).disk(work / f'fs{n}'))
+                source = work / f'fs{n}'
+                if n == 0:
+                    content = bytearray(fat32_fixture.disk(source))
+                else:
+                    features = 'fast_commit' if n == 2 else None
+                    content = bytearray(ext2_fixture.disk(source, ext4_features=features))
             disk = work / f'data{n}.raw'
             disk.write_bytes(content)
             disks.append(disk)
             originals.append(content)
         qmp, qtest = work / 'qmp', work / 'qtest'
         command = [str(LOCAL_QEMU), '-machine', 'q35,kernel-irqchip=split',
-                   '-accel', 'kvm', '-cpu', 'host,migratable=off', '-smp', str(args.cpus), '-m', str(GUEST_MEMORY_MIB),
+                   '-accel', 'kvm', *native_wait_args('host,migratable=off', native_wait_profile()),
+                   '-smp', str(args.cpus), '-m', str(GUEST_MEMORY_MIB),
                    '-drive', f'file={args.disk.resolve()},format=raw,if=ide,index=0,snapshot=on',
                    '-boot', 'c', '-display', 'none', '-monitor', 'none', '-serial', f'file:{serial}',
                    '-qmp', f'unix:{qmp},server=on,wait=off',
@@ -146,7 +152,9 @@ def run(args):
                     marker = (f'nvme-test: failure mode={mode} contained BME=0; backing retained' if mode else
                               'nvme-test: read/write, snapshot, cross-queue flush and activity waits passed')
                     if args.profile == 'filesystems-read':
-                        marker = 'nvme-read: complete disks=2 FAT32=1 ext2=1 interrupts='
+                        modern = int(args.namespaces == 3)
+                        marker = (f'nvme-read: complete disks={args.namespaces} FAT32=1 '
+                                  f'ext2=1 ext4={modern} interrupts=')
                     if not refusal and marker in text:
                         break
                     if process.poll() is not None:
@@ -221,6 +229,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.cpus < 2 or not 1 <= args.queues <= 2047:
         parser.error("expected at least two CPUs and enough MSI-X entries for I/O plus admin")
-    if args.namespaces < 2 or (args.namespaces != 2 and args.profile != "normal"):
+    probe = args.profile == 'filesystems-read' and args.namespaces == 3
+    if args.namespaces < 2 or (args.namespaces != 2 and args.profile != "normal" and not probe):
         parser.error("additional namespaces exercise the normal I/O profile")
     run(args)

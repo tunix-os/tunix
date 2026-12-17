@@ -2,11 +2,18 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <kernel/wait.hpp>
+#include <kernel/page_index.hpp>
 #include <kernel/writeback_state.hpp>
 #include <kernel/cache_readahead.hpp>
 #include <kernel/cache_mappings.hpp>
+#include <kernel/owned_pages.hpp>
+
+namespace kernel::vfs {
+struct Transfer;
+}
 
 namespace kernel::cache {
+constexpr unsigned index_shards = 16; ///< Lock striping, independent of capacity.
 constexpr size_t page_size = Readahead::page_bytes;
 constexpr unsigned io_pages =
     Readahead::maximum; ///< Maximum logical pages in a pipelined read window.
@@ -19,6 +26,12 @@ constexpr unsigned capacity = 128, metadata_reserve = 8,
 long configure(unsigned pages);
 /// Current soft admission ceiling; a relaxed observation is not a reservation.
 unsigned budget();
+/// Data working set in pages, excluding the metadata progress reserve.
+/// Samples available RAM independently of the descriptor high-water mark.
+unsigned data_budget();
+/// Estimate whether a cold batch can use existing frames or RAM above the
+/// reserve. May change immediately. Index admission makes the actual decision.
+bool can_back_data(unsigned pages);
 /// Sleepable demand-side growth when the daemon is outrun by clean readers.
 void grow_for_demand();
 enum class Kind { data, metadata };
@@ -29,6 +42,16 @@ struct DirtySet {
     Object* first = nullptr;
 };
 struct Entry; // Private cache descriptor; intrusive dirty links require no allocation.
+
+/** Borrowed writeback snapshot. Indices are strictly increasing, possibly
+ * nonconsecutive. Only the callback may access the pinned, locked frames.
+ * The callback must retire every device request before returning. */
+struct WriteVector {
+    Entry* const* entries;
+    unsigned count;
+    uint64_t page(unsigned i) const;    ///< Logical page number for i < count.
+    const void* data(unsigned i) const; ///< One complete, immutable page.
+};
 
 /** Counted backing incarnation, not a pathname or raw inode number. Its context
  * retains mount/device lifetime through indexed pages and asynchronous work.
@@ -67,6 +90,8 @@ struct Object {
     unsigned max_write_pages = 0; ///< Zero uses max_io_pages for legacy callbacks.
     long (*read_pages)(void*, uint64_t, void* const*, unsigned) = nullptr;
     long (*write_pages)(void*, uint64_t, const void* const*, unsigned) = nullptr;
+    /// Optional filesystem adapter able to submit scattered ranges in one device batch.
+    long (*write_vector)(void*, WriteVector) = nullptr;
     unsigned dirty_pages = 0;         ///< Indexed dirty pages, protected by the cache index.
     unsigned descendant_dirty = 0;    ///< Managed inode pages charged to this filesystem.
     unsigned descendant_reserved = 0; ///< Child publication credits, separate from our own.
@@ -80,7 +105,12 @@ struct Object {
     bool (*observe_async_read)(void*, uint64_t start, uint64_t end, bool eager) = nullptr;
     Readahead readahead{};                           ///< Predictor protected by the cache index.
     bool (*reclaim_page)(void*, uint64_t, bool age) = nullptr; ///< Called outside cache locks.
-    bool managed = false; ///< Extent owner retires aliases/mappings before explicit invalidation.
+    /// Set before the first insertion and immutable until all entries retire.
+    /// Managed owners revoke mappings and aliases before explicit invalidation.
+    bool managed = false;
+    /// Per-domain count of indexed managed slots, including in-flight fills.
+    /// Updated under index_lock. The domain outlives all its indexed entries.
+    unsigned* managed_slots = nullptr;
     Object* budget_parent = nullptr; ///< Aggregate filesystem dirty admission, not page identity.
     long (*enter_flush)(void*, bool background) = nullptr;
     void (*leave_flush)(void*) = nullptr;
@@ -89,9 +119,15 @@ struct Object {
     unsigned frozen = 0; // Atomic snapshots; writers hold writeback + index lock.
     // Private index-lock state. Dirty pages own indexed references; a budget parent
     // must outlive every child, including outstanding writeback selection pins.
-    Entry* resident_head = nullptr; ///< Object-owned page index for range/epoch retirement.
+    // One pointer per lock stripe. Sparse/single-page objects allocate no branches.
+    PageIndex<Entry> pages[index_shards]{};
+    Entry* resident_head = nullptr; ///< List for whole-object epoch retirement.
     Entry* dirty_head = nullptr;
     Entry* dirty_tail = nullptr;
+    // The envelope is conservative until the final clean transition. No
+    // allocation or per-page tree node is needed to cluster dense writes.
+    uint64_t dirty_low = 0, dirty_high = 0;
+    unsigned dirty_run = 0;          ///< Adjacent tail length, saturated at one write window.
     DirtySet* local_dirty = nullptr; ///< Optional per-mount queue for foreground writeback.
     Object* local_previous = nullptr;
     Object* local_next = nullptr;
@@ -117,7 +153,7 @@ struct Object {
 };
 
 /// Rotate one dirty candidate. Caller holds the mount domain through use.
-Object* next_dirty(DirtySet&);
+Object* next_dirty(DirtySet&, bool* multiple = nullptr);
 void retain(Object&);
 void release(Object*);
 
@@ -134,6 +170,13 @@ public:
     FramePin(FramePin&&);
     FramePin& operator=(FramePin&&);
     ~FramePin();
+
+    /** Probe managed data under a stable file layout. Sample consecutive
+     * page numbers into empty output pins. Skip the demand page, gaps,
+     * busy or unpublished entries. No allocation, aging, I/O or waits.
+     * Each nonempty result owns one pin independently of the other hits. */
+    static void try_range(Object&, uint64_t first, unsigned count, uint64_t demand,
+                          FramePin* output);
     void reset();
     uint64_t physical() const;
 
@@ -143,6 +186,12 @@ public:
 
 private:
     friend class Lease;
+    friend class ResidentBatch;
+    friend uint64_t user::owned::adopt_cache(FramePin&&);
+    friend void user::owned::release(user::owned::Page&);
+    friend void user::owned::unmap_and_release(uint64_t, user::Space&, uintptr_t);
+    user::owned::Page& owner() const;
+    static void return_loan(user::owned::Page&);
     void* entry_ = nullptr;
 };
 
@@ -158,10 +207,49 @@ public:
     void reset();
 
 private:
-    friend long prepare_replacements(Object&, const uint64_t*, ReplacementPin* const*, unsigned);
+    friend long prepare_replacements(Object&, const uint64_t*, ReplacementPin* const*, unsigned,
+                                     const uint8_t*);
     friend long publish_replacements(Object&, ReplacementPin* const*, const void* const*, unsigned);
     friend void release_replacements(ReplacementPin* const*, unsigned);
     void* entry_ = nullptr;
+    const uint8_t* prefilled_ = nullptr; ///< Immutable source address until publication/reset.
+};
+
+/** Short, ordered contents lease for an existing range of managed pages.
+ * Caller owns stable inode layout in sleepable context. Never hold another
+ * contents lock, run a backend fill or fault on user memory while acquired.
+ * Destructor releases all contents locks before returning the index pins.
+ */
+class ResidentBatch {
+public:
+    ResidentBatch() = default;
+    ResidentBatch(const ResidentBatch&) = delete;
+    ResidentBatch& operator=(const ResidentBatch&) = delete;
+    ~ResidentBatch();
+
+    /// Acquire exactly count adjacent pages (1..io_pages). A miss returns
+    /// EAGAIN with no retained pins, even after a partial resident hit.
+    long acquire(Object&, uint64_t first, unsigned count);
+    /// Copy valid bytes into checked kernel RAM. No allocation or I/O.
+    long read(unsigned within, void* destination, size_t bytes) const;
+    /** Direct transfer through validated, non-aliasing RAM. Position is
+     * relative to the user buffer. A non-null admit prepares a write and
+     * must never block or allocate. EAGAIN requests ordinary staged I/O. */
+    long transfer(vfs::Transfer&, size_t position, unsigned within, size_t bytes,
+                  void* context = nullptr, long (*admit)(void*) = nullptr);
+    /// Caller has admitted mutation. Dirty all versions before the first
+    /// copy. Refuse a partial range, a frozen object or a poisoned device.
+    long store(unsigned within, const void* source, size_t bytes);
+    /** Transfer all pins for a shared write fault. Caller has prepaid
+     * dirty credits and authorized the complete window. Output pins must
+     * be empty. Failure never exports a partially writable interval. */
+    long writable_frames(FramePin* output, unsigned count);
+
+private:
+    long dirty_all();
+    Entry* entries_[io_pages];
+    unsigned count_ = 0;
+    void reset();
 };
 
 /** Pinned, initially unread canonical destinations for detached read I/O.
@@ -204,10 +292,25 @@ public:
     WritebackBatch(const WritebackBatch&) = delete;
     WritebackBatch& operator=(const WritebackBatch&) = delete;
     ~WritebackBatch();
-    /** Copy up to maximum_pages dirty entries in logical-page order into caller
-     * storage (maximum_pages * page_size bytes). Retain that immutable snapshot
-     * and backend layout admission until finish(); EAGAIN selects no work. */
-    long prepare(Object&, void* snapshot, unsigned maximum_pages);
+    /// Start a page-ordered walk of a dense dirty window for a foreground
+    /// sync. Caller excludes further mutations. False selects age order.
+    static bool dense_window(Object&, uint64_t& first);
+    /** Reserve up to maximum_pages dirty entries, excluding other flights.
+     * Hold backend layout admission. With cursor, advance through at most
+     * maximum_pages logical keys. Otherwise take the oldest dirty pages.
+     * EAGAIN means no selection. Any claim requires finish, even on abort. */
+    long claim(Object&, unsigned maximum_pages, uint64_t* cursor = nullptr);
+    /** Claim multiple small dirty files that share a foreground fence.
+     * The caller holds exclusive domain admission through completion and
+     * revokes mappings first. False leaves all ownership with the caller.
+     * On success entries are grouped by owner in ascending page order. */
+    bool claim_group(DirtySet&);
+    /// Owning object for a claimed snapshot slot, pinned through finish().
+    Object& owner(unsigned index) const;
+    /** Copy in logical-page order into count() * page_size bytes of private
+     * caller storage. Hold the layout stable and exclude writable mappings
+     * through capture. Keep this snapshot immutable until device retirement. */
+    long capture(void* snapshot);
     /** Retire after device access ends. Nonzero error keeps pages dirty; EAGAIN
      * denotes refused admission, other errors poison the backing. Returns only
      * matching dirty versions cleaned, for pressure-progress accounting. */
@@ -221,10 +324,11 @@ public:
     uint64_t page(unsigned index) const;
 
 private:
-    Object* object_ = nullptr;
+    void order_pages();
     Entry* entries_[maximum]{};
     uint64_t versions_[maximum]{};
     unsigned count_ = 0;
+    bool captured_ = false;
 };
 
 // A lease serializes page contents. Drop it before flush/reclaim or acquiring
@@ -266,8 +370,12 @@ long acquire_resident(Object&, uint64_t page, Lease&, uint64_t owner = 0);
 /** Bounded replacement admission under one index transaction. Unique logical
  * pages and empty output pins are required. Allocation/waits occur outside index
  * locks. Failure leaves every output empty and existing contents unchanged;
- * newly indexed clean entries remain for owner cancellation/reuse. */
-long prepare_replacements(Object&, const uint64_t* pages, ReplacementPin* const*, unsigned count);
+ * newly indexed clean entries remain for owner cancellation/reuse. An optional
+ * count-page kernel buffer may prefill unpublished append frames. Hold exclusive
+ * inode admission and retain immutable input through publication or cancellation.
+ * Preloading grants neither initialized state nor a dirty version. */
+long prepare_replacements(Object&, const uint64_t* pages, ReplacementPin* const*, unsigned count,
+                          const uint8_t* append = nullptr);
 /** Publish complete prepared pages with ordered contents locks and one dirty
  * index update. Caller retains inode/publication admission and immutable input.
  * No allocation or backend call; every fallible check precedes byte publication. */
@@ -297,8 +405,8 @@ bool has_dirty(Object&, uint64_t first, unsigned pages);
  */
 /// Ownership retirement may preserve the predictor when disk layout is unchanged.
 /// abandon_dirty requires trusted ownership proof: an irreversibly dead managed
-/// range, an unpublished duplicate, or a physical shadow fully superseded by
-/// canonical owners that retain dirty bytes. Exclude observers/reuse until return.
+/// range or an unpublished duplicate. Physical shadows never use this option.
+/// Exclude observers and reuse until return.
 /// It never bypasses pins, failure, freeze, publication or writeback admission.
 /// wait_serialization lets sleepable owners wait for publication/writeback locks;
 /// the caller must hold no contents lease or lock needed by that I/O. Pinned or
@@ -424,11 +532,41 @@ unsigned backing_pages();
 bool writeback_step(bool pressure = true); ///< Pressure bypasses dirty-age delay.
 /// Sleepable boot admission after fixed-pool self-tests, before filesystem mounts.
 void enable_demand_growth();
+
+/**
+ * Per-journal deadline worker. A busy filesystem may sleep for admission
+ * without holding up page reclaim or commits on other filesystems.
+ * Start once before the first edit. Retire outside all filesystem leases.
+ */
+class CommitWork {
+public:
+    /// Start in thread context. False means the worker could not be funded.
+    bool start(void* context, thread::Function commit);
+    /// Arm on the first dirty buffer. Subsequent edits cannot postpone the
+    /// original deadline (absolute clock::now() nanoseconds).
+    void schedule(uint64_t deadline_ns);
+    /// Cancel queued work and join a callback already in progress.
+    void retire();
+    /// Request early release from the oldest dirty volume under RAM pressure.
+    static void expedite();
+
+private:
+    void run();
+    void unlink();
+    void* context_ = nullptr;
+    thread::Function commit_ = nullptr;
+    thread::Thread* worker_ = nullptr;
+    thread::WaitQueue events_;
+    uint64_t deadline_ = UINT64_MAX;
+    bool stopping_ = false;
+    CommitWork *previous_ = nullptr, *next_ = nullptr;
+};
 bool start_writeback();
 #if TUNIX_SELF_TESTS
 /// Boot-test-only failpoint; never enabled once userspace has started.
-void fail_next_frame_allocation();
+void fail_next_frame_allocation(unsigned successes = 0);
 void fail_next_descriptor_allocation();
+void fail_next_branch_allocation();
 #endif
 void self_test();
 }

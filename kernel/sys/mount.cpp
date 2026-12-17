@@ -73,6 +73,7 @@ void text(char* out, const char* in, unsigned capacity) {
 // Objects retain backing lifetime independently of attachments. Namespace clones
 // share these instances, not duplicate inode caches or conflicting write epochs.
 struct Instance {
+    Instance* next = nullptr; ///< Administrative list. Only published instances own a link.
     Volume volume;
     bool fat = false;
     ext2::Filesystem ext2;
@@ -83,21 +84,22 @@ struct Instance {
     }
 };
 
-Instance* instances[32]{};
+Instance* instances;
 
 void collect() {
-    for (auto*& instance : instances) {
-        if (!instance)
-            continue;
+    auto** link = &instances;
+    while (auto* instance = *link) {
         auto root = instance->root();
-        if (__atomic_load_n(&root->node->mount->retained_views, __ATOMIC_ACQUIRE))
+        if (__atomic_load_n(&root->node->mount->retained_views, __ATOMIC_ACQUIRE)) {
+            link = &instance->next;
             continue;
+        }
         // Every actual view must retire, including directories retained after
         // namespace exit. A namespace publication scan alone is insufficient:
         // those old directory FDs must keep supporting relative traversal.
         root.reset();
+        *link = instance->next;
         destroy(instance);
-        instance = nullptr;
     }
 }
 
@@ -275,6 +277,18 @@ bool charge(task_resource::Ticket& ticket, size_t bytes) {
                                   bytes + sizeof(vfs::File)) == task_resource::Error::none;
 }
 
+// Called once under the candidate reader lease, before copying policy.
+// Disk-provided lengths must fit the arithmetic and the caller's metadata budget.
+char* reserve_table(void* context, size_t bytes) {
+    auto& snapshot = *static_cast<Snapshot*>(context);
+    const auto size = bytes ? bytes : 1;
+    if (size > SIZE_MAX - sizeof(snapshot) - sizeof(vfs::File) ||
+        !charge(snapshot.charge, sizeof(snapshot) + size) || !snapshot.fstab.allocate(size))
+        return nullptr;
+    snapshot.bytes = bytes;
+    return snapshot.fstab.data;
+}
+
 long snapshot(FsContext& fs) {
     unsigned capacity;
     if (auto error = vfs::namespace_snapshot(*fs.mounts, nullptr, 0, capacity))
@@ -327,7 +341,9 @@ long snapshot(FsContext& fs) {
 
 // Called under mount administration; no namespace lock spans the checker's IO.
 long boot_control(Process& process, const tunix_mount_request& request) {
-    if (request.handle != -1 || request.rights || request.allowed_options ||
+    if ((request.handle != -1 &&
+         (request.operation != TU_MOUNT_BOOT_FSTAB || request.handle < 0)) ||
+        request.rights || request.allowed_options ||
         (request.options && request.operation != TU_MOUNT_BOOT_ACTIVATE))
         return -TU_EINVAL;
     if (!may_administer_machine(process) ||
@@ -335,7 +351,8 @@ long boot_control(Process& process, const tunix_mount_request& request) {
         return -TU_EPERM;
     const bool root = equal(request.target, "/");
     if ((!root && request.target[0]) || (!root && request.operation != TU_MOUNT_BOOT_CHECK_FD) ||
-        request.type[0])
+        (request.type[0] && (request.operation != TU_MOUNT_BOOT_ACTIVATE ||
+                             (!equal(request.type, "ext4") && !equal(request.type, "ext2")))))
         return -TU_EINVAL;
     unsigned number = 0;
     const auto* candidate = root ? vfs::boot_root_candidate(number) : nullptr;
@@ -370,18 +387,16 @@ long boot_control(Process& process, const tunix_mount_request& request) {
     static bool activated = false; // Serialized by administration.
     if (root && (!candidate || activated))
         return candidate ? -TU_EBUSY : -TU_ENODEV;
+    if (request.operation == TU_MOUNT_BOOT_PREVIEW_FD)
+        return request.source[0] ? -TU_EINVAL : open_boot_preview(*candidate, number);
     if (request.operation == TU_MOUNT_BOOT_FSTAB) {
         if (request.source[0])
             return -TU_EINVAL;
         auto* data = make<Snapshot>();
         if (!data)
             return -TU_ENOMEM;
-        constexpr size_t fstab_bytes = 65536;
-        auto error = charge(data->charge, sizeof(*data) + fstab_bytes) &&
-                         data->fstab.allocate(fstab_bytes)
-                         ? vfs::boot_fstab(*candidate, number, data->fstab.data,
-                                           data->fstab.size, data->bytes)
-                         : -TU_ENOMEM;
+        const auto error =
+            read_boot_fstab(*candidate, number, request.handle, {data, reserve_table});
         if (error) {
             if constexpr (TUNIX_HARDWARE_SURVEY)
                 KLOG(error, "root", "fstab probe failed disk=%u partition=%u errno=%u",
@@ -430,7 +445,8 @@ long boot_control(Process& process, const tunix_mount_request& request) {
     auto* context = create_fs_context();
     if (!context)
         return -TU_ENOMEM;
-    if (auto error = vfs::activate_boot_root(*candidate, number, request.options)) {
+    if (auto error = vfs::activate_boot_root(*candidate, number, request.options,
+                                             equal(request.type, "ext4"))) {
         if constexpr (TUNIX_HARDWARE_SURVEY)
             KLOG(error, "root", "activation failed disk=%u partition=%u errno=%u",
                  uint64_t(candidate->index), uint64_t(number), uint64_t(-error));
@@ -454,23 +470,18 @@ long mount_control(uintptr_t address) {
     if (!copy_from(*process.space, &request, address, sizeof(request)))
         return -TU_EFAULT;
     if (request.version != TU_MOUNT_VERSION || request.bytes != sizeof(request) ||
-        request.reserved || request.operation > TU_MOUNT_BOOT_ACTIVATE ||
+        request.reserved || request.operation > TU_MOUNT_BOOT_PREVIEW_FD ||
         request.rights & ~TU_MOUNT_RIGHTS ||
-        (request.options | request.allowed_options) & ~TU_MOUNT_OPTIONS ||
+        (request.operation != TU_MOUNT_CHECK &&
+         (request.allowed_options & ~(unsigned(TU_MOUNT_OPTIONS) | TU_MOUNT_ALLOW_JOURNAL))) ||
         !terminated(request.source) || !terminated(request.type) || !terminated(request.target))
         return -TU_EINVAL;
-    if (request.operation == TU_MOUNT_SNAPSHOT) {
-        if (request.handle != -1 || request.rights || request.allowed_options || request.options ||
-            request.source[0] || request.type[0] || request.target[0])
-            return -TU_EINVAL;
-        return snapshot(*process.filesystem);
-    }
-    Guard administrative;
-    if (!administrative.held)
-        return -TU_EINTR;
-    collect();
-    if (request.operation >= TU_MOUNT_BOOT_CHECK_FD)
-        return boot_control(process, request);
+    const bool modern = equal(request.type, "ext4");
+    const auto journal = request.options & TU_MOUNT_JOURNAL_OPTIONS;
+    const auto data = journal & TU_MOUNT_DATA_MASK;
+    if (journal && (!modern || (journal & TU_MOUNT_FAST_MASK) == TU_MOUNT_FAST_MASK ||
+                    ((journal & TU_MOUNT_FAST_COMMIT) && data == TU_MOUNT_DATA_JOURNAL)))
+        return -TU_EINVAL;
     vfs::File* pin = nullptr;
 
     struct Drop {
@@ -480,6 +491,41 @@ long mount_control(uintptr_t address) {
             vfs::put(value);
         }
     } drop{pin};
+
+    if (request.operation == TU_MOUNT_SNAPSHOT || request.operation == TU_MOUNT_SYNC ||
+        request.operation == TU_MOUNT_SYNCFS) {
+        if (request.rights || request.allowed_options || request.options || request.source[0] ||
+            request.type[0] || request.target[0])
+            return -TU_EINVAL;
+        // No mount administration or descriptor table lock may span a device
+        // wait. A descriptor pins its own backing even across view changes.
+        if (request.operation == TU_MOUNT_SYNCFS) {
+            vfs::Descriptor descriptor;
+            if (auto e =
+                    vfs::pin_description(*process.files, request.handle, TU_RIGHT_SYNC, descriptor))
+                return e;
+            pin = descriptor.file;
+            if (!pin->node || !pin->node->mount)
+                return -TU_EINVAL;
+            auto* backing = pin->node->mount;
+            if (backing->read_only)
+                return 0;
+            auto flush = backing->filesystem->sync_backing;
+            return flush ? flush(*pin->node) : -TU_ENOTSUP;
+        }
+        if (request.handle != -1)
+            return -TU_EINVAL;
+        if (request.operation == TU_MOUNT_SYNC)
+            return capability_mode(process) ? -TU_EPERM
+                                            : vfs::namespace_sync(*process.filesystem->mounts);
+        return snapshot(*process.filesystem);
+    }
+    Guard administrative;
+    if (!administrative.held)
+        return -TU_EINTR;
+    collect();
+    if (request.operation >= TU_MOUNT_BOOT_CHECK_FD)
+        return boot_control(process, request);
 
     Handle* parent = nullptr;
     uint64_t outer = TU_RIGHT_ALL;
@@ -609,33 +655,38 @@ long mount_control(uintptr_t address) {
             !equal(target->node->mount->filesystem->name,
                    equal(request.type, "vfat") ? "fat32" : request.type))
             return -TU_EXDEV;
-        return ((vfs::mount_information_flags(vfs::mount_restrictions(target)) ^ request.options) &
-                request.allowed_options)
-                   ? -TU_EINVAL
-                   : 0;
+        const auto effective = vfs::mount_information_flags(vfs::mount_restrictions(target)) |
+                               target->node->mount->filesystem_options;
+        return ((effective ^ request.options) & request.allowed_options) ? -TU_EINVAL : 0;
     }
+    if (journal && !(parent->allowed & TU_MOUNT_ALLOW_JOURNAL))
+        return -TU_EPERM;
+    const auto format = modern ? ext2::Format::ext4 : ext2::Format::ext2;
     const unsigned options = request.options | (TU_MOUNT_OPTIONS & ~parent->allowed);
     const bool fat = equal(request.type, "fat32") || equal(request.type, "vfat");
-    if (!fat && !equal(request.type, "ext2"))
+    if (!fat && !modern && !equal(request.type, "ext2"))
         return -TU_ENODEV;
     const auto existing = observed.identity;
     auto root = existing ? vfs::namespace_backing(existing) : vfs::Path{};
-    Instance** vacant = nullptr;
-    for (auto*& instance : instances) {
-        if (!instance && !vacant)
-            vacant = &instance;
-        if (instance && instance->volume.same(volume))
+    for (auto* instance = instances; instance; instance = instance->next)
+        if (instance->volume.same(volume)) {
             root = instance->root();
-    }
+            break;
+        }
     Instance* prepared = nullptr;
     if (root) {
-        if (!equal(root->node->mount->filesystem->name, fat ? "fat32" : "ext2"))
+        if (!equal(root->node->mount->filesystem->name, fat ? "fat32" : request.type))
             return -TU_EINVAL;
+        // A view may inherit, but never silently change or contradict,
+        // the journal policy of a previously published backing.
+        const auto effective = root->node->mount->filesystem_options;
+        const unsigned fields[]{TU_MOUNT_DATA_MASK, TU_MOUNT_FAST_MASK, TU_MOUNT_COMMIT_MASK};
+        for (auto mask : fields)
+            if ((journal & mask) && ((journal ^ effective) & mask))
+                return -TU_EINVAL;
         if (!(options & TU_MOUNT_RO) && root->node->mount->read_only)
             return -TU_EROFS;
     } else {
-        if (!vacant)
-            return -TU_ENOSPC;
         if (!start_retirement())
             return -TU_ENOMEM;
         prepared = make<Instance>();
@@ -646,9 +697,10 @@ long mount_control(uintptr_t address) {
         const bool writable = !(options & TU_MOUNT_RO);
         error = fat ? (writable ? prepared->fat32.open_writable(*volume.device, volume.partition)
                                 : prepared->fat32.open_readonly(*volume.device, volume.partition))
-                    : (writable
-                           ? prepared->ext2.open_writable(*volume.device, volume.partition, false)
-                           : prepared->ext2.open_readonly(*volume.device, volume.partition, false));
+                    : (writable ? prepared->ext2.open_writable(*volume.device, volume.partition,
+                                                               false, format, options)
+                                : prepared->ext2.open_readonly(*volume.device, volume.partition,
+                                                               false, format, options));
         if (error) {
             destroy(prepared);
             return error;
@@ -660,9 +712,10 @@ long mount_control(uintptr_t address) {
     error = vfs::namespace_attach(*context.mounts, target, root, attached,
                                   vfs::mount_policy_flags(options), parent->boundary);
     if (prepared) {
-        if (!error)
-            *vacant = prepared;
-        else {
+        if (!error) {
+            prepared->next = instances;
+            instances = prepared;
+        } else {
             root.reset();
             destroy(prepared);
         }

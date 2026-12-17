@@ -10,9 +10,11 @@ namespace kernel::vfs {
  * the borrow permits reuse; pressure later reclaims its idle mapping. */
 class ReadBuffer {
 public:
+    static constexpr size_t capacity = 64 * 1024; ///< Transfer window, not a syscall size limit.
+
     explicit ReadBuffer(size_t requested) {
         if (requested > sizeof(small_)) {
-            size_ = requested < 65536 ? requested : 65536;
+            size_ = requested < capacity ? requested : capacity;
             allocated_ = memory::acquire_scratch((size_ + 4095) / 4096);
             if (!allocated_.base)
                 size_ = sizeof(small_);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the native three-stage rebuild on its own persistent ext2 development disk."""
+"""Run the native three-stage rebuild on its own persistent development disk."""
 import argparse
 import json
 import os

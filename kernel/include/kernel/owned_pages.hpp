@@ -196,7 +196,9 @@ struct Scan {
     uint64_t physical = 0;
 };
 
-Ref next(Scan&); ///< Bounded caller work budget; an exhausted scan must be reset explicitly.
+/// Visit owned frames for compression, excluding cache loans. Work per
+/// call is bounded. The caller resets a scan after exhausting its shards.
+Ref next(Scan&);
 
 struct Alias {
     Space* space;

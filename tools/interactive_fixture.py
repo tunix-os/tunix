@@ -232,6 +232,10 @@ def exercise(qmp, qtest, serial, process, affinity, output, disk, placement_only
     text = serial.read_text(errors='replace')
     if 'clock: common source=validated-TSC' not in text:
         raise RuntimeError('scheduler latency requires qualified common TSC')
+    root = re.search(r'root: (\S+) root active;', text)
+    if not root:
+        raise RuntimeError('cannot identify mounted root filesystem')
+    filesystem = root.group(1)
     host = {r['cpu']: r for r in host_topology()}
     pins = affinity['vcpu_cpus']
     cpus = len(pins)
@@ -243,7 +247,7 @@ def exercise(qmp, qtest, serial, process, affinity, output, disk, placement_only
     kernel = disk.parent.parent / 'kernel/tunix.elf'
     from build_profile import capture
     metadata = dict(build=capture(disk), kernel_sha256=hashlib.sha256(kernel.read_bytes()).hexdigest(),
-                    tracing=tracing, host=host_topology(), vcpus=affinity['vcpu_cpus'],
+                    tracing=tracing, filesystem=filesystem, host=host_topology(), vcpus=affinity['vcpu_cpus'],
                     helpers=affinity['helper_cpus'])
     (output / 'scheduler-profile.json').write_text(json.dumps(metadata, indent=2))
     pin_helpers(process, affinity)
@@ -264,7 +268,7 @@ def exercise(qmp, qtest, serial, process, affinity, output, disk, placement_only
             rows = [line.strip() for line in text.splitlines() if line.startswith('sched-')]
             if len(rows) != 5 or not rows[-1].startswith('sched-download'):
                 raise RuntimeError('missing transfer overlap measurements: ' + text)
-            records.append(dict(request_ns=ms * 1000000, rows=rows, before=before,
+            records.append(dict(filesystem=filesystem, request_ns=ms * 1000000, rows=rows, before=before,
                                 after=verify_affinity(process, affinity)))
             (output / 'scheduler-download.json').write_text(json.dumps(records, indent=2))
         return
@@ -295,7 +299,7 @@ def exercise(qmp, qtest, serial, process, affinity, output, disk, placement_only
             if tracing and len(key_profile['input_chains']) != 32:
                 raise RuntimeError('missing correlated input publications')
             after = verify_affinity(process, affinity)
-            records.append(dict(request_ns=ns, adaptive=not ms, before=before, after=after, rows=rows,
+            records.append(dict(filesystem=filesystem, request_ns=ns, adaptive=not ms, before=before, after=after, rows=rows,
                                 idle_wake=idle_wake, profile=details, key_profile=key_profile, key_echo_ns=echo))
             (output / 'scheduler.json').write_text(json.dumps(records, indent=2))
 
@@ -306,25 +310,28 @@ def summarize(path):
     from statistics import median
     groups = defaultdict(list)
     for trial in json.loads(Path(path).read_text()):
-        policy = (trial['request_ns'], trial['adaptive'], trial['idle_wake'])
+        # Older runs predate ext4 and called the mixed-writer bit 'ext2'.
+        policy = (trial['request_ns'], trial['adaptive'], trial['idle_wake'],
+                  trial.get('filesystem', 'ext2'))
         groups[policy].append(trial)
     for policy, trials in groups.items():
         print(f'request_ns={policy[0]} adaptive={int(policy[1])} idle_wake={int(policy[2])} '
-              f'runs={len(trials)}')
+              f'filesystem={policy[3]} runs={len(trials)}')
         workloads = defaultdict(list)
         for trial in trials:
             samples = {}
             for line in trial['rows']:
                 kind, *fields = line.split()
                 row = dict(field.split('=', 1) for field in fields)
-                key = (int(row['hz']), int(row['competitors']), int(row['ext2']), int(row.get('surface', 0)))
+                writer = int(row['writer'] if 'writer' in row else row['ext2'])
+                key = (int(row['hz']), int(row['competitors']), writer, int(row.get('surface', 0)))
                 if row.get('phase') == 'roundtrip':
                     samples[key] = int(row['p99_us'])
                 elif kind == 'sched-frames':
                     workloads[key].append((samples[key], int(row['skipped']), int(row['least'])))
         for (hz, competitors, disk, surface), values in workloads.items():
             p99, skipped, least = zip(*values)
-            print(f'  {hz} Hz competitors={competitors} ext2={disk} surface={surface} '
+            print(f'  {hz} Hz competitors={competitors} writer={disk} surface={surface} '
                   f'p99_ms={median(p99)/1000:.2f} skipped_total={sum(skipped)} '
                   f'least_iterations={min(least)}')
 

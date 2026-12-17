@@ -20,7 +20,7 @@ objects have distinct semantics and are not aliases for one universal queue.
 
 ### Opening a named FIFO
 
-An ext2 FIFO inode owns its name, permissions and ACL. Its live readers,
+An ext4 or ext2 FIFO inode owns its name, permissions and ACL. Its live readers,
 writers and pending opens retain a kernel pipe. `mkfifoat` checks namespace
 access, CREATE authority and umask.
 
@@ -164,7 +164,7 @@ copies, allocation or blocking. See [account and group management](multi-user.md
 
 VFS checks search permission while walking directories, read/write access on
 open, and execute permission for executable images and their interpreter. Node
-ownership is explicitly stored; ext2 imports and updates persistent IDs/modes/ACLs. Console
+ownership is explicitly stored; ext4 and ext2 import and update persistent IDs, modes and ACLs. Console
 and tty nodes are 0600; null/zero remain 0666. Existing descriptors keep their
 open authority after a UID change. Signal sends check caller real/effective UID
 against target real/saved UID, or effective root; group sends require at least one
@@ -479,7 +479,7 @@ revoked and when the sender may reuse the backing.
 
 `make test-unix-sockets` and `make test-unix-sockets-uefi` cover inode modes,
 permissions, failed-copyout retry, backpressure, credentials, half-close,
-shared-memory descriptor handoff, and rename/unlink/rebind on disposable ext2
+shared-memory descriptor handoff, and rename/unlink/rebind on disposable disk
 roots.
 
 ### Scoped service discovery

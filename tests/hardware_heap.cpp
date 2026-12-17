@@ -5,7 +5,11 @@
 
 // Exercise production alignment and overflow contracts under host sanitizers.
 namespace kernel::memory {
+// Per-test injection exercises the inline progress path after registry setup.
+bool refuse_allocations = false;
 void* allocate(size_t bytes, size_t alignment) {
+    if (refuse_allocations)
+        return nullptr;
     void* p = nullptr;
     if (alignment < sizeof(void*))
         alignment = sizeof(void*);

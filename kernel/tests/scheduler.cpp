@@ -104,6 +104,57 @@ void await_sleep(Thread& task) {
     }
 }
 
+void mutex_tests(unsigned cpus) {
+    struct Probe {
+        Mutex lock;
+        unsigned count = 0;
+    } probe;
+
+    check(probe.lock.try_lock() && !probe.lock.try_lock());
+    auto* timed = create(
+        [](void* p) {
+            auto& probe = *static_cast<Probe*>(p);
+            check(!probe.lock.try_lock());
+            check(!probe.lock.lock(clock::now() + 1000000));
+        },
+        &probe, {cpus - 1});
+    check(timed && join(*timed, clock::now() + 2000000000) == WaitResult::ready && reap(*timed));
+    probe.lock.unlock(); // The only waiter timed out before release.
+    check(probe.lock.try_lock());
+
+    // Multiple registrations must survive a fast-path contender racing
+    // the first wake. Include the one-CPU case to force owner preemption.
+    Thread* tasks[4];
+    for (auto& task : tasks) {
+        task = create(
+            [](void* p) {
+                auto& probe = *static_cast<Probe*>(p);
+                for (unsigned n = 0; n < 128; ++n) {
+                    check(probe.lock.lock(clock::now() + 2000000000));
+                    auto before = probe.count;
+                    if (!(n % 16))
+                        yield();
+                    check(probe.count == before);
+                    ++probe.count;
+                    probe.lock.unlock();
+                }
+            },
+            &probe, {unsigned((&task - tasks) % cpus)});
+        check(task);
+        await_sleep(*task);
+    }
+    probe.lock.unlock();
+    for (unsigned n = 0; n < 128; ++n) {
+        if (probe.lock.try_lock())
+            probe.lock.unlock();
+        yield();
+    }
+    for (auto* task : tasks)
+        check(join(*task, clock::now() + 2000000000) == WaitResult::ready && reap(*task));
+    check(probe.count == 4 * 128 && probe.lock.try_lock());
+    probe.lock.unlock();
+}
+
 void rw_tests(unsigned cpus, const x86::CpuBitmap& online) {
     x86::CpuBitmap destination;
     check(destination.configure(cpus));
@@ -530,6 +581,7 @@ void orchestrate(void*) {
 #endif
     timer_population_test();
     wait_tests(cpus);
+    mutex_tests(cpus);
     rw_tests(cpus, online);
     {
         preempt::Guard pin;

@@ -35,7 +35,8 @@ size_t page_bytes(const Backing& backing, uint64_t page) {
            page == full_pages ? (geometry.sectors % sectors) * geometry.sector_bytes : 0;
 }
 
-long bytes_io(Backing& backing, uint64_t offset, void* data, size_t bytes, bool write) {
+long bytes_io(Backing& backing, uint64_t offset, void* data, size_t bytes, bool write,
+              bool fua = false) {
     const auto& device = *backing.device;
     const auto sector = device.geometry.sector_bytes;
     if (!bytes || offset % sector || bytes % sector || bytes > io_pages * page_size ||
@@ -47,7 +48,7 @@ long bytes_io(Backing& backing, uint64_t offset, void* data, size_t bytes, bool 
         const auto submitted = block::submit(
             device,
             {write ? block::Operation::write : block::Operation::read, offset / sector,
-             uint32_t(bytes / sector), bytes, service},
+             uint32_t(bytes / sector), bytes, service, fua},
             write ? data : nullptr, request, backing.owner.epoch() ? &backing.owner : nullptr);
         if (submitted != block::Error::none)
             return submitted == block::Error::busy || submitted == block::Error::no_memory
@@ -191,6 +192,29 @@ long device_io(Object& object, uint64_t offset, void* data, size_t bytes, bool w
     return bytes_io(*static_cast<Backing*>(object.context), offset, data, bytes, write);
 }
 
+long device_durable_page(Object& object, uint64_t offset, const void* data, uint64_t owner) {
+    if (!owner || __atomic_load_n(&object.exclusive, __ATOMIC_ACQUIRE) != owner || !object.writable)
+        return -TU_EACCES;
+    if (const auto error = __atomic_load_n(&object.failure, __ATOMIC_ACQUIRE))
+        return error;
+    auto& b = *static_cast<Backing*>(object.context);
+    const auto policy = b.device->geometry.persistence;
+    if (policy == block::WritePersistence::flush)
+        return -TU_ENOTSUP;
+    const auto page = offset / page_size;
+    if (!data || offset % page_size ||
+        (object.owned_sectors && object.owned_sectors(object.mask_context, page)))
+        return -TU_EINVAL;
+    // A journal superblock may still have a clean alias from mount.
+    // Retire it before bypassing the cache. Contention can safely use
+    // the normal buffered write plus flush while nothing was issued.
+    if (auto e = invalidate(object, page, 1, owner, false, false, false))
+        return e == -TU_EBUSY ? -TU_ENOTSUP : e;
+    const auto error = bytes_io(b, offset, const_cast<void*>(data), page_size, true,
+                                policy == block::WritePersistence::fua);
+    return error == -TU_EAGAIN ? -TU_ENOTSUP : error;
+}
+
 DeviceRead::~DeviceRead() {
     if (object_)
         debug::panic("cache", "live read flight destroyed");
@@ -254,7 +278,8 @@ long DeviceRead::advance(bool wait, bool discard) {
 }
 
 long device_read_ranges(Object& object, const block::ReadSpan* spans, unsigned count,
-                        unsigned depth, uint64_t owner, ReadAdmission admission) {
+                        unsigned depth, uint64_t owner, ReadAdmission admission,
+                        block::ReadDestination destination) {
     kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::block_read, 0);
     if (__atomic_load_n(&object.exclusive, __ATOMIC_ACQUIRE) != owner ||
         (!owner && !__atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE)))
@@ -262,17 +287,28 @@ long device_read_ranges(Object& object, const block::ReadSpan* spans, unsigned c
     if (const auto error = __atomic_load_n(&object.failure, __ATOMIC_ACQUIRE))
         return error;
     auto& backing = *static_cast<Backing*>(object.context);
+    const auto limit = backing.transfer_pages * page_size;
+    if (!spans || !count || count > block::read_span_limit)
+        return -TU_EINVAL;
+    // Only a private fill can prove that merged completions target one
+    // allocation. Unrelated cache pages always retain a scatter buffer.
+    block::ReadSpan direct{};
+    if (admission == ReadAdmission::parallel)
+        direct = destination.linear(spans, count, backing.device->geometry.sector_bytes, limit);
+
     // A private request plan can overlap another reader. Borrow per-operation
     // gather storage on contention; the prepaid buffer guarantees progress
     // when the scratch allocator cannot supply another borrower.
     memory::ScratchAllocation private_buffer;
-    if (admission == ReadAdmission::progress) {
+    if (direct.data) {
+        spans = &direct;
+        count = 1;
+    } else if (admission == ReadAdmission::progress) {
         // Share the single prepaid read path with physical cache misses.
         if (!backing.readers.lock())
             return -TU_EINTR;
     } else if (!backing.readers.try_lock()) {
         size_t bytes = 0;
-        const auto limit = backing.transfer_pages * page_size;
         for (unsigned i = 0; i < count && bytes < limit; ++i)
             bytes += spans[i].bytes < limit - bytes ? spans[i].bytes : limit - bytes;
         private_buffer = memory::acquire_scratch((bytes + page_size - 1) / page_size);
@@ -284,13 +320,14 @@ long device_read_ranges(Object& object, const block::ReadSpan* spans, unsigned c
     const auto service = admission == ReadAdmission::progress ? block::Service::writeback
                                                               : block::Service::ordinary;
     block::detail::RangeWindow<false, block::ReadSpan> window(
-        *backing.device, spans, count, buffer.base, buffer.count * page_size, depth,
+        *backing.device, spans, count, direct.data ? direct.data : buffer.base,
+        direct.data ? direct.bytes : buffer.count * page_size, depth,
         owner ? &backing.owner : nullptr, x86::copy_ram, service,
         admission != ReadAdmission::parallel && !private_buffer.base);
     const auto result = window.finish();
     if (private_buffer.base)
         memory::release_scratch(private_buffer);
-    else
+    else if (!direct.data)
         backing.readers.unlock();
     if (result == block::Error::uncertain)
         poison(object, -TU_EIO);
@@ -305,7 +342,7 @@ DeviceWrite::~DeviceWrite() {
 }
 
 long DeviceWrite::start(Object& object, const block::WriteSpan* spans, unsigned count,
-                        unsigned depth, uint64_t owner) {
+                        unsigned depth, uint64_t owner, block::WriteSnapshot& snapshot) {
     if (object_ || !owner || object.exclusive != owner || !object.writable)
         return -TU_EACCES;
     if (const auto error = __atomic_load_n(&object.failure, __ATOMIC_ACQUIRE))
@@ -317,7 +354,7 @@ long DeviceWrite::start(Object& object, const block::WriteSpan* spans, unsigned 
     object_ = &object;
     window_ = new (storage_)
         Window(*b.device, spans, count, b.write_buffer.base, b.transfer_pages * page_size, depth,
-               &b.owner, x86::copy_ram, block::Service::ordinary, false);
+               &b.owner, x86::copy_ram, block::Service::ordinary, false, &snapshot);
     window_->submit_only();
     const auto result = window_->result();
     b.writers.unlock();
@@ -356,7 +393,7 @@ long DeviceWrite::advance(bool wait) {
 }
 
 long device_write_ranges(Object& object, const block::WriteSpan* spans, unsigned count,
-                         unsigned depth, uint64_t owner) {
+                         unsigned depth, uint64_t owner, bool final_data) {
     kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::block_write, 0);
     if (!owner || object.exclusive != owner || !object.writable)
         return -TU_EACCES;
@@ -365,6 +402,24 @@ long device_write_ranges(Object& object, const block::WriteSpan* spans, unsigned
     auto& b = *static_cast<Backing*>(object.context);
     if (!b.writers.lock())
         return -TU_EINTR;
+    // For a single final range on an already stable medium, FUA makes
+    // that write durable without dirtying the device cache. A concurrent
+    // queue may still submit a volatile write, so recheck at the fence.
+    const auto& device = *b.device;
+    if (final_data && count == 1 && spans && spans->data && spans->bytes &&
+        spans->bytes <= block::Queue::reserve_bytes &&
+        spans->bytes <= uint64_t(device.geometry.max_sectors) * device.geometry.sector_bytes &&
+        device.geometry.persistence == block::WritePersistence::fua &&
+        device.operations.persistent && device.operations.persistent(device.context)) {
+        const auto result =
+            bytes_io(b, spans->offset, const_cast<void*>(spans->data), spans->bytes, true, true);
+        if (result != -TU_EAGAIN) { // EAGAIN guaranteed no submission.
+            b.writers.unlock();
+            if (result)
+                poison(object, result);
+            return result;
+        }
+    }
     const auto result =
         block::write_scattered(*b.device, spans, count, b.write_buffer.base,
                                b.transfer_pages * page_size, depth, &b.owner, x86::copy_ram);
@@ -417,6 +472,12 @@ Object* block_object(const block::Device& device) {
                  [](void* p) -> long {
                      auto& backing = *static_cast<Backing*>(p);
                      auto& device = *backing.device;
+                     // A clean file-cache index alone proves nothing about
+                     // a controller's volatile cache. Ask the namespace that
+                     // ordered all commands, including other partitions.
+                     if (backing.owner.epoch() && device.operations.persistent &&
+                         device.operations.persistent(device.context))
+                         return 0;
                      block::Io request;
                      const auto submitted = block::submit(
                          device, {block::Operation::flush, 0, 0, 0, block::Service::writeback},

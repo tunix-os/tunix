@@ -22,13 +22,15 @@ record rings and qualified bounded hardware waits followed by kernel parking.
 The PIT bootstrap IRQ API and opt-in VT-d/EDU grants are implemented; general
 physical PCI/MMIO/DMA assignment remains gated. The boot display and PS/2 input remain in-kernel.
 
-An opt-in [kernel block/AHCI backend](storage.md) implements the initial storage
-transport, alongside the reviewed userspace NIC service. The shared block cache,
-writable FAT32/ext2 and optional ext2 root are implemented. A signed userspace
-terminal service handles line processing while the kernel controls sessions and
-foreground authority. `network-srv` implements ARP, IPv4, ICMP, UDP and TCP,
-with ordinary socket APIs and direct shared-memory paths. General physical
-PCI/IOMMU assignment and GPU services remain future work.
+The kernel owns [block storage](storage.md), including AHCI, NVMe,
+USB mass storage and the shared page cache. New disk roots default to
+[ext4](ext4.md). Ext2 roots and writable FAT32 mounts remain supported.
+
+A signed userspace terminal service handles line processing while the kernel controls sessions and
+foreground authority. `network-srv` exposes ordinary socket APIs over
+[direct shared-memory paths](network-direct.md). Device ownership and output
+access follow the [device](device-protection.md) and
+[display](display-contract.md) contracts.
 
 The table records ownership for implemented components and proposed extensions:
 
@@ -73,7 +75,7 @@ file pages and writeback; see [VM/cache contracts](vm-cache.md) and
 ownership and mapping retirement. No ordinary spinlock or retained VM pointer
 may span a storage wait.
 
-Kernel-owned storage can supply an ext2 root through `ROOT_DISK=1` or `make demo`.
+Kernel-owned storage can supply an ext4 or ext2 root through `ROOT_DISK=1` or `make demo`.
 The embedded namespace retains authenticated init, service images and recovery.
 See [writable filesystems](writable-filesystems.md) for mount and durability rules.
 

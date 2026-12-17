@@ -2,7 +2,7 @@
   "version": 1,
   "name": "tunix-appearance",
   "package_version": "0.1",
-  "package_revision": 3,
+  "package_revision": 4,
   "source": {
     "kind": "local",
     "path": "userspace/programs/appearance",

@@ -138,13 +138,15 @@ ROOT_DEMO_SSH ?= 0
 ROOT_SSH_OPTION = $(if $(filter 1,$(ROOT_DEMO_SSH)),--demo-sshd)
 ROOT_TVVT_OPTIONS = $(if $(ROOT_TVVT_PANEL),--tvvt-panel "$(ROOT_TVVT_PANEL)") $(if $(filter 1,$(ROOT_TVVT_GPU)),--tvvt-gpu)
 ROOT_SIZE_MB ?= 16384
+ROOT_FS ?= ext4
+ROOT_OPTIONS ?= rw
 ROOT_SYSTEM_PACKAGES ?=
 ROOT_SYSTEM_EXPORT = $(if $(strip $(ROOT_SYSTEM_PACKAGES)),--system-packages "$(ROOT_SYSTEM_PACKAGES)")
 .PHONY: root-image root-reset root-check root-repair
 root-image: root-programs
-	$(PYTHON) tools/root_image.py $(ROOT_IMAGE_ACTION) --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" $(ROOT_SSH_OPTION) $(ROOT_TVVT_OPTIONS) --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root") $(ROOT_SYSTEM_EXPORT)
+	$(PYTHON) tools/root_image.py $(ROOT_IMAGE_ACTION) --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --filesystem "$(ROOT_FS)" --root-options "$(ROOT_OPTIONS)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" $(ROOT_SSH_OPTION) $(ROOT_TVVT_OPTIONS) --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root") $(ROOT_SYSTEM_EXPORT)
 root-reset: root-programs
-	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" $(ROOT_SSH_OPTION) $(ROOT_TVVT_OPTIONS) --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root") $(ROOT_SYSTEM_EXPORT)
+	$(PYTHON) tools/root_image.py reset --image "$(ROOT_IMAGE)" --programs "$(BUILD_DIR)/userspace" --size-mb "$(ROOT_SIZE_MB)" --filesystem "$(ROOT_FS)" --root-options "$(ROOT_OPTIONS)" --login "$(ROOT_LOGIN_POLICY)" --network "$(ROOT_NETWORK_PROFILE)" $(ROOT_SSH_OPTION) $(ROOT_TVVT_OPTIONS) --shell "$(INIT_SHELL)" $(if $(filter 1,$(BASH)),--include-bash) $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(BUILD_DIR)/ports-root") $(ROOT_SYSTEM_EXPORT)
 root-check root-repair:
 	$(PYTHON) tools/root_image.py $(if $(filter root-repair,$@),repair,check) --image "$(ROOT_IMAGE)"
 
@@ -248,6 +250,7 @@ live-usb:
 	  HARDWARE_SURVEY=0 DIAGNOSTIC_BOOT=0 N100_HANDOFF=0 N100_NIC=0
 	$(PYTHON) tools/make_live_usb.py --kernel "$(LIVE_USB_BUILD_DIR)/kernel/tunix.elf" \
 	  --programs "$(LIVE_USB_BUILD_DIR)/userspace" $(if $(strip $(PORTS) $(TPKG_LOCK)),--packages "$(LIVE_USB_BUILD_DIR)/ports-root") \
+	  --filesystem "$(ROOT_FS)" --root-options "$(ROOT_OPTIONS)" \
 	  --output "$(LIVE_USB_IMAGE)" --size-mb "$(ROOT_SIZE_MB)" --login "$(LIVE_USB_LOGIN)" \
 	  --grub-dir "$(GRUB_EFI_DIR)" --gfxpayload "$(UEFI_GFXPAYLOAD)"
 

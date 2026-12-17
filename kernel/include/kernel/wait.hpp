@@ -34,6 +34,7 @@ public:
 
 private:
     friend struct Thread;
+    friend class Mutex; // Slow unlock publishes ownership and wakes under one queue lock.
     SpinLock lock_;
     Thread* head_ = nullptr;
     Thread* tail_ = nullptr;
@@ -83,7 +84,11 @@ public:
     void unlock();
 
 private:
-    Thread* owner_ = nullptr;
+    // As in Linux kernel/locking/mutex.c, an aligned owner pointer with
+    // no flags permits a single-CAS release. The waiter bit is conservative:
+    // a timed-out registration can leave it set until the next unlock.
+    static constexpr uintptr_t waiters = 1;
+    uintptr_t owner_ = 0;
     WaitQueue queue_;
 };
 

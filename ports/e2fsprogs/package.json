@@ -22,7 +22,6 @@
   "configure_args": [
     "--sysconfdir=/etc",
     "--disable-elf-shlibs",
-    "--disable-debugfs",
     "--disable-defrag",
     "--disable-uuidd",
     "--disable-nls",
@@ -51,6 +50,46 @@
     {
       "from": "e2fsck/e2fsck",
       "to": "usr/sbin/e2fsck",
+      "mode": "755"
+    },
+    {
+      "from": "resize/resize2fs",
+      "to": "usr/sbin/resize2fs",
+      "mode": "755"
+    },
+    {
+      "from": "misc/e2freefrag",
+      "to": "usr/sbin/e2freefrag",
+      "mode": "755"
+    },
+    {
+      "from": "debugfs/debugfs",
+      "to": "usr/sbin/debugfs",
+      "mode": "755"
+    },
+    {
+      "from": "misc/filefrag",
+      "to": "usr/sbin/filefrag",
+      "mode": "755"
+    },
+    {
+      "from": "misc/e2image",
+      "to": "usr/sbin/e2image",
+      "mode": "755"
+    },
+    {
+      "from": "misc/e2undo",
+      "to": "usr/sbin/e2undo",
+      "mode": "755"
+    },
+    {
+      "from": "misc/lsattr",
+      "to": "usr/bin/lsattr",
+      "mode": "755"
+    },
+    {
+      "from": "misc/chattr",
+      "to": "usr/bin/chattr",
       "mode": "755"
     }
   ],
@@ -84,6 +123,18 @@
       "-s",
       "e2fsck",
       "{destdir}/usr/sbin/fsck.ext2"
+    ],
+    [
+      "ln",
+      "-s",
+      "mke2fs",
+      "{destdir}/usr/sbin/mkfs.ext4"
+    ],
+    [
+      "ln",
+      "-s",
+      "e2fsck",
+      "{destdir}/usr/sbin/fsck.ext4"
     ]
   ],
   "standalone_static_feature": "recovery",
@@ -96,5 +147,6 @@
         ]
       }
     }
-  }
+  },
+  "package_revision": 5
 }

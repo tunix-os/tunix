@@ -479,13 +479,12 @@ int main(int argc, char** argv) {
     GtkWidget* stack = ui.pages = gtk_stack_new();
     gtk_box_pack_start(GTK_BOX(shell), stack, true, true, 0);
 
-    GtkWidget* header = gtk_header_bar_new();
-    gtk_header_bar_set_show_close_button(GTK_HEADER_BAR(header), true);
-    gtk_header_bar_set_title(GTK_HEADER_BAR(header), "Appearance");
     GtkWidget* switcher = gtk_stack_switcher_new();
     gtk_stack_switcher_set_stack(GTK_STACK_SWITCHER(switcher), GTK_STACK(stack));
-    gtk_header_bar_set_custom_title(GTK_HEADER_BAR(header), switcher);
-    gtk_window_set_titlebar(GTK_WINDOW(ui.window), header);
+    gtk_widget_set_halign(switcher, GTK_ALIGN_CENTER);
+    gtk_widget_set_margin_top(switcher, 8);
+    gtk_box_pack_start(GTK_BOX(shell), switcher, false, false, 0);
+    gtk_box_reorder_child(GTK_BOX(shell), switcher, 0);
 
     GtkWidget* desktop = page(stack, "desktop", "Desktop");
     GtkWidget* themes = card(desktop, "Desktop themes",

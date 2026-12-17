@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Run staged SDK applications in a disposable Tunix ext2 root, never on Linux."""
+"""Run staged SDK applications in a disposable Tunix disk root, never on Linux."""
 from qemu_platform import GUEST_MEMORY_MIB
+from functools import partial
 import argparse
 import struct
 import json
@@ -42,6 +43,8 @@ def main():
     parser.add_argument('--wave7-tools', action='store_true')
     parser.add_argument('--storage-tools', action='store_true')
     parser.add_argument('--tpkg-tools', action='store_true')
+    parser.add_argument('--root-fs', choices=root_image.FILESYSTEM_FEATURES,
+                        default=root_image.DEFAULT_FILESYSTEM)
     parser.add_argument('--transport', choices=('ahci', 'nvme'), default='ahci')
     parser.add_argument('--vendor', choices=('amd', 'intel'), default='amd')
     parser.add_argument('--vim', action='store_true')
@@ -51,6 +54,8 @@ def main():
     parser.add_argument('--vcpu-pins', default='1,2')
     parser.add_argument('--helper-cpus', default='0,8,16,24')
     args = parser.parse_args()
+    create = partial(root_image.create, filesystem=args.root_fs)
+    harness = [sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--root-fs', args.root_fs]
     if args.cache_scale is not None and not 128 <= args.cache_scale <= GUEST_MEMORY_MIB // 2:
         parser.error('the pressure fixture needs a file between 128 MiB and half the guest RAM')
     build = args.build_dir.resolve()
@@ -160,10 +165,10 @@ def main():
                         struct.pack_into('<Q', chunk, offset, base + offset)
                     stream.write(chunk)
             root = work / 'disk.img'
-            root_image.create(root, vm / 'userspace', 'busybox', login='autologin',
+            create(root, vm / 'userspace', 'busybox', login='autologin',
                               size_mb=args.cache_scale + 512,
                               fixture_files=[(probe, 'usr/bin/cache-pressure'), (payload, 'var/cache-probe')])
-            subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
+            subprocess.run([*harness, '--shell',
                             '--shell-kind', 'busybox', '--one-disk', '--sdk-smoke', '--memory-mib',
                             str(GUEST_MEMORY_MIB), '--native-product', 'cache-scale', '--root-source', root,
                             '--executables', vm / 'userspace', '--disk', vm / 'images/tunix.img',
@@ -181,9 +186,9 @@ def main():
                 overlay = Path(work) / 'packages'
                 shutil.copytree(build / 'ports-root', overlay, symlinks=True)
                 (overlay / 'etc/ssl/test-peer.pem').write_bytes(cert.read_bytes())
-                root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
+                create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                                   packages=overlay, network='user', size_mb=512)
-                subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root',
+                subprocess.run([*harness,
                     '--shell', '--shell-kind', 'busybox', '--one-disk', '--sdk-smoke',
                     '--https-tools', '--https-port', str(port), '--https-http-port', str(http_port), '--nic', '--root-source', str(root),
                     '--vcpu-pins', args.vcpu_pins, '--helper-cpus', args.helper_cpus,
@@ -205,13 +210,13 @@ def main():
             with tpkg_fixture.repository_server(work, overlay):
                 seed = work / 'registration.json'
                 system_packages = work / 'system-packages'
-                root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
+                create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                                   packages=overlay, network='user', size_mb=512, package_seed=seed,
                                   system_packages=system_packages)
                 tpkg_fixture.registration_seeds(seed, overlay / 'usr/share/tpkg-test', system_packages, vm)
-                root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
+                create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                                   packages=overlay, network='user', size_mb=512)
-                subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
+                subprocess.run([*harness, '--shell',
                                 '--shell-kind', 'busybox', '--one-disk', '--nic', '--tpkg-tools',
                                 '--transport', args.transport, '--vendor', args.vendor,
                                 '--root-source', str(root), '--executables', str(vm / 'userspace'),
@@ -225,7 +230,7 @@ def main():
             overlay = Path(work) / 'packages'
             shutil.copytree(build / 'ports-root', overlay, symlinks=True)
             userland_fixture.prepare(overlay / 'usr/share/wave3-tests')
-            root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
+            create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                               packages=overlay, size_mb=512)
     else:
         # The coreutils I/O fixture needs room for its source, copies and
@@ -233,11 +238,11 @@ def main():
         size_mb = (12288 if args.cmake_source else 3072 if native_product else
                    1024 if args.toolchain_root else
                    512 if args.coreutils or args.terminal_tools or args.vim else 256)
-        root_image.create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
+        create(root, vm / 'userspace', 'busybox', replace=True, login='autologin',
                           packages=args.toolchain_root or (None if args.toolchain_probes or args.dg_work else build / 'ports-root'),
                           fixture_files=fixtures,
                           size_mb=size_mb)
-    subprocess.run([sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
+    subprocess.run([*harness, '--shell',
                     '--shell-kind', 'busybox', *([] if args.storage_tools else ['--one-disk']),
                     '--transport', args.transport, '--vendor', args.vendor, '--sdk-smoke', '--root-source', str(root),
                     '--executables', str(vm / 'userspace'), '--disk',

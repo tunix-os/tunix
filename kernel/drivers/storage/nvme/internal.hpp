@@ -35,6 +35,7 @@ struct Pending {
     uint64_t profile_queued = 0;
     unsigned profile_bank = 0;
     block::Order::Stamp order; ///< Charged until known completion or queued cancellation.
+    const void* image = nullptr; ///< CPU-only payload retained by block::Io through ticket release.
 };
 
 /** Payload/ticket ownership is local to one namespace and hardware queue. */

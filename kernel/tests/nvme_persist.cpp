@@ -50,16 +50,19 @@ void persistence_boot() {
     for (unsigned i = 0; i < 16; ++i)
         require(scratch->super[120 + i] == (i < sizeof(label) ? uint8_t(label[i]) : 0), "filesystem label");
     ext2::Volume volume;
-    const auto opened = volume.open(slice.reader(), scratch->ext, TUNIX_ROOT_DISK);
-    if (opened)
-        KLOG(error, "nvme-persist", "ext2 admission error=%u state=%x", uint64_t(-opened),
-             uint64_t(scratch->super[58] | unsigned(scratch->super[59]) << 8));
-    require(!opened, "ext2 layout");
+    const auto format = ext2::format_hint(ext2::htree::u32(scratch->super + 96));
+    const auto* name = ext2::format_name(format);
+    const auto opened = volume.open(slice.reader(), scratch->ext, TUNIX_ROOT_DISK, format);
+    // An installed root has a private recovery preview and signed boot
+    // checker. Only that profile may continue past a dirty ext4 journal.
+    // The standalone /mnt probe has no recovery phase and stays clean-only.
+    const bool preview =
+        TUNIX_ROOT_DISK && format == ext2::Format::ext4 && opened == -TU_ENOTRECOVERABLE;
+    if (opened && !preview)
+        KLOG(error, "nvme-persist", "%s admission error=%u state=%x", name, uint64_t(-opened),
+             uint64_t(ext2::htree::u16(scratch->super + 58)));
+    require(!opened || preview, "filesystem layout");
     const auto entry = *selected;
-    // Retire frozen-reader leases before admitting the single filesystem writer.
-    slice.reset();
-    whole.reset();
-    require(allow_partition_writes(*disk, entry.first, entry.sectors), "write window");
 #if TUNIX_ROOT_DISK
     // The ordinary disk-root owner mounts after this identity gate. Require its
     // selector to name precisely the device and partition just authorized.
@@ -69,17 +72,25 @@ void persistence_boot() {
              (disk->metadata.segment == TUNIX_ROOT_SEGMENT &&
               disk->metadata.bus == uint8_t(TUNIX_ROOT_BUS) && disk->metadata.slot == TUNIX_ROOT_SLOT &&
               disk->metadata.function == TUNIX_ROOT_FUNCTION)), "root selector");
-    KLOG(info, "nvme-persist", "verified root partition=%u; bounded writes enabled",
-         uint64_t(entry.number));
+#endif
+    // Retire frozen-reader leases before admitting the single filesystem writer.
+    slice.reset();
+    whole.reset();
+    require(allow_partition_writes(*disk, entry.first, entry.sectors), "write window");
+#if TUNIX_ROOT_DISK
+    KLOG(info, "nvme-persist",
+         "verified root partition=%u; bounded writes enabled fs=%s preview=%u",
+         uint64_t(entry.number), name, uint64_t(preview));
 #else
     auto* backing = memory::allocate(sizeof(ext2::Filesystem), alignof(ext2::Filesystem));
     require(backing, "mount allocation");
     auto* fs = new (backing) ext2::Filesystem;
     vfs::Path covered;
     require(!vfs::resolve(vfs::root(), "/mnt", covered), "mountpoint");
-    require(!fs->open_writable(*disk, entry.number, true) && !fs->attach(covered), "writable mount");
+    require(!fs->open_writable(*disk, entry.number, true, format) && !fs->attach(covered),
+            "writable mount");
     KLOG(info, "nvme-persist",
-         "verified ext2 at /mnt partition=%u first=%u sectors=%u; bounded writes enabled",
+         "verified %s at /mnt partition=%u first=%u sectors=%u; bounded writes enabled", name,
          uint64_t(entry.number), entry.first, entry.sectors);
 #endif
     scratch->~Scratch();

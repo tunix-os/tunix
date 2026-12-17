@@ -99,16 +99,28 @@ static inline int tu_storage_number(const char **text, uint64_t *value)
     *text = s; *value = n; return 0;
 }
 
-/* Text is canonical (case-insensitive hex); the broker carries raw UUID
- * bytes so it can use the existing fixed-size authenticated control record. */
-static inline int tu_storage_uuid(const char* text, struct tunix_storage_service_request* r) {
+/* Selectors share the mount spelling. Send only the raw identifier in the
+ * authenticated record, never grant a client unbounded disk enumeration. */
+static inline int tu_storage_selector(const char* text, struct tunix_storage_service_request* r) {
+    if (!strncmp(text, "LABEL=", 6)) {
+        size_t length = strlen(text + 6);
+        if (!length || length > sizeof(r->slots))
+            return -1;
+        r->kind = TU_STORAGE_BROKER_LABEL_DATA;
+        r->partition = (uint32_t)length;
+        memcpy(r->slots, text + 6, length);
+        return 0;
+    }
+    int part = !strncmp(text, "PARTUUID=", 9);
+    text += part ? 9 : !strncmp(text, "UUID=", 5) ? 5 : 0;
     size_t length = strlen(text);
-    unsigned bytes = length == 36 ? 16 : length == 9 ? 4 : 0;
+    unsigned bytes = length == 36 ? 16 : part ? (length == 11 ? 5 : 0) : (length == 9 ? 4 : 0);
     if (!bytes)
         return -1;
     unsigned char* id = (unsigned char*)r->slots;
     for (unsigned i = 0; i < bytes; ++i) {
-        if ((bytes == 4 ? i == 2 : i == 4 || i == 6 || i == 8 || i == 10) && *text++ != '-')
+        if ((bytes == 4 ? i == 2 : bytes == 5 ? i == 4 : i == 4 || i == 6 || i == 8 || i == 10) &&
+            *text++ != '-')
             return -1;
         unsigned value = 0;
         for (unsigned n = 0; n < 2; ++n) {
@@ -123,7 +135,7 @@ static inline int tu_storage_uuid(const char* text, struct tunix_storage_service
         id[i] = (unsigned char)value;
     }
     r->partition = bytes;
-    r->kind = TU_STORAGE_BROKER_UUID_DATA;
+    r->kind = part ? TU_STORAGE_BROKER_PARTUUID_DATA : TU_STORAGE_BROKER_UUID_DATA;
     return 0;
 }
 static inline int tu_storage_acquire(const char *name, unsigned kind, unsigned access, int partition_only)
@@ -137,7 +149,7 @@ static inline int tu_storage_acquire(const char *name, unsigned kind, unsigned a
         goto invalid;
     p = name + 6;
     if (strncmp(p, "disk", 4)) {
-        if (kind != TU_STORAGE_BROKER_DATA || tu_storage_uuid(p, &r))
+        if (kind != TU_STORAGE_BROKER_DATA || tu_storage_selector(p, &r))
             goto invalid;
     } else {
         p += 4;

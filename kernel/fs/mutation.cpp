@@ -1,4 +1,8 @@
+#if !__STDC_HOSTED__
+#include <kernel/storage_profile.hpp>
+#endif
 #include <kernel/vfs_mutation.hpp>
+#include <kernel/file_extents.hpp>
 
 namespace kernel::vfs {
 namespace {
@@ -124,6 +128,9 @@ long create_at(const Path& base, const char* name, uint32_t mode, unsigned mask,
 
 long remove_at(const Path& base, const char* name, bool directory,
                const security::Credentials& credentials, bool confined, MountNamespace* space) {
+#if !__STDC_HOSTED__
+    storage_profile::Scope profile(storage_profile::Phase::vfs_unlink);
+#endif
     NamespaceWrite topology(space, base);
     Path p, victim;
     char leaf[TU_NAME_MAX + 1];
@@ -177,6 +184,9 @@ long link_at(const Path& base, const char* name, const Path& new_base, const cha
 
 long rename_at(const Path& base, const char* name, const Path& new_base, const char* new_name,
                const security::Credentials& credentials, bool confined, MountNamespace* space) {
+#if !__STDC_HOSTED__
+    storage_profile::Scope profile(storage_profile::Phase::vfs_rename);
+#endif
     NamespaceWrite topology(space, base, new_base);
     Path from, to, source, victim;
     char old_leaf[TU_NAME_MAX + 1], new_leaf[TU_NAME_MAX + 1];
@@ -256,7 +266,12 @@ long truncate(File& file, uint64_t size, FileSizeLimit& limit) {
     return file.operations->truncate ? file.operations->truncate(file, size, limit) : -TU_EROFS;
 }
 
-long allocate(File& file, int64_t offset, int64_t length, FileSizeLimit& limit) {
+long allocate(File& file, int64_t offset, int64_t length, FileSizeLimit& limit, unsigned mode) {
+    if (mode & ~(TU_FALLOC_FL_KEEP_SIZE | TU_FALLOC_FL_PUNCH_HOLE | TU_FALLOC_FL_ZERO_RANGE))
+        return -TU_ENOTSUP;
+    if ((mode & TU_FALLOC_FL_PUNCH_HOLE) &&
+        mode != (TU_FALLOC_FL_KEEP_SIZE | TU_FALLOC_FL_PUNCH_HOLE))
+        return -TU_EINVAL;
     if (offset < 0 || length <= 0)
         return -TU_EINVAL;
     if (length > INT64_MAX - offset)
@@ -273,7 +288,69 @@ long allocate(File& file, int64_t offset, int64_t length, FileSizeLimit& limit) 
         return -TU_ENODEV;
     if (mount_restrictions(file.entry) & mount_readonly)
         return -TU_EROFS;
-    return file.operations->allocate ? file.operations->allocate(file, offset, length, limit) : -TU_ENOTSUP;
+    return file.operations->allocate ? file.operations->allocate(file, offset, length, limit, mode)
+                                     : -TU_ENOTSUP;
+}
+
+// Linux fs/ioctl.c limits the user array to UINT_MAX bytes. Keep the
+// same interface bound without allocating an array proportional to the request.
+long file_extents(File& file, Transfer& transfer, uint64_t rights) {
+    constexpr auto required = TU_RIGHT_STAT | TU_RIGHT_READ | TU_RIGHT_IOCTL;
+    if ((rights & required) != required)
+        return -TU_EPERM;
+    if (!file.operations->extents)
+        return -TU_ENOTTY;
+    if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_WRONLY)
+        return -TU_EBADF;
+    tunix_fiemap request{};
+    if (!transfer.in(transfer.context, 0, &request, sizeof(request)))
+        return -TU_EFAULT;
+    if (!request.fm_length || request.fm_extent_count > UINT32_MAX / sizeof(tunix_fiemap_extent))
+        return -TU_EINVAL;
+    request.fm_mapped_extents = 0;
+    request.fm_reserved = 0;
+    const auto invalid = request.fm_flags & ~(TU_FIEMAP_FLAG_SYNC | TU_FIEMAP_FLAG_XATTR);
+    if (invalid) {
+        request.fm_flags = invalid;
+        return transfer.out(transfer.context, 0, &request, sizeof(request)) ? -TU_FIEMAP_EBADR
+                                                                            : -TU_EFAULT;
+    }
+    if (request.fm_flags & TU_FIEMAP_FLAG_SYNC) {
+        if (!(rights & TU_RIGHT_SYNC))
+            return -TU_EPERM;
+        if (auto error = sync(file, SyncIntent::data))
+            return error;
+    }
+    const auto start = request.fm_start;
+    const auto end =
+        request.fm_length > UINT64_MAX - start ? UINT64_MAX : start + request.fm_length;
+    FileExtents batch{start, end, bool(request.fm_flags & TU_FIEMAP_FLAG_XATTR)};
+    auto& total = request.fm_mapped_extents;
+    while (!batch.complete) {
+        const auto previous = batch.next;
+        batch.count = 0;
+        if (auto error = file.operations->extents(file, batch))
+            return error;
+        if (!batch.complete && batch.next <= previous)
+            return -TU_EIO;
+        // A destination can itself be backed by this file. Every backend
+        // lease has ended before any checked copy can fault into the VFS.
+        auto count = batch.count;
+        if (request.fm_extent_count) {
+            if (count > request.fm_extent_count - total)
+                count = request.fm_extent_count - total;
+            if (count &&
+                !transfer.out(transfer.context, sizeof(request) + total * sizeof(batch.results[0]),
+                              batch.results, count * sizeof(batch.results[0])))
+                return -TU_EFAULT;
+        }
+        if (count > UINT32_MAX - total)
+            return -TU_EOVERFLOW;
+        total += count;
+        if (request.fm_extent_count && request.fm_extent_count == total)
+            break;
+    }
+    return transfer.out(transfer.context, 0, &request, sizeof(request)) ? 0 : -TU_EFAULT;
 }
 
 long sync(File& file, SyncIntent intent) {

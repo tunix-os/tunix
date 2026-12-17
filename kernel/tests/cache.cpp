@@ -118,6 +118,38 @@ constinit Object failed{Kind::data, true,        &failed_backing, read_page,
 }
 
 void self_test() {
+    // One volume can wait indefinitely for a reader or a device while
+    // another commits. Cancellation must quiesce both pressure and timers.
+    {
+        struct Trial {
+            unsigned calls = 0;
+            thread::Completion entered, resume;
+        } slow, fast;
+
+        auto test = [](void* p) {
+            auto& t = *static_cast<Trial*>(p);
+            ++t.calls;
+            t.entered.signal();
+            require(t.resume.wait() == thread::WaitResult::ready);
+        };
+        CommitWork a, b;
+        require(a.start(&slow, test) && b.start(&fast, test));
+        constexpr uint64_t second = 1000000000;
+        a.schedule(clock::now() + 1000000);
+        a.schedule(clock::now() + 60 * second);
+        require(slow.entered.wait(clock::now() + 5 * second) == thread::WaitResult::ready);
+        b.schedule(clock::now() + 60 * second);
+        CommitWork::expedite();
+        require(fast.entered.wait(clock::now() + 5 * second) == thread::WaitResult::ready);
+        b.schedule(clock::now() + 60 * second);
+        fast.resume.signal();
+        b.retire();
+        CommitWork::expedite();
+        slow.resume.signal();
+        a.retire();
+        require(fast.calls == 1 && slow.calls == 1);
+        console::write("vfs: independent commit timers, pressure and retirement passed\n");
+    }
     // Exercise nested timing across a real park on both available CPUs. Samples
     // follow the current thread, not the CPU on which its scope was entered.
     {
@@ -320,6 +352,20 @@ void self_test() {
     fail_next_descriptor_allocation();
     require(configure(256) == -TU_ENOMEM && statistics().budget == capacity);
     require(!configure(256) && !statistics().frames);
+    // A failed radix split cannot consume the metadata reserve. An
+    // emergency entry stays findable alongside later regular insertions.
+    require(!acquire(object, 0, page));
+    page.reset();
+    fail_next_branch_allocation();
+    require(!acquire(object, 1, page));
+    page.reset();
+    require(!acquire(object, 2, page));
+    page.reset();
+    require(!acquire_resident(object, 1, page) && page.data()[0] == uint8_t(backing.value + 1));
+    require(invalidate(object, 0, 3) == -TU_EBUSY);
+    page.reset();
+    require(!invalidate(object, 0, 3) && object.references == 1);
+    reclaim(maximum_capacity);
     // A succession of retired names needs only one backing frame. Refill it
     // from the new key each time, including after the replacement clock wraps.
     for (unsigned i = 0; i < 2 * budget(); ++i) {
@@ -354,7 +400,121 @@ void self_test() {
     require(!reclaim(maximum_capacity, true)); // Demote hot to cold.
     require(reclaim(maximum_capacity, true) == 1 && object.references == 1);
     console::write("vfs: dynamic descriptor OOM, sharded hits and hot/cold refault aging passed\n");
+    // More than one writeback window, dirtied backwards over a dense
+    // range with holes. Every callback must see the matching page bytes,
+    // and logical ordering must survive a batch boundary.
+    {
+        struct Probe {
+            unsigned next = 0, calls = 0;
+        } probe;
+
+        Object vector{Kind::data, true, &probe, nullptr, nullptr, nullptr, nullptr};
+        vector.read = [](void*, uint64_t, void* out) -> long {
+            __builtin_memset(out, 0, page_size);
+            return 0;
+        };
+        vector.write = [](void*, uint64_t, const void*) -> long { return -TU_EIO; };
+        vector.flush = [](void*) -> long { return 0; };
+        vector.max_write_pages = write_io_pages;
+        vector.write_vector = [](void* p, WriteVector input) -> long {
+            auto& progress = *static_cast<Probe*>(p);
+            ++progress.calls;
+            for (unsigned i = 0; i < input.count; ++i) {
+                if (progress.next % 4 == 3)
+                    ++progress.next;
+                require(input.page(i) == progress.next &&
+                        *static_cast<const uint8_t*>(input.data(i)) == progress.next);
+                ++progress.next;
+            }
+            return 0;
+        };
+        auto dirty_reverse = [&] {
+            for (unsigned i = 200; i--;) {
+                if (i % 4 == 3)
+                    continue;
+                require(!acquire(vector, i, page));
+                page.writable()[0] = i;
+                page.reset();
+            }
+        };
+        vector.managed = true;
+        dirty_reverse();
+        // Flights walk page keys rather than insertion order. A second
+        // flight must skip pending entries while advancing past clean gaps.
+        uint64_t cursor = 0;
+        require(WritebackBatch::dense_window(vector, cursor) && !cursor);
+        {
+            WritebackBatch first, second;
+            require(!first.claim(vector, 4, &cursor) && first.count() == 3 && cursor == 4);
+            uint64_t overlap = 1;
+            require(!second.claim(vector, 4, &overlap) && second.count() == 1 &&
+                    second.page(0) == 4 && overlap == 5);
+            require(!first.capture(replacement_bytes));
+            for (unsigned i = 0; i < first.count(); ++i)
+                require(first.page(i) == i && replacement_bytes[i * page_size] == i);
+            require(!first.finish(-TU_EAGAIN) && !second.finish(-TU_EAGAIN));
+            require(vector.dirty_pages == 150 && !vector.failure);
+        }
+        // A single distant write must prevent a linear walk over a huge hole.
+        constexpr uint64_t distant = 1ull << 32;
+        require(!acquire(vector, distant, page));
+        page.writable()[0] = 1;
+        page.reset();
+        require(!WritebackBatch::dense_window(vector, cursor));
+        {
+            WritebackBatch tail;
+            cursor = distant;
+            require(!tail.claim(vector, 4, &cursor) && tail.count() == 1 &&
+                    tail.page(0) == distant && !tail.capture(replacement_bytes));
+            require(tail.finish(0) == 1);
+        }
+        require(!invalidate(vector, distant, 1));
+        // Clear the conservative dirty envelope before the ordinary drain.
+        require(!invalidate(vector, 0, 200, 0, true, true));
+        vector.managed = false;
+        dirty_reverse();
+        require(!flush(vector) && probe.next == 199 && probe.calls == 2 && !vector.dirty_pages);
+        require(!invalidate(vector, 0, 200));
+        reclaim(maximum_capacity);
+    }
     require(memory::pages.free_pages() == frames_before && !configure(capacity));
+    {
+        // Fill every ordinary slot with clean managed pages. A metadata
+        // stream can still rotate through its progress reserve. A new data
+        // miss requires its owner to return a slot, even after a clock wrap.
+        Object managed{Kind::data, false, &backing, read_page, nullptr, nullptr, nullptr};
+        managed.managed = true;
+        for (unsigned i = 0; i < capacity - metadata_reserve; ++i) {
+            require(!acquire(managed, i, page));
+            page.reset();
+        }
+        for (unsigned i = 0; i < 3 * metadata_reserve; ++i) {
+            require(!acquire(metadata, i, page));
+            page.reset();
+        }
+        require(acquire(object, capacity, page) == -TU_EAGAIN);
+        require(!invalidate(managed, 2, 1) && !acquire(object, capacity, page));
+        page.reset();
+        require(!invalidate(managed, 0, capacity) && managed.references == 1);
+        reclaim(maximum_capacity);
+        require(!statistics().frames && !statistics().resident);
+        // Cross a chunk boundary without using whole chunks. Regrowing a
+        // partially retired clock must neither lose nor duplicate a slot.
+        for (unsigned pass = 0; pass < 2; ++pass) {
+            const auto slots = capacity + 7;
+            require(!configure(slots));
+            for (unsigned i = 0; i < slots - metadata_reserve; ++i) {
+                require(!acquire(managed, i, page));
+                page.reset();
+            }
+            require(configure(capacity) == -TU_EBUSY);
+            require(!invalidate(managed, 0, slots) && managed.references == 1);
+            reclaim(maximum_capacity);
+            require(!configure(capacity));
+        }
+    }
+    console::write(
+        "vfs: managed retirement, physical replacement and partial pool resize passed\n");
     {
         Backing grouped;
         Object target{Kind::data, true, &grouped, read_page, write_page, flush_pages, nullptr};
@@ -371,9 +531,14 @@ void self_test() {
         require(!acquire_resident(target, 1, page) && page.data()[0] == original);
         page.reset();
         require(!invalidate(target, 0, 4) && target.references == 1);
-        require(!prepare_replacements(target, indices, pins, 4) && grouped.reads == reads);
-        require(acquire_resident(target, 3, page) == -TU_EAGAIN);
-        require(invalidate(target, 0, 4) == -TU_EBUSY);
+        reclaim(maximum_capacity);
+        const auto free = memory::pages.free_pages();
+        // Retain the first installed frame. The failed second assignment
+        // must return every unclaimed frame in the allocator batch.
+        fail_next_frame_allocation(1);
+        require(prepare_replacements(target, indices, pins, 4) == -TU_ENOMEM);
+        require(memory::pages.free_pages() == free - 1 && statistics().frames == 1);
+        require(!invalidate(target, 0, 4) && target.references == 1);
         const void* input[4];
         for (unsigned i = 0; i < 4; ++i) {
             auto* out = replacement_bytes + i * page_size;
@@ -381,6 +546,15 @@ void self_test() {
             for (unsigned j = 0; j < page_size; ++j)
                 out[j] = uint8_t(i * 31 + j);
         }
+        // A complete prefill is still invisible. Release without publishing
+        // and prove the previously private frames are all reclaimable.
+        require(!prepare_replacements(target, indices, pins, 4, replacement_bytes));
+        require(acquire_resident(target, 3, page) == -TU_EAGAIN && !target.dirty_pages);
+        release_replacements(pins, 4);
+        require(!invalidate(target, 0, 4) && target.references == 1);
+        require(!prepare_replacements(target, indices, pins, 4, replacement_bytes));
+        require(grouped.reads == reads && acquire_resident(target, 3, page) == -TU_EAGAIN);
+        require(invalidate(target, 0, 4) == -TU_EBUSY);
         ReplacementPin* duplicates[]{pins[0], pins[0]};
         require(publish_replacements(target, duplicates, input, 2) == -TU_EINVAL);
         target.writable = false;
@@ -395,6 +569,68 @@ void self_test() {
             page.reset();
         }
         require(!flush(target) && !invalidate(target, 0, 4) && target.references == 1);
+        {
+            ResidentBatch resident;
+            require(!acquire(target, 0, page));
+            page.reset();
+            require(resident.acquire(target, 0, 4) == -TU_EAGAIN);
+            require(!invalidate(target, 0, 1)); // Failed prefix dropped all pins.
+            for (unsigned i = 0; i < 4; ++i) {
+                require(!acquire(target, i, page));
+                page.reset();
+            }
+            require(!resident.acquire(target, 0, 4));
+            require(resident.store(0, replacement_bytes, page_size) == -TU_EINVAL);
+            require(!target.dirty_pages);
+            target.writable = false;
+            require(resident.store(1, replacement_bytes, 4 * page_size - 1) == -TU_EROFS);
+            target.writable = true;
+            require(!resident.store(1, replacement_bytes, 4 * page_size - 1));
+            require(target.dirty_pages == 4);
+            uint8_t pair[2];
+            require(!resident.read(page_size - 1, pair, sizeof(pair)));
+            require(pair[0] == replacement_bytes[page_size - 2] &&
+                    pair[1] == replacement_bytes[page_size - 1]);
+        }
+        require(!flush(target) && !invalidate(target, 0, 4) && target.references == 1);
+        {
+            // Fault-around must skip private or busy pages. A batch
+            // publication transfers the pins exactly once, in page order.
+            FramePin probe[4];
+            FramePin::try_range(target, 0, 4, 2, probe);
+            for (auto& pin : probe)
+                require(!pin);
+            for (unsigned i = 0; i < 3; ++i) {
+                require(!acquire(target, i, page));
+                page.reset();
+            }
+            require(!acquire(target, 1, page)); // current contents owner
+            FramePin::try_range(target, 0, 4, 2, probe);
+            require(probe[0] && !probe[1] && !probe[2] && !probe[3]);
+            page.reset();
+            probe[0].reset();
+            require(!acquire(target, 3, page));
+            page.reset();
+            FramePin::try_range(target, 0, 4, 1, probe);
+            require(probe[0] && !probe[1] && probe[2] && probe[3]);
+            for (auto& pin : probe)
+                pin.reset();
+            FramePin owners[4];
+            ResidentBatch batch;
+            require(!batch.acquire(target, 0, 4));
+            require(batch.writable_frames(owners, 3) == -TU_EINVAL);
+            target.writable = false;
+            require(batch.writable_frames(owners, 4) == -TU_EROFS);
+            require(!target.dirty_pages && !owners[0] && !owners[3]);
+            target.writable = true;
+            require(!batch.writable_frames(owners, 4) && target.dirty_pages == 4);
+            require(batch.writable_frames(owners, 4) == -TU_EINVAL);
+            for (unsigned i = 0; i < 4; ++i)
+                require(owners[i].physical() &&
+                        (!i || owners[i].physical() != owners[i - 1].physical()));
+            require(!flush(target) && invalidate(target, 0, 4) == -TU_EBUSY);
+        }
+        require(!invalidate(target, 0, 4) && target.references == 1);
         auto completion_limit = [](uint64_t value) {
             tunix_sysctl_request request{};
             request.version = TUNIX_SYSCTL_VERSION;
@@ -413,18 +649,23 @@ void self_test() {
             for (unsigned i = 0; i < 4; ++i)
                 require(!store(target, i * page_size, input[i], page_size));
             WritebackBatch snapshot, duplicate;
-            require(!snapshot.prepare(target, replacement_bytes, 4) && snapshot.count() == 4);
-            require(duplicate.prepare(target, replacement_bytes, 4) == -TU_EAGAIN);
+            require(!snapshot.claim(target, 4) && snapshot.count() == 4);
+            require(duplicate.claim(target, 4) == -TU_EAGAIN);
+            require(snapshot.capture(nullptr) == -TU_EINVAL);
+            require(!snapshot.finish(-TU_EAGAIN) && target.dirty_pages == 4);
+            require(!snapshot.claim(target, 4) && !snapshot.capture(replacement_bytes));
+            require(snapshot.capture(replacement_bytes) == -TU_EINVAL);
             require(invalidate(target, 0, 4) == -TU_EBUSY);
             // Completion may clean only the version copied into its private snapshot.
             const uint8_t redirty = 123;
             require(!store(target, page_size, &redirty, 1));
             snapshot.finish(0);
             require(target.dirty_pages == 1);
-            require(!snapshot.prepare(target, replacement_bytes, 4) && snapshot.count() == 1);
+            require(!snapshot.claim(target, 4) && !snapshot.capture(replacement_bytes) &&
+                    snapshot.count() == 1);
             snapshot.finish(-TU_EAGAIN);
             require(target.dirty_pages == 1 && !target.failure);
-            require(!snapshot.prepare(target, replacement_bytes, 4));
+            require(!snapshot.claim(target, 4) && !snapshot.capture(replacement_bytes));
             target.context = &snapshot;
             target.completion_clean = true;
             target.drain_async_write = [](void* p, unsigned& completed) -> long {
@@ -910,6 +1151,17 @@ void self_test() {
             return index == 1 && *static_cast<bool*>(p) ? -TU_EIO : 0;
         },
         nullptr);
+    // The one interval can contain holes. Interior protection must keep
+    // both distant writable edges enrolled until the last alias is safe.
+    batched.remember_writable(12, 1);
+    batched.remember_writable(5, 2);
+    require(batched.writable_first == 5 && batched.writable_end == 13);
+    require(!batched.protect_writes(4, 2) && batched.writable_first == 6);
+    require(!batched.protect_writes(9, 2) && batched.writable_first == 6 &&
+            batched.writable_end == 13);
+    require(!batched.protect_writes(12, UINT64_MAX) && batched.writable_end == 12);
+    require(!batched.protect_writes(UINT64_MAX, 1) && batched.writable_link);
+    require(!domain->revoke_writers() && !batched.writable_link && !domain->writable_sources);
     require(warm(batched.cache, 0, 3) == -TU_EIO && !domain->pages);
     reject_range = false;
     require(!warm(batched.cache, 0, 3) && domain->pages == 3);
@@ -1029,6 +1281,17 @@ void self_test() {
     require(!prepared.prepare_write(1, 3 * page_size - 2, file_pages::WritePolicy::replace_pages));
     require(probe.singles == singles + 2 && probe.ranges == ranges);
     domain->unlock();
+    {
+        file_pages::WriteBatch append;
+        const auto refs = prepared.cache.references;
+        append.prefill_append(prepared, prepared.size - 1, replacement_bytes, page_size);
+        require(!append.prepaid);
+        append.prefill_append(prepared, prepared.size, replacement_bytes, page_size);
+        require(append.prepaid == 1 && prepared.cache.references == refs + 1);
+        require(acquire_resident(prepared.cache, 3, page) == -TU_EAGAIN);
+        append.cancel_append();
+        require(!append.prepaid && prepared.cache.references == refs);
+    }
     prepared.destroy();
     require(prepared.cache.references == 1);
     console::write("vfs: cold write preparation batches reads and preserves fallback passed\n");

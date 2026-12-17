@@ -21,10 +21,12 @@ backing.
 
 ## Disk formats and booting from disk
 
+- @subpage md_docs_2ext4 "ext4 disk layout, journaling and recovery"
+- @subpage md_docs_2ext4-validation "ext4 interoperability and performance"
 - @subpage md_docs_2ext2 "ext2"
 - @subpage md_docs_2fat32 "FAT32"
 - @subpage md_docs_2writable-filesystems "Writable filesystems and disk root"
-- @subpage md_docs_2disk-exec "Executables from ext2"
+- @subpage md_docs_2disk-exec "Executables from ext4 and ext2"
 
 ## Reproducing and interpreting measurements
 

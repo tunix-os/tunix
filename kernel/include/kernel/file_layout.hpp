@@ -3,16 +3,20 @@
 #include <tunix/abi.h>
 
 namespace kernel::file_pages {
+/// Byte size of the logical page shared by buffered I/O, faults and range edits.
+inline constexpr unsigned page_bytes = 4096;
+
 /** Allocated disk slices of one logical 4-KiB regular-file page. Holes have no
  * extent. Offsets are partition-relative; bytes include the allocated EOF tail.
  * The geometry admission rule makes every extent independently sector writable. */
-struct Layout {
+struct LayoutView {
     struct Extent {
         uint64_t disk = 0;   ///< Partition-relative byte address, not a media LBA.
         unsigned offset = 0; ///< Byte offset within the logical 4-KiB page.
         unsigned bytes = 0;  ///< Sector-aligned allocated length; gaps represent holes.
-    } extents[8]{};
+    };
 
+    const Extent* extents = nullptr; ///< Borrowed until the owning layout is changed or retired.
     unsigned count = 0; ///< Initialized extents, ordered by nonoverlapping logical offset.
 
     /** Clear only bytes that successful extent reads will not supply. Caller
@@ -28,23 +32,31 @@ struct Layout {
                 __builtin_memset(out + cursor, 0, e.offset - cursor);
             cursor = e.offset + e.bytes;
         }
-        if (cursor < 4096)
-            __builtin_memset(out + cursor, 0, 4096 - cursor);
+        if (cursor < page_bytes)
+            __builtin_memset(out + cursor, 0, page_bytes - cursor);
     }
 
     /// Keep each sector of other mapped to the same logical byte offset.
     /// Additions can fill holes without withdrawing a resident translation.
-    bool preserves_storage(const Layout& other, unsigned prefix = 4096) const {
+    bool preserves_storage(LayoutView other, unsigned prefix = page_bytes) const {
         return compare_storage(other, prefix, false);
     }
 
     /// Compare sector ownership, independent of how adjacent extents are merged.
-    bool same_storage(const Layout& other) const { return compare_storage(other, 4096, true); }
+    bool same_storage(LayoutView other) const {
+        return compare_storage(other, page_bytes, true);
+    }
 
 private:
-    bool compare_storage(const Layout& other, unsigned prefix, bool exact) const {
+    bool compare_storage(LayoutView other, unsigned prefix, bool exact) const {
         if (!valid() || !other.valid())
             return false;
+        // The entire page is the common case. Equal logical slices can
+        // compare disk addresses directly without expanding sector by sector.
+        if (exact && count == 1 && other.count == 1)
+            return extents[0].disk == other.extents[0].disk &&
+                   extents[0].offset == other.extents[0].offset &&
+                   extents[0].bytes == other.extents[0].bytes;
         for (unsigned offset = 0; offset < prefix; offset += 512) {
             uint64_t left = UINT64_MAX, right = UINT64_MAX;
             for (unsigned i = 0; i < count; ++i)
@@ -64,13 +76,14 @@ public:
     /// Reject overlapping logical slices, duplicate physical blocks and overflow
     /// before publishing any ownership mask. Holes and fragmented extents are valid.
     bool valid() const {
-        if (count > 8)
+        if ((count && !extents) || count > page_bytes / 512)
             return false;
         unsigned end = 0;
         for (unsigned i = 0; i < count; ++i) {
             const auto& e = extents[i];
-            if (!e.bytes || e.offset < end || e.offset >= 4096 || e.bytes > 4096 - e.offset ||
-                e.disk % 512 || e.offset % 512 || e.bytes % 512 || e.disk > UINT64_MAX - e.bytes)
+            if (!e.bytes || e.offset < end || e.offset >= page_bytes ||
+                e.bytes > page_bytes - e.offset || e.disk % 512 || e.offset % 512 ||
+                e.bytes % 512 || e.disk > UINT64_MAX - e.bytes)
                 return false;
             end = e.offset + e.bytes;
             for (unsigned j = 0; j < i; ++j)
@@ -79,6 +92,34 @@ public:
                     return false;
         }
         return true;
+    }
+};
+
+/// Temporary mapping result. Each addressable 512-byte sector can map
+/// independently. Resident pages keep only the slices actually described.
+struct Layout {
+    using Extent = LayoutView::Extent;
+    Extent extents[page_bytes / 512]{};
+    unsigned count = 0;
+
+    LayoutView view() const {
+        return {extents, count};
+    }
+
+    bool valid() const {
+        return view().valid();
+    }
+
+    void clear_holes(void* destination) const {
+        view().clear_holes(destination);
+    }
+
+    bool preserves_storage(const Layout& other, unsigned prefix = page_bytes) const {
+        return view().preserves_storage(other.view(), prefix);
+    }
+
+    bool same_storage(const Layout& other) const {
+        return view().same_storage(other.view());
     }
 };
 
@@ -92,8 +133,7 @@ struct Ownership {
 };
 
 /// Build at most eight physical owners; failure publishes nothing to an index.
-inline bool ownership(const Layout& layout, uint64_t base, Ownership (&owners)[8],
-                      unsigned& count) {
+inline bool ownership(LayoutView layout, uint64_t base, Ownership (&owners)[8], unsigned& count) {
     count = 0;
     if (base % 512 || !layout.valid())
         return false;
@@ -101,14 +141,19 @@ inline bool ownership(const Layout& layout, uint64_t base, Ownership (&owners)[8
         const auto& extent = layout.extents[e];
         if (base > UINT64_MAX - extent.disk - extent.bytes)
             return false;
+        if (extent.bytes == page_bytes && !((base + extent.disk) % page_bytes)) {
+            owners[0] = {(base + extent.disk) / page_bytes, 0xff, {0, 1, 2, 3, 4, 5, 6, 7}};
+            count = 1;
+            return true; // valid() proves that no other slice overlaps this full page.
+        }
         for (unsigned i = 0; i < extent.bytes; i += 512) {
             const auto absolute = base + extent.disk + i;
             unsigned slot = 0;
-            while (slot < count && owners[slot].page != absolute / 4096)
+            while (slot < count && owners[slot].page != absolute / page_bytes)
                 ++slot;
             if (slot == count)
-                owners[count++] = {absolute / 4096, 0, {}};
-            const unsigned sector = (absolute % 4096) / 512;
+                owners[count++] = {absolute / page_bytes, 0, {}};
+            const unsigned sector = (absolute % page_bytes) / 512;
             owners[slot].mask |= 1u << sector;
             owners[slot].offsets[sector] = (extent.offset + i) / 512;
         }
@@ -116,14 +161,34 @@ inline bool ownership(const Layout& layout, uint64_t base, Ownership (&owners)[8
     return true;
 }
 
+inline bool ownership(const Layout& layout, uint64_t base, Ownership (&owners)[8],
+                      unsigned& count) {
+    return ownership(layout.view(), base, owners, count);
+}
+
 /** Complete private replacement for one logical page. The filesystem resolves
  * storage and preserves untouched bytes before publication; VM owns residency.
  * EOF tails and holes must be initialized, never copied from uninitialized RAM. */
 struct WritePage {
+    // Keep one private edit small enough for prompt publication. A write
+    // starting inside a page may also repair a preceding partial EOF page.
+    static constexpr unsigned payload_pages = 16;
+    static constexpr unsigned batch_pages = payload_pages + 2;
+
     uint64_t page = 0;
-    unsigned valid = 4096; ///< Initialized prefix; remaining bytes are zero.
+    unsigned valid = page_bytes; ///< Initialized prefix; remaining bytes are zero.
+    /// The publishing transaction also owns a snapshot of every allocated slice.
+    /// Writeback must complete that transaction before releasing a dirty page.
+    bool captured = false;
     Layout layout;
-    uint8_t data[4096];
+    /// Optional immutable complete page, pinned by the writer through finish().
+    /// A caller may lend its checked kernel buffer, never a userspace pointer.
+    const uint8_t* borrowed = nullptr;
+    uint8_t data[page_bytes];
+
+    const uint8_t* bytes() const {
+        return borrowed ? borrowed : data;
+    }
 };
 
 /** A contiguous logical byte range, including explicit holes. Disk offsets are

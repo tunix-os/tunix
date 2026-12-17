@@ -26,6 +26,11 @@ enum class Error : uint8_t {
     no_memory
 };
 
+/** How a single completed write can become persistent. Flush is the
+ * conservative default. FUA orders only the named write on its own media.
+ * An explicit fence is still required for earlier writes. */
+enum class WritePersistence : uint8_t { flush, fua, nonvolatile };
+
 /** Device-published bounds used before any request reaches DMA preparation. */
 struct Geometry {
     uint64_t sectors;      ///< Addressable logical sectors, not bytes.
@@ -33,6 +38,10 @@ struct Geometry {
     uint32_t max_sectors;  ///< Maximum sectors in one admitted request.
     bool writable;         ///< Whether mutation is admitted for this device.
     bool flush;            ///< Whether the transport implements an explicit flush.
+    WritePersistence persistence = WritePersistence::flush;
+    /// Ordinary tickets per hardware submission queue. Zero lets a serial
+    /// transport overlap staging and completion using the small inline list.
+    unsigned queue_depth = 0;
 };
 
 /**
@@ -45,6 +54,7 @@ struct Request {
     uint32_t sectors;
     uint64_t bytes;
     Service service = Service::ordinary;
+    bool fua = false; ///< Force Unit Access on a supported write, never an ordering fence.
 };
 
 /** Check geometry, size, range and policy without acquiring memory or DMA pins. */

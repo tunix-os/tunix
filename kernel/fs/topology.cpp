@@ -44,9 +44,14 @@ MountView* MountTopology::drain() {
     return retired;
 }
 
-Mount* MountTopology::backing_at_least(uintptr_t address) const {
+MountView* MountTopology::view_by_backing_at_least(uintptr_t address) const {
     const auto* found = backings_.lower_bound(key(address));
-    return found ? static_cast<MountView*>(found->object)->backing : nullptr;
+    return found ? static_cast<MountView*>(found->object) : nullptr;
+}
+
+Mount* MountTopology::backing_at_least(uintptr_t address) const {
+    auto* view = view_by_backing_at_least(address);
+    return view ? view->backing : nullptr;
 }
 
 Mount* MountTopology::backing_at_most(uintptr_t address) const {

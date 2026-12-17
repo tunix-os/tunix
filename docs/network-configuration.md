@@ -112,7 +112,7 @@ timers. The code is written for Tunix.
 
 ## Persistent policy and commands
 
-Fresh ext2 roots normally contain an automatic loopback stanza and a commented
+Fresh disk roots normally contain an automatic loopback stanza and a commented
 static example. `make demo` defaults to QEMU NAT and puts the default NIC in
 DHCP mode. QEMU normally supplies 10.0.2.15/24, gateway 10.0.2.2 and DNS 10.0.2.3.
 `DEMO_DHCP=0` generates the same addresses as static policy. Ordinary NAT
@@ -151,7 +151,7 @@ as sealed record vectors. Live inspection is paged. Shell hooks, includes and un
 - `ip route add|del PREFIX|default [via GATEWAY] dev NAME [metric N]` edits routes.
 - `ip neigh flush` clears all admitted owner caches; learned neighbors are not policy.
 
-All commands are installed in both embedded recovery and fresh ext2 roots. This is
+All commands are installed in both embedded recovery and fresh disk roots. This is
 a native `ip` subset, not an iproute2 command-line compatibility promise. On-link
 source selection and strong-host receive rules are in [Internet layer](network-internet.md).
 
@@ -270,7 +270,7 @@ confinement, nonroot refusal, stale generations, alias/busy removal, repeated ow
 barriers, installed `ip` execution and stale handles after service retirement.
 
 `test-busybox-default` exercises a zero-NIC shell and live loopback edits.
-`test-busybox-root[-uefi]` runs installed ext2 `ifquery`, `ifup`, `ifdown` and `ip`.
+`test-busybox-root[-uefi]` runs the installed `ifquery`, `ifup`, `ifdown` and `ip`.
 `test-network-configuration-root` additionally observes the real production recovery
 interval expire; it takes about two minutes. That test proves startup/reporting and
 clock progression, not external packet delivery. Protocol wire behavior and ID boundary

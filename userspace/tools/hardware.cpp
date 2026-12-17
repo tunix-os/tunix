@@ -71,7 +71,10 @@ void cpu_record(tunix_cpu_record r, const tunix_cpu_detail& d, bool json) {
 }
 
 const char* filesystem_name(unsigned type) {
-    return type == TU_FS_EXT2 ? "ext2" : type == TU_FS_FAT32 ? "fat32" : "?";
+    return type == TU_FS_EXT4    ? "ext4"
+           : type == TU_FS_EXT2  ? "ext2"
+           : type == TU_FS_FAT32 ? "fat32"
+                                 : "?";
 }
 
 void block_record(const tunix_block_record& r, tunix_block_detail detail, const tunix_block_media& media,

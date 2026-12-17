@@ -47,6 +47,10 @@ struct flock {
 #define AT_SYMLINK_NOFOLLOW 0x100
 #define AT_EACCESS 0x200
 
+#define FALLOC_FL_KEEP_SIZE TU_FALLOC_FL_KEEP_SIZE
+#define FALLOC_FL_PUNCH_HOLE TU_FALLOC_FL_PUNCH_HOLE
+#define FALLOC_FL_ZERO_RANGE TU_FALLOC_FL_ZERO_RANGE
+
 #define POSIX_FADV_NORMAL TU_FADV_NORMAL
 #define POSIX_FADV_RANDOM TU_FADV_RANDOM
 #define POSIX_FADV_SEQUENTIAL TU_FADV_SEQUENTIAL
@@ -59,6 +63,8 @@ extern "C" {
 #endif
 int posix_fadvise(int, off_t, off_t, int);
 int posix_fallocate(int, off_t, off_t);
+/// File ranges use byte offsets. Returns -1 and sets errno on failure.
+int fallocate(int fd, int mode, off_t offset, off_t length);
 #ifdef __cplusplus
 }
 #endif

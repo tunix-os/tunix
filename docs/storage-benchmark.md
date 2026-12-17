@@ -1,44 +1,83 @@
 # Storage-only measurements
 
-The [final qualification and peer comparison](#follow-up-stage-5-qualification-and-peer-refresh)
-is the current baseline. Earlier sections retain chronological measurements and
-their limits; they do not describe current implementation gaps.
+Use the [ext4 comparison](ext4-validation.md) for the current image default.
+The [ext2 qualification](#follow-up-stage-5-qualification-and-peer-refresh)
+and earlier entries record their own configurations and dates.
 
-`fsbench NEW_FILE MiB [overwrite|remove|orphan|truncate|read|profile]` creates a fresh file exclusively (1 through 4096 MiB),
-writes a deterministic offset-dependent pattern in 64-KiB calls, fsyncs, and
-reads/verifies every byte twice. It explicitly synchronizes the parent directory
-after namespace changes and the file after truncate, outside the reported
-operation timings. It retains the file even on failure for diagnosis.
+`fsbench NEW_FILE MiB` takes a positive size in MiB. It creates a fresh file,
+writes a deterministic offset-dependent pattern in 64 KiB calls, calls
+`fsync` and verifies every byte twice. It syncs the parent directory after
+namespace changes and the file after truncate, outside the operation timings.
+Each 512-byte record ends with its absolute 64-bit byte offset, masked
+along with the payload on overwrite. This detects swapped sectors and
+offset wrap. Regenerate files made before these tags when using `read`.
+Failed runs leave the output in place for diagnosis.
+
+| Optional mode | Work measured |
+| --- | --- |
+| `read` | Open an existing pattern file for two verification passes. |
+| `overwrite` or `profile` | Overwrite with a different pattern, sync and verify again. Profiling adds CPU breakdowns and an unverified third read per phase. |
+| `remove`, `orphan` or `truncate` | Reclaim through unlink, final close or shrinking to zero. |
+| `mixed` | Random page writes and reads, mapped access, synchronized appends, metadata operations and alternating mapped stores with `pwrite` on the same file. |
+| `parallel N` or `parallel-sync N` | Run N streams with a shared start gate. The latter syncs each 4 KiB write. The direct command takes MiB **per stream**. |
+
+Sequential I/O uses signed 64-bit file offsets. Mixed and parallel-sync
+workloads also use 32-bit page indices. Choose sizes that fit the guest
+volume and host scratch space. Worker creation respects the process limit.
 Existing files are never opened for modification.
 
-`profile` adds overwrite,
-per-operation user/kernel CPU accounting and a third read without verification
-in each phase. See [the original 4-GiB investigation](storage-gap.md) for historical
-results and controls. `read` opens an existing
-pattern file read-only and runs two verification passes without writing. The optional `overwrite`
-argument adds a second write/fsync/read cycle to the file this invocation created,
-using a different byte pattern.
+See [the original 4 GiB investigation](storage-gap.md) for historical
+results and controls.
 
-`write_ns` includes pattern generation;
+`write_ns` includes pattern generation.
 `durable_ns` includes final fsync. `read_verify_ns` includes validation CPU time.
 Pass numbers do not assert cold/warm residency. Small cache-resident cases and
 files larger than cache must be distinguished when interpreting results.
 
 ## Running the storage benchmark
 
-`make -j32 benchmark-storage IOMMU_TEST_VENDOR=amd` uses disposable ext2 root
+`make -j32 benchmark-storage IOMMU_TEST_VENDOR=amd` uses disposable ext4 root
 images, two sequential 8-MiB files, three paired read-only runs on those files,
 a 2-MiB create/overwrite case, two concurrent
 2-MiB files, exact offline readback and e2fsck. The 9950X
-fixture pins vCPUs 1/2 and helpers 0/8/16/24; it is not portable to the N100's CPU
-numbering. Run without concurrent builds/stress or other performance VMs. Override
+fixture pins vCPUs 1/2 and helpers 0/8/16/24. Check the topology before
+reusing these numbers on another host. Run without concurrent builds/stress or other performance VMs. Override
 `STORAGE_BENCH_OUTPUT` to preserve each result.
+
+For the [ext4 matrix](ext4-validation.md), set `ROOT_OPTIONS` to choose a
+data mode or `ROOT_FS=ext2` to compare the older filesystem. For a matching
+Linux guest, select both the image format and the Linux filesystem driver.
+Set `STORAGE_PEER_DATA` to `ordered`, `writeback` or `journal`. FreeBSD uses ext2.
+
+The Linux comparison and `test-ext4-linux` build an initramfs locally.
+Install a static `/bin/busybox`, `cpio`, `modprobe` and the decompressor
+for the guest's modules. The benchmark also links the host C++ runtime
+statically. The default kernel is `/boot/vmlinuz-$(uname -r)`. The current
+user needs read access to this file and its modules. Use
+`STORAGE_PEER_KERNEL=/path/to/vmlinuz-VERSION` to select another build.
+The filename supplies the module version. If serial, AHCI, SCSI disk,
+NVMe and ext4 support are all built in, `STORAGE_PEER_BUILTIN=1` skips
+module discovery. Linux must support fast commits for the replay test.
+
+```sh
+make -j32 benchmark-storage-linux STORAGE_PEER_FORMAT=ext4 STORAGE_PEER_FS=ext4 \
+  STORAGE_PEER_DATA=ordered STORAGE_BENCH_TRANSPORT=nvme STORAGE_BENCH_LARGE=512
+```
+
+| Setting | Workload |
+| --- | --- |
+| `STORAGE_BENCH_MIXED=1` | Include random, mapped, metadata and synchronization workloads. |
+| `STORAGE_BENCH_STREAMS=N` | Divide `STORAGE_BENCH_LARGE` MiB evenly across N concurrent streams. |
+| `STORAGE_BENCH_SYNC4K=1` | Sync each 4 KiB edit in the concurrent stream test. |
+| `STORAGE_BENCH_VOLUME_MIB=N` | Set a common minimum filesystem size on both guests. Compare the reported block counts and journal sizes. Small fast logs require more frequent full commits. |
+| `STORAGE_BENCH_MEMORY_MIB=N` | Override guest RAM. Use small values only for deliberate pressure. |
+| `STORAGE_BENCH_PREALLOC=1` | Back guest RAM at launch to exclude host first-touch cost. |
 
 `STORAGE_BENCH_TRANSPORT=nvme`
 selects NVMe and passes the matching root-transport selection to the image build.
 `STORAGE_BENCH_LARGE=160` adds a 160-MiB file and expands the disposable
-root image, exercising allocation beyond one ext2 block group and the cache
-budget. Compare its timings separately from the default 128-MiB image.
+root image, exercising allocation beyond one block group. The builder sizes
+the volume from the installed payload and the simultaneous working set.
 Serial, launch commands, affinity verification, image hashes and offline checks
 remain under the output directory. No external network or host block device is
 used by fsbench.
@@ -60,9 +99,9 @@ Ext2 allocation diagnostics still require kernel instrumentation/debugger access
 
 ## Baseline results
 
-The initial V0 measurements below established a baseline. Controlled cold-cache
-reads, random I/O and explicit latency histograms remain separate workload extensions;
-later failure/recovery coverage is recorded with each qualified implementation.
+The initial V0 measurements below established a baseline. The newer
+`mixed` workload measures random I/O, mapped access and synchronized
+append percentiles separately. Neither mode guarantees a cold cache.
 No throughput claim may omit the final fence or compare differing QEMU host-cache
 policies. Host fsbench tests qualify patterns and refusal behavior, not storage
 performance. Generic cache ownership tests execute against production code in

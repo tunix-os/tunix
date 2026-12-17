@@ -1,7 +1,7 @@
 # Optional observation source adapters
 
 `make compat-observe` builds `libtunix-observe.so` and `.a`. The DSO is available
-in embedded /lib and newly created ext2 roots, but is loaded only on request.
+in embedded /lib and newly created disk roots, but is loaded only on request.
 Existing persistent roots are preserved; the copy in `/recovery/lib` is available
 after booting an updated kernel. Installing an updated /lib into an existing
 root remains an explicit maintenance action.
@@ -176,7 +176,7 @@ private clones, closes old directories with EIO and preserves completed snapshot
 Explicit supervisor restart retargets only its connection directory; consumers
 request fresh views, and stale paths never retarget.
 
-Fresh ext2 roots include the anchors, launcher, provider and BusyBox `sysctl`.
+Fresh disk roots include the anchors, launcher, provider and BusyBox `sysctl`.
 Existing root disks are deliberately preserved. For an older root, create `/proc`
 and `/sys` directories explicitly, then use `/recovery/bin/compat-run` with
 `/recovery/bin/sysctl` (or copy the desired commands into `/bin`). Controlled launch

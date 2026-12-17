@@ -57,6 +57,10 @@ int main() {
     nvme::NamespaceIdentity ns;
     assert(nvme::identify_namespace(bytes, sizeof(bytes), controller, ns));
     assert(ns.geometry.sector_bytes == 512 && ns.geometry.max_sectors == nvme::max_transfer / 512);
+    assert(ns.geometry.persistence == block::WritePersistence::fua);
+    controller.volatile_cache = false;
+    assert(nvme::identify_namespace(bytes, sizeof(bytes), controller, ns));
+    assert(ns.geometry.persistence == block::WritePersistence::nonvolatile);
     for (unsigned shift = 10; shift <= 11; ++shift) {
         bytes[130] = shift;
         assert(nvme::identify_namespace(bytes, sizeof(bytes), controller, ns));
@@ -139,6 +143,15 @@ int main() {
     assert(cmd.words[0] == 0x12340001 && cmd.words[1] == 91);
     assert(cmd.words[6] == 4096 && cmd.words[7] == 1 && cmd.words[8] == 0 && cmd.words[9] == 1);
     assert(cmd.words[10] == 0x23456789 && cmd.words[11] == 1 && cmd.words[12] == 127);
+    block::Request sealed{block::Operation::write, 0, 128, 65536, block::Service::writeback, true};
+    assert(block::validate(geometry, sealed) == block::Error::unsupported);
+    geometry.persistence = block::WritePersistence::fua;
+    assert(nvme::encode_io(91, 1, geometry, sealed, data, cmd));
+    assert(cmd.words[12] == ((1u << 30) | 127u));
+    sealed.operation = block::Operation::read;
+    assert(!nvme::encode_io(91, 1, geometry, sealed, data, cmd));
+    assert(block::validate(geometry, {block::Operation::flush, 0, 0, 0, block::Service::ordinary,
+                                      true}) == block::Error::invalid);
     assert(!nvme::encode_io(UINT32_MAX, 1, geometry, {block::Operation::flush, 0, 0, 0}, {}, cmd));
     assert(nvme::encode_io(91, 1, geometry, {block::Operation::flush, 0, 0, 0}, {}, cmd));
     assert(cmd.words[0] == 0x10000 && !cmd.words[6] && !cmd.words[10] && !cmd.words[12]);

@@ -1337,13 +1337,33 @@ test-fat32-io test-fat32-io-uefi: fat32-images
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --disk "$(BUILD_DIR)/fat32/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/fat32/results"
 
+# Compile the shared ext2/ext4 engine once under both sanitizers. The
+# unsanitized large-file benchmark below consumes the same source list.
+EXT_FS_SOURCES := $(addprefix kernel/fs/,ext2.cpp ext2_index.cpp ext2_hash.cpp ext2_htree.cpp \
+    posix_acl.cpp ext_attributes.cpp ext2_mutation.cpp ext2_index_mutation.cpp ext4.cpp ext4_read.cpp \
+    ext4_mutation.cpp ext4_extents.cpp ext4_placement.cpp ext4_journal.cpp ext4_fast_commit.cpp)
+EXT_FS_HEADERS := $(wildcard kernel/include/kernel/ext[24]*.hpp) kernel/include/kernel/posix_acl.hpp \
+    kernel/include/kernel/ext_bitmap.hpp kernel/include/kernel/file_layout.hpp \
+    include/tunix/file_attributes.h include/tunix/fiemap.h kernel/include/kernel/file_extents.hpp \
+    include/tunix/file_range.h include/tunix/xattr.h kernel/include/kernel/xattr.hpp
+EXT_FS_OBJECTS := $(patsubst kernel/fs/%.cpp,$(BUILD_DIR)/tests/ext-fs/%.o,$(EXT_FS_SOURCES))
+EXT_FS_TESTS := $(addprefix $(BUILD_DIR)/tests/,ext2_test ext2_mutation_test ext2_index_test \
+    ext2_concurrency_test ext4_test ext4_ranges_test ext4_wide_test ext4_placement_test)
+EXT_FS_FLAGS := -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -Ikernel/include -Iinclude \
+    -fno-pie -fsanitize=address,undefined -fno-sanitize-recover=all
+
+-include $(EXT_FS_OBJECTS:.o=.d)
+$(BUILD_DIR)/tests/ext-fs/%.o: kernel/fs/%.cpp mk/tests.mk
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) $(EXT_FS_FLAGS) -MMD -MP -c "$<" -o "$@"
+$(BUILD_DIR)/tests/ext4_test $(BUILD_DIR)/tests/ext4_ranges_test: tests/ext4_disk.hpp
+$(EXT_FS_TESTS): $(BUILD_DIR)/tests/%: tests/%.cpp $(EXT_FS_OBJECTS) $(EXT_FS_HEADERS)
+	$(HOST_CXX) $(EXT_FS_FLAGS) -no-pie $(filter %.cpp,$^) $(EXT_FS_OBJECTS) -o "$@"
+
 .PHONY: test-ext2
 test-ext2: $(BUILD_DIR)/tests/ext2_test $(BUILD_DIR)/kernel/fs/ext2.o $(BUILD_DIR)/kernel/fs/posix_acl.o
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ext2_fixture.py "$(BUILD_DIR)/tests/ext2"
 	@set -e; for block in 1024 2048 4096 128; do "$(BUILD_DIR)/tests/ext2_test" "$(BUILD_DIR)/tests/ext2/$$block/ext2.raw"; done
-$(BUILD_DIR)/tests/ext2_test: tests/ext2_test.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2.hpp kernel/include/kernel/ext2_htree.hpp kernel/include/kernel/posix_acl.hpp
-	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/ext2_test.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp -o "$@"
 
 .PHONY: ext2-images test-ext2-io test-ext2-io-uefi
 ext2-images: check-qemu
@@ -1379,9 +1399,6 @@ test-ext2-mutation: test-ext2 $(BUILD_DIR)/tests/ext2_mutation_test $(BUILD_DIR)
 	  e2fsck -fn "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw.full"; \
 	  $(PYTHON) tools/ext2_mutation_check.py "$(BUILD_DIR)/tests/ext2/$$block/mutated.raw"; \
 	done
-$(BUILD_DIR)/tests/ext2_mutation_test: tests/ext2_mutation_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2.hpp kernel/include/kernel/ext2_mutation.hpp kernel/include/kernel/ext2_htree.hpp
-	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/ext2_mutation_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp -o "$@"
 
 .PHONY: test-rtc
 test: test-rtc
@@ -1391,11 +1408,17 @@ $(BUILD_DIR)/tests/rtc_test: tests/rtc_test.cpp kernel/include/kernel/rtc.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include "$<" -o "$@"
 
-.PHONY: ext2-write-images test-ext2-write test-ext2-write-uefi
+.PHONY: ext2-write-images test-ext2-write test-ext2-write-uefi test-ext4-write test-ext4-write-uefi
 ext2-write-images: check-qemu
 	$(MAKE) disk disk-uefi userspace privileged-programs check-gpr BUILD_DIR="$(BUILD_DIR)/ext2-write" EXT2_WRITE_TEST=1 EXT2_TEST=1 AHCI_BOOT=1 AHCI_TEST=1 IOMMU_BOOT=1 IOMMU_LAB=0 IOMMU_USER_LAB=0 PCI_RESOURCES=0 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
-test-ext2-write test-ext2-write-uefi: ext2-write-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2-write --ext2-block-bytes "$(or $(EXT2_BLOCK_BYTES),1024)" $(if $(filter 1,$(EXT2_INDEXED)),--ext2-indexed) --nic \
+# Share the guest workload and the historical low-level fixture argument names.
+# The normal ext4 profile uses an indexed 4 KiB volume, like the desktop.
+EXT4_BLOCK_BYTES ?= $(or $(EXT2_BLOCK_BYTES),4096)
+EXT4_INDEXED ?= $(or $(EXT2_INDEXED),1)
+test-ext4-write test-ext4-write-uefi: EXT_WRITE_ARGS = --root-fs ext4 --ext4-data "$(or $(EXT4_DATA),ordered)" --ext2-block-bytes "$(EXT4_BLOCK_BYTES)" $(if $(filter 1,$(EXT4_INDEXED)),--ext2-indexed)
+test-ext2-write test-ext2-write-uefi: EXT_WRITE_ARGS = --ext2-block-bytes "$(or $(EXT2_BLOCK_BYTES),1024)" $(if $(filter 1,$(EXT2_INDEXED)),--ext2-indexed)
+test-ext2-write test-ext2-write-uefi test-ext4-write test-ext4-write-uefi: ext2-write-images
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile ext2-write $(EXT_WRITE_ARGS) --nic \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/ext2-write/userspace" --disk "$(BUILD_DIR)/ext2-write/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/ext2-write/results"
 
@@ -1433,7 +1456,7 @@ test-fat32-write test-fat32-write-uefi: fat32-write-images
 root-test-images: check-qemu
 	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/root-test" ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 test-disk-root test-disk-root-uefi: root-test-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --nic \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --root-fs "$(ROOT_FS)" --nic \
 	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --executables "$(BUILD_DIR)/root-test/userspace" --disk "$(BUILD_DIR)/root-test/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/root-test/results"
 
@@ -1454,7 +1477,7 @@ test-root-image-tools:
 root-shell-images: check-qemu
 	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/root-shell" ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BASH=1 SELF_TESTS=0 SCHED_DEBUG=0
 test-root-shell test-root-shell-uefi: root-shell-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --nic --shell --one-disk \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --root-fs "$(ROOT_FS)" --nic --shell --one-disk \
 	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --executables "$(BUILD_DIR)/root-shell/userspace" --disk "$(BUILD_DIR)/root-shell/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/root-shell/results"
 
@@ -1495,7 +1518,7 @@ busybox-root-images: check-qemu
 	$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/busybox-root" ROOT_TRANSPORT="$(ROOT_TRANSPORT)" BUSYBOX=1 BASH=0 ROOT_DISK=1 ROOT_BOOT_TEST=1 SELF_TESTS=0 SCHED_DEBUG=0
 
 test-busybox-root test-busybox-root-uefi: busybox-root-images
-	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk --nic \
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --root-fs "$(ROOT_FS)" --shell --shell-kind busybox --one-disk --nic \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)") \
 	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/busybox-root/results"
 
@@ -1727,7 +1750,7 @@ test-power test-power-uefi test-power-unsupported test-power-root test-power-roo
 	  SELF_TESTS=0 SCHED_DEBUG=0 BUSYBOX=1 BASH=0 POWER_TEST=1 ROOT_BOOT_TEST=$(if $(and $(findstring root,$@),$(or $(filter nvme,$(ROOT_TRANSPORT)),$(filter 1,$(POWER_MIXED)))),1,0) \
 	  ROOT_DISK=$(if $(findstring root,$@),1,0) $(if $(filter 1,$(POWER_MIXED)),AHCI_BOOT=1 NVME_BOOT=1) \
 	  $(if $(findstring unsupported,$@),ACPI_NAMESPACE=0 ACPI_RUNTIME=0 ACPI_HARDWARE=0 IOMMU_BOOT=0)
-	$(PYTHON) tools/power_test.py --qemu "$(QEMU)" --transport "$(ROOT_TRANSPORT)" $(if $(filter 1,$(POWER_MIXED)),--mixed) \
+	$(PYTHON) tools/power_test.py --qemu "$(QEMU)" --root-fs "$(ROOT_FS)" --transport "$(ROOT_TRANSPORT)" $(if $(filter 1,$(POWER_MIXED)),--mixed) \
 	  --disk "$(BUILD_DIR)/power$(if $(findstring unsupported,$@),-unsupported,$(if $(findstring root,$@),-root,-test))/images/tunix$(if $(findstring uefi,$@),-uefi).img" \
 	  --output "$(BUILD_DIR)/power-results" --cpu "$(QEMU_CPU)$(QEMU_WAIT_CPU)" \
 	  $(if $(filter mwaitx,$(QEMU_WAIT_PROFILE)),--cpu-pm) \
@@ -2018,14 +2041,11 @@ test-nvme-fat32 test-nvme-fat32-uefi test-nvme-ext2 test-nvme-ext2-uefi: check-q
 
 .PHONY: test-nvme-read-uefi
 test-nvme-read-uefi: nvme-hardware-uefi check-qemu
-	$(PYTHON) tools/nvme_test.py --profile filesystems-read --vendor "$(IOMMU_TEST_VENDOR)" \
+	$(PYTHON) tools/nvme_test.py --profile filesystems-read --namespaces 3 --vendor "$(IOMMU_TEST_VENDOR)" \
 	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --disk "$(NVME_HARDWARE_BUILD_DIR)/images/tunix-uefi.img" --output "$(BUILD_DIR)/nvme/read-probe"
 
 .PHONY: test-ext2-index
-$(BUILD_DIR)/tests/ext2_index_test: tests/ext2_index_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2.hpp kernel/include/kernel/ext2_mutation.hpp kernel/include/kernel/ext2_htree.hpp
-	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -pthread -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude $(filter %.cpp,$^) -o "$@"
 
 test-ext2-index: $(BUILD_DIR)/tests/ext2_index_test
 	$(PYTHON) tools/ext2_index_fixture.py "$(BUILD_DIR)/tests/ext2-index-matrix" --test "$<"
@@ -2046,16 +2066,22 @@ $(BUILD_DIR)/tests/nvme_write_window_test: tests/nvme_write_window_test.cpp kern
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include $< -o "$@"
 
-.PHONY: test-nvme-persist-uefi
-test-nvme-persist-uefi: nvme-persist-uefi check-qemu test-nvme-write-window
-	$(PYTHON) tools/nvme_persist_test.py --disk "$(NVME_PERSIST_BUILD_DIR)/images/tunix-uefi.img" \
-	  --partuuid "$(NVME_PERSIST_PARTUUID)" --fsuuid "$(NVME_PERSIST_FSUUID)" \
-	  --vendor "$(IOMMU_TEST_VENDOR)" --output "$(NVME_PERSIST_BUILD_DIR)/vm-$(IOMMU_TEST_VENDOR)" \
-	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)"
-	$(PYTHON) tools/nvme_persist_test.py --disk "$(NVME_PERSIST_BUILD_DIR)/images/tunix-uefi.img" \
-	  --partuuid "$(NVME_PERSIST_PARTUUID)" --fsuuid "$(NVME_PERSIST_FSUUID)" --refuse \
-	  --vendor "$(IOMMU_TEST_VENDOR)" --output "$(NVME_PERSIST_BUILD_DIR)/vm-refused-$(IOMMU_TEST_VENDOR)" \
-	  --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)"
+.PHONY: test-nvme-persist-uefi test-nvme-installed-uefi
+test-nvme-persist-uefi: nvme-persist-uefi
+test-nvme-installed-uefi: n100-root-uefi
+test-nvme-persist-uefi test-nvme-installed-uefi: check-qemu test-nvme-write-window
+	@set -eu; base="$(if $(findstring installed,$@),$(N100_ROOT_BUILD_DIR),$(NVME_PERSIST_BUILD_DIR))"; \
+	for fs in ext2 ext4; do \
+	  set -- $(if $(findstring installed,$@),--root) --disk "$$base/images/tunix-uefi.img" \
+	    --filesystem "$$fs" --partuuid "$(NVME_PERSIST_PARTUUID)" --fsuuid "$(NVME_PERSIST_FSUUID)" \
+	    --vendor "$(IOMMU_TEST_VENDOR)" --uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)"; \
+	  results="$$base/vm-$(IOMMU_TEST_VENDOR)-$$fs"; \
+	  $(PYTHON) tools/nvme_persist_test.py "$$@" --output "$$results"; \
+	  $(PYTHON) tools/nvme_persist_test.py "$$@" --refuse --output "$$results-refused"; \
+	  if [ "$(findstring installed,$@)" = installed ] && [ "$$fs" = ext4 ]; then \
+	    $(PYTHON) tools/nvme_persist_test.py "$$@" --interrupt --output "$$results-crash"; \
+	  fi; \
+	done
 
 .PHONY: test-loader-protection
 test: test-loader-protection
@@ -2450,14 +2476,44 @@ $(BUILD_DIR)/tests/fsbench: userspace/tools/fsbench.cpp
 
 .PHONY: benchmark-storage
 # Storage/resize benchmarks deliberately omit the general PERF_TESTS payload.
+# Useful for comparing cold allocations separately from host KVM demand faults.
+STORAGE_GUEST_ARGS = $(if $(STORAGE_BENCH_VOLUME_MIB),--volume-mib "$(STORAGE_BENCH_VOLUME_MIB)") \
+  $(if $(filter 1,$(STORAGE_BENCH_PREALLOC)),--preallocate-memory) \
+  $(if $(STORAGE_BENCH_MEMORY_MIB),--memory-mib "$(STORAGE_BENCH_MEMORY_MIB)")
 benchmark-storage: export LTO_DEFAULT = 1
 benchmark-storage: ROOT_TRANSPORT = $(or $(STORAGE_BENCH_TRANSPORT),ahci)
 benchmark-storage: busybox-root-images
-	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --profile root --shell --shell-kind busybox --one-disk --nic --fsbench $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--fsbench-profile) $(foreach setting,$(STORAGE_BENCH_SYSCTL),--sysctl "$(setting)") $(if $(STORAGE_BENCH_LARGE),--fsbench-large "$(STORAGE_BENCH_LARGE)") $(if $(STORAGE_BENCH_STREAMS),--fsbench-streams "$(STORAGE_BENCH_STREAMS)") $(if $(STORAGE_BENCH_VCPU_PINS),--vcpu-pins "$(STORAGE_BENCH_VCPU_PINS)") $(if $(STORAGE_BENCH_HELPER_CPUS),--helper-cpus "$(STORAGE_BENCH_HELPER_CPUS)") --io-profile --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(or $(STORAGE_BENCH_OUTPUT),$(BUILD_DIR)/storage-benchmark)"
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --profile root --root-fs "$(ROOT_FS)" --root-options "$(ROOT_OPTIONS)" --shell --shell-kind busybox --one-disk --nic --fsbench $(STORAGE_GUEST_ARGS) $(if $(STORAGE_BENCH_CPUS),--build-cpus "$(STORAGE_BENCH_CPUS)") $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--fsbench-profile) $(if $(filter 1,$(STORAGE_BENCH_MIXED)),--fsbench-mixed) $(if $(filter 1,$(STORAGE_BENCH_SYNC4K)),--fsbench-sync4k) $(foreach setting,$(STORAGE_BENCH_SYSCTL),--sysctl "$(setting)") $(if $(STORAGE_BENCH_LARGE),--fsbench-large "$(STORAGE_BENCH_LARGE)") $(if $(STORAGE_BENCH_STREAMS),--fsbench-streams "$(STORAGE_BENCH_STREAMS)") $(if $(STORAGE_BENCH_VCPU_PINS),--vcpu-pins "$(STORAGE_BENCH_VCPU_PINS)") $(if $(STORAGE_BENCH_HELPER_CPUS),--helper-cpus "$(STORAGE_BENCH_HELPER_CPUS)") --io-profile --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(or $(STORAGE_BENCH_OUTPUT),$(BUILD_DIR)/storage-benchmark)"
+
+# Deliberately smaller than a single stream. Exercise clean and dirty
+# eviction with demand-grown descriptors, never an artificial cache limit.
+.PHONY: test-ext4-pressure
+test-ext4-pressure: export LTO_DEFAULT = 1
+test-ext4-pressure: ROOT_TRANSPORT = $(or $(STORAGE_BENCH_TRANSPORT),nvme)
+test-ext4-pressure: busybox-root-images
+	@set -e; for workload in ordered,fast_commit writeback,fast_commit journal concurrent metadata growth; do \
+	  mode=$$workload; ram=256; args='--fsbench-large 320'; \
+	  if test "$$workload" = concurrent; then \
+	    mode=ordered,fast_commit; args='--fsbench-large 512 --fsbench-streams 8'; \
+	  elif test "$$workload" = metadata; then \
+	    mode=ordered,fast_commit; args='--fsbench-large 288 --fsbench-mixed'; \
+	  elif test "$$workload" = growth; then \
+	    mode=ordered,fast_commit; ram=2048; args='--fsbench-large 3072 --fsbench-streams 1'; \
+	  fi; \
+	  $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(ROOT_TRANSPORT)" \
+	    --profile root --root-fs ext4 --root-options "rw,data=$$mode" \
+	    --shell --shell-kind busybox --one-disk --nic --io-profile --fsbench \
+	    --memory-mib $$ram $$args $(if $(filter 1,$(EXT4_KEEP_IMAGES)),,--fsbench-scratch) \
+	    $(if $(STORAGE_BENCH_VCPU_PINS),--vcpu-pins "$(STORAGE_BENCH_VCPU_PINS)") \
+	    $(if $(STORAGE_BENCH_HELPER_CPUS),--helper-cpus "$(STORAGE_BENCH_HELPER_CPUS)") \
+	    --executables "$(BUILD_DIR)/busybox-root/userspace" \
+	    --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" \
+	    --output "$(BUILD_DIR)/ext4-pressure/$${workload%%,*}"; \
+	done
 
 .PHONY: test-storage-crash
 test-storage-crash: busybox-root-images
-	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(ROOT_TRANSPORT)" --profile root --shell --shell-kind busybox --one-disk --nic --fsbench --fsbench-crash \
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --transport "$(ROOT_TRANSPORT)" --profile root --root-fs "$(ROOT_FS)" --root-options "$(ROOT_OPTIONS)" --shell --shell-kind busybox --one-disk --nic --fsbench --fsbench-crash \
 	  --executables "$(BUILD_DIR)/busybox-root/userspace" --disk "$(BUILD_DIR)/busybox-root/images/tunix.img" --output "$(BUILD_DIR)/storage-crash"
 
 .PHONY: test-storage-metrics
@@ -2473,6 +2529,14 @@ $(BUILD_DIR)/tests/cache_readahead_test: tests/cache_readahead_test.cpp kernel/i
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include "$<" -o "$@"
 
+.PHONY: test-page-index
+test: test-page-index
+test-page-index: $(BUILD_DIR)/tests/page_index_test
+	$<
+$(BUILD_DIR)/tests/page_index_test: tests/page_index_test.cpp kernel/include/kernel/page_index.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude "$<" -o "$@"
+
 .PHONY: test-file-layout
 test: test-file-layout
 test-file-layout: $(BUILD_DIR)/tests/file_layout_test
@@ -2482,18 +2546,27 @@ $(BUILD_DIR)/tests/file_layout_test: tests/file_layout_test.cpp kernel/include/k
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude "$<" -o "$@"
 
 .PHONY: test-ext2-concurrency
-test: test-ext2-concurrency
+test: test-ext2-concurrency test-ext4 test-ext4-concurrency
 test-ext2-concurrency: test-ext2 $(BUILD_DIR)/tests/ext2_concurrency_test
 	timeout 120 "$(BUILD_DIR)/tests/ext2_concurrency_test" "$(BUILD_DIR)/tests/ext2/1024/ext2.raw" "$(BUILD_DIR)/tests/ext2/1024/concurrent.raw"
 	e2fsck -fn "$(BUILD_DIR)/tests/ext2/1024/concurrent.raw"
 	timeout 120 "$(BUILD_DIR)/tests/ext2_concurrency_test" "$(BUILD_DIR)/tests/ext2/1024/ext2.raw" "$(BUILD_DIR)/tests/ext2/1024/concurrent-buffered.raw" buffered
 	e2fsck -fn "$(BUILD_DIR)/tests/ext2/1024/concurrent-buffered.raw"
-$(BUILD_DIR)/tests/ext2_concurrency_test: tests/ext2_concurrency_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2_concurrency.hpp kernel/include/kernel/ext2_mutation.hpp
-	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include -Iinclude tests/ext2_concurrency_test.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp -o "$@"
+
+.PHONY: test-ext4-concurrency
+test-ext4-concurrency: $(BUILD_DIR)/tests/ext2_concurrency_test
+	@set -eu; dir="$(BUILD_DIR)/tests/ext4-writers"; mkdir -p "$$dir"; \
+	for size in 1024 4096; do \
+	  rm -f "$$dir/base"; truncate -s 64M "$$dir/base"; \
+	  mkfs.ext4 -Fq -b "$$size" -g 1024 -O fast_commit "$$dir/base"; \
+	  for mode in ordered writeback journal; do \
+	    timeout 120 "$<" "$$dir/base" "$$dir/output" "$$mode"; \
+	    e2fsck -fn "$$dir/output"; \
+	  done; \
+	done
 
 .PHONY: test-ext2-reclaim-large
-$(BUILD_DIR)/tests/ext2_reclaim_benchmark: tests/ext2_reclaim_benchmark.cpp kernel/fs/ext2_mutation.cpp kernel/fs/ext2_index_mutation.cpp kernel/fs/ext2.cpp kernel/fs/ext2_index.cpp kernel/fs/ext2_hash.cpp kernel/fs/ext2_htree.cpp kernel/fs/posix_acl.cpp kernel/include/kernel/ext2_mutation.hpp
+$(BUILD_DIR)/tests/ext2_reclaim_benchmark: tests/ext2_reclaim_benchmark.cpp $(EXT_FS_SOURCES) $(EXT_FS_HEADERS)
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -Ikernel/include -Iinclude $(filter %.cpp,$^) -o "$@"
 test-ext2-reclaim-large: $(BUILD_DIR)/tests/ext2_reclaim_benchmark
@@ -2542,10 +2615,13 @@ $(BUILD_DIR)/tests/cache_policy_test: tests/cache_policy_test.cpp kernel/include
 	$(HOST_CXX) -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Ikernel/include "$<" -o "$@"
 
 .PHONY: benchmark-storage-linux benchmark-storage-freebsd
+STORAGE_PEER_ARGS = $(STORAGE_GUEST_ARGS) $(if $(filter 1,$(STORAGE_BENCH_MIXED)),--mixed) $(if $(filter 1,$(STORAGE_BENCH_SYNC4K)),--sync4k) $(if $(STORAGE_BENCH_STREAMS),--streams "$(STORAGE_BENCH_STREAMS)") \
+  $(if $(STORAGE_BENCH_VCPU_PINS),--vcpu-pins "$(STORAGE_BENCH_VCPU_PINS)") \
+  $(if $(STORAGE_BENCH_HELPER_CPUS),--helper-cpus "$(STORAGE_BENCH_HELPER_CPUS)")
 benchmark-storage-linux: check-qemu
-	$(PYTHON) tools/storage_peer.py --os linux --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --filesystem "$(or $(STORAGE_PEER_FS),ext2)" $(if $(filter 1,$(STORAGE_PEER_BUILTIN)),--builtin-kernel) $(if $(filter 1,$(STORAGE_PEER_SERIAL)),--serial-io) --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-linux)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)") $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--profile-large) $(if $(STORAGE_PEER_KERNEL),--kernel "$(STORAGE_PEER_KERNEL)")
+	$(PYTHON) tools/storage_peer.py --os linux $(STORAGE_PEER_ARGS) $(if $(STORAGE_PEER_DATA),--data "$(STORAGE_PEER_DATA)") --format "$(or $(STORAGE_PEER_FORMAT),ext2)" --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --filesystem "$(or $(STORAGE_PEER_FS),ext2)" $(if $(filter 1,$(STORAGE_PEER_BUILTIN)),--builtin-kernel) $(if $(filter 1,$(STORAGE_PEER_SERIAL)),--serial-io) --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-linux)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)") $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--profile-large) $(if $(STORAGE_PEER_KERNEL),--kernel "$(STORAGE_PEER_KERNEL)")
 benchmark-storage-freebsd: check-qemu
-	$(PYTHON) tools/storage_peer.py --os freebsd --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-freebsd)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)") $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--profile-large)
+	$(PYTHON) tools/storage_peer.py --os freebsd $(STORAGE_PEER_ARGS) --transport "$(or $(STORAGE_BENCH_TRANSPORT),ahci)" --output "$(or $(STORAGE_PEER_OUTPUT),$(BUILD_DIR)/storage-peer-freebsd)" $(if $(STORAGE_BENCH_LARGE),--large "$(STORAGE_BENCH_LARGE)") $(if $(filter 1,$(STORAGE_BENCH_PROFILE)),--profile-large)
 
 .PHONY: test-block-write
 test: test-block-write
@@ -2917,11 +2993,11 @@ test-pty-uefi: check-qemu
 test: test-fstab
 test-fstab: $(BUILD_DIR)/tests/fstab_test
 	$<
-$(BUILD_DIR)/tests/fstab_test: tests/fstab_test.cpp include/tunix/fstab.hpp include/tunix/mount.h
+$(BUILD_DIR)/tests/fstab_test: tests/fstab_test.cpp include/tunix/fstab.hpp include/tunix/mount_options.hpp include/tunix/mount.h
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude "$<" -o "$@"
 test-mount-fs test-mount-fs-uefi: root-test-images test-fstab
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --nic --mount-fs \
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --root-fs "$(ROOT_FS)" --nic --mount-fs \
 	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --executables "$(BUILD_DIR)/root-test/userspace" --disk "$(BUILD_DIR)/root-test/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/root-test/mount-results"
 
@@ -3047,7 +3123,7 @@ INTERACTIVE_RESULTS ?= $(INTERACTIVE_BUILD)/results
 benchmark-interactive: check-qemu
 	+$(MAKE) disk sdk root-programs check-gpr BUILD_DIR="$(INTERACTIVE_BUILD)" SCHED_WAKE_PROFILE="$(INTERACTIVE_PROFILE)" LTO_DEFAULT=$(if $(filter 0,$(INTERACTIVE_PROFILE)),1,0) USER_TEST=0 ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	"$(INTERACTIVE_BUILD)/sdk/bin/x86_64-unknown-tunix-cc" -O2 -Wall -Wextra -Werror userspace/bench/interactive.c -o "$(INTERACTIVE_BUILD)/probe"
-	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --shell --shell-kind busybox --one-disk \
+	$(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --root-fs "$(ROOT_FS)" --shell --shell-kind busybox --one-disk \
 	  $(if $(filter 1,$(INTERACTIVE_DOWNLOAD)),--nic --httpget --httpget-size-mib 64) $(if $(filter 0,$(INTERACTIVE_PROFILE)),--scheduler-no-trace) $(if $(filter 1,$(INTERACTIVE_PLACEMENT)),--scheduler-placement) $(if $(filter 1,$(INTERACTIVE_KEYS)),--scheduler-keys) --scheduler-probe "$(INTERACTIVE_BUILD)/probe" --disk "$(INTERACTIVE_BUILD)/images/tunix.img" \
 	  --build-cpus "$(INTERACTIVE_CPUS)" --vcpu-pins "$(SERVICE_BENCH_VCPU_CPUS)" --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)" \
 	  --executables "$(INTERACTIVE_BUILD)/userspace" --output "$(INTERACTIVE_RESULTS)"
@@ -3542,3 +3618,28 @@ $(BUILD_DIR)/tests/intel_modes_test: tests/display/intel_modes_test.cpp kernel/d
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
 	  -fsanitize=address,undefined -fno-sanitize-recover=all -Wl,--gc-sections -Ikernel/include -Iinclude \
 	  $(filter %.cpp,$^) -o "$@"
+
+.PHONY: test-ext4
+test-ext4: $(BUILD_DIR)/tests/ext4_test $(BUILD_DIR)/tests/ext4_placement_test
+	"$(BUILD_DIR)/tests/ext4_placement_test"
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ext4_fixture.py "$(BUILD_DIR)/tests/ext4" --test "$<"
+
+.PHONY: test-ext4-recovery
+test-ext4-recovery: $(BUILD_DIR)/tests/ext4_test
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ext4_recovery.py "$(BUILD_DIR)/tests/ext4-recovery" --test "$<"
+
+.PHONY: test-ext4-wide
+test-ext4-wide: $(BUILD_DIR)/tests/ext4_wide_test
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ext4_wide_test.py "$(BUILD_DIR)/tests/ext4-wide" --test "$<"
+
+.PHONY: test-ext4-ranges
+test-ext4-ranges: $(BUILD_DIR)/tests/ext4_ranges_test
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ext4_ranges_test.py "$(BUILD_DIR)/tests/ext4-ranges" --test "$<"
+
+.PHONY: test-ext4-directory
+test-ext4-directory: $(BUILD_DIR)/tests/ext4_test
+	@mkdir -p "$(BUILD_DIR)/tests/ext4"
+	@set -eu; image="$(BUILD_DIR)/tests/ext4/subdirectories.raw"; \
+	  rm -f "$$image"; truncate -s 160M "$$image"; \
+	  mkfs.ext4 -qF -b 1024 -N 72000 -O fast_commit,large_dir -E lazy_itable_init=1 "$$image"; \
+	  "$<" "$$image" directories; e2fsck -fn "$$image"

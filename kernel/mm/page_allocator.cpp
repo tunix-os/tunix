@@ -300,7 +300,7 @@ bool PageAllocator::release(uint64_t address, size_t count) {
 // Claim several frames under each visited shard lock to amortize locking.
 // The returned frames need not form a contiguous physical extent.
 size_t PageAllocator::allocate_batch(uint64_t* frames, size_t capacity) {
-    if (!frames || capacity > 32)
+    if (!frames || capacity > batch_capacity)
         return 0;
 #if !__STDC_HOSTED__
     if (!allocation_context())
@@ -327,7 +327,7 @@ size_t PageAllocator::allocate_batch(uint64_t* frames, size_t capacity) {
 // Batch release is all-or-nothing: reject malformed or duplicate frames
 // before returning any ownership bits to the allocator.
 bool PageAllocator::release_batch(const uint64_t* frames, size_t count) {
-    if (!frames || count > 32)
+    if (!frames || count > batch_capacity)
         return false;
 #if !__STDC_HOSTED__
     if (!allocation_context())

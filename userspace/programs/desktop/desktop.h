@@ -37,6 +37,7 @@
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/xcursor.h>
 #include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/types/wlr_server_decoration.h>
 #include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_xdg_output_v1.h>
 #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
@@ -96,6 +97,8 @@ struct View {
     int last_min_w, last_min_h, last_max_w, last_max_h;
     int title_width, title_start, title_span;
     bool background, maximized, minimized;
+    struct wlr_server_decoration *legacy_frame;
+    struct wl_listener legacy_destroy;
     struct wlr_xdg_toplevel_decoration_v1 *decoration;
     struct wlr_foreign_toplevel_handle_v1 *task;
     struct wl_listener commit, trace_commit, map, unmap, destroy, fullscreen, maximize, minimize,
@@ -258,6 +261,8 @@ struct Desktop {
     struct wl_list actions;
     struct wlr_xdg_shell *xdg;
     struct wlr_layer_shell_v1 *layer_shell;
+    struct wlr_server_decoration_manager *legacy_frames;
+    struct wl_listener new_legacy_frame;
     struct wlr_xdg_decoration_manager_v1 *decorations;
     struct wlr_foreign_toplevel_manager_v1 *tasks;
     struct DecorationTheme decor_theme;
@@ -320,6 +325,8 @@ void probe_panel_map(struct Desktop *desktop);
 void probe_panel_stop(struct Desktop *desktop);
 
 // decorations.c
+void new_legacy_frame(struct wl_listener *listener, void *data);
+void find_legacy_frame(struct View *view);
 bool framed(const struct View *view);
 int button_left(const struct DecorationTheme *theme, int width, int index);
 void paint_frame(struct View *view);

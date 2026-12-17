@@ -11,6 +11,8 @@
 #include <kernel/clock.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/vfs.hpp>
+#include <kernel/buffered_io.hpp>
+#include <kernel/vfs_mutation.hpp>
 #include <kernel/thread.hpp>
 #include <kernel/preempt.hpp>
 #include <kernel/random.hpp>
@@ -132,6 +134,10 @@ struct Backing {
     vfs::File* file = nullptr;
     bool file_shared = false;
     unsigned file_allowed = 0;
+    // Protected by the mapped file's exclusive layout domain. Predict only
+    // sequential writes on this mapping, never on an unrelated open file.
+    uint64_t write_frontier = UINT64_MAX;
+    unsigned write_window = 1;
     Backing* retired_next = nullptr;
     void* device_owner = nullptr;
     uint64_t device_physical = 0;
@@ -950,6 +956,54 @@ uintptr_t next_resident(uint64_t physical, unsigned shift, uintptr_t prefix, uin
     return end;
 }
 
+// With exclusive topology the leaf pages cannot disappear. Skip absent
+// subtrees as for next_resident(), then walk each populated 2 MiB span
+// linearly. Nonpresent locators (including their embedded low bits) must
+// never be mistaken for writable translations or resident frames.
+template <typename Visit>
+void visit_leaves(Space& space, uintptr_t start, uintptr_t end, bool include_evicted,
+                  const Visit& visit) {
+    while (start < end) {
+        start = next_resident(space.root, 39, 0, start, end, include_evicted);
+        if (start == end)
+            break;
+        auto* entry = leaf(space, start);
+        auto limit = (start | ((1u << 21) - 1)) + 1;
+        if (end < limit)
+            limit = end;
+        for (; start < limit; start += 4096, ++entry) {
+            const auto value = __atomic_load_n(entry, __ATOMIC_ACQUIRE);
+            if (!value)
+                continue;
+            if (owned::entry_page(value) || value == image_evicted) {
+                if (!include_evicted)
+                    continue;
+            } else if (!(value & (present | inactive)))
+                continue;
+            visit(start, entry, value);
+        }
+    }
+}
+
+// A single shootdown retires arbitrary numbers of PTE changes under the
+// topology writer. Preserve a targeted invalidation for the one-page case.
+struct Invalidation {
+    uintptr_t last = 0;
+    size_t count = 0;
+
+    void add(uintptr_t address) {
+        last = address;
+        ++count;
+    }
+
+    void complete(Space& space) const {
+        if (count == 1)
+            smp::shootdown(&last, 1, false, &space.active_cpus);
+        else if (count)
+            smp::shootdown(nullptr, 0, true, &space.active_cpus);
+    }
+};
+
 bool page_range(uintptr_t address, size_t bytes) {
     return bytes && !(address & 4095) && !(bytes & 4095) && valid_range(address, bytes);
 }
@@ -1093,11 +1147,103 @@ FaultResult locked_fault_result(Space& space, uintptr_t address, bool output, bo
     return failure;
 }
 
+uint64_t file_permissions(const Region& region, bool writer) {
+    const bool copy = !region.backing->file_shared && (region.permissions & write);
+    return present | user | (uint64_t(region.protection_key) << 59) |
+           ((region.permissions & execute) ? 0 : nx) |
+           (writer ? writable
+            : copy ? cow
+                   : 0);
+}
+
+// Like Linux do_fault_around/filemap_map_pages, a read fault may install
+// neighbours already resident in the same mapping and leaf page table.
+// Plan under topology, acquire owners outside VM locks under the filesystem
+// layout lease, then revalidate before publication. Misses cost no extra I/O.
+// Shared pages stay read-only until their own write admission.
+struct FileFaultWindow {
+    uintptr_t first = 0, end = 0;
+    uint64_t offset = 0;
+
+    void plan(const Region& region, uintptr_t address) {
+        const auto pages = tuning::get(tuning::fault_around_pages);
+        if (pages <= 1 || region.memory_lock != MemoryLock::unlocked)
+            return;
+        const auto table = address & ~uintptr_t((1u << 21) - 1);
+        const auto bytes = pages * cache::page_size;
+        first = address - (address - table) % bytes;
+        if (first < region.begin)
+            first = region.begin;
+        end = first + bytes;
+        if (end > table + (1u << 21))
+            end = table + (1u << 21);
+        if (end > region.end)
+            end = region.end;
+        offset = region.offset + first - region.begin;
+    }
+
+    void install(Space& space, Backing& backing, uint64_t generation, uintptr_t address) const {
+        auto& source = *backing.file_source;
+        const auto demand = address & ~uintptr_t(cache::page_size - 1);
+        const auto demanded = (offset + demand - first) / cache::page_size;
+        for (auto at = first; at < end;) {
+            const auto byte = offset + at - first;
+            if (byte >= source.size)
+                break;
+            const auto start = at;
+            const auto length = end - at < source.size - byte ? end - at : source.size - byte;
+            const auto pages = 1 + (length - 1) / cache::page_size;
+            const auto n = pages < cache::io_pages ? unsigned(pages) : cache::io_pages;
+            cache::FramePin pins[cache::io_pages];
+            cache::FramePin::try_range(source.cache, byte / cache::page_size, n, demanded, pins);
+            uint64_t frames[cache::io_pages];
+            for (unsigned i = 0; i < n; ++i) {
+                frames[i] = pins[i] ? adopt_file_frame(static_cast<cache::FramePin&&>(pins[i])) : 0;
+                pins[i].reset();
+            }
+            at += n * cache::page_size;
+            {
+                Guard topology(space, true);
+                auto* region = space.regions.find(start);
+                if (generation == space.generation && region && region->backing == &backing &&
+                    region->begin <= first && region->end >= end &&
+                    region->offset + first - region->begin == offset &&
+                    region->memory_lock == MemoryLock::unlocked) {
+                    const auto flags = file_permissions(*region, false);
+                    // plan() stays within one leaf. Ancestors survive
+                    // until exit and each actual PTE still has its guard.
+                    auto* slots = leaf(space, start);
+                    for (unsigned i = 0; slots && i < n; ++i) {
+                        if (!frames[i])
+                            continue;
+                        const auto va = start + i * cache::page_size;
+                        PageGuard page(space, va);
+                        if (!slots[i]) {
+                            slots[i] = frames[i] | flags;
+                            frames[i] = 0;
+                            __atomic_add_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
+                        }
+                    }
+                }
+            }
+            for (unsigned i = 0; i < n; ++i)
+                if (frames[i])
+                    release_frame(frames[i]);
+        }
+    }
+};
+
 FaultResult populate_file(Space& space, uintptr_t address, bool output, bool instruction,
                           bool& redispatch) {
+    storage_profile::Scope profile(output ? storage_profile::Phase::file_write_fault
+                                          : storage_profile::Phase::file_read_fault,
+                                   cache::page_size);
     unsigned allocation_retries = 0;
     for (;;) {
         Backing* b;
+        FileFaultWindow neighbours;
+        unsigned capacity = 1;
+        const auto base = address & ~uintptr_t(cache::page_size - 1);
         uint64_t offset, generation;
         {
             Guard lock(space, true);
@@ -1120,6 +1266,19 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
             if (e && (*e & present) && (!output || !r->backing->file_shared || (*e & writable)))
                 return locked_fault_result(space, address, output, instruction);
             b = r->backing;
+            if (!output && b->file_source->enter)
+                neighbours.plan(*r, address);
+            if (output && b->file_shared && r->memory_lock == MemoryLock::unlocked &&
+                b->file_source->admit_overwrite) {
+                // Never speculate across a protection/offset boundary or a
+                // leaf page table. A short final window needs no new table.
+                const auto limit = unsigned(tuning::get(tuning::page_mkwrite_pages));
+                const auto left = (r->end - base) / cache::page_size;
+                const auto ptes = 512u - unsigned((base >> 12) & 511u);
+                capacity = left < limit ? unsigned(left) : limit;
+                if (capacity > ptes)
+                    capacity = ptes;
+            }
             retain_backing(*b);
             offset = r->offset + (address & ~uintptr_t(4095)) - r->begin;
             generation = space.generation;
@@ -1138,6 +1297,8 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
         bool shared_domain = false;
         long error = -TU_EAGAIN;
         cache::FramePin pin;
+        auto* pins = writer ? domain.fault_pins : &pin;
+        unsigned count = 1;
         if (!writer && source.enter) {
             error = source.warm_demand(offset / 4096);
             domain.lock_shared(domain_token);
@@ -1156,52 +1317,98 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
             domain.lock();
             if (offset >= source.size)
                 error = -TU_ENXIO;
-            else if (writer)
-                error = source.writable(offset / 4096, pin);
-            else {
+            else if (writer) {
+                // Only sustained sequential faults grow a write window.
+                // The backend falls back to the requested page for a miss,
+                // hole, partial page, journalled data or dirty pressure.
+                if (b->write_frontier == offset && capacity > 1) {
+                    const auto wanted = b->write_window * 2;
+                    count = wanted < capacity ? wanted : capacity;
+                }
+                error = source.writable(offset / cache::page_size, pins, count);
+            } else {
                 cache::Lease lease;
                 error = source.acquire(offset / 4096, lease);
                 if (!error && !lease.pin_frame(pin))
                     error = -TU_ENOMEM;
             }
         }
-        auto physical = error ? uint64_t(0) : adopt_file_frame(static_cast<cache::FramePin&&>(pin));
+        uint64_t frames[cache::io_pages];
+        if (error)
+            count = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            frames[i] = adopt_file_frame(static_cast<cache::FramePin&&>(pins[i]));
+            pins[i].reset();
+        }
         bool retry = false;
         auto result = error == -TU_ENXIO              ? FaultResult::backing_eof
                       : error == -TU_ENOMEM || !error ? FaultResult::allocation
                                                       : FaultResult::backing_allocation;
         {
             Guard lock(space, true);
-            PageGuard page(space, address);
             auto* r = space.regions.find(address);
             if (generation != space.generation || !r || r->backing != b ||
-                r->offset + (address & ~uintptr_t(4095)) - r->begin != offset)
+                r->offset + base - r->begin != offset || count * cache::page_size > r->end - base ||
+                (writer && !(r->permissions & write))) {
                 retry = true;
-            else if (physical) {
-                auto* e = leaf(space, address, true);
-                if (e && owned::entry_page(*e)) {
-                    retry = true;
-                } else if (e) {
+            } else if (count) {
+                const auto flags = file_permissions(*r, writer);
+                unsigned upgraded = 0, installed = 0;
+                uintptr_t changed = 0;
+                uint64_t* slots = nullptr;
+                for (unsigned i = 0; i < count && frames[i]; ++i) {
+                    const auto at = base + i * cache::page_size;
+                    PageGuard page(space, at);
+                    if (!i) {
+                        slots = leaf(space, base, true);
+                        if (!slots)
+                            break;
+                    }
+                    // Admission limits this run to one page-table leaf.
+                    auto* e = slots + i;
+                    if (owned::entry_page(*e)) {
+                        retry = !i;
+                        break;
+                    }
                     if (!(*e & present)) {
-                        *e = physical | present | user | (uint64_t(r->protection_key) << 59) |
-                             ((r->permissions & execute) ? 0 : nx) |
-                             (writer                                          ? writable
-                              : (!b->file_shared && (r->permissions & write)) ? cow
-                                                                              : 0);
-                        physical = 0;
+                        *e = frames[i] | flags;
+                        frames[i] = 0;
                         __atomic_add_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
                     } else if (writer) {
-                        *e |= writable;
-                        smp::shootdown(nullptr, 0, true,
-                                       &space.active_cpus);
+                        // A stale alias can never be upgraded by a fresh pin.
+                        if ((*e & address_mask) != frames[i]) {
+                            retry = !i;
+                            break;
+                        }
+                        if (!(*e & writable)) {
+                            *e |= writable;
+                            changed = at;
+                            ++upgraded;
+                        }
                     }
-                    result = locked_fault_result(space, address, output, instruction);
+                    if (!i) {
+                        result = locked_fault_result(space, address, output, instruction);
+                        if (result != FaultResult::resolved)
+                            break;
+                    }
+                    ++installed;
+                }
+                if (upgraded == 1)
+                    smp::shootdown(&changed, 1, false, &space.active_cpus);
+                else if (upgraded)
+                    smp::shootdown(nullptr, 0, true, &space.active_cpus);
+                if (writer && installed) {
+                    b->write_frontier = offset + installed * cache::page_size;
+                    b->write_window = installed;
                 }
             }
         }
-        if (physical)
-            release_frame(physical);
+        for (unsigned i = 0; i < count; ++i)
+            if (frames[i])
+                release_frame(frames[i]);
         pin.reset();
+        if (result == FaultResult::resolved && !retry && neighbours.first < neighbours.end)
+            neighbours.install(space, *b, generation, address);
         if (shared_domain)
             domain.unlock_shared(domain_token);
         else
@@ -1848,6 +2055,84 @@ bool clone_table(Space& child, const Space& parent, uint64_t physical, unsigned 
         ++child.page_count;
     }
     return true;
+}
+
+// A writable, private anonymous leaf cannot be replaced under a topology
+// reader: shared-side faults can only install missing leaves or break COW.
+// Compression, fork, permission changes and withdrawal all need a writer.
+// Synchronize with in-progress installs one domain at a time. No VM lock is
+// waited on here: the cache already holds its ordered contents leases.
+long transfer_resident(Space& space, uintptr_t address, const vfs::ResidentIo& io) {
+    constexpr size_t page = 4096;
+    constexpr auto limit = vfs::ReadBuffer::capacity;
+    if (!io.bytes || io.bytes > limit || io.within >= page || !valid_range(address, io.bytes))
+        return -TU_EAGAIN;
+    unsigned token;
+    if (!space.topology.try_lock_shared(token))
+        return -TU_EAGAIN;
+
+    struct Reader {
+        Space& space;
+        unsigned token;
+
+        ~Reader() {
+            space.topology.unlock_shared(token);
+        }
+    } reader{space, token};
+
+    if (__atomic_load_n(&space.resize_blocks, __ATOMIC_ACQUIRE))
+        return -TU_EAGAIN;
+    const auto* region = space.regions.find(address);
+    if (!region || address + io.bytes > region->end || region->kind != RegionKind::ordinary ||
+        region->permissions != (read | write) || region->protection_key ||
+        region->code != CodeState::none || !region->backing)
+        return -TU_EAGAIN;
+    const auto& backing = *region->backing;
+    if (backing.shared || backing.file_source || backing.page_cache || backing.image.size() ||
+        backing.data || backing.device_owner)
+        return -TU_EAGAIN;
+
+    // The transfer window can straddle one extra page at an unaligned VA.
+    uint8_t* aliases[limit / page + 1];
+    const auto first = address / page;
+    const auto count = (address % page + io.bytes + page - 1) / page;
+    for (size_t i = 0; i < count; ++i) {
+        auto& lock = space.domains[(first + i) % Space::domain_count].mutex;
+        if (!lock.try_lock())
+            return -TU_EAGAIN;
+        auto* entry = leaf(space, (first + i) * page);
+        const auto value = entry ? __atomic_load_n(entry, __ATOMIC_ACQUIRE) : 0;
+        constexpr auto required = present | user | writable;
+        if ((value & (required | cow | borrowed)) != required) {
+            lock.unlock();
+            return -TU_EAGAIN;
+        }
+        if (!(value & accessed))
+            __atomic_fetch_or(entry, accessed, __ATOMIC_RELAXED);
+        aliases[i] = reinterpret_cast<uint8_t*>(table(value & address_mask));
+        lock.unlock();
+    }
+
+    // Only a fully preflighted window can publish an inode change or dirty
+    // cache versions. Neither side can now fault or alias the other.
+    if (io.prepare)
+        if (auto error = io.prepare(io.context))
+            return error;
+    storage_profile::Scope profile(storage_profile::Phase::user_direct, io.bytes);
+    for (size_t done = 0; done < io.bytes;) {
+        const auto u = address % page + done, f = io.within + done;
+        auto* ram = aliases[u / page] + u % page;
+        auto* file = io.pages[f / page] + f % page;
+        auto amount = page - (u % page > f % page ? u % page : f % page);
+        if (amount > io.bytes - done)
+            amount = io.bytes - done;
+        if (io.prepare)
+            copy(file, ram, amount);
+        else
+            copy(ram, file, amount);
+        done += amount;
+    }
+    return 0;
 }
 
 bool transfer(Space& space, uintptr_t address, void* buffer, size_t bytes, bool output) {
@@ -3278,6 +3563,28 @@ bool cache_mapping_range(const Region& region, uint64_t first, uint64_t count, F
 
 long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t count,
                         FileRevoke mode, bool age_images) {
+    if (mode == FileRevoke::write_protect) {
+        // No frame changes owner here. Invalidate once per address space,
+        // across all aliases, before the filesystem can take its snapshot.
+        return transaction.each_space([&](Space& space, Region* regions) -> long {
+            Invalidation changed;
+            for (auto* r = regions; r; r = r->mapping_next) {
+                uintptr_t begin, end;
+                if (!r->backing->file_shared ||
+                    !cache_mapping_range(*r, first, count, mode, begin, end))
+                    continue;
+                visit_leaves(space, begin, end, false, [&](auto at, auto* entry, auto value) {
+                    if (value & writable) {
+                        // Read-only + dirty is reserved for CET shadow stacks.
+                        __atomic_fetch_and(entry, ~(writable | (1ull << 6)), __ATOMIC_RELEASE);
+                        changed.add(at);
+                    }
+                });
+            }
+            changed.complete(space);
+            return 0;
+        });
+    }
     const bool reclaim = mode == FileRevoke::reclaim;
     const bool remove_cached = reclaim || mode == FileRevoke::invalidate;
     if (remove_cached) {
@@ -3451,26 +3758,18 @@ long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t c
                     const auto value = *entry;
                     const auto physical = value & address_mask;
                     const bool paged = owned::entry_page(value) != nullptr;
-                    if (mode == FileRevoke::write_protect) {
-                        if (!r->backing->file_shared || !(*entry & writable))
-                            continue;
-                        *entry &= ~(writable | (1ull << 6));
-                    } else {
-                        if (mode != FileRevoke::truncate && !cached_frame(physical))
-                            continue;
-                        if ((reclaim && r->memory_lock != MemoryLock::unlocked) ||
-                            (!paged && temporarily_pinned_frame(physical))) {
-                            error = -TU_EBUSY;
-                            continue;
-                        }
-                        *entry = image ? image_evicted : 0;
-                        if (image)
-                            __atomic_add_fetch(&image_metrics[4], uint64_t(1), __ATOMIC_RELAXED);
+                    if (mode != FileRevoke::truncate && !cached_frame(physical))
+                        continue;
+                    if ((reclaim && r->memory_lock != MemoryLock::unlocked) ||
+                        (!paged && temporarily_pinned_frame(physical))) {
+                        error = -TU_EBUSY;
+                        continue;
                     }
-                    if (mode != FileRevoke::write_protect) {
-                        retired_addresses[retained] = at;
-                        retired[retained++] = value;
-                    }
+                    *entry = image ? image_evicted : 0;
+                    if (image)
+                        __atomic_add_fetch(&image_metrics[4], uint64_t(1), __ATOMIC_RELAXED);
+                    retired_addresses[retained] = at;
+                    retired[retained++] = value;
                     if (++changed == cache::io_pages)
                         complete();
                 }
@@ -3734,18 +4033,17 @@ long sync_file_range(Space& space, uintptr_t address, size_t bytes) {
             if (!r)
                 return -TU_ENOMEM;
             at = r->end < end ? r->end : end;
-            if (r->backing->file_source) {
+            if (r->backing->file_source && r->backing->file_shared) {
                 backing = r->backing;
                 retain_backing(*backing);
             }
         }
         if (backing) {
-            auto& domain = *backing->file_source->domain;
-            domain.lock();
-            const auto error = domain.metadata_dependencies
-                                   ? backing->file_source->sync(0, 0, vfs::SyncIntent::full)
-                                   : domain.sync();
-            domain.unlock();
+            // The mapping pins its open description, even after close(2).
+            // Like fdatasync, persist allocation and conversion metadata as
+            // well as the dirty pages. Only the filesystem can close that
+            // transaction. A page-cache drain alone can leave a durable hole.
+            const auto error = vfs::sync(*backing->file, vfs::SyncIntent::data);
             release_backing(*backing);
             if (error)
                 return error;
@@ -4313,39 +4611,36 @@ static bool unmap_locked(Space& space, uintptr_t address, size_t bytes, bool sha
     // Walk reserved extents, not every page in the requested span. Sparse
     // unmaps can cover terabytes of holes without scanning their absent PTEs.
     while (auto* region = space.regions.first_overlap(address, address + bytes)) {
-        for (auto cursor = region->begin; cursor < region->end;) {
-            uint64_t frames[32];
-            uintptr_t addresses[32];
-            size_t count = 0;
-            for (; cursor < region->end && count < 32; cursor += 4096) {
-                cursor = next_resident(space.root, 39, 0, cursor, region->end, true);
-                if (cursor == region->end)
-                    break;
-                auto* entry = leaf(space, cursor);
-                if (auto* page = owned::entry_page(*entry)) {
+        // Nonpresent ownership tokens and the PTEs themselves provide
+        // scratch space for a whole-extent TLB gather. This has no allocation
+        // failure path. Keep every PFN owned until remote acknowledgements.
+        Invalidation changed;
+        uint64_t* single = nullptr;
+        visit_leaves(
+            space, region->begin, region->end, true, [&](auto at, auto* entry, auto value) {
+                if (auto* page = owned::entry_page(value)) {
                     *entry = 0;
-                    owned::unmap(*page, space, cursor);
+                    owned::unmap(*page, space, at);
                     owned::release(*page);
                     --space.paged_count;
-                    continue;
-                }
-                if (*entry == image_evicted) {
+                } else if (value == image_evicted) {
                     *entry = 0;
-                    continue;
+                } else {
+                    __atomic_store_n(entry, (value & address_mask) | inactive, __ATOMIC_RELEASE);
+                    single = entry;
+                    changed.add(at);
                 }
-                addresses[count] = cursor;
-                frames[count++] =
-                    __atomic_exchange_n(entry, uint64_t(0), __ATOMIC_ACQ_REL) & address_mask;
-            }
-            if (count) {
-                smp::shootdown(addresses, count, false,
-                               &space.active_cpus);
-            }
-            for (size_t i = 0; i < count; ++i) {
-                unmap_frame(frames[i], space, addresses[i]);
-            }
-            space.page_count -= count;
-        }
+            });
+        changed.complete(space);
+        const auto retire = [&](auto at, auto* entry, auto value) {
+            *entry = 0;
+            unmap_frame(value & address_mask, space, at);
+        };
+        if (changed.count == 1)
+            retire(changed.last, single, *single);
+        else if (changed.count)
+            visit_leaves(space, region->begin, region->end, false, retire);
+        space.page_count -= changed.count;
         // Reuse freed VA before extending the allocation frontier. Ancestor
         // tables remain published for nonfaulting futex readers, so monotonically
         // advancing the hint would accumulate empty tables during thread churn.
@@ -4604,6 +4899,10 @@ long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned per
 
 bool protect(Space& space, uintptr_t address, size_t bytes, unsigned permissions) {
     return protect_checked(space, address, bytes, permissions) == 0;
+}
+
+long copy_resident(Space& space, uintptr_t address, const vfs::ResidentIo& io) {
+    return transfer_resident(space, address, io);
 }
 
 bool copy_from(Space& space, void* output, uintptr_t address, size_t bytes) {

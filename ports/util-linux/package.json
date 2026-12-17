@@ -23,6 +23,7 @@
     "--enable-uuidgen",
     "--enable-renice",
     "--enable-blkid",
+    "--enable-mkfs",
     "--disable-nls",
     "--without-python",
     "--without-systemd",
@@ -121,5 +122,5 @@
   "runtime_dependencies": [
     "ncurses"
   ],
-  "package_revision": 2
+  "package_revision": 3
 }

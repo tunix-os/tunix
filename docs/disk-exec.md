@@ -1,12 +1,13 @@
-# Executables from ext2
+# Executables from ext4 and ext2
 
 See [writable filesystems](writable-filesystems.md) for mount policy, privileged
 execution and durability. The image ownership below applies to both read-only
-and writable ext2 mounts.
+and writable ext4 and ext2 mounts.
 
-Static ELF64, static PIE, and native dynamic programs can execute from explicitly
-mounted ext2. Normal boot still uses the embedded root and authenticated
-init; the raw BIOS/EFI boot layouts are unchanged. Disk programs acquire no
+Static ELF64, static PIE and native dynamic programs can execute from
+either filesystem. Boot starts the authenticated init from embedded recovery.
+It activates the selected disk root after the [boot checks](mount-filesystems.md).
+Disk programs acquire no
 service role. Setuid/setgid transitions now require explicit non-nosuid mounts and the
 secure execution policy described in the writable-filesystem contract.
 
@@ -15,24 +16,24 @@ secure execution policy described in the writable-filesystem contract.
 | Executable source | What keeps its bytes stable |
 | --- | --- |
 | Embedded image | `vfs::Image` retains the exact permanent address, preserving compiled image identity and avoiding a copy. |
-| Ext2 or `O_IMAGE_SOURCE` | Retain a reference-counted inode image lease, owning Path and resource ticket. Read canonical pages on demand. The path pins inode and mount even after namespace detach. |
+| Ext2, ext4 or `O_IMAGE_SOURCE` | Retain a reference-counted inode image lease, owning Path and resource ticket. Read canonical pages on demand. The path pins inode and mount even after namespace detach. |
 | Legacy `O_IMAGE` | Copy the full file into a private snapshot. Publish only after copying every byte. |
 
 Read-only mounts pin a frozen cache/media epoch. Writable mounts take an inode lease that excludes conflicting writes and authorization changes. Failed lazy admission leaves the output intact. A nonempty lazy image can have a null `Image::data()`, so loaders use bounded `Image::read` calls.
 
 The main ELF and interpreter require directory search plus execute permission,
-including ext2 access ACLs. They do not require read permission: execute-only
+including ext2 and ext4 access ACLs. They do not require read permission: execute-only
 files work. Authorization metadata is captured under the source image lease.
 The explicit `Filesystem::image_read` contract returns zero for a full read or a
 negative errno. It requires stable bytes and authorization while the image lease
 is held. Ordinary file reads alone cannot opt a backend into execution.
-Writable ext2 supplies execution/write exclusion and coherent authorization
+Both writable formats supply execution/write exclusion and coherent authorization
 through its image-begin/end callbacks.
 
 Each lazy VM backing retains its Image, shared across region splits and COW
 fork. Faults prepare immutable bytes outside VM locks, then revalidate mapping
-identity before installation. Ext2 source reads may perform filesystem I/O;
-complete canonical pages share cache frames across independent address spaces,
+identity before installation. Source reads may perform filesystem I/O.
+Complete canonical pages share cache frames across independent address spaces,
 while writable data uses private COW and partial pages preserve zero padding.
 
 Embedded and copied snapshots need no backend read. Failed
@@ -88,7 +89,7 @@ snapshots, not a POSIX flag. It requires ordinary read permission and an admitte
 image backend, without requiring an execute bit on a DSO. It rejects write,
 create, truncate, append and directory combinations. The resulting descriptor
 has normal rights, dup/fork shared offsets, seek/stat and CLOEXEC behavior; the
-flag is an open request, not a persistent F_GETFL status bit. Ext2 snapshots
+flag is an open request, not a persistent F_GETFL status bit. Disk snapshots
 retain their source until the last descriptor reference is retired. FAT32 and
 other unqualified backends reject the request with EACCES.
 

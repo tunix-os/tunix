@@ -1,16 +1,18 @@
 --- a/Makefile.in
 +++ b/Makefile.in
-@@ -168,3 +168,10 @@
+@@ -168,3 +168,12 @@
  check::	all check-recursive
  
  fullcheck:: all fullcheck-recursive
 +
-+# Only build libraries and commands used by the Tunix ext2 profile.
++# Only build libraries and commands used by the Tunix ext2/ext4 profile.
 +.PHONY: tunix-tools
 +tunix-tools: top-deps
-+	$(MAKE) libs LIB_SUBDIRS="lib/et lib/e2p lib/support lib/ext2fs"
++	$(MAKE) libs LIB_SUBDIRS="lib/et lib/ss lib/e2p lib/support lib/ext2fs"
 +	$(MAKE) -C e2fsck e2fsck
-+	$(MAKE) -C misc mke2fs tune2fs dumpe2fs
++	$(MAKE) -C misc mke2fs tune2fs dumpe2fs e2freefrag e2undo e2image lsattr chattr filefrag
++	$(MAKE) -C debugfs debugfs
++	$(MAKE) -C resize resize2fs
 --- a/config/config.sub
 +++ b/config/config.sub
 @@ -2127,6 +2127,7 @@
@@ -74,12 +76,11 @@
  #else
 --- a/lib/ext2fs/tdb.c
 +++ b/lib/ext2fs/tdb.c
-@@ -58,7 +58,7 @@
+@@ -58,7 +58,6 @@
  #include <utime.h>
  #endif
  #include <sys/stat.h>
 -#include <sys/file.h>
-+#include <fcntl.h>
  #include <fcntl.h>
  
  #ifdef HAVE_SYS_MMAN_H
@@ -186,7 +187,7 @@
 +    int fd = tu_storage_partition(name, writable);
 +    if (fd < 0) {
 +        perror(name);
-+        exit(1);
++        exit(8);
 +    }
 +    snprintf(alias, sizeof(alias), "/dev/fd/%d", fd);
 +    return alias;
@@ -211,6 +212,15 @@
  	if (!ctx->filesystem_name) {
  		com_err(ctx->program_name, 0, _("Unable to resolve '%s'"),
  			argv[optind]);
+@@ -1817,6 +1818,8 @@
+ 				_("while recovering journal of %s"),
+ 					ctx->device_name);
+ 			}
++			if (retval && (ctx->options & E2F_OPT_PREEN))
++				fatal_error(ctx, _("Automatic journal replay failed"));
+ 			ext2fs_close_free(&ctx->fs);
+ 			ctx->flags |= E2F_FLAG_RESTARTED;
+ 			goto restart;
 --- a/misc/mke2fs.c
 +++ b/misc/mke2fs.c
 @@ -18,6 +18,7 @@
@@ -233,8 +243,8 @@
  				    _("The -t option may only be used once"));
  				exit(1);
  			}
-+			if (strcmp(optarg, "ext2")) {
-+				fputs("This build formats ext2 filesystems only.\n", stderr);
++			if (strcmp(optarg, "ext2") && strcmp(optarg, "ext4")) {
++				fputs("This build formats ext2 and ext4 filesystems.\n", stderr);
 +				exit(1);
 +			}
  			fs_type = strdup(optarg);
@@ -252,8 +262,8 @@
  			fs_param.s_backup_bgs[1] = ~0;
  	}
  
-+    if (!tunix_ext2_supported(&fs_param) || journal_size || journal_device) {
-+        fputs("Requested format is outside the Tunix ext2 profile.\n", stderr);
++    if (!tunix_ext_supported(&fs_param) || journal_device) {
++        fputs("Requested format is outside the Tunix ext2/ext4 profile.\n", stderr);
 +        exit(1);
 +    }
  	free(fs_type);
@@ -277,7 +287,7 @@
  #include "ext2fs/kernel-jbd.h"
  #include "et/com_err.h"
  #include "support/plausible.h"
-@@ -180,35 +182,7 @@
+@@ -180,35 +182,11 @@
  }
  
  static __u32 ok_features[3] = {
@@ -310,11 +320,28 @@
 -		EXT4_FEATURE_RO_COMPAT_READONLY |
 -		EXT4_FEATURE_RO_COMPAT_PROJECT |
 -		EXT4_FEATURE_RO_COMPAT_VERITY
-+    EXT2_FEATURE_COMPAT_DIR_INDEX, TU_E2_INCOMPAT, TU_E2_RO
++    EXT2_FEATURE_COMPAT_DIR_INDEX | EXT3_FEATURE_COMPAT_HAS_JOURNAL |
++        EXT4_FEATURE_COMPAT_FAST_COMMIT | EXT4_FEATURE_COMPAT_ORPHAN_FILE,
++    TU_E2_INCOMPAT | EXT4_FEATURE_INCOMPAT_FLEX_BG | EXT4_FEATURE_INCOMPAT_CSUM_SEED,
++    TU_E2_RO | EXT4_FEATURE_RO_COMPAT_HUGE_FILE | EXT4_FEATURE_RO_COMPAT_DIR_NLINK |
++        EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE | EXT4_FEATURE_RO_COMPAT_METADATA_CSUM
  };
  
  static __u32 clear_ok_features[3] = {
-@@ -1931,7 +1905,7 @@
+@@ -1194,6 +1172,12 @@
+ 		return 1;
+ 	}
+ 
++    if (!tunix_ext_supported(sb)) {
++        fputs("Requested features are outside the Tunix ext2/ext4 profile.\n", stderr);
++        memcpy(&sb->s_feature_compat, old_features, sizeof(old_features));
++        return 1;
++    }
++
+ 	if (FEATURE_OFF(E2P_FEATURE_COMPAT, EXT3_FEATURE_COMPAT_HAS_JOURNAL)) {
+ 		if ((mount_flags & EXT2_MF_MOUNTED) &&
+ 		    !(mount_flags & EXT2_MF_READONLY)) {
+@@ -1931,7 +1915,7 @@
  	io_options = strchr(argv[1], '?');
  	if (io_options)
  		*io_options++ = 0;
@@ -323,42 +350,32 @@
  	if (!device_name) {
  		com_err("e2label", 0, _("Unable to resolve '%s'"),
  			argv[1]);
-@@ -2034,10 +2008,10 @@
- 			e_flag = 1;
+@@ -2035,9 +2019,23 @@
  			open_flag = EXT2_FLAG_RW;
  			break;
--		case 'E':
+ 		case 'E':
 -			extended_cmd = optarg;
--			open_flag |= EXT2_FLAG_RW;
--			break;
-+        case 'E':
-+            fputs("Extended tune2fs conversions are unavailable in the Tunix ext2 profile.\n", stderr);
-+            exit(1);
++			/* Keep filesystem conversions outside this port. The
++			 * mount option string is a single bounded field, not a
++			 * request to edit MMP or the on-disk name encoding. */
++			if (strncmp(optarg, "mount_opts=", 11) ||
++			    strlen(optarg + 11) >= sizeof(((struct ext2_super_block *)0)->s_mount_opts)) {
++				fputs("Expected -E mount_opts=STRING (at most 63 bytes).\n", stderr);
++				exit(1);
++			}
++			free(ext_mount_opts);
++			ext_mount_opts = strdup(optarg + 11);
++			if (!ext_mount_opts) {
++				perror("mount_opts");
++				exit(1);
++			}
+ 			open_flag |= EXT2_FLAG_RW;
+ 			break;
 +
  		case 'f': /* Force */
  			f_flag++;
  			break;
-@@ -2093,15 +2067,10 @@
- 			i_flag = 1;
- 			open_flag = EXT2_FLAG_RW;
- 			break;
--		case 'j':
--			if (!journal_size)
--				journal_size = -1;
--			open_flag = EXT2_FLAG_RW;
--			break;
--		case 'J':
--			parse_journal_opts(optarg);
--			open_flag = EXT2_FLAG_RW;
--			break;
-+        case 'j':
-+        case 'J':
-+            fputs("Journaling is outside the Tunix ext2 profile.\n", stderr);
-+            exit(1);
- 		case 'l':
- 			l_flag = 1;
- 			break;
-@@ -2146,13 +2115,9 @@
+@@ -2146,13 +2144,9 @@
  			features_cmd = optarg;
  			open_flag = EXT2_FLAG_RW;
  			break;
@@ -370,23 +387,23 @@
 -			open_flag = EXT2_FLAG_RW;
 -			break;
 +        case 'Q':
-+            fputs("Quota inodes are outside the Tunix ext2 profile.\n", stderr);
++            fputs("Quota inodes are outside the Tunix ext2/ext4 profile.\n", stderr);
 +            exit(1);
  		case 'r':
  			reserved_blocks = strtoul(optarg, &tmp, 0);
  			if (*tmp) {
-@@ -2201,6 +2166,10 @@
+@@ -2201,6 +2195,10 @@
  			break;
  		case 'I':
  			new_inode_size = strtoul(optarg, &tmp, 0);
 +            if (new_inode_size != 128 && new_inode_size != 256) {
-+                fputs("Unsupported Tunix ext2 inode size.\n", stderr);
++                fputs("Unsupported Tunix inode size.\n", stderr);
 +                exit(1);
 +            }
  			if (*tmp) {
  				com_err(program_name, 0,
  					_("bad inode size - %s"),
-@@ -2231,7 +2200,7 @@
+@@ -2231,7 +2229,7 @@
  	io_options = strchr(argv[optind], '?');
  	if (io_options)
  		*io_options++ = 0;
@@ -395,6 +412,18 @@
  	if (!device_name) {
  		com_err(program_name, 0, _("Unable to resolve '%s'"),
  			argv[optind]);
+@@ -3269,6 +3267,11 @@
+ 		ext2fs_free(fs);
+ 		exit(1);
+ 	}
++    if (journal_device || (journal_size && !ext2fs_has_feature_extents(fs->super))) {
++        fputs("Tunix requires an internal journal on an extent filesystem.\n", stderr);
++        ext2fs_free(fs);
++        exit(1);
++    }
+ 	if (ext2fs_has_feature_journal_dev(fs->super)) {
+ 		fprintf(stderr, "%s", _("Cannot modify a journal device.\n"));
+ 		ext2fs_free(fs);
 --- a/misc/dumpe2fs.c
 +++ b/misc/dumpe2fs.c
 @@ -20,6 +20,7 @@
@@ -462,21 +491,40 @@
  		close(fd);
 --- /dev/null
 +++ b/lib/ext2fs/tunix_profile.h
-@@ -0,0 +1,15 @@
-+/* Match the feature mask admitted by the Tunix ext2 driver. This package
-+ * operates on ext2. Reject explicit incompatible formats before modifying IO. */
+@@ -0,0 +1,34 @@
++/* Match both kernel admission profiles. Only the offline checker may
++ * accept recover/orphan-present and must clear them before mounting. */
 +#define TU_E2_COMPAT (EXT2_FEATURE_COMPAT_DIR_INDEX | EXT2_FEATURE_COMPAT_EXT_ATTR | EXT2_FEATURE_COMPAT_RESIZE_INODE)
 +#define TU_E2_INCOMPAT EXT2_FEATURE_INCOMPAT_FILETYPE
 +#define TU_E2_RO (EXT2_FEATURE_RO_COMPAT_LARGE_FILE | EXT2_FEATURE_RO_COMPAT_SPARSE_SUPER)
 +
-+static inline int tunix_ext2_supported(const struct ext2_super_block *sb)
++static inline int tunix_ext_supported(const struct ext2_super_block *sb)
 +{
-+    return !(sb->s_feature_compat & ~TU_E2_COMPAT) &&
-+           !(sb->s_feature_incompat & ~TU_E2_INCOMPAT) &&
-+           !(sb->s_feature_ro_compat & ~TU_E2_RO) &&
++    __u32 compat = TU_E2_COMPAT, incompat = TU_E2_INCOMPAT, ro = TU_E2_RO;
++    if (ext2fs_has_feature_extents(sb)) {
++        compat |= EXT3_FEATURE_COMPAT_HAS_JOURNAL | EXT4_FEATURE_COMPAT_FAST_COMMIT |
++                  EXT4_FEATURE_COMPAT_ORPHAN_FILE | EXT4_FEATURE_COMPAT_SPARSE_SUPER2 |
++                  EXT4_FEATURE_COMPAT_STABLE_INODES;
++        incompat |= EXT3_FEATURE_INCOMPAT_EXTENTS | EXT4_FEATURE_INCOMPAT_FLEX_BG |
++                    EXT4_FEATURE_INCOMPAT_64BIT | EXT4_FEATURE_INCOMPAT_CSUM_SEED |
++                    EXT2_FEATURE_INCOMPAT_META_BG | EXT4_FEATURE_INCOMPAT_LARGEDIR |
++                    EXT3_FEATURE_INCOMPAT_RECOVER;
++        ro |= EXT4_FEATURE_RO_COMPAT_HUGE_FILE | EXT4_FEATURE_RO_COMPAT_DIR_NLINK |
++              EXT4_FEATURE_RO_COMPAT_EXTRA_ISIZE | EXT4_FEATURE_RO_COMPAT_METADATA_CSUM |
++              EXT4_FEATURE_RO_COMPAT_ORPHAN_PRESENT | EXT4_FEATURE_RO_COMPAT_GDT_CSUM;
++        if (sb->s_journal_dev || ext2fs_blocks_count((struct ext2_super_block *)sb) > (1ULL << 48) ||
++            (ext2fs_has_feature_meta_bg(sb) && ext2fs_has_feature_resize_inode(sb)) ||
++            (ext2fs_has_feature_csum_seed(sb) && !ext2fs_has_feature_metadata_csum(sb)) ||
++            (ext2fs_has_feature_fast_commit(sb) && !ext2fs_has_feature_journal(sb)))
++            return 0;
++    }
++    return !(sb->s_feature_compat & ~compat) &&
++           !(sb->s_feature_incompat & ~incompat) &&
++           !(sb->s_feature_ro_compat & ~ro) &&
 +           sb->s_log_block_size <= 2 &&
 +           (sb->s_rev_level == EXT2_GOOD_OLD_REV ||
-+            sb->s_inode_size == 128 || sb->s_inode_size == 256);
++            (sb->s_inode_size >= 128 && sb->s_inode_size <= EXT2_BLOCK_SIZE(sb) &&
++             !(sb->s_inode_size & (sb->s_inode_size - 1))));
 +}
 --- a/lib/ext2fs/openfs.c
 +++ b/lib/ext2fs/openfs.c
@@ -492,10 +540,472 @@
  	if (retval)
  		goto cleanup;
  
-+    if (!tunix_ext2_supported(fs->super)) {
++    if (!tunix_ext_supported(fs->super)) {
 +        retval = EXT2_ET_UNSUPP_FEATURE;
 +        goto cleanup;
 +    }
  	if (fs->super->s_rev_level > EXT2_LIB_CURRENT_REV) {
  		retval = EXT2_ET_REV_TOO_HIGH;
  		goto cleanup;
+--- a/misc/e2freefrag.c
++++ b/misc/e2freefrag.c
+@@ -11,6 +11,7 @@
+  * License version 2.
+  * %End-Header%
+  */
++#include "support/tunix_target.h"
+ #include "config.h"
+ #include <stdio.h>
+ #ifdef HAVE_UNISTD_H
+@@ -428,7 +429,7 @@
+ #endif
+ 	}
+ 
+-	device_name = argv[optind];
++	device_name = tunix_e2_target(argv[optind], 0);
+ 
+ 	open_device(device_name, &fs);
+ #else
+--- a/resize/main.c
++++ b/resize/main.c
+@@ -19,6 +19,7 @@
+ #define _LARGEFILE64_SOURCE
+ #endif
+ 
++#include "support/tunix_target.h"
+ #include "config.h"
+ #ifdef HAVE_GETOPT_H
+ #include <getopt.h>
+@@ -330,7 +331,7 @@
+ 	if (optind == argc)
+ 		usage(program_name);
+ 
+-	device_name = argv[optind++];
++	device_name = tunix_e2_target(argv[optind++], !print_min_size);
+ 	if (optind < argc)
+ 		new_size_str = argv[optind++];
+ 	if (optind < argc)
+--- a/resize/resource_track.c
++++ b/resize/resource_track.c
+@@ -27,7 +27,9 @@
+ 	io_stats io_start = 0;
+ 
+ 	track->desc = desc;
++#ifndef __tunix__
+ 	track->brk_start = sbrk(0);
++#endif
+ 	gettimeofday(&track->time_start, 0);
+ #ifdef HAVE_GETRUSAGE
+ #ifdef sun
+@@ -90,7 +92,7 @@
+ 	printf("Memory used: %luk/%luk (%luk/%luk), ",
+ 		kbytes(malloc_info.arena), kbytes(malloc_info.hblkhd),
+ 		kbytes(malloc_info.uordblks), kbytes(malloc_info.fordblks));
+-#else
++#elif !defined(__tunix__)
+ 	printf("Memory used: %lu, ",
+ 		(unsigned long) (((char *) sbrk(0)) -
+ 				 ((char *) track->brk_start)));
+--- a/e2fsck/journal.c
++++ b/e2fsck/journal.c
+@@ -1682,7 +1682,10 @@
+ 	jbd2_journal_destroy_revoke(journal);
+ 	jbd2_journal_destroy_revoke_record_cache();
+ 	jbd2_journal_destroy_revoke_table_cache();
+-	e2fsck_journal_release(ctx, journal, 1, 0);
++	/* Early boot preen must retain the replay point on failure. Allow
++	 * interactive offline repair to retain upstream's recovery behavior. */
++	e2fsck_journal_release(ctx, journal, 1,
++			       retval && (ctx->options & E2F_OPT_PREEN));
+ 	return retval;
+ }
+ 
+@@ -1706,6 +1709,8 @@
+ 		ext2fs_flush(ctx->fs);	/* Force out any modifications */
+ 
+ 	recover_retval = recover_ext3_journal(ctx);
++	if (recover_retval && (ctx->options & E2F_OPT_PREEN))
++		return recover_retval;
+ 
+ 	/*
+ 	 * Reload the filesystem context to get up-to-date data from disk
+--- a/debugfs/debugfs.c
++++ b/debugfs/debugfs.c
+@@ -9,6 +9,7 @@
+  */
+ 
+ #include "config.h"
++#include <tunix/storage_tool.h>
+ #include <stdio.h>
+ #include <unistd.h>
+ #include <stdlib.h>
+@@ -176,8 +177,24 @@
+ 			exit(1);
+ 	}
+ 
++	/* Each interactive open obtains its own scoped descriptor. libext2fs
++	 * takes a reference via /dev/fd. Release our copy after checksum retry
++	 * so close also ends the lease, even during a long interactive run. */
++	int lease = -1;
++	char alias[48];
++	if (!strncmp(device, "tunix:", 6)) {
++		lease = tu_storage_partition(device, open_flags & EXT2_FLAG_RW);
++		if (lease < 0) {
++			perror(device);
++			if (data_io)
++				io_channel_close(data_io);
++			return;
++		}
++		snprintf(alias, sizeof(alias), "/dev/fd/%d", lease);
++	}
++
+ try_open_again:
+-	retval = ext2fs_open(device, open_flags, superblock, blocksize,
++	retval = ext2fs_open(lease < 0 ? device : alias, open_flags, superblock, blocksize,
+ 			     io_ptr, &current_fs);
+ 	if (retval && (retval == EXT2_ET_SB_CSUM_INVALID) &&
+ 	    !(open_flags & EXT2_FLAG_IGNORE_CSUM_ERRORS)) {
+@@ -185,6 +202,8 @@
+ 		printf("Checksum errors in superblock!  Retrying...\n");
+ 		goto try_open_again;
+ 	}
++	if (lease >= 0)
++		close(lease);
+ 	if (retval) {
+ 		com_err(debug_prog_name, retval,
+ 			"while trying to open %s", device);
+@@ -2639,10 +2658,15 @@
+ 			return 1;
+ 		}
+ 	}
+-	if (optind < argc)
++	if (optind < argc) {
+ 		open_filesystem(argv[optind], open_flags,
+ 				superblock, blocksize, catastrophic,
+ 				data_filename, undo_file);
++		/* A refused lease is a failed batch job. Do not report
++		 * success merely because the command was syntactically valid. */
++		if (!current_fs && (request || cmd_file))
++			return 1;
++	}
+ 
+ 	ss_sci_idx = ss_create_invocation(debug_prog_name, "0.0", (char *) NULL,
+ 					  &debug_cmds, &retval);
+--- a/misc/e2undo.c
++++ b/misc/e2undo.c
+@@ -11,6 +11,7 @@
+  */
+ 
+ #include "config.h"
++#include "support/tunix_target.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+ #ifdef HAVE_GETOPT_H
+@@ -364,7 +365,7 @@
+ 		usage();
+ 
+ 	tdb_file = argv[optind];
+-	device_name = argv[optind+1];
++	device_name = tunix_e2_target(argv[optind+1], !dry_run);
+ 
+ 	if (undo_file && strcmp(tdb_file, undo_file) == 0) {
+ 		printf(_("Will not write to an undo file while replaying it.\n"));
+--- a/misc/e2image.c
++++ b/misc/e2image.c
+@@ -18,6 +18,7 @@
+ #endif
+ 
+ #include "config.h"
++#include "support/tunix_target.h"
+ #include <fcntl.h>
+ #include <grp.h>
+ #ifdef HAVE_GETOPT_H
+@@ -1606,7 +1607,8 @@
+ 			_("Move mode requires all data mode."));
+ 		exit(1);
+ 	}
+-	device_name = argv[optind];
++	device_name = tunix_e2_target(argv[optind],
++                                      move_mode || (flags & E2IMAGE_INSTALL_FLAG));
+ 	if (move_mode)
+ 		image_fn = device_name;
+ 	else image_fn = argv[optind+1];
+--- a/lib/ss/pager.c
++++ b/lib/ss/pager.c
+@@ -43,7 +43,7 @@
+ {
+ 	if ((getuid() != geteuid()) || (getgid() != getegid()))
+ 		return NULL;
+-#if HAVE_PRCTL
++#if HAVE_PRCTL && defined(PR_GET_DUMPABLE)
+ 	if (prctl(PR_GET_DUMPABLE, 0, 0, 0, 0) == 0)
+ 		return NULL;
+ #else
+--- a/lib/e2p/fgetflags.c
++++ b/lib/e2p/fgetflags.c
+@@ -24,6 +24,9 @@
+ #endif
+ 
+ #include "config.h"
++#ifdef __tunix__
++#define HAVE_EXT2_IOCTLS 1
++#endif
+ #if HAVE_ERRNO_H
+ #include <errno.h>
+ #endif
+@@ -38,6 +41,11 @@
+ #endif
+ 
+ #include "e2p.h"
++#ifdef __tunix__
++#include <sys/fs.h>
++#undef EXT2_IOC_GETFLAGS
++#define EXT2_IOC_GETFLAGS FS_IOC_GETFLAGS
++#endif
+ 
+ #ifndef O_LARGEFILE
+ #define O_LARGEFILE 0
+--- a/lib/e2p/fsetflags.c
++++ b/lib/e2p/fsetflags.c
+@@ -24,6 +24,9 @@
+ #endif
+ 
+ #include "config.h"
++#ifdef __tunix__
++#define HAVE_EXT2_IOCTLS 1
++#endif
+ #if HAVE_ERRNO_H
+ #include <errno.h>
+ #endif
+@@ -38,6 +41,11 @@
+ #endif
+ 
+ #include "e2p.h"
++#ifdef __tunix__
++#include <sys/fs.h>
++#undef EXT2_IOC_SETFLAGS
++#define EXT2_IOC_SETFLAGS FS_IOC_SETFLAGS
++#endif
+ 
+ /*
+  * Deal with lame glibc's that define this function without actually
+--- a/lib/e2p/fgetversion.c
++++ b/lib/e2p/fgetversion.c
+@@ -24,6 +24,9 @@
+ #endif
+ 
+ #include "config.h"
++#ifdef __tunix__
++#define HAVE_EXT2_IOCTLS 1
++#endif
+ #if HAVE_ERRNO_H
+ #include <errno.h>
+ #endif
+@@ -36,6 +39,11 @@
+ #endif
+ 
+ #include "e2p.h"
++#ifdef __tunix__
++#include <sys/fs.h>
++#undef EXT2_IOC_GETVERSION
++#define EXT2_IOC_GETVERSION FS_IOC_GETVERSION
++#endif
+ 
+ #ifdef O_LARGEFILE
+ #define OPEN_FLAGS (O_RDONLY|O_NONBLOCK|O_LARGEFILE)
+--- a/misc/chattr.c
++++ b/misc/chattr.c
+@@ -234,8 +234,11 @@
+ 			print_flags (stdout, sf, 0);
+ 			printf ("\n");
+ 		}
+-		if (fsetflags (name, sf) == -1)
+-			perror (name);
++		if (fsetflags (name, sf) == -1) {
++			if (!silent)
++				perror (name);
++			return -1;
++		}
+ 	} else {
+ 		if (rem)
+ 			flags &= ~rf;
+--- a/misc/filefrag.c
++++ b/misc/filefrag.c
+@@ -10,7 +10,7 @@
+  */
+ 
+ #include "config.h"
+-#ifndef __linux__
++#if !defined(__linux__) && !defined(__tunix__)
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <unistd.h>
+@@ -43,7 +43,14 @@
+ #endif
+ #include <sys/types.h>
+ #include <sys/stat.h>
++#ifdef __tunix__
++#include <sys/statvfs.h>
++#include <tunix/file_attributes.h>
++#include <tunix/fiemap.h>
++#define FS_IOC_FIEMAP TU_FS_IOC_FIEMAP
++#else
+ #include <sys/vfs.h>
++#endif
+ #include <sys/ioctl.h>
+ #ifdef HAVE_LINUX_FD_H
+ #include <linux/fd.h>
+@@ -68,13 +75,22 @@
+ 
+ #define FILEFRAG_FIEMAP_FLAGS_COMPAT (FIEMAP_FLAG_SYNC | FIEMAP_FLAG_XATTR)
+ 
++#ifdef __tunix__
++_Static_assert(sizeof(struct fiemap) == sizeof(struct tunix_fiemap), "fiemap header");
++_Static_assert(sizeof(struct fiemap_extent) == sizeof(struct tunix_fiemap_extent), "fiemap record");
++#else
+ #define FIBMAP		_IO(0x00, 1)	/* bmap access */
+ #define FIGETBSZ	_IO(0x00, 2)	/* get the block size used for bmap */
++#endif
+ 
+ #define LUSTRE_SUPER_MAGIC 0x0BD00BD0
+ 
+ #define	EXT4_EXTENTS_FL			0x00080000 /* Inode uses extents */
++#ifdef __tunix__
++#define EXT3_IOC_GETFLAGS TU_FS_IOC_GETFLAGS
++#else
+ #define	EXT3_IOC_GETFLAGS		_IOR('f', 1, long)
++#endif
+ 
+ static unsigned int div_ceil(unsigned int a, unsigned int b)
+ {
+@@ -85,6 +101,12 @@
+ 
+ static int get_bmap(int fd, unsigned long block, unsigned long *phy_blk)
+ {
++#ifdef __tunix__
++	(void)fd;
++	(void)block;
++	(void)phy_blk;
++	return -ENOTSUP;
++#else
+ 	int	ret;
+ 	unsigned int b;
+ 
+@@ -95,6 +117,7 @@
+ 	*phy_blk = b;
+ 
+ 	return ret;
++#endif
+ }
+ 
+ static void print_extent_header(void)
+@@ -235,14 +258,16 @@
+ 	if (xattr_map)
+ 		flags |= FIEMAP_FLAG_XATTR;
+ 
++#ifndef __tunix__
+ 	if (use_extent_cache)
+ 		cmd = EXT4_IOC_GET_ES_CACHE;
++#endif
+ 
+ 	do {
+ 		fiemap->fm_length = ~0ULL;
+ 		fiemap->fm_flags = flags;
+ 		fiemap->fm_extent_count = count;
+-		rc = ioctl(fd, cmd, (unsigned long) fiemap);
++		rc = ioctl(fd, cmd, fiemap);
+ 		if (rc < 0) {
+ 			static int fiemap_incompat_printed;
+ 
+@@ -391,7 +416,11 @@
+ 
+ static int frag_report(const char *filename)
+ {
++#ifdef __tunix__
++	static struct statvfs fsinfo;
++#else
+ 	static struct statfs fsinfo;
++#endif
+ 	static unsigned int blksize;
+ 	ext2fs_struct_stat st;
+ 	int		blk_shift;
+@@ -426,6 +455,16 @@
+ 	}
+ 
+ 	if ((last_device != st.st_dev) || !st.st_dev) {
++#ifdef __tunix__
++		if (fstatvfs(fd, &fsinfo) < 0) {
++			rc = -errno;
++			perror("fstatvfs");
++			goto out_close;
++		}
++		blksize = fsinfo.f_frsize;
++		if (verbose)
++			printf("Filesystem type is: %s\n", fsinfo.f_fstypename);
++#else
+ 		if (fstatfs(fd, &fsinfo) < 0) {
+ 			rc = -errno;
+ 			perror("fstatfs");
+@@ -436,10 +475,15 @@
+ 		if (verbose)
+ 			printf("Filesystem type is: %lx\n",
+ 			       (unsigned long)fsinfo.f_type);
++#endif
+ 	}
+ 	st.st_blksize = blksize;
++#ifdef __tunix__
++	if (!strcmp(fsinfo.f_fstypename, "ext2") || !strcmp(fsinfo.f_fstypename, "ext4")) {
++#else
+ 	if (fsinfo.f_type == 0xef51 || fsinfo.f_type == 0xef52 ||
+ 	    fsinfo.f_type == 0xef53) {
++#endif
+ 		unsigned int	flags;
+ 
+ 		if (ioctl(fd, EXT3_IOC_GETFLAGS, &flags) == 0 &&
+@@ -476,24 +520,33 @@
+ 	if (width > logical_width)
+ 		logical_width = width;
+ 	if (verbose) {
++#ifndef __tunix__
+ 		__u32 state;
++#endif
+ 
+ 		printf("File size of %s is %llu (%llu block%s of %d bytes)",
+ 		       filename, (unsigned long long) st.st_size,
+ 		       (unsigned long long) (numblocks * blksize >> blk_shift),
+ 		       numblocks == 1 ? "" : "s", 1 << blk_shift);
++#ifndef __tunix__
+ 		if (use_extent_cache &&
+ 		    ioctl(fd, EXT4_IOC_GETSTATE, &state) == 0 &&
+ 		    (state & EXT4_STATE_FLAG_EXT_PRECACHED))
+ 			fputs(" -- pre-cached", stdout);
++#endif
+ 		fputc('\n', stdout);
+ 	}
+ 
+ 	if (!force_bmap) {
+ 		rc = filefrag_fiemap(fd, blk_shift, &num_extents, &st);
+ 		expected = 0;
++#ifdef __tunix__
++		/* Preserve the actual mapping error. There is no raw FIBMAP fallback. */
++		if (rc < 0) {
++#else
+ 		if (rc < 0 &&
+ 		    (use_extent_cache || precache_file || xattr_map)) {
++#endif
+ 			if (rc != -EBADR)
+ 				fprintf(stderr, "%s: %s: %s\n ",
+ 					filename,
+@@ -557,6 +610,12 @@
+ 	int version = 0;
+ 
+ 	while ((c = getopt(argc, argv, "Bb::eEkPsvVxX")) != EOF) {
++#ifdef __tunix__
++		if (c == 'B' || c == 'E' || c == 'P') {
++			fprintf(stderr, "%s: -%c is not supported on Tunix\n", argv[0], c);
++			return 1;
++		}
++#endif
+ 		switch (c) {
+ 		case 'B':
+ 			force_bmap++;

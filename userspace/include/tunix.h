@@ -1,5 +1,6 @@
 #pragma once
 #include <tunix/abi.h>
+#include <tunix/file_range.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -355,6 +356,12 @@ int open(const char*, int, ...);
 int openat(int, const char*, int, ...);
 ssize_t pread(int, void*, size_t, off_t);
 ssize_t pwrite(int, const void*, size_t, off_t);
+/// Wait for all writable filesystems in this mount namespace. Errors are
+/// available via tunix_sync(), which returns -1 and sets errno on failure.
+void sync(void);
+int tunix_sync(void);
+/// Synchronize the referenced filesystem. Requires TU_RIGHT_SYNC on fd.
+int syncfs(int fd);
 int fsync(int);
 int fdatasync(int);
 int mkfifo(const char*, mode_t);
@@ -388,6 +395,8 @@ int stat(const char*, struct stat*);
 int lstat(const char*, struct stat*);
 int fstat(int, struct stat*);
 int fstatat(int, const char*, struct stat*, int);
+#define SEEK_DATA TU_SEEK_DATA
+#define SEEK_HOLE TU_SEEK_HOLE
 off_t lseek(int, off_t, int);
 char* getcwd(char*, size_t);
 int chdir(const char*);

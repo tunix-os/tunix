@@ -17,8 +17,11 @@ long attributes_at(const Path&, const char*, const Attributes&, const security::
                    bool confined, bool follow, MountNamespace* space = nullptr);
 long attributes_node(Node&, const Attributes&, const security::Credentials&);
 long truncate(File&, uint64_t, FileSizeLimit&);
-long allocate(File&, int64_t offset, int64_t length, FileSizeLimit&);
+long allocate(File&, int64_t offset, int64_t length, FileSizeLimit&, unsigned mode = 0);
 long sync(File&, SyncIntent = SyncIntent::full);
+/// Stream FIEMAP records in thread context, with the descriptor pinned.
+/// Rights are the captured authority of that descriptor. No caller locks.
+long file_extents(File&, Transfer&, uint64_t rights);
 long positioned(File&, Transfer&, size_t, uint64_t, bool write);
 long append_positioned(File&, Transfer&, size_t);
 }

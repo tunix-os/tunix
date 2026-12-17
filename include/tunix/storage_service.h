@@ -21,8 +21,9 @@ enum {
     TU_STORAGE_BROKER_EDIT = 2,
     TU_STORAGE_BROKER_PROBE = 3,
     TU_STORAGE_BROKER_LAYOUT_READ = 4,
-    TU_STORAGE_BROKER_UUID_DATA =
-        5 ///< Full partition. UUID encoding matches TU_STORAGE_NARROW_UUID.
+    TU_STORAGE_BROKER_UUID_DATA = 5, ///< Full partition by TU_STORAGE_NARROW_UUID.
+    TU_STORAGE_BROKER_LABEL_DATA = 6, ///< Full partition by TU_STORAGE_NARROW_LABEL.
+    TU_STORAGE_BROKER_PARTUUID_DATA = 7 ///< Full partition by TU_STORAGE_NARROW_PARTUUID.
 };
 
 /** Init-only launch/restart. user_scope is the supervised account directory;

@@ -31,11 +31,13 @@ const block::Device* boot_root_candidate(unsigned& partition) {
 #endif
 }
 
-long boot_fstab(const block::Device& device, unsigned partition, char* out, size_t capacity,
-                size_t& bytes) {
-    partition::ReadOnlyView reader;
-    if (auto error = reader.open_partition(device, partition))
-        return error;
+long boot_fstab(const partition::Reader& reader, const BootTable& output) {
+    // A power failure can interrupt a checkpoint between the directory, inode
+    // and data blocks of fstab itself. Never parse policy from that mixed view.
+    uint8_t flags[4];
+    if (!reader.read(reader.context, 1024 + 96, flags, sizeof(flags)))
+        return -TU_EIO;
+    const auto format = ext2::format_hint(ext2::htree::u32(flags));
     auto* storage = memory::allocate(sizeof(ext2::Workspace), alignof(ext2::Workspace));
     if (!storage)
         return -TU_ENOMEM;
@@ -43,7 +45,7 @@ long boot_fstab(const block::Device& device, unsigned partition, char* out, size
     ext2::Volume volume;
     // The unclean flag alone must not hide the policy requesting repair.
     // Geometry, feature, directory and inode validation still apply.
-    auto error = volume.open(reader.reader(), *work, true);
+    auto error = volume.open(reader, *work, true, format);
     ext2::Inode root, etc, file;
     if (!error)
         error = volume.inode(2, root);
@@ -72,29 +74,33 @@ long boot_fstab(const block::Device& device, unsigned partition, char* out, size
     if (!error)
         error = volume.lookup(etc, "fstab", file);
     if (error == -TU_ENOENT) {
-        bytes = 0; // Legacy root without a table: normal mount admission, no automatic repair.
-        error = 0;
+        // Legacy installation without a table. There is no request for a repair.
+        error = output.reserve(output.context, 0) ? 0 : -TU_ENOMEM;
     } else if (!error) {
-        if ((file.mode & TU_S_IFMT) != TU_S_IFREG || file.size > capacity)
+        if ((file.mode & TU_S_IFMT) != TU_S_IFREG)
             error = -TU_EINVAL;
-        else {
-            bytes = size_t(file.size);
-            error = volume.read(file, 0, out, bytes);
-        }
+        else if (auto* out = output.reserve(output.context, file.size))
+            error = file.size ? volume.read(file, 0, out, file.size) : 0;
+        else
+            error = -TU_ENOMEM;
     }
     work->~Workspace();
     memory::deallocate(work);
     return error;
 }
 
-long activate_boot_root(const block::Device& device, unsigned partition, unsigned options) {
+long activate_boot_root(const block::Device& device, unsigned partition, unsigned options,
+                        bool modern) {
     auto* storage = memory::allocate(sizeof(ext2::Filesystem), alignof(ext2::Filesystem));
     if (!storage)
         return -TU_ENOMEM;
     auto* filesystem = new (storage) ext2::Filesystem;
+    const auto format = modern ? ext2::Format::ext4 : ext2::Format::ext2;
     auto error = (options & TU_MOUNT_RO)
-                     ? filesystem->open_readonly(device, partition, options & TU_MOUNT_NOSUID)
-                     : filesystem->open_writable(device, partition, options & TU_MOUNT_NOSUID);
+                     ? filesystem->open_readonly(device, partition, options & TU_MOUNT_NOSUID,
+                                                 format, options)
+                     : filesystem->open_writable(device, partition, options & TU_MOUNT_NOSUID,
+                                                 format, options);
     if (!error)
         error = initialize_boot_namespace(filesystem->root(), mount_policy_flags(options));
     if (error) {
@@ -103,8 +109,8 @@ long activate_boot_root(const block::Device& device, unsigned partition, unsigne
         memory::deallocate(filesystem);
         return error;
     }
-    KLOG(info, "root",
-         "ext2 root active; devfs=/dev embedded=/recovery init=authenticated-embedded");
+    KLOG(info, "root", "%s root active; devfs=/dev embedded=/recovery init=authenticated-embedded",
+         modern ? "ext4" : "ext2");
     return 0;
 }
 }

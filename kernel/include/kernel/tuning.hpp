@@ -14,6 +14,13 @@ enum Key : unsigned {
     ext2_peak_publishers,
     ext2_reclaim_blocks,
     ext2_reservation_blocks,
+    ext4_reservation_kib,
+    ext4_max_batch_us,
+    ext4_full_commits,
+    ext4_fast_commits,
+    ext4_log_bytes,
+    ext4_checkpoints,
+    ext4_aborts,
     dirty_age_ms,
     read_inflight,
     cache_max_pages,
@@ -40,6 +47,8 @@ enum Key : unsigned {
     scratch_backing,
     range_mapping,
     page_batch_pages,
+    fault_around_pages,
+    page_mkwrite_pages,
     read_ahead_windows,
     write_ahead_windows,
     read_zero_full,
@@ -143,7 +152,14 @@ enum Key : unsigned {
 
 uint64_t get(Key);
 /// Single boot caller, before userspace; publish RAM/topology-derived defaults.
-void compression_defaults(uint64_t pool_bytes, unsigned cpu_count);
+void memory_defaults(uint64_t pool_bytes, unsigned cpu_count);
+/// Count sealed transactions, including descriptor blocks but excluding
+/// home writes and journal control blocks. Called once per commit.
+void ext4_commit(bool fast, uint64_t bytes);
+/// Called after home images and the new log tail have reached stable media.
+void ext4_checkpoint();
+/// Record a journaled filesystem entering its sticky error state.
+void ext4_abort();
 void reclaimed_metadata();
 void domain_wait(uint64_t ns);
 void domain_reader(unsigned active);

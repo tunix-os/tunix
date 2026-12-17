@@ -193,9 +193,10 @@ long resolve_volume(const char* source, Volume& result, const Volume* scope) {
             if (*p < '0' || *p > '9')
                 return -TU_EINVAL;
             while (*p >= '0' && *p <= '9') {
-                if (number > 1000)
+                const unsigned digit = unsigned(*p++ - '0');
+                if (number > (~0u - digit) / 10)
                     return -TU_EINVAL;
-                number = number * 10 + unsigned(*p++ - '0');
+                number = number * 10 + digit;
             }
             if (*p++ != 'p' || *p < '0' || *p > '9')
                 return -TU_EINVAL;

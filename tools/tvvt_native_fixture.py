@@ -1154,7 +1154,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             self.done = True
 
     def collect_panel_keys(self, raw):
-        """Read the stopped fixture's ext2 partition without mounting it on the host."""
+        """Read the stopped fixture's root partition without mounting it on the host."""
         from wayland_key_latency import collect_tunix
         text = self.key_log
         for path, output in zip(self.key_files, ('w9-keys.log', 'w9-compositor.log'), strict=True):

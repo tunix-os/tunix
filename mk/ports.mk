@@ -58,12 +58,13 @@ ifneq ($(strip $(PORTS) $(TPKG_LOCK)),)
 root-image root-reset: ports-stage
 endif
 .PHONY: test-sdk test-sdk-uefi test-sdk-tools
+SDK_GUEST = $(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --root-fs "$(ROOT_FS)"
 COMPRESSION_TEST_CPUS ?= 2
 test-sdk-tools: sdk
 	$(PYTHON) tests/sdk_test.py --sdk "$(SDK_DIR)"
 test-sdk test-sdk-uefi test-compression-pressure: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port sdk-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" $(if $(filter %-uefi,$@),--uefi) $(if $(filter test-compression-pressure,$@),--pressure --pressure-cpus "$(COMPRESSION_TEST_CPUS)")
+	+$(SDK_GUEST) $(if $(filter %-uefi,$@),--uefi) $(if $(filter test-compression-pressure,$@),--pressure --pressure-cpus "$(COMPRESSION_TEST_CPUS)")
 
 # PIC and executable objects have independent flag stamps and build directories.
 # The recursive native-libc target reuses the normal C/import/IFUNC rules.
@@ -91,7 +92,7 @@ $(BUILD_DIR)/tests/image_layout_test: tests/image_layout_test.cpp include/tunix/
 .PHONY: test-bash-tools-uefi
 test-bash-tools-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port bash --port sdk-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --bash-tools --uefi
+	+$(SDK_GUEST) --bash-tools --uefi
 
 # Pass a native GNU Make executable to qualify recursive FIFO token sharing.
 .PHONY: benchmark-pipes pipe-benchmark-run
@@ -99,14 +100,14 @@ benchmark-pipes:
 	+$(MAKE) pipe-benchmark-run LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0
 pipe-benchmark-run: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port bash --port sdk-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --uefi --bash-tools --pipe-benchmark \
+	+$(SDK_GUEST) --uefi --bash-tools --pipe-benchmark \
 	  --vcpu-pins "$(USERLAND_BENCH_VCPUS)" --helper-cpus "$(USERLAND_BENCH_HELPERS)" \
 	  $(if $(JOBSERVER_TEST_MAKE),--jobserver-make "$(JOBSERVER_TEST_MAKE)")
 
 .PHONY: test-terminal-tools test-terminal-tools-uefi
 test-terminal-tools test-terminal-tools-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port wave4-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --terminal-tools $(if $(filter %-uefi,$@),--uefi)
+	+$(SDK_GUEST) --terminal-tools $(if $(filter %-uefi,$@),--uefi)
 
 # Both paths execute the actual packaged profile in Tunix, never on Linux.
 .PHONY: test-coreutils test-coreutils-uefi
@@ -114,12 +115,12 @@ test-coreutils: sdk
 	+$(PYTHON) tools/ports.py test --port coreutils --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
 test-coreutils-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port coreutils --port coreutils-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --coreutils --uefi
+	+$(SDK_GUEST) --coreutils --uefi
 
 .PHONY: test-userland-tools test-userland-tools-uefi
 test-userland-tools test-userland-tools-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port wave3-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --utilities $(if $(filter %-uefi,$@),--uefi)
+	+$(SDK_GUEST) --utilities $(if $(filter %-uefi,$@),--uefi)
 
 # Select pins for the current host; the defaults below describe the 9950X only.
 USERLAND_BENCH_VCPUS ?= 1,2
@@ -129,18 +130,18 @@ benchmark-userland:
 	+$(MAKE) userland-benchmark-run LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0 PERF_TESTS=0
 userland-benchmark-run: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port wave3-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --utilities-benchmark \
+	+$(SDK_GUEST) --utilities-benchmark \
 	  --vcpu-pins "$(USERLAND_BENCH_VCPUS)" --helper-cpus "$(USERLAND_BENCH_HELPERS)"
 
 .PHONY: test-vim test-vim-uefi
 test-vim test-vim-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port vim-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --vim $(if $(filter %-uefi,$@),--uefi)
+	+$(SDK_GUEST) --vim $(if $(filter %-uefi,$@),--uefi)
 
 .PHONY: test-https test-https-uefi
 test-https test-https-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port wave6-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --https-tools $(if $(filter %-uefi,$@),--uefi) $(if $(filter 1,$(HTTPS_INTERNET)),--https-internet) $(if $(filter 1,$(HTTPS_BENCHMARK)),--https-benchmark)
+	+$(SDK_GUEST) --https-tools $(if $(filter %-uefi,$@),--uefi) $(if $(filter 1,$(HTTPS_INTERNET)),--https-internet) $(if $(filter 1,$(HTTPS_BENCHMARK)),--https-benchmark)
 
 .PHONY: benchmark-https
 benchmark-https:
@@ -149,19 +150,19 @@ benchmark-https:
 .PHONY: test-wave7-tools test-wave7-tools-uefi
 test-wave7-tools test-wave7-tools-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port wave7-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --wave7-tools $(if $(filter %-uefi,$@),--uefi)
+	+$(SDK_GUEST) --wave7-tools $(if $(filter %-uefi,$@),--uefi)
 
 STORAGE_TEST_TRANSPORT ?= ahci
 STORAGE_TEST_VENDOR ?= $(IOMMU_TEST_VENDOR)
 .PHONY: test-storage-tools test-storage-tools-uefi
 test-storage-tools test-storage-tools-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port storage-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --storage-tools --transport "$(STORAGE_TEST_TRANSPORT)" --vendor "$(STORAGE_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi)
+	+$(SDK_GUEST) --storage-tools --transport "$(STORAGE_TEST_TRANSPORT)" --vendor "$(STORAGE_TEST_VENDOR)" $(if $(filter %-uefi,$@),--uefi)
 
 .PHONY: test-tpkg-tools test-tpkg-tools-uefi
 test-tpkg-tools test-tpkg-tools-uefi: sdk
 	+$(PYTHON) tools/ports.py stage --exact --port tpkg-smoke --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --tpkg-tools $(if $(filter %-uefi,$@),--uefi)
+	+$(SDK_GUEST) --tpkg-tools $(if $(filter %-uefi,$@),--uefi)
 
 # Exercise crash boundaries in the production replay function, using a disposable
 # user namespace for the installer's root-owned destination checks.
@@ -183,11 +184,11 @@ gnu-development-root: sdk
 	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(GNU_DEV_DIR)" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/packages.lock"
 
 test-gnu-seed: gnu-development-root
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --toolchain-root "$(GNU_DEV_DIR)/ports-root"
+	+$(SDK_GUEST) --toolchain-root "$(GNU_DEV_DIR)/ports-root"
 
 test-gnu-target: sdk
 	+$(PYTHON) tools/toolchain_probe.py --build-dir "$(BUILD_DIR)" --prefix "$(GNU_PREFIX)" --output "$(GNU_DEV_DIR)/probes"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --toolchain-probes "$(GNU_DEV_DIR)/probes"
+	+$(SDK_GUEST) --toolchain-probes "$(GNU_DEV_DIR)/probes"
 
 .PHONY: gnu-perl
 gnu-perl: gnu-development-root
@@ -205,7 +206,7 @@ gnu-maintainer-root: gnu-libtool
 
 .PHONY: test-gnu-maintainers
 test-gnu-maintainers: gnu-maintainer-root
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --maintainer-tools --toolchain-root "$(GNU_DEV_DIR)/maintainer/ports-root"
+	+$(SDK_GUEST) --maintainer-tools --toolchain-root "$(GNU_DEV_DIR)/maintainer/ports-root"
 
 GNU_BOOTSTRAP_DIR ?= $(GNU_DEV_DIR)/bootstrap
 GNU_BOOTSTRAP_DISK_MIB ?= 32768
@@ -228,7 +229,7 @@ test-gnu-package-install: gnu-development-root
 	+$(PYTHON) tools/tpkg.py lock create --build-dir "$(BUILD_DIR)" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/manager.lock" tpkg
 	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(GNU_DEV_DIR)/manager" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/manager.lock"
 	$(PYTHON) tools/toolchain_repository.py "$(BUILD_DIR)" "$(GNU_DEV_DIR)/packages.lock" "$(GNU_DEV_DIR)/install-test"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --compiler-install --toolchain-root "$(GNU_DEV_DIR)/install-test/ports-root"
+	+$(SDK_GUEST) --compiler-install --toolchain-root "$(GNU_DEV_DIR)/install-test/ports-root"
 
 
 .PHONY: gnu-libtool
@@ -244,15 +245,15 @@ gnu-libtool: gnu-perl
 .PHONY: test-cache-scale
 CACHE_SCALE_MIB ?= 1024
 test-cache-scale: sdk
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --cache-scale "$(CACHE_SCALE_MIB)"
+	+$(SDK_GUEST) --cache-scale "$(CACHE_SCALE_MIB)"
 
 .PHONY: test-cmake benchmark-compile
 test-cmake benchmark-compile: sdk
 	@mkdir -p "$(GNU_DEV_DIR)/cmake"
 	+GNU_PRODUCTS="$(GNU_CROSS_DIR)/products" $(PYTHON) tools/tpkg.py lock create --build-dir "$(BUILD_DIR)" \
-	  --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/cmake/packages.lock" $(GNU_DEV_PORTS) cmake libarchive zstd gzip
+	  --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/cmake/packages.lock" $(GNU_DEV_PORTS) cmake libarchive-dev libcurl4-openssl-dev zlib1g-dev zstd gzip
 	$(PYTHON) tools/tpkg.py lock stage --build-dir "$(GNU_DEV_DIR)/cmake" --sdk "$(SDK_DIR)" "$(GNU_DEV_DIR)/cmake/packages.lock"
-	+$(PYTHON) tools/sdk_guest_test.py --build-dir "$(BUILD_DIR)" --toolchain-root "$(GNU_DEV_DIR)/cmake/ports-root" --cmake-source $(if $(filter benchmark-compile,$@),--compile-matrix)
+	+$(SDK_GUEST) --toolchain-root "$(GNU_DEV_DIR)/cmake/ports-root" --cmake-source $(if $(filter benchmark-compile,$@),--compile-matrix)
 
 SSH_BENCH_NIC ?= e1000e
 SSH_BENCH_VCPUS ?= 1,2

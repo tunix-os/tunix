@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run BusyBox on a disposable ext2 root; normal image installation is unchanged."""
+"""Run BusyBox on a disposable disk root; normal image installation is unchanged."""
 import argparse
 from pathlib import Path
 import shutil
@@ -66,7 +66,7 @@ def main():
         assert 'job-input' in serial
         assert '\npty-shell-ready\n' in serial.replace('\r', '')
         assert '\npty-console-restored\n' in serial.replace('\r', '')
-    print('PASS: native BusyBox/ash on disposable ext2 root')
+    print('PASS: native BusyBox/ash on disposable disk root')
 
 
 if __name__ == '__main__':

@@ -72,6 +72,7 @@
 #define ETIMEDOUT 110
 #define EALREADY 114
 #define ESTALE 116
+#define EBADR 53
 #define ENODATA 61
 #define ECANCELED 125
 #define EOWNERDEAD 130

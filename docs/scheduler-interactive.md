@@ -110,13 +110,17 @@ LLC. Guest LLC and sibling masks must match physical placement. On the N100,
 select the Intel IOMMU, vCPUs 1,2, helpers 0,3 and CPU PM 0. Keep unrelated
 builds and performance VMs out of the measurement interval.
 
-The test uses a disposable BusyBox/ext2 root. A producer sends numbered events
+The test uses a disposable BusyBox root with ext4 by default. Pass
+`ROOT_FS=ext2` for comparison. The report records the mounted filesystem
+and whether a competitor writes data (`writer=1`) separately.
+A producer sends numbered events
 through a raw controlling PTY. An independent consumer acknowledges each
 delivery through a pipe. Absolute 60/120 Hz releases avoid drift and charge
 every missed period. Each case retains 120 observations under zero, two and six
 migratable competitors, with aggregate iterations and least progress by any
 compute process. The mixed case replaces one of six spinners with buffered 64 KiB
-ext2 writes over a reusable 4 MiB file and counts completed writes. Separate pipe-driven synthetic frames wake a consumer to
+writes over a reusable 4 MiB file and counts completed writes. Separate
+pipe-driven synthetic frames wake a consumer to
 blend a moving 96×64 rectangle into a memory surface under load. QMP keyboard
 injections exercise the PS/2, input service,
 physical VT and echo path with six competitors. Host key-to-serial time includes
@@ -139,14 +143,14 @@ This run interleaves the control, logical-CPU idle wake, and whole-core
 idle wake at the same 1 ms request length.
 
 Set `INTERACTIVE_DOWNLOAD=1 INTERACTIVE_PROFILE=0` with a separate results
-directory to compare fixed 5 ms and 1 ms requests during 64 MiB HTTP-to-ext2
+directory to compare fixed 5 ms and 1 ms requests during 64 MiB HTTP-to-disk
 transfers. The guest runs two compute competitors and the 120 Hz raw PTY
 probe alongside its native HTTP client. A child timestamps fetch launch and
 completion. Each trial records the overlap between the client lifetime and
 the PTY probe, including worker startup and collection. The fixture checks
 the final saved payload offline after stopping the guest.
 The host serves the file on loopback through QEMU NAT. These results include
-virtual NIC, socket-service and ext2 work.
+virtual NIC, socket-service and filesystem work.
 
 ## SMT wake placement on the Ryzen 9950X
 

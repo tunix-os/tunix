@@ -18,7 +18,7 @@ uefi.arguments(parser)
 args=parser.parse_args()
 args.output.mkdir(parents=True,exist_ok=True)
 base=[sys.executable,'tools/ahci_test.py','--disk',str(args.disk),'--executables',str(args.executables),
-      '--vendor',args.vendor,'--nic','--ovmf-code',str(args.ovmf_code),'--ovmf-vars',str(args.ovmf_vars)]
+      '--vendor',args.vendor,'--nic','--root-fs','ext2','--ovmf-code',str(args.ovmf_code),'--ovmf-vars',str(args.ovmf_vars)]
 if args.uefi: base+=['--uefi']
 subprocess.run(base+['--profile','root','--output',str(args.output/'first')],check=True)
 label=('uefi' if args.uefi else 'bios')+'-'+args.vendor+'-root-nic'

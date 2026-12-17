@@ -598,7 +598,7 @@ remains a separate source-scoped policy.
 Run the policy comparisons sequentially. Use the same userspace packages,
 1080p VirGL mode, 8 GiB guest memory, seeded input sequence and host helper
 mask within each placement. Start each policy in a new VM with a disposable
-copy of the assembled ext2 root. Keep guest workers scheduler-managed.
+copy of the assembled root. Record the filesystem format with the results. Keep guest workers scheduler-managed.
 
 | Ryzen 9950X placement | Host vCPU pins | Guest topology |
 | --- | --- | --- |

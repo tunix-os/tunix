@@ -116,7 +116,7 @@ closes the master and discards its history and local selection.
 
 Run `make -j32 test-terminal-screen` and
 `make -j32 test-wayland-greeter IOMMU_TEST_VENDOR=amd` or repeat with
-`IOMMU_TEST_VENDOR=intel`. The VM fixture uses a disposable ext2 root, provisions
+`IOMMU_TEST_VENDOR=intel`. The VM fixture uses a disposable disk root, provisions
 a regular account, checks a failed password, and validates the real shell's PTY,
 glyph pixels, exact RGB colors, color and text emoji presentation, indexed and
 automatic `ls` color, the pointer shape and hotspot, USB wheel and keyboard

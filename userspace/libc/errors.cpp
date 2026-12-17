@@ -1,4 +1,5 @@
 #include <string.h>
+#include <errno.h>
 
 extern "C" char* strerror(int error) {
     const char* message;
@@ -203,6 +204,9 @@ extern "C" char* strerror(int error) {
         break;
     case EALREADY:
         message = "Operation already in progress";
+        break;
+    case EBADR:
+        message = "Invalid request descriptor";
         break;
     case ENODATA:
         message = "No data available";

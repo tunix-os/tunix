@@ -36,13 +36,14 @@ See [package reuse and offline snapshots](docs/tpkg.md).
 Use the [host Wayland scanner and Python setup](docs/ports.md#wayland-packages)
 when refreshing those packages.
 
-**Demo recreates its 16 GiB ext2 root on every launch**, including when
+**Demo recreates its 16 GiB [ext4](docs/ext4.md) root on every launch**, including when
 `DEMO_ROOT_IMAGE` points to another file. Log in as `root` with an empty
 password at the graphical greeter. TVVT starts with the [Quickshell
 panel](docs/tvvt-shell.md) and a full-screen zsh terminal behind your windows.
 Click the clock to change layouts or open **Appearance**. Press **Super+Space**
 to run a command or **Super+W** for the overview. Run `shutdown` in the guest
-for an orderly power-off.
+for an orderly power-off. Use `make -j32 demo ROOT_FS=ext2` to exercise the
+legacy format. Changing the default leaves existing installations untouched.
 
 Add `QEMU_VIRGL=1` for accelerated rendering on a VirGL-capable host.
 For a minimalist panel, choose Waybar under **Appearance → Desktop → Panel

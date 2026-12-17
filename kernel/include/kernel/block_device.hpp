@@ -22,6 +22,45 @@ struct Metadata {
     char serial[21]{}; ///< NUL-terminated, sanitized printable ASCII.
 };
 
+/** Immutable kernel write image, never DMA memory. The producer seals the
+ * entire range before first submit and drops its reference after the last
+ * possible submission. A borrowing driver may read an admitted slice until
+ * ticket release. Refused submissions take no reference. Uncertain release
+ * retains the image, independently of cache, process and mount lifetime.
+ * The last drop calls retire in sleepable context, outside the device lock.
+ */
+class WriteSnapshot {
+public:
+    using Retire = void (*)(WriteSnapshot*);
+
+    WriteSnapshot(const void* data, size_t bytes, Retire retire)
+        : base_(uintptr_t(data)), bytes_(bytes), retire_(retire) {}
+
+    WriteSnapshot(const WriteSnapshot&) = delete;
+    WriteSnapshot& operator=(const WriteSnapshot&) = delete;
+
+    bool contains(const void* pointer, size_t length) const {
+        const auto address = uintptr_t(pointer);
+        return base_ && retire_ && address >= base_ && length <= bytes_ &&
+               address - base_ <= bytes_ - length;
+    }
+
+    void retain() {
+        __atomic_add_fetch(&references_, 1, __ATOMIC_RELAXED);
+    }
+
+    void put() {
+        if (!__atomic_sub_fetch(&references_, 1, __ATOMIC_ACQ_REL))
+            retire_(this);
+    }
+
+private:
+    uintptr_t base_;
+    size_t bytes_;
+    Retire retire_;
+    uint64_t references_ = 1;
+};
+
 // Permanent disk identities with no raw userspace authority. Backends own staging
 // and DMA pins; a submitted write is a snapshot of the kernel source buffer.
 // Tickets cannot be released while a backend still needs their backing. A wait
@@ -37,6 +76,13 @@ struct Operations {
     /// Absolute monotonic deadline; true means activity (possibly spurious).
     bool (*wait_activity)(void*, uint64_t, uint64_t) = nullptr;
     bool (*online)(void*) = nullptr; ///< Nonblocking media presence for new lookups.
+    /// Optional ordinary write. The block layer retains immutable source bytes
+    /// through successful ticket release. The driver still owns all DMA storage.
+    Error (*submit_snapshot)(void*, const Request&, const void*, Ticket&) = nullptr;
+    /** Optional, nonblocking namespace-wide proof of a completed fence.
+     * True only while online with no outstanding requests or volatile data
+     * from any queue. False or absent requires an ordinary flush. */
+    bool (*persistent)(void*) = nullptr;
 };
 
 struct Device {
@@ -65,9 +111,11 @@ struct Io {
     Ticket ticket{};
 
 private:
+    WriteSnapshot* snapshot_ = nullptr;
     bool mutation_ = false;
     uint64_t owner_epoch_ = 0;
-    friend Error submit(const Device&, const Request&, const void*, Io&, const WriteOwner*);
+    friend Error submit(const Device&, const Request&, const void*, Io&, const WriteOwner*,
+                        WriteSnapshot*);
     friend bool release(Io);
 };
 
@@ -97,13 +145,16 @@ private:
     uint64_t epoch_ = 0;
     friend bool acquire_write(const Device&, WriteOwner&);
     friend bool release_write(WriteOwner&);
-    friend Error submit(const Device&, const Request&, const void*, Io&, const WriteOwner*);
+    friend Error submit(const Device&, const Request&, const void*, Io&, const WriteOwner*,
+                        WriteSnapshot*);
 };
 
 bool acquire_write(const Device&, WriteOwner&);
 bool release_write(WriteOwner&);
+/// An optional sealed snapshot must cover all submitted write bytes. Devices
+/// without the optimization synchronously capture the same bytes as usual.
 Error submit(const Device&, const Request&, const void* write_data, Io&,
-             const WriteOwner* = nullptr);
+             const WriteOwner* = nullptr, WriteSnapshot* = nullptr);
 bool cancel(Io);
 Error wait(Io, void* read_data = nullptr, size_t capacity = 0);
 bool release(Io);
@@ -151,10 +202,25 @@ struct ReadSpan {
     size_t bytes;
 };
 
-constexpr unsigned read_span_limit = 1024, read_depth_limit = 4;
+/** A single writable allocation held by the reader through completion.
+ * Adjacent virtual addresses alone cannot establish common ownership. */
+struct ReadDestination {
+    void* base = nullptr;
+    size_t bytes = 0;
+
+    /** Try to combine sector-aligned slices into one read of at most limit
+     * bytes. Return an empty span on a gap, overflow or missing proof.
+     * Pure preflight. The block pipeline still checks geometry and authority. */
+    ReadSpan linear(const ReadSpan*, unsigned count, unsigned sector, size_t limit) const;
+};
+
+// One VM writeback snapshot can map each 4 KiB page as eight independent
+// sector-aligned runs. A larger transfer continues with the next window.
+constexpr unsigned read_span_limit = 128 * (4096 / 512);
 constexpr size_t range_scratch_limit = 256 * 1024;
 /** Merge adjacent physical spans, submit up to depth requests before waiting,
- * and drain every accepted ticket even after partial admission/error. Scratch is
+ * and drain every accepted ticket even after partial admission/error. Depth
+ * zero uses the device queue and the merged run count. Scratch is
  * caller-owned, at most 256 KiB, and never DMA backing. Uncertain retirement must
  * poison/retain the caller's media owner; returning does not prove DMA stopped. */
 Error read_scattered(const Device&, const ReadSpan*, unsigned count, void* scratch,
@@ -171,7 +237,8 @@ struct WriteSpan {
 };
 
 /** Validate the complete plan, gather adjacent slices, and keep up to depth
- * requests in flight, refilling after each completion. Bulk uses ordinary credits;
+ * requests in flight (zero selects the device queue and merged run count).
+ * Refill after each completion. Bulk uses ordinary credits;
  * a wholly refused window can borrow a prepaid progress slot. Retry only the
  * unsubmitted suffix. An error after any accepted write never reports busy. */
 Error write_scattered(const Device&, const WriteSpan*, unsigned count, void* scratch,
