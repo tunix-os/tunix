@@ -2,6 +2,7 @@
 #include <kernel/storage_profile.hpp>
 #endif
 #include <kernel/record_locks.hpp>
+#include <kernel/device_nodes.hpp>
 #include <kernel/whole_file_lock.hpp>
 #include <kernel/event_set.hpp>
 #include <kernel/random.hpp>
@@ -50,6 +51,9 @@ extern "C" const uint8_t tunix_network_start[], tunix_network_end[];
 extern "C" const uint8_t tunix_user_start[], tunix_user_end[];
 extern "C" const uint8_t tunix_storage_start[], tunix_storage_end[];
 extern "C" const uint8_t tunix_display_policy_start[], tunix_display_policy_end[];
+extern "C" const uint8_t tunix_device_policy_start[], tunix_device_policy_end[],
+    tunix_devctl_start[], tunix_devctl_end[], tunix_deviceso_start[], tunix_deviceso_end[],
+    tunix_device_rules_start[], tunix_device_rules_end[];
 extern "C" const uint8_t tunix_virtio_net_elf_start[], tunix_virtio_net_elf_end[], tunix_virtio_net_record_start[], tunix_virtio_net_record_end[];
 extern "C" const uint8_t tunix_rtl8169_elf_start[], tunix_rtl8169_elf_end[], tunix_rtl8169_record_start[], tunix_rtl8169_record_end[];
 extern "C" const uint8_t tunix_intel_gpu_start[], tunix_intel_gpu_end[];
@@ -103,8 +107,10 @@ struct SlotName {
 };
 
 constinit SlotName fd_names[initial_descriptors]{};
-constinit Node nodes[fd_directory + 4]{};
-constinit Dentry dentries[fd_directory + 4]{};
+constexpr unsigned device_directories = fd_directory + 4;
+constexpr unsigned static_count = device_directories + unsigned(devtree::Directory::count) - 1;
+constinit Node nodes[static_count]{};
+constinit Dentry dentries[static_count]{};
 Mount root_mount{}, dev_mount{};
 bool initialized;
 Dentry* runtime_root;
@@ -500,7 +506,39 @@ bool device_authorize(const Node& node, const security::Credentials& credentials
     return credentials.allows(status.st_mode, status.st_uid, status.st_gid, access);
 }
 
-const Filesystem dev_fs{"devfs", immutable_lookup, immutable_entry, false,
+devtree::Directory device_directory(Dentry& entry) {
+    if (&entry == &dentries[2])
+        return devtree::Directory::root;
+    for (unsigned i = device_directories; i < static_count; ++i)
+        if (&entry == &dentries[i])
+            return devtree::Directory(i + 1 - device_directories);
+    return devtree::Directory::count;
+}
+
+long dev_lookup(Dentry& parent, const char* name, Path& result) {
+    const auto dir = device_directory(parent);
+    // The root mixes static and dynamic members. The disk directory has
+    // static subdirectories. Dynamic leaves skip the bootstrap scan.
+    if (dir == devtree::Directory::count || dir == devtree::Directory::root ||
+        dir == devtree::Directory::disk) {
+        const auto status = immutable_lookup(parent, name, result);
+        if (status != -TU_ENOENT || dir != devtree::Directory::root)
+            return status;
+    }
+    return devtree::lookup(dir, parent, name, result, directory_ops);
+}
+
+long dev_entry(File& file, int64_t cursor, tunix_dirent& out) {
+    const auto dir = device_directory(*file.entry);
+    if (cursor < devtree::dynamic_base || dir == devtree::Directory::count) {
+        const auto status = immutable_entry(file, cursor, out);
+        if (status || dir == devtree::Directory::count)
+            return status;
+    }
+    return devtree::next(dir, cursor, out);
+}
+
+const Filesystem dev_fs{"devfs", dev_lookup, dev_entry, false,
                         true,    device_authorize, device_metadata, immutable_readlink};
 
 struct Device {
@@ -646,6 +684,20 @@ bool initialize() {
         dentries[slot] = {terminal::console(index).authority.device_name, &dentries[2], &nodes[slot]};
     }
     directory_node(fd_directory, "fd", 2, dev_mount, 11000);
+    using Dir = devtree::Directory;
+    auto device_dir = [&](Dir dir, const char* name, Dir parent = Dir::root) {
+        const unsigned slot = device_directories + unsigned(dir) - 1;
+        const unsigned parent_slot = parent == Dir::root ? 2 : device_directories + unsigned(parent) - 1;
+        directory_node(slot, name, parent_slot, dev_mount, 11100 + unsigned(dir));
+    };
+    device_dir(Dir::pci, "pci");
+    device_dir(Dir::usb, "usb");
+    device_dir(Dir::input, "input");
+    device_dir(Dir::disk, "disk");
+    device_dir(Dir::uuid, "by-uuid", Dir::disk);
+    device_dir(Dir::partuuid, "by-partuuid", Dir::disk);
+    device_dir(Dir::id, "by-id");
+    device_dir(Dir::alias, "by-name");
     for (unsigned i = 0; i < initial_descriptors; ++i)
         initialize_fd_name(fd_names[i], i);
     constexpr const char* aliases[]{"stdin", "stdout", "stderr"};
@@ -962,7 +1014,8 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
             continue;
         }
         if (type != TU_S_IFREG && type != TU_S_IFDIR && type != TU_S_IFCHR && type != TU_S_IFLNK &&
-            type != TU_S_IFIFO && type != TU_S_IFSOCK)
+            type != TU_S_IFIFO && type != TU_S_IFSOCK &&
+            !(type == TU_S_IFBLK && child->node->mount == &dev_mount))
             return -TU_ENOTSUP;
         node = static_cast<Path&&>(child);
     }
@@ -1593,7 +1646,8 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         const auto restrictions = mount_restrictions(node);
         if (((flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE | TU_O_EXEC)) &&
              (restrictions & mount_noexec)) ||
-            ((node->node->mode & TU_S_IFMT) == TU_S_IFCHR && (restrictions & mount_nodev)))
+            (((node->node->mode & TU_S_IFMT) == TU_S_IFCHR ||
+              (node->node->mode & TU_S_IFMT) == TU_S_IFBLK) && (restrictions & mount_nodev)))
             return -TU_EACCES;
         if ((flags & TU_O_DIRECTORY) && !directory(*node))
             return -TU_ENOTDIR;
@@ -1997,6 +2051,7 @@ long advise(Files& files, int fd, int64_t offset, int64_t length, unsigned hint)
 long seek(File& file, int64_t offset, int origin) {
     if ((!file.node && !file.operations->seekable) ||
         (file.node && ((file.node->mode & TU_S_IFMT) == TU_S_IFCHR ||
+                       (file.node->mode & TU_S_IFMT) == TU_S_IFBLK ||
                        (file.node->mode & TU_S_IFMT) == TU_S_IFIFO)))
         return -TU_ESPIPE;
     if (file.node && directory(*file.node) && (origin != TU_SEEK_SET || offset != 0))

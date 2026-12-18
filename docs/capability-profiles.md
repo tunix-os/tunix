@@ -8,12 +8,14 @@ their existing launch and hardware policies.
 
 ## Local enrollment
 
-For example, to let a root-operated supervisor start a daemon as UID/GID 1001
-with IPv4 and IPv6 TCP port 22, run as an administrator:
+For a root-operated supervisor, create a dedicated [system account](multi-user.md)
+and use its actual UID and GID when approving the daemon's IPv4 and IPv6
+port 22 grants.
 
 ```sh
+useradd -r listener
 capctl create listener /usr/bin/example-listener
-capctl stage listener 0 1001 1001 4 22 tcp6/22 -- --foreground
+capctl stage listener 0 "$(id -u listener)" "$(id -g listener)" 4 22 tcp6/22 -- --foreground
 capctl show listener
 capctl verify listener
 capctl approve listener 17
@@ -24,7 +26,7 @@ Read the `stage` arguments in this example as follows.
 | Arguments | Meaning |
 | --- | --- |
 | `listener 0` | Profile name and permitted launcher UID (root here). |
-| `1001 1001` | Run the daemon with this UID and GID. Choose a dedicated unprivileged account when the daemon needs only a scoped operation. |
+| `id -u listener`, `id -g listener` | Resolve the system account's numeric credentials at staging time. Its UID and GID can differ. |
 | `4 22 tcp6/22` | Grant TCP bind on port 22 for IPv4 and IPv6. |
 | `-- --foreground` | Fix the daemon's arguments at staging time. The administrator's shell performs any expansions. |
 
@@ -108,10 +110,10 @@ bytes may do with a grant to the administrator.
 
 The tpkg WAL database stores reviewed generations, members, acquisition
 provenance and approvals. A recipe can include a `capability_profiles` array.
-For example:
+This example assumes UID and GID 250 are reserved for the listener on the target.
 
 ```json
-{"name":"listener","entry":"/usr/bin/example-listener","launcher_uid":0,"uid":1001,"gid":1001,"family":4,"port":22}
+{"name":"listener","entry":"/usr/bin/example-listener","launcher_uid":0,"uid":250,"gid":250,"family":4,"port":22}
 ```
 
 Optional arrays `modules`, `grants` and `arguments` supply explicit DSO paths,

@@ -74,8 +74,22 @@ int main(int argc, char** argv) {
         return 0;
     }
     assert(argc == 4 || argc == 5);
-    const Role expected = argc == 5 ? (std::string(argv[4]) == "gpu" ? Role::gpu_driver : std::string(argv[4]) == "storage" ? Role::storage : std::string(argv[4]) == "user" ? Role::users : std::string(argv[4]) == "network" ? Role::network : std::string(argv[4]) == "compatibility" ? Role::compatibility : std::string(argv[4]) == "input" ? Role::input : std::string(argv[4]) == "terminal" ? Role::terminal : Role::nic_driver)
-                                    : Role::init;
+    static constexpr struct {
+        const char* name;
+        Role role;
+    } roles[]{
+        {"nic", Role::nic_driver},          {"terminal", Role::terminal},
+        {"input", Role::input},             {"compatibility", Role::compatibility},
+        {"network", Role::network},         {"user", Role::users},
+        {"storage", Role::storage},         {"gpu", Role::gpu_driver},
+        {"display-policy", Role::display_policy}, {"device-policy", Role::device_policy},
+    };
+    Role expected = argc == 4 ? Role::init : Role::none;
+    if (argc == 5)
+        for (const auto& entry : roles)
+            if (!strcmp(argv[4], entry.name))
+                expected = entry.role;
+    assert(expected != Role::none);
     primitives();
     auto image = read(argv[1]), record = read(argv[2]), trust = read(argv[3]);
     assert(record.size() == 224 && trust.size() == 64);

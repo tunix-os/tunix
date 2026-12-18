@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/object_index.hpp>
+#include <kernel/device_catalog.hpp>
 #include <stddef.h>
 #include <stdint.h>
 #include <tunix/internal/hid_limits.hpp>
@@ -54,6 +55,7 @@ struct Interface {
     Description description;
     unsigned outstanding_outputs = 0;
     OutputRoute route{}; ///< Kernel-owned routing, independent of the public handle.
+    devtree::Entry tree{};
 };
 
 // One block is always available to record loss and the triggering event.

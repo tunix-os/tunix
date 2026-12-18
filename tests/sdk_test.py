@@ -80,6 +80,17 @@ int header_check(double x) { return isfinite(x) && EOPNOTSUPP == ENOTSUP; }
         if dynamic:
             assert '/lib/ld-tunix.so' in report and 'libc.so.1' in report
         assert 'libc.so.6' not in report and 'ld-linux' not in report
+    # A native port can link either device client without a host dependency.
+    device = directory / 'device.c'
+    device.write_text('#include <tunix/device_manager.h>\n'
+                      'int main(void) { struct tunix_device_list l = {0}; '
+                      'int status = tunix_device_snapshot(-1, &l); '
+                      'tunix_device_list_free(&l); return status; }\n')
+    for flags, dynamic in (([], True), (['-static-pie'], False)):
+        output = directory / ('device-dynamic' if dynamic else 'device-static')
+        subprocess.run([cc, *flags, device, '-ltunix-device', '-o', output], check=True)
+        report = subprocess.check_output(['readelf', '-ldnW', output], text=True)
+        assert 'SHSTK' in report and ('[libtunix-device.so.1]' in report) == dynamic
     # A fixed-width memcpy must compile to a load, not an out-of-line call.
     # Explicit freestanding callers can still opt out of those assumptions.
     tiny = directory / 'tiny.c'

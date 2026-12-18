@@ -1,5 +1,6 @@
 #include <kernel/block_device.hpp>
 #include <kernel/block_observation.hpp>
+#include <kernel/device_tree.hpp>
 
 namespace kernel::block::observation {
 constinit Registry registry;
@@ -10,6 +11,7 @@ namespace {
 struct alignas(64) Admission {
     Device disk{};
     MediaGate gate;
+    devtree::DiskEntry tree;
 };
 
 constinit StableIndex<Admission> records;
@@ -46,6 +48,9 @@ const Device* register_device(Geometry geometry, void* context, Operations opera
     sanitize(disk.metadata.model, sizeof(metadata.model));
     sanitize(disk.metadata.serial, sizeof(metadata.serial));
     __atomic_store_n(&count, index + 1, __ATOMIC_RELEASE);
+#if !__STDC_HOSTED__
+    devtree::disk_added(record->tree, disk);
+#endif
     return &disk;
 }
 
@@ -228,5 +233,11 @@ Error wait_activity(const Device& disk, uint64_t sequence, uint64_t deadline, bo
         return Error::unsupported;
     changed = disk.operations.wait_activity(disk.context, sequence, deadline);
     return Error::none;
+}
+}
+
+namespace kernel::devtree {
+DiskEntry* disk_entry(unsigned index) {
+    return index < block::device_count() ? &block::records.find(index)->tree : nullptr;
 }
 }

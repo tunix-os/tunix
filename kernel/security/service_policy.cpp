@@ -4,12 +4,13 @@
 #include <kernel/virtio_gpu_policy.hpp>
 #include <kernel/intel_display_policy.hpp>
 #include <kernel/rtl8169_policy.hpp>
+#include <tunix/internal/account_ids.hpp>
 
 namespace kernel::service_policy {
 namespace {
 constexpr Role init_launches[]{Role::edu_driver, Role::nic_driver, Role::terminal, Role::input,
     Role::compatibility, Role::stream, Role::network, Role::users, Role::storage,
-    Role::gpu_driver, Role::display_policy};
+    Role::gpu_driver, Role::display_policy, Role::device_policy};
 constexpr DeviceRule edu_devices[]{{&device::edu::policy, device::edu::policy.limits}};
 constexpr DeviceRule gpu_devices[]{
     {&device::gpu::virtio_policy, device::gpu::virtio_policy.limits},
@@ -28,36 +29,44 @@ constexpr Budget driver_budget(const DeviceRule (&devices)[Count]) {
     return {1, bytes, 1, 1, 0};
 }
 
+// The Unix principal is independent of the signed service role. In particular,
+// the two privileged policy services run as root without sharing a role.
+namespace id = tunix::accounts::core;
 constexpr Launch launches[]{
-    {Role::display_policy, 0, 0, 0077, "/sbin/display-srv", "--service-display-policy",
-     "--no-device", "display-policy", 0},
-    {Role::gpu_driver, 9, 9, 0077, "", "--service-bootstrap",
-     "--service-device", "display", 0},
-    {Role::storage, 8, 8, 0077, "/sbin/storage-srv", "--service-bootstrap", "--service-provider",
-     "storage", 0},
-    {Role::users, 0, 0, 0077, "/sbin/user-srv", "--service-bootstrap", "--service-provider",
-     "users", 0},
-    {Role::network, 7, 7, 0077, "/sbin/network-srv", "--service-bootstrap", "--service-provider",
-     "network", 0},
-    {Role::stream, 6, 6, 0077, "/sbin/stream-srv", "--service-bootstrap", "--service-provider",
-     "stream", 0},
-    {Role::compatibility, 5, 5, 0077, "/sbin/compat-srv", "--service-bootstrap", "--service-provider",
-     "compatibility", 0},
-    {Role::input, 4, 4, 0077, "/sbin/input-srv", "--service-bootstrap", "--no-device",
-     "input", 0},
-    {Role::terminal, 3, 3, 0077, "/sbin/terminal-srv", "--service-bootstrap", "--no-device",
-     "terminal", 0},
-    {Role::edu_driver, 1, 1, 0077, "/usr/libexec/drivers/edu-drv", "--service-bootstrap", "--service-device",
-     "edu", device::edu::policy.id},
+    {Role::device_policy, id::device, id::device, 0077, "/sbin/device-srv", "--service-bootstrap",
+     "--service-provider", "devices", 0},
+    {Role::display_policy, id::root, id::root, 0077, "/sbin/display-srv",
+     "--service-display-policy", "--no-device", "display-policy", 0},
+    {Role::gpu_driver, id::gpu, id::gpu, 0077, "", "--service-bootstrap", "--service-device",
+     "display", 0},
+    {Role::storage, id::storage, id::storage, 0077, "/sbin/storage-srv", "--service-bootstrap",
+     "--service-provider", "storage", 0},
+    {Role::users, id::root, id::root, 0077, "/sbin/user-srv", "--service-bootstrap",
+     "--service-provider", "users", 0},
+    {Role::network, id::network, id::network, 0077, "/sbin/network-srv", "--service-bootstrap",
+     "--service-provider", "network", 0},
+    {Role::stream, id::stream, id::stream, 0077, "/sbin/stream-srv", "--service-bootstrap",
+     "--service-provider", "stream", 0},
+    {Role::compatibility, id::compat, id::compat, 0077, "/sbin/compat-srv", "--service-bootstrap",
+     "--service-provider", "compatibility", 0},
+    {Role::input, id::input, id::input, 0077, "/sbin/input-srv", "--service-bootstrap",
+     "--no-device", "input", 0},
+    {Role::terminal, id::terminal, id::terminal, 0077, "/sbin/terminal-srv", "--service-bootstrap",
+     "--no-device", "terminal", 0},
+    {Role::edu_driver, id::edu, id::edu, 0077, "/usr/libexec/drivers/edu-drv",
+     "--service-bootstrap", "--service-device", "edu", device::edu::policy.id},
 #if TUNIX_RTL8169_DRIVER
-    {Role::nic_driver, 2, 2, 0077, "/usr/libexec/drivers/rtl8169-drv", "--service-bootstrap", "--service-device",
-     "ethernet", device::nic::rtl8169_policy.id},
+    {Role::nic_driver, id::nic, id::nic, 0077, "/usr/libexec/drivers/rtl8169-drv",
+     "--service-bootstrap", "--service-device", "ethernet", device::nic::rtl8169_policy.id},
 #else
-    {Role::nic_driver, 2, 2, 0077, "/usr/libexec/drivers/e1000e-drv", "--service-bootstrap", "--service-device",
-     "ethernet", device::nic::policy.id},
+    {Role::nic_driver, id::nic, id::nic, 0077, "/usr/libexec/drivers/e1000e-drv",
+     "--service-bootstrap", "--service-device", "ethernet", device::nic::policy.id},
 #endif
 };
 constexpr Profile profiles[]{
+    // Inventory reconciliation only. PID 1 retains launches and private
+    // connection directories. This role has no hardware or publication grant.
+    {Role::device_policy, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::display_policy, service_image::policy_abi, 1, {}, {}, nullptr, 0, nullptr, 0, nullptr, 0},
     {Role::gpu_driver, service_image::policy_abi, 1, driver_budget(gpu_devices), driver_budget(gpu_devices),
      nullptr, 0, gpu_devices, sizeof(gpu_devices) / sizeof(*gpu_devices), nullptr, 0},
@@ -330,7 +339,7 @@ static bool check_launch(const Profile& profile, const Launch& entry, bool regis
     const bool unresolved = registration && profile.role == Role::gpu_driver &&
                             !entry.device_policy && !entry.executable[0];
     if (!valid_profile(profile) || entry.role != profile.role || entry.role == Role::init ||
-        entry.uid == UINT32_MAX || entry.gid == UINT32_MAX ||
+        entry.uid >= tunix::accounts::system_min || entry.gid >= tunix::accounts::system_min ||
         (account_owner ? (entry.uid || entry.gid) : (!entry.uid || !entry.gid)) ||
         (entry.umask & ~0777u) ||
         (!unresolved && (entry.executable[0] != '/' || !text(entry.executable, sizeof(entry.executable)))) ||
@@ -344,7 +353,8 @@ static bool check_launch(const Profile& profile, const Launch& entry, bool regis
         return !profile.device_count && (profile.role == Role::terminal || profile.role == Role::input ||
                                          profile.role == Role::compatibility || profile.role == Role::stream ||
                                          profile.role == Role::network || profile.role == Role::users ||
-                                         profile.role == Role::storage || profile.role == Role::display_policy);
+                                         profile.role == Role::storage || profile.role == Role::display_policy ||
+                                         profile.role == Role::device_policy);
     for (size_t i = 0; i < profile.device_count; ++i) {
         if (profile.devices[i].policy->id == entry.device_policy) {
             return true;

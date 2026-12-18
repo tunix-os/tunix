@@ -908,6 +908,7 @@ class Ports:
             selection['native_recipe'] = tpkg.file_hash(ROOT / 'tests/toolchain' / ('native-' + name + '.sh'))
         if name == 'tunix-devel':
             selection['headers'] = digest(self.sdk / 'sysroot/usr/include')
+            selection['device_archive'] = tpkg.file_hash(self.sdk / 'sysroot/usr/lib/libtunix-device.a')
         if enabled:
             selection['features'] = enabled
         if standalone:

@@ -29,7 +29,7 @@ def system_versions(programs):
 
 
 def native_owners(recovery):
-    tools = {'process.elf', 'power.elf', 'httpget.elf', 'nic-info.elf', 'compat-run.elf'}
+    tools = {'process.elf', 'power.elf', 'httpget.elf', 'nic-info.elf', 'compat-run.elf', 'devctl.elf'}
     owners = {}
     for path, (_, source) in recovery.items():
         if path.startswith('usr/libexec/drivers/') and path.endswith('-drv'):

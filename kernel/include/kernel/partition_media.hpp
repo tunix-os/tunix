@@ -13,8 +13,11 @@ namespace kernel::partition {
  * @see [Shared media and mount lifetime](mount-filesystems.md) */
 struct VolumeLease;
 /** Explicit administrative probe. Shares a live medium epoch; the reader and
- * catalog are borrowed only during the callback. Never called by observation. */
-long inspect(const block::Device&, long (*)(void*, const Reader&, const Catalog&), void*);
+ * catalog are borrowed only during the callback. Never called by observation.
+ * On discovery failure, reason distinguishes an absent table from corrupt media,
+ * I/O or allocation failure without reopening and rereading the disk. */
+long inspect(const block::Device&, long (*)(void*, const Reader&, const Catalog&), void*,
+             Error* reason = nullptr);
 long acquire_volume(const block::Device&, unsigned partition, bool writable, VolumeLease*&,
                     cache::Object*&, Extent&, uint64_t& epoch, uint64_t& observation,
                     uint64_t& selected);

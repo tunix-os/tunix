@@ -20,6 +20,7 @@ struct Metadata {
     uint32_t unit = 0; ///< AHCI port or NVMe namespace ID, interpreted by transport.
     char model[41]{};  ///< NUL-terminated, sanitized printable ASCII.
     char serial[21]{}; ///< NUL-terminated, sanitized printable ASCII.
+    uint64_t usb_parent = 0; ///< Device-tree identity, independent of controller/slot reuse.
 };
 
 /** Immutable kernel write image, never DMA memory. The producer seals the

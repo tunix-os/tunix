@@ -34,7 +34,8 @@ bool has_driver(const Configuration& config, Speed speed, bool persistent) {
 
 }
 
-bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, unsigned& count) {
+bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, unsigned& count,
+                  uint64_t parent, unsigned downstream_port) {
     if (depth > 5 || rate == Speed::unknown)
         return false;
     bool available = false;
@@ -118,6 +119,19 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     d.observation = inventory::publish(observed);
     if (!d.observation)
         return false;
+    // Preserve the actual parent and hub port, including ports for which the
+    // hardware route nibble saturates. Slot numbers alone are reusable.
+    tunix_device_record node{};
+    node.kind = TU_DEV_USB;
+    node.source = d.observation;
+    node.parent = parent ? parent : devtree::pci_id(c.index + 1);
+    node.unit = parent ? downstream_port : d.port;
+    node.vendor = vendor;
+    node.product = product;
+    node.class_code = (uint32_t(observed.device_class) << 16) |
+                      (uint32_t(observed.subclass) << 8) | observed.protocol;
+    if (!devtree::add(d.tree, node))
+        return false;
     Configuration configuration_data;
     unsigned total = 0;
     if (!observed.configurations)
@@ -153,6 +167,7 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
         if (!inventory::update(d.observation,
                                TU_USB_DESCRIPTOR | TU_USB_READY | (d.hub ? TU_USB_HUB : 0)))
             return false;
+        devtree::change(d.tree, TU_DEV_F_READY | (d.hub ? TU_DEV_F_HUB : 0), TU_DEV_READY);
         d.published = true;
         return true;
     }
@@ -170,6 +185,7 @@ bool probe_device(Controller& c, DeviceRoute route, Speed rate, unsigned depth, 
     // will additionally require generation-bound handles and closed admission.
     if (!inventory::withdraw(d.observation))
         return false;
+    devtree::remove(d.tree);
     if (!release_slot_dma(c, d))
         return false;
     d.~Device();

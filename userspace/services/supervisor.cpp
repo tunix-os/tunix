@@ -1,5 +1,6 @@
 #include <tunix/storage_service.h>
 #include <tunix/device_launch.h>
+#include <tunix/internal/device_control.h>
 #include "supervisor.hpp"
 #include <errno.h>
 #include <poll.h>
@@ -110,7 +111,8 @@ int Supervisor::start(unsigned timeout_ms, int user_scope, int device_index) {
     for (;;) {
         const tunix_storage_launch storage{TUNIX_STORAGE_SERVICE_VERSION, sizeof(storage), user_scope, launch_.scope};
         const auto result = role_ == TU_ROLE_STORAGE ? tunix_service_start_storage(&storage, &next)
-            : (role_ == TU_ROLE_COMPATIBILITY || role_ == TU_ROLE_STREAM || role_ == TU_ROLE_USER)
+            : (role_ == TU_ROLE_COMPATIBILITY || role_ == TU_ROLE_STREAM ||
+               role_ == TU_ROLE_USER || role_ == TU_ROLE_DEVICE)
             ? (launch_.scope < 0 ? tunix_service_start_provider(role_, &next)
                                 : tunix_service_restart_provider(role_, launch_.scope, &next))
             : (device_index >= 0 && launch_.scope < 0) ? tunix_service_start_device_at(role_, device_index, &next)
@@ -133,8 +135,15 @@ int Supervisor::start(unsigned timeout_ms, int user_scope, int device_index) {
         if (result < 0 && errno == EINTR) {
             continue;
         }
-        char byte;
-        if (result > 0 && read(launch_.ready, &byte, 1) == 1 && byte == 1) {
+        char byte = 0;
+        const bool received = result > 0 && read(launch_.ready, &byte, 1) == 1;
+        const bool restricted = role_ == TU_ROLE_DEVICE && byte == TU_DEVM_READY_RESTRICTED;
+        if (received && (byte == 1 || restricted)) {
+            if (restricted) {
+                constexpr char warning[] =
+                    "init: device-srv rejected rule generation; retaining existing decisions\n";
+                write(1, warning, sizeof(warning) - 1);
+            }
             close(launch_.ready);
             launch_.ready = -1;
             return 0;

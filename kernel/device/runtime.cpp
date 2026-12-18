@@ -1,4 +1,5 @@
 #include <kernel/device_runtime.hpp>
+#include <kernel/device_tree.hpp>
 #include <kernel/intel_display.hpp>
 #include <kernel/display_surface.hpp>
 #include <kernel/render_allocation.hpp>
@@ -865,6 +866,8 @@ void cleanup(Grant& g) {
         }
         release_dma(g, d);
         g.retired = true;
+        // Withdraw the old binding before another grant can use this record.
+        kernel::devtree::unbind(d.record, false);
         {
             LockedIrq guard(catalog_lock);
             d.grant = nullptr;
@@ -891,6 +894,7 @@ void cleanup(Grant& g) {
                         : writes_retired
                             ? "device: quarantined busy EDU; arena and lease retained\n"
                             : "device: quarantined missing readback; arena and lease retained\n");
+        kernel::devtree::unbind(d.record, true);
         g.notify_lifecycle();
     }
 }
@@ -2063,6 +2067,8 @@ bool initialize(iommu::Engine* const* units, iommu::Domain* domains, const acpi:
             return false;
         }
     }
+    for (const auto& d : devices)
+        kernel::devtree::candidate(d.record, d.provider->driver_path);
     initialized = true;
     console::printf("device: catalog group gate ready epoch=%u groups=%u\n",
                     pci::platform_catalog().epoch, uint64_t(pci::platform_catalog().groups));
@@ -2163,14 +2169,18 @@ long select_driver(const service_policy::Profile& profile, service_instance::Dev
 }
 
 long service_grant(user::Process& p, const service_policy::Profile& profile,
-                   service_instance::DeviceIdentity exact) {
+                   service_instance::DeviceIdentity exact, const char* executable) {
     if (!exact.empty() && !exact.valid())
         return -TU_EINVAL;
     const auto epoch = pci::platform_catalog().epoch;
     if (exact.valid() && exact.epoch != epoch)
         return -TU_ENODEV;
-    if (profile.role == service_image::Role::gpu_driver && intel_display::contains(exact))
-        return intel_display::grant(p, exact);
+    if (profile.role == service_image::Role::gpu_driver && intel_display::contains(exact)) {
+        const auto result = intel_display::grant(p, exact);
+        if (!result)
+            kernel::devtree::bind(exact.record, executable);
+        return result;
+    }
     if (!initialized) {
         KLOG(warning, "device", "service grant refused: runtime not initialized");
         return -TU_ENODEV; // Physical handoff remains a separate qualification gate.
@@ -2282,9 +2292,11 @@ long service_grant(user::Process& p, const service_policy::Profile& profile,
         }
         vfs::cancel_descriptors(*p.files, reservation);
         vfs::put(file);
-        if (result) {
+        if (result)
             revoke(*g);
-        }
+        else
+            // The control gate excludes teardown until the binding is visible.
+            kernel::devtree::bind(d.record, executable);
     }
     put(g);
     return result;

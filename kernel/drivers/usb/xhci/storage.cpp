@@ -390,6 +390,7 @@ static bool prepare_interface(Controller& c, Controller::Device& d, StorageInter
     block::Geometry geometry;
     block::Metadata metadata;
     metadata.transport = block::Transport::usb;
+    metadata.usb_parent = d.tree.record.id;
     const auto& address = pci::platform_inventory().functions[c.index].address;
     metadata.pci_valid = true;
     metadata.segment = address.segment;

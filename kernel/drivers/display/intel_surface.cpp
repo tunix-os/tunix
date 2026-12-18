@@ -2,6 +2,7 @@
 #include "intel_ddc.hpp"
 #include "intel_tmds.hpp"
 #include <kernel/intel_display.hpp>
+#include <kernel/device_tree.hpp>
 #include <kernel/display_surface.hpp>
 #include <kernel/intel_display_policy.hpp>
 #include <kernel/debug.hpp>
@@ -625,7 +626,9 @@ void release(vfs::File& file) {
     }
     if (lease.surfaces)
         a.retained = &lease;
+    const bool retained = a.failed || lease.surfaces;
     a.lock.unlock();
+    kernel::devtree::unbind(a.device.record, retained);
     {
         LockedIrq guard(ownership);
         a.owner = 0;
@@ -692,6 +695,7 @@ static bool enroll_requester(iommu::Engine& engine, const iommu::Scope& scope, s
     }
     a.first_firmware_page = (frame.address - resources.aperture) / page;
     a.after_firmware_page = (frame.address - resources.aperture + frame.bytes + page - 1) / page;
+    kernel::devtree::candidate(a.device.record, driver_path);
     return true;
 }
 

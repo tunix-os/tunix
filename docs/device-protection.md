@@ -675,12 +675,12 @@ There is no unit restart/recovery API. Unknown source ownership, other fault-sta
 errors, uncertain invalidation or violated containment reserves still fail-stop.
 The standalone D4 overflow fixture retains its earlier fail-stop caller contract.
 
-The implemented D5/D6 laboratory policy permits two concurrent grants, one 8-KiB arena and
-one IRQ each, plus at most 64 retained grant records. IOMMU tables/commands and
-fault records have separate fixed bounds. These limits cover the sole manager
-scope across every driver UID, including preparing, retiring and quarantined
-resources. General configurable per-UID/group budgets belong to expanding the
-manager/policy model, not to this fixed two-device fixture.
+The two-device EDU laboratory fixture permits one 8-KiB arena and one IRQ
+per active device. Inert supervisor descriptors retain grant metadata and
+count against the owner's descriptor limit. The retirement test holds more
+than 64 old generations, denies a new descriptor pair via `RLIMIT_NOFILE`
+and checks reclamation. Quarantined backing stays charged independently of
+the manager's descriptors.
 
 ## Implementation sequence and acceptance gates
 
@@ -1313,8 +1313,9 @@ and independently delegated manager processes are not implemented.
 ### MMIO mappings and unit locks
 
 Every device has one 4-KiB reviewed MMIO page, two dedicated zeroed coherent RAM
-pages, one MSI event and one exclusive domain generation. Two device leases and
-64 retained grant records bound admission, including inert FD-held generations.
+pages, one MSI event and one exclusive domain generation. Closing an
+inert supervisor releases its metadata reference. A retained reference never
+extends access to the MMIO page or DMA arena.
 No new arena enters an active domain. The default no-grant boot remains unchanged.
 The full BAR is not mapped: only its first register page is exposed. Kernel
 checked copies, futex access, protection changes, generic unmap and COW cannot

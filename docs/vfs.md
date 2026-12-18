@@ -79,18 +79,23 @@ disk filesystem. Devfs covers `/dev` and publishes:
 | `/dev/tty` | Caller's controlling-terminal alias; ENXIO without ownership |
 | `/dev/null` | Read EOF, discard writes |
 | `/dev/zero` | Read zeros, discard writes |
+| `/dev/diskN`, `/dev/diskNpM` | Disk and volume metadata. Raw data needs a [storage grant](storage-capabilities.md). |
+| `/dev/pci/`, `/dev/usb/`, `/dev/input/` | Live hardware metadata. |
+| `/dev/by-id/`, `/dev/by-name/`, `/dev/disk/by-uuid/`, `/dev/disk/by-partuuid/` | Identity endpoints and relative aliases from [device policy](device-management.md). |
 
 Directory entries, filesystem nodes, mounts, open-file descriptions, and
 per-process descriptor tables are separate objects. Pathname traversal handles
 absolute/relative names, repeated slashes, `.`, `..`, trailing slashes, and mount
 crossing. `..` at the devfs root returns to `/`; `..` at `/` stays there.
 
-The root and devfs are explicitly initialized before init. Directory entries,
-nodes and mounts keep boot-long initial owners and immutable metadata. Owning
-paths now protect lookup results, open files and cwd; dynamic objects use explicit
-reclamation callbacks. See [VFS foundations](vfs-foundations.md).
+The root and devfs are initialized before init. Bootstrap nodes have boot-long
+owners. Lookup constructs dynamic device entries from an immutable policy
+generation and checks the live ID. Owning paths protect lookup results, open
+files and cwd. Reclamation callbacks release dynamic entries at last reference.
+See [VFS foundations](vfs-foundations.md).
 
-Child lookup/enumeration scan the small bootstrap table. Scoped walks briefly pin the selected and original-FD namespaces under global
+Bootstrap lookup scans a small static table. Device names use a sorted index
+and enumeration resumes by device ID across policy generations. Scoped walks briefly pin the selected and original-FD namespaces under global
 admission, then retain ordered local topology and backing ancestry leases. They
 hold no global lock across backend lookup/I/O. Rename takes the backing writer;
 managed directories also retain individual mutation locks.
@@ -114,7 +119,7 @@ own authenticated userspace broker.
 
 Trusted kernel APIs now provide bounded
 mutable namespaces, directory revisions, link/unlink/rename and mount publication.
-The embedded root and devfs publish no mutable directory entries.
+Applications cannot create, remove or rename entries in the embedded root or devfs.
 
 ### Descriptor paths and named FIFOs
 

@@ -199,20 +199,27 @@ void describe(Conversation& client, const Decision& decision, bool metadata_only
     strcpy(reply.shell, decision.shell);
 }
 
+// Membership in "admin" has explicit policy meaning. An account named
+// "admin" must not acquire that authority through its default private group.
+const char* private_group(const char* name) {
+    return !strcmp(name, "admin") ? "admin-login" : name;
+}
+
 int mutation(Database& db, const tunix_user_request& request) {
     const int slot = db.user(request.name);
+    const auto kind = request.flags & TU_USER_CREATE_SYSTEM ? IdClass::system : IdClass::login;
     switch (request.operation) {
     case TU_USER_ADD: {
-        if (request.flags & ~TU_USER_CREATE_HOME)
+        if (request.flags & ~(TU_USER_CREATE_HOME | TU_USER_CREATE_SYSTEM))
             return EINVAL;
         uint32_t gid = request.gid;
         if (gid == UINT32_MAX) {
-            const int group = db.add_group(request.name);
+            const int group = db.add_group(private_group(request.name), kind);
             if (group < 0)
                 return -group;
             gid = db.groups[group].gid;
         }
-        const int result = db.add_user(request.name, gid, request.home, request.shell);
+        const int result = db.add_user(request.name, gid, request.home, request.shell, kind);
         if (result < 0)
             return -result;
         strcpy(db.accounts[result].description, request.description);
@@ -260,9 +267,9 @@ int mutation(Database& db, const tunix_user_request& request) {
     case TU_USER_DELETE:
         return request.flags ? EINVAL : db.remove_user(request.name);
     case TU_GROUP_ADD: {
-        if (request.flags)
+        if (request.flags & ~TU_USER_CREATE_SYSTEM)
             return EINVAL;
-        const int result = db.add_group(request.name);
+        const int result = db.add_group(request.name, kind);
         return result < 0 ? -result : 0;
     }
     case TU_GROUP_RENAME:
@@ -281,8 +288,8 @@ int mutation(Database& db, const tunix_user_request& request) {
 
 bool administrator_ready(const Database& db) {
     for (unsigned i = 0; i < db.accounts.size(); ++i)
-        if (db.accounts[i].used && db.accounts[i].uid >= 1000 && db.administrator(i) &&
-            Password::admitted(db.accounts[i].hash))
+        if (db.accounts[i].used && db.accounts[i].uid >= tunix::accounts::login_min &&
+            db.administrator(i) && Password::admitted(db.accounts[i].hash))
             return true;
     return false;
 }
@@ -635,10 +642,11 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
             reply.error = EINVAL;
             return;
         }
-        int group = snapshot.group(request.name);
+        const char* group_name = private_group(request.name);
+        int group = snapshot.group(group_name);
         if (group < 0)
-            group = snapshot.add_group(request.name);
-        if (group < 0 || snapshot.groups[group].gid < 1000) {
+            group = snapshot.add_group(group_name);
+        if (group < 0 || snapshot.groups[group].gid < tunix::accounts::login_min) {
             reply.error = group < 0 ? -group : EPERM;
             return;
         }
@@ -658,7 +666,7 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
         }
         int admin = snapshot.group("admin");
         if (admin < 0)
-            admin = snapshot.add_group("admin");
+            admin = snapshot.add_group("admin", IdClass::system);
         if (admin < 0 || (reply.error = snapshot.membership(request.name, "admin", true))) {
             if (admin < 0)
                 reply.error = -admin;

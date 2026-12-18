@@ -8,8 +8,8 @@ Makefiles determine current behavior.
 
 - Run commands directly on the development host from the checkout. Check
   `git status` first. Preserve unrelated edits, local submodule work and data.
-  Describe substantial changes before implementation. Ask about unresolved
-  design decisions and handle routine implementation choices independently.
+  Describe substantial changes first. Ask about unresolved design decisions.
+  Handle routine choices independently.
 - Keep generated objects, images, logs and reports under `BUILD_DIR` (default
   `build/`). Use separate directories for different build profiles. Avoid
   wholesale cleanup. Default `make clean` also removes the local QEMU tool.
@@ -51,6 +51,8 @@ Measure the cost of extra copies, kernel transitions, locking and flushes.
   Core subsystems live in `/sbin/*-srv`, device drivers in
   `/usr/libexec/drivers/*-drv` and ordinary ports under `/usr`. Daemon names
   conventionally end in `d`. Keep role IDs independent of program names.
+  UID/GID ranges are 0–99 for core, 100–999 for system services and groups,
+  and 1000+ for login accounts and groups.
 - **Keep authority scoped.** Authentication alone grants no permissions.
   Check actual caller, rights, namespace, process incarnation and provider
   generation. Old handles cannot retarget replacements. Preserve revocation,
@@ -75,7 +77,7 @@ Measure the cost of extra copies, kernel transitions, locking and flushes.
 
 ## Build and run
 
-Check CPU features, topology and host `/dev/kvm` access before selecting profiles.
+Check CPU features, topology and `/dev/kvm` before choosing profiles.
 On the Ryzen 9950X use `make -j32` for **all** builds, including tests. Use
 24 vCPUs and 24 jobs for native compilation inside that guest. Adjust parallelism
 on other hosts. See [development](docs/development.md) for setup and images.
@@ -83,7 +85,7 @@ on other hosts. See [development](docs/development.md) for setup and images.
 | Task | Command or rule |
 | --- | --- |
 | Fresh checkout | Follow README prerequisites. Initialize pinned submodules, then `make -j32 qemu-build QEMU_BUILD_JOBS=32` and `make -j32 check-tools` on the 9950X. |
-| Build and inspect | `make -j32`, `make help`. Targets live in `Makefile` and `mk/`. Host fixtures are in `tests/`, VM and image tooling in `tools/`. |
+| Build | `make -j32`, `make help`. See `mk/`, `tests/` and `tools/`. |
 | Boot | `make -j32 run` (BIOS), `run-uefi`, `run-headless` or `debug`. GRUB/Multiboot2 loads both. Preserve visible output and serial diagnostics. |
 | Desktop | **`make -j32 demo` recreates the ext4 root on every launch**, including a custom `DEMO_ROOT_IMAGE`. Use a disposable path. Log in as `root` with a blank password. Add `QEMU_GPU_OUTPUTS=1920x1080,1280x800` for two monitors. |
 | Persistent root | Use `make -j32 run ROOT_DISK=1 ROOT_IMAGE=/path/to/root.img` with a prepared image. Preserve existing installations and accounts. |
@@ -191,6 +193,8 @@ for related topics and additional tests.
   `multi-user.md`, `observation-compatibility.md`. Preserve signed role
   ceilings and exact driver API matching. Run `test-service-signing`,
   `test-disk-drivers`, `test-user-service[-uefi]`, `test-login[-uefi]`.
+- **Devices** — `device-management.md`. Keep devfs metadata separate from
+  hardware grants. Run `test-device-manager[-uefi]` with both IOMMUs.
 - **Service transport** — `service-dispatch.md`, `service-events.md`,
   `service-dependencies.md`, `service-execution.md`. Keep direct I/O free of
   per-request kernel bookkeeping. Test cancellation, restart and stale peers
@@ -212,7 +216,7 @@ for related topics and additional tests.
   `tvvt-session.md` and `tvvt-validation.md`. Keep panel control private and
   capture grants revocable. `display-srv` guards the seat during lock.
   The trusted greeter authenticates through `user-srv`.
-  Use `test-tvvt-desktop` and `test-tvvt-native TVVT_NATIVE_PANEL=waybar`.
+  Run `test-tvvt-desktop` and `test-tvvt-native TVVT_NATIVE_PANEL=waybar`.
   For affected paths run `test-tvvt-hotplug`, `test-tvvt-guard TVVT_EXTENDED=1`,
   `test-tvvt-capture` and `test-tvvt-upgrade TVVT_UPGRADE_FROM=DIR`.
   Cover both IOMMUs, Pixman and EGL. Use `benchmark-tvvt-wc` to measure
@@ -233,9 +237,8 @@ for related topics and additional tests.
 
 ## Maintaining guidance
 
-Keep this file under 16 KiB to leave room in Codex's combined instruction
-budget. Update it when shared rules or commands change. Put detailed procedures
-and current contracts in the relevant guide, dated results in validation reports
-and open work in plans. For documentation changes follow `docs/development.md`,
+Keep this file under 16 KiB for Codex. Update shared rules and commands here.
+Put procedures and contracts in guides, results in validation reports and open
+work in plans. For documentation changes follow `docs/development.md`,
 run `make -j32 docs`, inspect warnings and verify navigation. Give each new page one
 parent under `docs/guides/`. For comment-only edits verify unchanged code tokens.

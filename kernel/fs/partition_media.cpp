@@ -135,7 +135,7 @@ long retire(Medium& medium) {
     return 0;
 }
 
-long create(Slot& slot, const block::Device& device) {
+long create(Slot& slot, const block::Device& device, Error* reason = nullptr) {
     auto* medium = make<Medium>();
     if (!medium)
         return -TU_ENOMEM;
@@ -164,8 +164,12 @@ long create(Slot& slot, const block::Device& device) {
                                 auto& m = *static_cast<Medium*>(p);
                                 return !cache::read(*m.backing, offset, data, bytes, m.epoch);
                             }};
-        if (discover(reader, *scratch, medium->catalog, volume_geometry(device)) != Error::none)
+        const auto result = discover(reader, *scratch, medium->catalog, volume_geometry(device));
+        if (result != Error::none) {
+            if (reason)
+                *reason = result;
             error = -TU_EINVAL;
+        }
         destroy(scratch);
     }
     if (!error && !medium->leases.ensure(medium->catalog.count))
@@ -268,7 +272,9 @@ long acquire_volume(const block::Device& device, unsigned number, bool writable,
 }
 
 long inspect(const block::Device& device, long (*probe)(void*, const Reader&, const Catalog&),
-             void* context) {
+             void* context, Error* reason) {
+    if (reason)
+        *reason = Error::none;
     // Immutable/non-flushable media use the existing frozen-reader contract;
     // administrative observation does not require write capability on a disk.
     if (!device.geometry.writable || !device.geometry.flush) {
@@ -287,6 +293,8 @@ long inspect(const block::Device& device, long (*probe)(void*, const Reader&, co
         long result = disk.open_disk(device);
         if (!result) {
             const auto error = disk.discover(scratch->workspace, scratch->catalog);
+            if (reason)
+                *reason = error;
             result =
                 error == Error::none ? probe(context, disk.reader(), scratch->catalog) : -TU_EINVAL;
         }
@@ -306,7 +314,7 @@ long inspect(const block::Device& device, long (*probe)(void*, const Reader&, co
             return error;
     }
     if (!slot->medium)
-        if (auto error = create(*slot, device))
+        if (auto error = create(*slot, device, reason))
             return error;
     auto& m = *slot->medium;
     const Reader reader{&m, device.geometry.sectors, device.geometry.sector_bytes,

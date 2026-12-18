@@ -8,6 +8,7 @@ ifeq ($(BASH),1)
 USER_ELFS += $(BUILD_DIR)/userspace/bash.elf
 endif
 USER_ELFS += $(BUILD_DIR)/userspace/intel-gpu-drv.elf $(BUILD_DIR)/userspace/virtio-gpu-drv.elf $(BUILD_DIR)/userspace/nic-info.elf $(BUILD_DIR)/userspace/service-demo.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/e1000e-drv.elf $(BUILD_DIR)/userspace/rtl8169-drv.elf $(BUILD_DIR)/userspace/virtio-net-drv.elf
+USER_ELFS += $(addprefix $(BUILD_DIR)/userspace/,device-srv.elf devctl.elf libtunix-device.so.1)
 USER_ELFS += $(BUILD_DIR)/userspace/libloader.so $(BUILD_DIR)/userspace/libtunix-observe.so
 USER_ELFS += $(BUILD_DIR)/userspace/process.elf $(BUILD_DIR)/userspace/power.elf
 USER_ELFS += $(BUILD_DIR)/userspace/login.elf $(BUILD_DIR)/userspace/user-srv.elf $(BUILD_DIR)/userspace/storage-srv.elf
@@ -102,6 +103,9 @@ ifneq ($(DIAGNOSTIC_BOOT),1)
 $(BUILD_DIR)/userspace/init.elf: $(USER_SERVICE_OBJECTS) $(BUILD_DIR)/userspace/tests/service_execution.o
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/service_launch.o
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/service_device.o
+ifeq ($(IOMMU_RETIRE_TEST),1)
+$(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/device/client.o
+endif
 $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/services/supervisor.o
 endif
 -include $(BUILD_DIR)/userspace/services/supervisor.d
@@ -149,10 +153,10 @@ $(BUILD_DIR)/userspace/edu-drv.elf: $(BUILD_DIR)/userspace/services/edu/main.o $
 $(BUILD_DIR)/userspace/service-demo.elf: $(BUILD_DIR)/userspace/services/demo/main.o $(USER_SERVICE_OBJECTS) $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/demo/main.d
-SERVICE_SIGN_FILES := $(addprefix $(BUILD_DIR)/service-signing/,trust.bin virtio-net.record rtl8169.record init.record edu.record nic.record terminal.record input.record compat.record stream.record network.record user.record storage.record gpu.record intel-gpu.record display-policy.record)
+SERVICE_SIGN_FILES := $(addprefix $(BUILD_DIR)/service-signing/,trust.bin virtio-net.record rtl8169.record init.record edu.record nic.record terminal.record input.record compat.record stream.record network.record user.record storage.record gpu.record intel-gpu.record display-policy.record device-policy.record)
 .PHONY: force-service-signing
-$(SERVICE_SIGN_FILES) &: $(BUILD_DIR)/userspace/intel-gpu-drv.elf $(BUILD_DIR)/userspace/virtio-net-drv.elf $(BUILD_DIR)/userspace/rtl8169-drv.elf $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/e1000e-drv.elf $(BUILD_DIR)/userspace/terminal-srv.elf $(BUILD_DIR)/userspace/input-srv.elf $(BUILD_DIR)/userspace/compat-srv.elf $(BUILD_DIR)/userspace/stream-srv.elf $(BUILD_DIR)/userspace/network-srv.elf $(BUILD_DIR)/userspace/user-srv.elf $(BUILD_DIR)/userspace/storage-srv.elf $(BUILD_DIR)/userspace/virtio-gpu-drv.elf $(BUILD_DIR)/userspace/display-srv.elf tools/sign_services.py force-service-signing
-	$(PYTHON) tools/sign_services.py --intel-gpu "$(BUILD_DIR)/userspace/intel-gpu-drv.elf" --output "$(BUILD_DIR)/service-signing" --init "$(BUILD_DIR)/userspace/init.elf" --edu "$(BUILD_DIR)/userspace/edu-drv.elf" --virtio-net "$(BUILD_DIR)/userspace/virtio-net-drv.elf" --rtl8169 "$(BUILD_DIR)/userspace/rtl8169-drv.elf" --nic "$(BUILD_DIR)/userspace/e1000e-drv.elf" --terminal "$(BUILD_DIR)/userspace/terminal-srv.elf" --input "$(BUILD_DIR)/userspace/input-srv.elf" --compatibility "$(BUILD_DIR)/userspace/compat-srv.elf" --stream "$(BUILD_DIR)/userspace/stream-srv.elf" --network "$(BUILD_DIR)/userspace/network-srv.elf" --user "$(BUILD_DIR)/userspace/user-srv.elf" --storage "$(BUILD_DIR)/userspace/storage-srv.elf" --gpu "$(BUILD_DIR)/userspace/virtio-gpu-drv.elf" --display-policy "$(BUILD_DIR)/userspace/display-srv.elf"
+$(SERVICE_SIGN_FILES) &: $(BUILD_DIR)/userspace/device-srv.elf $(BUILD_DIR)/userspace/intel-gpu-drv.elf $(BUILD_DIR)/userspace/virtio-net-drv.elf $(BUILD_DIR)/userspace/rtl8169-drv.elf $(BUILD_DIR)/userspace/init.elf $(BUILD_DIR)/userspace/edu-drv.elf $(BUILD_DIR)/userspace/e1000e-drv.elf $(BUILD_DIR)/userspace/terminal-srv.elf $(BUILD_DIR)/userspace/input-srv.elf $(BUILD_DIR)/userspace/compat-srv.elf $(BUILD_DIR)/userspace/stream-srv.elf $(BUILD_DIR)/userspace/network-srv.elf $(BUILD_DIR)/userspace/user-srv.elf $(BUILD_DIR)/userspace/storage-srv.elf $(BUILD_DIR)/userspace/virtio-gpu-drv.elf $(BUILD_DIR)/userspace/display-srv.elf tools/sign_services.py force-service-signing
+	$(PYTHON) tools/sign_services.py --device-policy "$(BUILD_DIR)/userspace/device-srv.elf" --intel-gpu "$(BUILD_DIR)/userspace/intel-gpu-drv.elf" --output "$(BUILD_DIR)/service-signing" --init "$(BUILD_DIR)/userspace/init.elf" --edu "$(BUILD_DIR)/userspace/edu-drv.elf" --virtio-net "$(BUILD_DIR)/userspace/virtio-net-drv.elf" --rtl8169 "$(BUILD_DIR)/userspace/rtl8169-drv.elf" --nic "$(BUILD_DIR)/userspace/e1000e-drv.elf" --terminal "$(BUILD_DIR)/userspace/terminal-srv.elf" --input "$(BUILD_DIR)/userspace/input-srv.elf" --compatibility "$(BUILD_DIR)/userspace/compat-srv.elf" --stream "$(BUILD_DIR)/userspace/stream-srv.elf" --network "$(BUILD_DIR)/userspace/network-srv.elf" --user "$(BUILD_DIR)/userspace/user-srv.elf" --storage "$(BUILD_DIR)/userspace/storage-srv.elf" --gpu "$(BUILD_DIR)/userspace/virtio-gpu-drv.elf" --display-policy "$(BUILD_DIR)/userspace/display-srv.elf"
 
 BOOT_CHECKERS := $(addprefix $(BUILD_DIR)/userspace/,boot-e2fsck boot-fsck.fat)
 BOOT_CHECKERS_DIR := $(BUILD_DIR)/boot-checkers
@@ -186,7 +190,12 @@ DISPLAY_RECOVERY_OBJECTS = $(addprefix $(BUILD_DIR)/kernel/,arch/x86_64/user_ima
 $(DISPLAY_RECOVERY_OBJECTS): $(BUILD_DIR)/userspace/display-recovery-flags
 $(DISPLAY_RECOVERY_OBJECTS): private CPPFLAGS += -DTUNIX_DISPLAY_DISK_ONLY_TEST=$(DISPLAY_DISK_ONLY_TEST)
 
-$(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S $(USER_ELFS) $(SERVICE_SIGN_FILES) $(if $(filter 1,$(ROOT_DISK)),$(BOOT_CHECKERS))
+$(BUILD_DIR)/kernel/arch/x86_64/user_images.o: private CPPFLAGS += \
+  -DTUNIX_DEVICE_POLICY_ELF='"$(abspath $(BUILD_DIR)/userspace/device-srv.elf)"' \
+  -DTUNIX_DEVICE_POLICY_RECORD='"$(abspath $(BUILD_DIR)/service-signing/device-policy.record)"' \
+  -DTUNIX_DEVCTL_ELF='"$(abspath $(BUILD_DIR)/userspace/devctl.elf)"' \
+  -DTUNIX_DEVICE_SO='"$(abspath $(BUILD_DIR)/userspace/libtunix-device.so.1)"'
+$(BUILD_DIR)/kernel/arch/x86_64/user_images.o: kernel/arch/x86_64/user_images.S userspace/services/device/10-defaults.rules $(USER_ELFS) $(SERVICE_SIGN_FILES) $(if $(filter 1,$(ROOT_DISK)),$(BOOT_CHECKERS))
 	@mkdir -p "$(@D)"
 	$(CC) $(CPPFLAGS) $(ASFLAGS) -DTUNIX_INTEL_GPU_ELF='"$(abspath $(BUILD_DIR)/userspace/intel-gpu-drv.elf)"' -DTUNIX_INTEL_GPU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/intel-gpu.record)"' -DTUNIX_DISPLAY_POLICY_ELF='"$(abspath $(BUILD_DIR)/userspace/display-srv.elf)"' -DTUNIX_SERVICE_DISPLAY_POLICY_RECORD='"$(abspath $(BUILD_DIR)/service-signing/display-policy.record)"' -DTUNIX_GPU_ELF='"$(abspath $(BUILD_DIR)/userspace/virtio-gpu-drv.elf)"' -DTUNIX_SERVICE_GPU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/gpu.record)"' -DTUNIX_STORAGE_ELF='"$(abspath $(BUILD_DIR)/userspace/storage-srv.elf)"' -DTUNIX_SERVICE_STORAGE_RECORD='"$(abspath $(BUILD_DIR)/service-signing/storage.record)"' -DTUNIX_LOGIN_ELF='"$(abspath $(BUILD_DIR)/userspace/login.elf)"' -DTUNIX_USER_ELF='"$(abspath $(BUILD_DIR)/userspace/user-srv.elf)"' -DTUNIX_SERVICE_USER_RECORD='"$(abspath $(BUILD_DIR)/service-signing/user.record)"' -DTUNIX_NETWORK_ELF='"$(abspath $(BUILD_DIR)/userspace/network-srv.elf)"' -DTUNIX_SERVICE_NETWORK_RECORD='"$(abspath $(BUILD_DIR)/service-signing/network.record)"' -DTUNIX_STREAM_ELF='"$(abspath $(BUILD_DIR)/userspace/stream-srv.elf)"' -DTUNIX_SERVICE_STREAM_RECORD='"$(abspath $(BUILD_DIR)/service-signing/stream.record)"' -DTUNIX_COMPAT_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-srv.elf)"' -DTUNIX_COMPAT_RUN_ELF='"$(abspath $(BUILD_DIR)/userspace/compat-run.elf)"' -DTUNIX_SERVICE_COMPAT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/compat.record)"' -DTUNIX_PROCESS_ELF='"$(abspath $(BUILD_DIR)/userspace/process.elf)"' -DTUNIX_POWER_ELF='"$(abspath $(BUILD_DIR)/userspace/power.elf)"' -DTUNIX_INPUT_ELF='"$(abspath $(BUILD_DIR)/userspace/input-srv.elf)"' -DTUNIX_SERVICE_INPUT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/input.record)"' -DTUNIX_TERMINAL_ELF='"$(abspath $(BUILD_DIR)/userspace/terminal-srv.elf)"' -DTUNIX_SERVICE_TERMINAL_RECORD='"$(abspath $(BUILD_DIR)/service-signing/terminal.record)"' -DTUNIX_NIC_INFO_ELF='"$(abspath $(BUILD_DIR)/userspace/nic-info.elf)"' -DVIRTIO_NET_ELF='"$(abspath $(BUILD_DIR)/userspace/virtio-net-drv.elf)"' -DVIRTIO_NET_RECORD='"$(abspath $(BUILD_DIR)/service-signing/virtio-net.record)"'  -DRTL8169_ELF='"$(abspath $(BUILD_DIR)/userspace/rtl8169-drv.elf)"' -DRTL8169_RECORD='"$(abspath $(BUILD_DIR)/service-signing/rtl8169.record)"' -DTUNIX_NIC_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/e1000e-drv.elf)"' -DTUNIX_SERVICE_NIC_RECORD='"$(abspath $(BUILD_DIR)/service-signing/nic.record)"' -DTUNIX_SERVICE_TRUST='"$(abspath $(BUILD_DIR)/service-signing/trust.bin)"' -DTUNIX_SERVICE_INIT_RECORD='"$(abspath $(BUILD_DIR)/service-signing/init.record)"' -DTUNIX_SERVICE_EDU_RECORD='"$(abspath $(BUILD_DIR)/service-signing/edu.record)"' -DTUNIX_EDU_DRIVER_ELF='"$(abspath $(BUILD_DIR)/userspace/edu-drv.elf)"' -DTUNIX_SERVICE_DEMO_ELF='"$(abspath $(BUILD_DIR)/userspace/service-demo.elf)"' -DTUNIX_BUSYBOX_ELF='"$(abspath $(BUILD_DIR)/userspace/busybox.elf)"' -DTUNIX_BASH_ELF='"$(abspath $(BUILD_DIR)/userspace/bash.elf)"' -DTUNIX_INIT_ELF='"$(abspath $(word 1,$(USER_ELFS)))"' \
 	  -DTUNIX_BOOT_E2FSCK='"$(abspath $(BUILD_DIR)/userspace/boot-e2fsck)"' -DTUNIX_BOOT_FSCK_FAT='"$(abspath $(BUILD_DIR)/userspace/boot-fsck.fat)"' \
@@ -423,6 +432,21 @@ $(BUILD_DIR)/userspace/libloader.so: $(BUILD_DIR)/userspace/tests/loader_shared.
 
 # Source-port adapters remain separate from libc. Applications may opt into the
 # static archive or load the native DSO; neither adds kernel authority.
+.PHONY: device-library
+device-library: $(addprefix $(BUILD_DIR)/userspace/,libtunix-device.so.1 libtunix-device.a)
+DEVICE_CLIENT := $(BUILD_DIR)/userspace/device/client.o
+DEVICE_MANAGER := $(addprefix $(BUILD_DIR)/userspace/services/device/,main.o rules.o)
+$(DEVICE_CLIENT): private USER_FLAGS += -fPIC -fno-lto
+$(BUILD_DIR)/userspace/libtunix-device.so.1: $(DEVICE_CLIENT)
+	+$(USER_LD) -z shstk -shared --hash-style=sysv -z now -z relro -soname libtunix-device.so.1 -o "$@" "$<"
+$(BUILD_DIR)/userspace/libtunix-device.a: $(DEVICE_CLIENT)
+	$(USER_AR) rcs "$@" "$<"
+$(BUILD_DIR)/userspace/device-srv.elf: $(DEVICE_MANAGER) $(DEVICE_CLIENT) $(USER_COMMON)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+$(BUILD_DIR)/userspace/devctl.elf: $(BUILD_DIR)/userspace/tools/devctl.o $(DEVICE_CLIENT) $(USER_COMMON)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+-include $(DEVICE_CLIENT:.o=.d) $(DEVICE_MANAGER:.o=.d) $(BUILD_DIR)/userspace/tools/devctl.d
+
 .PHONY: compat-observe
 compat-observe: $(BUILD_DIR)/userspace/libtunix-observe.so $(BUILD_DIR)/userspace/libtunix-observe.a
 $(BUILD_DIR)/userspace/compat/observe.o: userspace/compat/observe.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
@@ -713,3 +737,10 @@ $(DRIVER_TRUST_DIR)/release.der: tools/driver_trust.py force-driver-trust
 	$(PYTHON) tools/driver_trust.py "$(DRIVER_TRUST_DIR)" $(if $(DRIVER_RELEASE_PUBLIC_KEY),--public "$(DRIVER_RELEASE_PUBLIC_KEY)") $(if $(filter 1,$(TUNIX_RELEASE)),--release)
 $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: $(DRIVER_TRUST_DIR)/release.der
 $(BUILD_DIR)/kernel/arch/x86_64/user_images.o: private CPPFLAGS += -DTUNIX_DRIVER_TRUST='"$(abspath $(DRIVER_TRUST_DIR)/release.der)"'
+
+# Exercise the public shared device library with the normal ELF loader.
+$(BUILD_DIR)/userspace/device-check.elf: $(BUILD_DIR)/userspace/tests/device_manager.o \
+    $(BUILD_DIR)/userspace/libc/entry.o $(BUILD_DIR)/userspace/libtunix-device.so.1 $(BUILD_DIR)/userspace/libc.so.1
+	+$(USER_LD) -z shstk -pie --hash-style=sysv -z now -z relro --dynamic-linker /lib/ld-tunix.so \
+	  --gc-sections -o "$@" $(filter %.o,$^) -L$(BUILD_DIR)/userspace -l:libtunix-device.so.1 -l:libc.so.1
+-include $(BUILD_DIR)/userspace/tests/device_manager.d

@@ -1,6 +1,7 @@
 """Native scoped-storage admission on disposable VM disks only."""
 import re
 import struct
+import uuid
 import zlib
 import time
 from terminal_fixture import Keyboard, has_shell_prompt
@@ -61,13 +62,26 @@ def exercise(qmp, serial, disks, root_fs):
             else: raise RuntimeError('Native cfdisk commit completion missing')
             keyboard.key('q')
             command('echo native-cfdisk-passed', 'native-cfdisk-passed')
+            # Check the public view after the broker's final write. The
+            # inventory must include even blank media and the GPT link must
+            # resolve to the same lifetime as the numbered partition.
+            inventory = command('devctl settle && devctl list disk', f' disk /dev/disk{disks - 1} ')
+            found = re.findall(r'\b\d+ disk /dev/disk(\d+) ', inventory)
+            assert sorted(map(int, found)) == list(range(disks)), inventory
+            volume = command('devctl info /dev/disk1p1', 'PARTUUID=')
+            identifier = re.search(r'PARTUUID=([0-9a-f-]{36})', volume)
+            assert identifier, volume
+            link = command('devctl info /dev/disk/by-partuuid/' + identifier[1], 'PARTUUID=')
+            node = re.search(r'\b\d+ partition /dev/disk1p1 ', volume)
+            assert node and node[0] in link, link
+            print(f'PASS: devctl enumerated {disks} disks and resolved the edited GPT partition')
             print('PASS: native fdisk/cfdisk inspect and staged sfdisk GPT commit')
             return observed
         time.sleep(.03)
     raise RuntimeError('Storage fixture timeout: ' + observed)
 
 
-def verify(path):
+def verify(path, serial):
     with path.open('rb') as disk:
         mbr = disk.read(512)
         assert mbr[510:512] == b'\x55\xaa' and mbr[450] == 0xee
@@ -93,6 +107,8 @@ def verify(path):
             assert struct.unpack_from('<QQ', table, 32) == (2048, 2048 + 16384 - 1)
             tables.append(table)
         assert tables[0] == tables[1] and guids[0] == guids[1]
+        expected = str(uuid.UUID(bytes_le=tables[0][16:32]))
+        assert f'PARTUUID={expected}' in serial.read_text(errors='replace').splitlines()
         disk.seek(2048 * 512)
         assert disk.read(20) == b'scoped storage data\n'
     print('PASS: host verified exact scoped metadata and partition-relative persistent bytes')

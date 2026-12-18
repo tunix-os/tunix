@@ -4,6 +4,9 @@
 #include <string.h>
 
 namespace service::users {
+using tunix::accounts::login_min;
+using tunix::accounts::system_min;
+
 namespace {
 bool text(const char* value, size_t capacity, bool path = false) {
     const size_t size = strnlen(value, capacity);
@@ -14,9 +17,7 @@ bool text(const char* value, size_t capacity, bool path = false) {
             return false;
     return true;
 }
-}
 
-namespace {
 template<class T> int available(Records<T>& records, bool reuse) {
     if (reuse)
         for (size_t i = 0; i < records.size(); ++i)
@@ -26,6 +27,65 @@ template<class T> int available(Records<T>& records, bool reuse) {
     if (slot >= INT_MAX)
         return -EOVERFLOW;
     return records.grow(slot + 1) ? int(slot) : -ENOMEM;
+}
+
+const tunix::accounts::FixedIdentity* fixed(const char* name) {
+    for (const auto& identity : tunix::accounts::fixed_identities)
+        if (!strcmp(identity.name, name))
+            return &identity;
+    return nullptr;
+}
+
+// System records stay protected from deletion and renaming. A single pass
+// over the snapshot therefore suffices even for sparse imports. The bitmap
+// covers precisely the policy interval, independent of the number of logins.
+template <class T>
+int allocate_id(const Records<T>& rows, uint32_t T::* field,
+                const tunix::accounts::FixedIdentity* identity, IdClass kind, uint32_t next,
+                uint32_t& result) {
+    if (identity && (identity->id < system_min || kind != IdClass::system))
+        return EPERM;
+    if (kind == IdClass::login) {
+        if (next < login_min || next >= UINT32_MAX - 1)
+            return EOVERFLOW;
+        result = next;
+        return 0;
+    }
+
+    constexpr auto count = login_min - system_min;
+    uint64_t used[(count + 63) / 64]{};
+    auto mark = [&](uint32_t id) {
+        if (id >= system_min && id < login_min) {
+            const auto bit = id - system_min;
+            used[bit / 64] |= uint64_t{1} << (bit % 64);
+        }
+    };
+    auto taken = [&](uint32_t id) {
+        const auto bit = id - system_min;
+        return used[bit / 64] & (uint64_t{1} << (bit % 64));
+    };
+    for (const auto& row : rows)
+        if (row.used)
+            mark(row.*field);
+
+    // Fail on an imported collision. A package profile still names the
+    // reserved number, so silently substituting another one is unsafe.
+    if (identity) {
+        if (taken(identity->id))
+            return EEXIST;
+        result = identity->id;
+        return 0;
+    }
+    // Local services grow downwards, fixed package IDs grow from 100.
+    for (const auto& reserved : tunix::accounts::fixed_identities)
+        mark(reserved.id);
+    for (auto id = login_min; id-- > system_min;) {
+        if (!taken(id)) {
+            result = id;
+            return 0;
+        }
+    }
+    return ENOSPC;
 }
 }
 
@@ -178,7 +238,7 @@ template<class T, class Compare> bool unique_sorted(Records<const T*>& entries, 
 }
 int Database::validate() const {
     const int root = user(uint32_t(0));
-    if (!revision || next_uid < 1000 || next_gid < 1000 || next_uid == UINT32_MAX ||
+    if (!revision || next_uid < login_min || next_gid < login_min || next_uid == UINT32_MAX ||
         next_gid == UINT32_MAX || root < 0 || strcmp(accounts[root].name, "root") ||
         accounts[root].gid != 0 || group(uint32_t(0)) < 0)
         return EINVAL;
@@ -193,8 +253,7 @@ int Database::validate() const {
         const auto& account = accounts[i];
         if (!account.used)
             continue;
-        if (!name_valid(account.name) || account.uid == UINT32_MAX || account.gid == UINT32_MAX ||
-            (account.uid >= 1000 && account.uid >= next_uid) ||
+        if (!name_valid(account.name) || account.gid == UINT32_MAX || account.uid >= next_uid ||
             !text(account.home, sizeof(account.home), true) ||
             !text(account.shell, sizeof(account.shell), true) ||
             strnlen(account.description, sizeof(account.description)) ==
@@ -218,8 +277,7 @@ int Database::validate() const {
     for (const auto& team : groups) {
         if (!team.used)
             continue;
-        if (!name_valid(team.name) || team.gid == UINT32_MAX ||
-            (team.gid >= 1000 && team.gid >= next_gid))
+        if (!name_valid(team.name) || team.gid >= next_gid)
             return EINVAL;
         teams[team_count++] = &team;
         for (auto slot : team.members) {
@@ -258,13 +316,17 @@ int Database::validate() const {
     return 0;
 }
 
-int Database::add_group(const char* name) {
+int Database::add_group(const char* name, IdClass kind) {
     if (!name_valid(name))
         return -EINVAL;
     if (group(name) >= 0)
         return -EEXIST;
-    if (next_gid >= UINT32_MAX - 1)
-        return -EOVERFLOW;
+    // Plain groupadd from older account tools can provision this policy group.
+    if (!strcmp(name, "admin"))
+        kind = IdClass::system;
+    uint32_t gid;
+    if (const auto error = allocate_id(groups, &Group::gid, fixed(name), kind, next_gid, gid))
+        return -error;
     const int slot = group_slot();
     if (slot < 0)
         return slot;
@@ -272,25 +334,37 @@ int Database::add_group(const char* name) {
     record = {};
     record.used = true;
     strcpy(record.name, name);
-    record.gid = next_gid++;
+    record.gid = gid;
+    if (kind == IdClass::login)
+        ++next_gid;
     return slot;
 }
 
-int Database::add_user(const char* name, uint32_t gid, const char* home, const char* shell) {
+int Database::add_user(const char* name, uint32_t gid, const char* home, const char* shell,
+                       IdClass kind) {
+    const int team = group(gid);
     if (!name_valid(name) || !text(home, sizeof(Account::home), true) ||
-        !text(shell, sizeof(Account::shell), true) || group(gid) < 0)
+        !text(shell, sizeof(Account::shell), true) || team < 0)
         return -EINVAL;
     if (user(name) >= 0)
         return -EEXIST;
-    if (next_uid >= UINT32_MAX - 1)
-        return -EOVERFLOW;
+    const auto* identity = fixed(name);
+    uint32_t uid;
+    if (const auto error = allocate_id(accounts, &Account::uid, identity, kind, next_uid, uid))
+        return -error;
+    // A packaged profile supplies both IDs. Do not provision it against an
+    // unrelated primary group, even if an imported group occupies that GID.
+    if (identity && (uid != gid || strcmp(groups[team].name, name)))
+        return -EINVAL;
     const int slot = account_slot();
     if (slot < 0)
         return slot;
     auto& account = accounts[slot];
     account = {};
     account.used = true;
-    account.uid = next_uid++;
+    account.uid = uid;
+    if (kind == IdClass::login)
+        ++next_uid;
     account.gid = gid;
     strcpy(account.name, name);
     strcpy(account.home, home);
@@ -303,7 +377,7 @@ int Database::remove_user(const char* name) {
     const int slot = user(name);
     if (slot < 0)
         return ENOENT;
-    if (accounts[slot].uid < 1000)
+    if (accounts[slot].uid < login_min)
         return EPERM;
     for (auto& group : groups)
         group.set(unsigned(slot), false);
@@ -315,7 +389,7 @@ int Database::remove_group(const char* name) {
     const int slot = group(name);
     if (slot < 0)
         return ENOENT;
-    if (groups[slot].gid < 1000)
+    if (groups[slot].gid < login_min)
         return EPERM;
     for (const auto& account : accounts)
         if (account.used && account.gid == groups[slot].gid)
@@ -330,10 +404,12 @@ int Database::rename_user(const char* before, const char* after) {
         return EINVAL;
     if (slot < 0)
         return ENOENT;
-    if (accounts[slot].uid < 1000)
+    if (accounts[slot].uid < login_min)
         return EPERM;
     if (user(after) >= 0)
         return EEXIST;
+    if (fixed(after))
+        return EPERM;
     strcpy(accounts[slot].name, after);
     return 0;
 }
@@ -344,10 +420,12 @@ int Database::rename_group(const char* before, const char* after) {
         return EINVAL;
     if (slot < 0)
         return ENOENT;
-    if (groups[slot].gid < 1000)
+    if (groups[slot].gid < login_min)
         return EPERM;
     if (group(after) >= 0)
         return EEXIST;
+    if (fixed(after) || !strcmp(after, "admin"))
+        return EPERM;
     strcpy(groups[slot].name, after);
     return 0;
 }

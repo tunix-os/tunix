@@ -10,6 +10,7 @@
 #include <kernel/usb/configuration.hpp>
 #include <kernel/usb/runtime.hpp>
 #include <kernel/usb/inventory.hpp>
+#include <kernel/device_tree.hpp>
 
 #include <kernel/usb/mass_storage.hpp>
 
@@ -63,6 +64,7 @@ struct Controller {
         Speed rate = Speed::unknown;
         bool published = false, hub = false, configured = false;
         uint64_t observation = 0;
+        kernel::devtree::Entry tree;
         unsigned depth = 0, hub_ports = 0;
         bool multiple_tt = false;
 
@@ -120,7 +122,8 @@ bool retire_subtree(Controller&, unsigned port, uint32_t route, unsigned depth);
 void worker(void*);
 bool wait_interrupt(Controller&, uint64_t observed, uint64_t deadline);
 void close_root(Controller&, unsigned port);
-bool probe_device(Controller&, DeviceRoute, Speed, unsigned depth, unsigned& count);
+bool probe_device(Controller&, DeviceRoute, Speed, unsigned depth, unsigned& count,
+                  uint64_t parent = 0, unsigned downstream_port = 0);
 bool hub_probe(Controller&, Controller::Device&, const Configuration&, unsigned depth,
                unsigned& count);
 bool report_probe(Controller&, Controller::Device&, const Configuration&);

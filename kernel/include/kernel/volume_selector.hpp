@@ -1,5 +1,6 @@
 #pragma once
 #include <kernel/block_device.hpp>
+#include <kernel/partition.hpp>
 
 namespace kernel::storage {
 /// A probe result describes a specific table generation. Recheck it under
@@ -18,6 +19,16 @@ struct Volume {
     }
 };
 
+/// Use one decoder for boot, mount selection and devfs aliases. A blank
+/// field is unavailable. An identifier never proves filesystem validity.
+struct Labels {
+    char uuid[37]{}, label[17]{};
+};
+/// Format a validated GPT GUID or MBR signature-slot pair without further disk reads.
+void partition_id(const partition::Catalog&, const partition::Entry&, char (&out)[37]);
+/// Inspect an extent in thread context. Unknown formats give empty labels,
+/// a required read failure gives -EIO.
+long filesystem_id(const partition::Reader&, const partition::Extent&, Labels&);
 void volume_name(char* out, unsigned disk, unsigned partition);
 long resolve_volume(const char* source, Volume& result, const Volume* scope = nullptr);
 }

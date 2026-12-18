@@ -60,6 +60,7 @@ struct Catalog {
     uint8_t disk_guid[16];
     uint64_t first_data, end_data; ///< Sectors between GPT metadata, end exclusive.
     uint32_t gpt_checksum; ///< Validated checksum of the complete entry array.
+    uint32_t mbr_signature; ///< Disk signature from the MBR that provided these entries.
     OwnedArray<Entry> entries;
 };
 

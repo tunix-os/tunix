@@ -1,6 +1,7 @@
 #pragma once
 #include "password.hpp"
 #include <tunix/credential_limits.h>
+#include <tunix/internal/account_ids.hpp>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
@@ -88,8 +89,8 @@ private:
 };
 
 /** Authoritative account record. Never send hash to a client or public file.
- * Slot numbers are store-local; numeric IDs monotonically advance and are not
- * implicitly reused after deletion. Existing process credentials survive edits.
+ * Slot numbers are store-local. Login IDs advance monotonically. Service IDs
+ * stay reserved across package removal. Existing credentials survive edits.
  */
 struct Account {
     bool used = false;
@@ -116,6 +117,10 @@ private:
     size_t lower_bound(unsigned slot) const;
 };
 
+/// Only image/bootstrap policy supplies core IDs. Explicit primary group
+/// membership is independent of the class of a newly allocated UID.
+enum class IdClass { login, system };
+
 /** Immutable after publication. An edit fallibly clones the published store.
  * Hash workers pin existing revisions and revalidate before authorizing.
  * Filesystem persistence is a separate boundary, keeping policy tests pure.
@@ -126,7 +131,7 @@ public:
     Records<Account> accounts;
     Records<Group> groups;
     uint64_t revision = 1;
-    uint32_t next_uid = 1000, next_gid = 1000;
+    uint32_t next_uid = tunix::accounts::login_min, next_gid = tunix::accounts::login_min;
 
     int user(const char*) const;
     int user(uint32_t uid) const;
@@ -140,9 +145,11 @@ public:
     /** Validate uniqueness, root identity, monotonic counters, paths, hashes
      * and complete primary/supplementary group bounds before publication. */
     int validate() const;
-    /** Allocate an unused ID and slot. Creation never sets a password. */
-    int add_user(const char* name, uint32_t gid, const char* home, const char* shell);
-    int add_group(const char* name);
+    /** Return a slot or negative errno. System creation cannot consume login
+     * IDs even when the system range is full. New password records are locked. */
+    int add_user(const char* name, uint32_t gid, const char* home, const char* shell,
+                 IdClass kind = IdClass::login);
+    int add_group(const char* name, IdClass kind = IdClass::login);
     int remove_user(const char* name);
     int remove_group(const char* name);
     int rename_user(const char* before, const char* after);

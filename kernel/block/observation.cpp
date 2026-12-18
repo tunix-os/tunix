@@ -1,5 +1,6 @@
 #include <kernel/block_observation.hpp>
 #include <kernel/spinlock.hpp>
+#include <kernel/device_tree.hpp>
 
 namespace kernel::block::observation {
 namespace {
@@ -65,6 +66,7 @@ void failed(uint64_t lease) {
 }
 
 void disconnect(const Device& device) {
+    devtree::disk_removed(device);
     const auto count = device_count();
     for (unsigned i = 0; i < count; ++i)
         if (block::device(i) == &device) {

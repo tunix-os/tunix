@@ -1,0 +1,21 @@
+// Matching UID and primary GID for fixed local identities. The launcher,
+// empty-store bootstrap and root image builder share this list. A row is
+// never a signed role, an authorization or an instruction to start a service.
+TU_CORE_ID(root, 0)
+TU_CORE_ID(edu, 1)
+TU_CORE_ID(nic, 2)
+TU_CORE_ID(terminal, 3)
+TU_CORE_ID(input, 4)
+TU_CORE_ID(compat, 5)
+TU_CORE_ID(stream, 6)
+TU_CORE_ID(network, 7)
+TU_CORE_ID(storage, 8)
+// Keep 9 and 10 vacant. Older installations ran OpenSSH under these IDs.
+TU_CORE_ID(gpu, 11)
+TU_CORE_ID(device, 12)
+TU_CORE_ID(greeter, 13)
+
+// Reserve even on minimal images, but create the locked accounts only when
+// the corresponding package is present. Its reviewed profiles use these IDs.
+TU_SYSTEM_ID("sshd", 100, "/usr/sbin/sshd")
+TU_SYSTEM_ID("sshd-auth", 101, "/usr/sbin/sshd")

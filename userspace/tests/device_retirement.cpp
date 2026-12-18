@@ -1,5 +1,6 @@
 #include "../services/edu/device.hpp"
 #include "../services/reference/runtime.hpp"
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <string.h>
 
@@ -162,20 +163,36 @@ void exercise(int manager, Case mode) {
 }
 
 void quota(int manager) {
-    int held[64];
+    // Keep more than the former 64 grants alive. The descriptor limit now
+    // controls admission, independently of the number of real devices.
+    constexpr unsigned sample = 97;
+    int held[sample];
     uint64_t generation = 0;
-    for (unsigned i = 0; i < 64; ++i) {
+    for (int& fd : held) {
         auto l = lease(manager);
         check(l.generation > generation, "fresh non-recycled generation");
         generation = l.generation;
-        held[i] = l.supervisor;
+        fd = l.supervisor;
         close(l.ticket); // Last unclaimed ticket cancels its lease.
         check(!terminal(l.supervisor).bytes, "unclaimed lease has no DMA backing");
     }
+    rlimit saved;
+    check(!getrlimit(RLIMIT_NOFILE, &saved), "read supervisor descriptor limit");
+    const rlimit exhausted{0, saved.rlim_max};
+    check(!setrlimit(RLIMIT_NOFILE, &exhausted), "deny new lease descriptors");
     auto r = edu::lease_request(manager);
-    check(!call(manager, r) && errno == ENOSPC, "retained metadata quota");
-    r = request(TUNIX_DEVICE_STATUS);
-    check(call(3, r) && r.argument == 64 && !r.bytes, "exact retained metadata accounting");
+    check(!call(manager, r) && errno == EMFILE, "atomic lease descriptor admission");
+    check(!setrlimit(RLIMIT_NOFILE, &saved), "restore supervisor descriptor limit");
+    // Unpublished grants can be awaiting asynchronous group reclamation.
+    const auto rollback = monotonic_ns() + 1000000000;
+    do {
+        r = request(TUNIX_DEVICE_STATUS);
+        check(call(3, r) && r.argument >= sample && !r.bytes, "retained metadata accounting");
+        if (r.argument == sample)
+            break;
+        pause_ms(1);
+    } while (monotonic_ns() < rollback);
+    check(r.argument == sample, "failed publication leaves no grant");
     for (const int fd : held) {
         close(fd);
     }

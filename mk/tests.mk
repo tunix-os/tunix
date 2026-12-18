@@ -1107,6 +1107,13 @@ test-service-signing: $(BUILD_DIR)/tests/service_image_test $(BUILD_DIR)/kernel/
 	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/service_signing_test.py --verifier "$(BUILD_DIR)/tests/service_image_test" --work "$(BUILD_DIR)/tests/service-signing"
 test: test-service-signing
 
+# Fixed IDs are also consumed by the empty-store account bootstrap.
+ACCOUNT_ID_HEADERS := include/tunix/internal/account_ids.hpp include/tunix/internal/account_ids.def
+$(BUILD_DIR)/tests/service_policy_test $(BUILD_DIR)/tests/service_instance_test \
+  $(BUILD_DIR)/tests/rtl8169_service_policy_test \
+  $(BUILD_DIR)/tests/user_database_test $(BUILD_DIR)/tests/user_store_test \
+  $(BUILD_DIR)/tests/user_auth_test $(BUILD_DIR)/tests/user_ssh_keys_test: $(ACCOUNT_ID_HEADERS)
+
 SERVICE_POLICY_SOURCES := tests/service_policy_test.cpp tests/hardware_heap.cpp kernel/security/service_policy.cpp kernel/device/admission.cpp kernel/device/contract.cpp kernel/pci/catalog.cpp
 $(BUILD_DIR)/tests/service_policy_test: $(SERVICE_POLICY_SOURCES) kernel/include/kernel/service_policy.hpp kernel/include/kernel/service_image.hpp kernel/include/kernel/device_admission.hpp kernel/include/kernel/device_contract.hpp kernel/include/kernel/edu_policy.hpp kernel/include/kernel/nic_policy.hpp include/tunix/e1000_queue_layout.hpp kernel/include/kernel/rtl8169_policy.hpp include/tunix/hardware/rtl8169.hpp kernel/include/kernel/pci_catalog.hpp kernel/include/kernel/pci.hpp
 	@mkdir -p "$(@D)"
@@ -3643,3 +3650,27 @@ test-ext4-directory: $(BUILD_DIR)/tests/ext4_test
 	  rm -f "$$image"; truncate -s 160M "$$image"; \
 	  mkfs.ext4 -qF -b 1024 -N 72000 -O fast_commit,large_dir -E lazy_itable_init=1 "$$image"; \
 	  "$<" "$$image" directories; e2fsck -fn "$$image"
+
+.PHONY: test-device-catalog
+test: test-device-catalog
+test-device-catalog: $(BUILD_DIR)/tests/device_catalog_test
+	"$<" "$(BUILD_DIR)/tests"
+$(BUILD_DIR)/tests/device_catalog_test: tests/device_catalog_test.cpp userspace/services/device/rules.cpp \
+    userspace/services/device/rules.hpp kernel/include/kernel/device_catalog.hpp \
+    kernel/include/kernel/device_names.hpp include/tunix/internal/device_names.hpp \
+    include/tunix/device_manager.h include/tunix/hardware_info.h include/tunix/abi.h \
+    kernel/include/kernel/object_index.hpp include/tunix/internal/object_index.hpp
+	@mkdir -p "$(@D)"
+	$(HOST_CXX) -std=c++20 -Wall -Wextra -Werror -g -O1 -fsanitize=address,undefined \
+	  -fno-sanitize-recover=all -fno-pie -no-pie -Ikernel/include -Iinclude \
+	  -Wl,--wrap=fstat $(filter %.cpp,$^) -o "$@"
+
+.PHONY: test-device-manager test-device-manager-uefi
+test-device-manager test-device-manager-uefi: check-qemu test-device-catalog
+	+$(MAKE) -f Makefile BUILD_DIR="$(BUILD_DIR)/device-manager" ROOT_DISK=1 ROOT_BOOT_TEST=1 \
+	  USB_BOOT=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 \
+	  $(if $(filter %-uefi,$@),disk-uefi,disk) root-programs check-gpr \
+	  "$(BUILD_DIR)/device-manager/userspace/device-check.elf"
+	$(PYTHON) tools/device_manager_test.py --build "$(BUILD_DIR)/device-manager" \
+	  --qemu "$(QEMU)" --vendor "$(IOMMU_TEST_VENDOR)" \
+	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")

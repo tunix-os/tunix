@@ -31,13 +31,18 @@ int usage(const char* name) {
     fprintf(stderr,
             "%s: native account tools\n"
             "  userctl status | member GROUP USER add|remove\n"
-            "  useradd [-m] [-g GROUP] [-d HOME] [-s SHELL] [-c DESCRIPTION] NAME\n"
+            "  useradd [-r|--system] [-m] [-g GROUP] [-d HOME] [-s SHELL] [-c DESCRIPTION] NAME\n"
             "  usermod [-l NAME] [-g GROUP] [-d HOME] [-s SHELL] [-c DESCRIPTION] [-L|-U] USER\n"
-            "  userdel USER; groupadd GROUP; groupmod -n NAME GROUP; groupdel GROUP\n"
+            "  userdel USER; groupadd [-r|--system] GROUP; groupmod -n NAME GROUP; groupdel GROUP\n"
             "  passwd [USER]; who; users\n"
+            "System IDs are reserved for services. Login IDs start at 1000.\n"
             "Members of admin can manage all local accounts, including root.\n",
             name);
     return 2;
+}
+
+bool system_option(const char* option) {
+    return !strcmp(option, "-r") || !strcmp(option, "--system");
 }
 
 int roster(Client& client, bool names_only) {
@@ -193,12 +198,18 @@ int user_admin_main(int argc, char** argv) {
             !text(request.replacement, sizeof(request.replacement), argv[2]))
             return usage(name);
         request.operation = TU_GROUP_RENAME;
-    } else if (!strcmp(name, "userdel") || !strcmp(name, "groupdel") || !strcmp(name, "groupadd")) {
+    } else if (!strcmp(name, "groupadd")) {
+        if (argc == 3 && system_option(argv[1]))
+            request.flags = TU_USER_CREATE_SYSTEM;
+        else if (argc != 2)
+            return usage(name);
+        if (!text(request.name, sizeof(request.name), argv[argc - 1]))
+            return usage(name);
+        request.operation = TU_GROUP_ADD;
+    } else if (!strcmp(name, "userdel") || !strcmp(name, "groupdel")) {
         if (argc != 2 || !text(request.name, sizeof(request.name), argv[1]))
             return usage(name);
-        request.operation = !strcmp(name, "userdel")    ? TU_USER_DELETE
-                            : !strcmp(name, "groupdel") ? TU_GROUP_DELETE
-                                                        : TU_GROUP_ADD;
+        request.operation = !strcmp(name, "userdel") ? TU_USER_DELETE : TU_GROUP_DELETE;
     } else {
         const bool add = !strcmp(name, "useradd");
         if (!add && strcmp(name, "usermod"))
@@ -208,6 +219,10 @@ int user_admin_main(int argc, char** argv) {
         int index = 1;
         while (index < argc && argv[index][0] == '-') {
             const char* option = argv[index++];
+            if (system_option(option) && add) {
+                request.flags |= TU_USER_CREATE_SYSTEM;
+                continue;
+            }
             if (!strcmp(option, "-m") && add) {
                 request.flags |= TU_USER_CREATE_HOME;
                 continue;
@@ -255,10 +270,17 @@ int user_admin_main(int argc, char** argv) {
         if (index != argc - 1 || !text(request.name, sizeof(request.name), argv[index]))
             return usage(name);
         if (add) {
-            if (!request.home[0])
-                snprintf(request.home, sizeof(request.home), "/home/%s", request.name);
+            const bool system = request.flags & TU_USER_CREATE_SYSTEM;
+            if (!request.home[0]) {
+                if (system && !(request.flags & TU_USER_CREATE_HOME))
+                    strcpy(request.home, "/nonexistent");
+                else
+                    snprintf(request.home, sizeof(request.home), "/home/%s", request.name);
+            }
             if (!request.shell[0])
-                strcpy(request.shell, access("/usr/bin/zsh", X_OK) ? "/bin/sh" : "/usr/bin/zsh");
+                strcpy(request.shell, system                         ? "/usr/sbin/nologin"
+                                      : access("/usr/bin/zsh", X_OK) ? "/bin/sh"
+                                                                     : "/usr/bin/zsh");
         }
     }
     error = invoke(client, request, reply);

@@ -2,6 +2,7 @@
 #include "device.hpp"
 #include "../reference/runtime.hpp"
 #include <tunix/capability.h>
+#include <tunix/internal/account_ids.hpp>
 #include <tunix/ipc.h>
 #include <sys/socket.h>
 #include <stdlib.h>
@@ -10,13 +11,15 @@
 #include <pthread.h>
 
 namespace {
+constexpr auto edu_id = tunix::accounts::core::edu;
+
 int bootstrap(char** env) {
     using edu::check;
     if (tunix_service_role() != TU_ROLE_EDU) {
         return 77; // An ordinary invocation of this signed file has no role.
     }
-    check(env && !*env && getuid() == 1 && geteuid() == 1 && getgid() == 1 && getegid() == 1 &&
-              getgroups(0, nullptr) == 0,
+    check(env && !*env && getuid() == edu_id && geteuid() == edu_id && getgid() == edu_id &&
+              getegid() == edu_id && getgroups(0, nullptr) == 0,
           "controlled credentials and environment");
     uint64_t rights;
     check(!tunix_device_rights_get(&rights) && !rights, "no inherited device rights");
@@ -64,7 +67,7 @@ int bootstrap(char** env) {
 
 int controlled_device(char** env, uint64_t instance) {
     using edu::check;
-    check(tunix_service_role() == TU_ROLE_EDU && env && !*env && geteuid() == 1 && instance,
+    check(tunix_service_role() == TU_ROLE_EDU && env && !*env && geteuid() == edu_id && instance,
           "controlled hardware launch identity");
     edu::Device device;
     device.operating = 0;

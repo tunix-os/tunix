@@ -11,6 +11,7 @@ extern "C" void user_service_tests();
 #include <poll.h>
 #include <tunix/futex_hash.hpp>
 #include <tunix/service.h>
+#include <tunix/device_manager.h>
 #include <tunix/network_service.h>
 #include <tunix/network_context.h>
 #if TUNIX_SELF_TESTS || TUNIX_GPU_SESSION_TEST
@@ -1555,6 +1556,11 @@ public:
             if (driver->start(5000, -1, index)) {
                 const int error = errno;
                 driver->~Supervisor();
+                if (error == ECANCELED) {
+                    dprintf(1, "init: %s driver %d of %d disabled by device policy\n",
+                            name_, index + 1, available);
+                    continue;
+                }
                 dprintf(1, "init: %s driver %d of %d failed to start errno=%d\n",
                        name_, index + 1, available, error);
                 continue;
@@ -1706,8 +1712,23 @@ extern "C" int main(int argc, char** argv, char**) {
 #else
     constexpr bool disk_root_active = false;
 #endif
+    service::Supervisor devices(TU_ROLE_DEVICE);
+    auto start_devices = [&] {
+        if (devices.start(5000)) {
+            perror("init: device policy unavailable");
+            return false;
+        }
+        print("init: signed device service ready\n");
+        return true;
+    };
+    // Embedded process tests exercise the pristine descriptor table. They
+    // launch the service after their fixtures. A disk boot applies selection
+    // policy before any optional driver can start.
+    const bool defer_devices = TUNIX_SELF_TESTS && !disk_root_active;
+    bool policy_ready = !defer_devices && start_devices();
     DriverSupervision graphics(TU_ROLE_GPU, "GPU");
-    graphics.start();
+    if (defer_devices || policy_ready)
+        graphics.start();
 #ifdef TUNIX_RANDOM_UNSEEDED_TEST
     {
         char bytes[32]{};
@@ -1898,6 +1919,7 @@ extern "C" int main(int argc, char** argv, char**) {
     const bool filesystems_ready = (!TUNIX_ROOT_DISK || disk_root_active) && !mount_fstab(true);
     if (tunix_power(TU_POWER_TAKE_REQUEST) > 0) {
         powerdown::users();
+        devices.stop();
         graphics.stop();
         powerdown::finish();
     }
@@ -2182,6 +2204,8 @@ extern "C" int main(int argc, char** argv, char**) {
 #if TUNIX_ROOT_DISK
     }
 #endif
+    if (defer_devices)
+        policy_ready = start_devices();
     // Init retains the supervisor and its private connection directory. A
     // missing/refused device is optional; a failed launch does not stop the shell.
 #if TUNIX_N100_NIC_TEST
@@ -2189,7 +2213,7 @@ extern "C" int main(int argc, char** argv, char**) {
 #endif
     DriverSupervision nics(TU_ROLE_NIC, "NIC");
 #if !TUNIX_IOMMU_USER_LAB
-    if (filesystems_ready)
+    if (filesystems_ready && policy_ready)
         nics.start();
 #endif
     // Preserve the raw Ethernet directory alias for the first NIC. Normal
@@ -2425,6 +2449,8 @@ extern "C" int main(int argc, char** argv, char**) {
             powerdown::child(display_policy);
 #endif
             logins.stop();
+            devices.request_stop();
+            powerdown::child(devices.pid(), false);
             compatibility.request_stop();
             powerdown::child(compatibility.pid(), false);
             if (network_running) {
@@ -2458,6 +2484,10 @@ extern "C" int main(int argc, char** argv, char**) {
             if (child == terminal_pid) {
                 terminal_pid = -1;
                 print("init: terminal service exited; endpoints closed, no automatic restart\n");
+            }
+            if (devices.collected(child, status)) {
+                print("init: device policy exited; reconciling a fresh snapshot\n");
+                start_devices();
             }
             if (compatibility.collected(child, status)) {
                 compatibility_running = false;

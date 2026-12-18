@@ -3,7 +3,7 @@
 # before serving so a runit restart never re-approves a revoked profile.
 set -eu
 exec 2>&1
-chown 9:9 /etc/ssh/ssh_host_ed25519_key
+chown sshd:sshd /etc/ssh/ssh_host_ed25519_key
 for name in sshd-auth sshd-session sshd; do
     staged=$(capctl stage-package "$name" openssh)
     read -r profile entry active candidate <<END

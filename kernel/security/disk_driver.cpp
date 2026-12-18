@@ -1,4 +1,5 @@
 #include <kernel/disk_driver.hpp>
+#include <kernel/device_tree.hpp>
 #include <kernel/driver_contract.hpp>
 #include <kernel/vfs.hpp>
 #include <tunix/crypto/sha256.hpp>
@@ -47,7 +48,7 @@ bool identifier(const uint8_t* p, size_t n) {
 // an administrator selects a disk candidate, every missing component is fatal.
 long Candidate::select(const vfs::Path& root, vfs::MountNamespace* space,
                        const device::DevicePolicy& policy, service_policy::Launch& launch,
-                       uint16_t vendor, uint16_t product) {
+                       uint16_t vendor, uint16_t product, uint64_t pci_record) {
     using Role = service_image::Role;
     const char* cls = launch.role == Role::nic_driver   ? "nic"
                       : launch.role == Role::edu_driver ? "edu"
@@ -63,21 +64,41 @@ long Candidate::select(const vfs::Path& root, vfs::MountNamespace* space,
     __builtin_memcpy(selection + sizeof(selection) - sizeof(pci), pci, sizeof(pci));
     vfs::Image config, record, elf;
     auto error = vfs::trusted_snapshot(root, space, selection, config, false);
-    const bool explicit_choice = !error;
+    // Driverctl overrides are machine policy. Otherwise use the last complete
+    // device-srv generation. Neither source can supply a path or bypass the
+    // record, key, protocol and executable checks below.
     constexpr char directory[] = "/usr/libexec/drivers/";
-    if (explicit_choice) {
+    char preference[64]{};
+    const uint8_t* choice = nullptr;
+    size_t length = 0;
+    if (!error) {
         if (config.size() == 9 && equal(config.data(), "embedded\n", 9))
             return 0;
-        if (!config.size() || config.size() > sizeof(launch.executable) - sizeof(directory) + 1 ||
-            config.data()[config.size() - 1] != '\n' ||
-            !identifier(config.data(), config.size() - 1))
+        if (!config.size() || config.data()[config.size() - 1] != '\n')
+            return -TU_EINVAL;
+        choice = config.data();
+        length = config.size() - 1;
+    } else if (error != -TU_ENOENT)
+        return error;
+    else if (pci_record) {
+        devtree::driver_choice(pci_record, preference);
+        if (equal(preference, "off", 4))
+            return -TU_ECANCELED;
+        if (equal(preference, "embedded", 9))
+            return 0;
+        if (*preference) {
+            choice = reinterpret_cast<const uint8_t*>(preference);
+            while (length < sizeof(preference) && choice[length])
+                ++length;
+        }
+    }
+    if (choice) {
+        if (length > sizeof(launch.executable) - sizeof(directory) || !identifier(choice, length))
             return -TU_EINVAL;
         __builtin_memset(launch.executable, 0, sizeof(launch.executable));
         __builtin_memcpy(launch.executable, directory, sizeof(directory) - 1);
-        __builtin_memcpy(launch.executable + sizeof(directory) - 1, config.data(),
-                         config.size() - 1);
-    } else if (error != -TU_ENOENT)
-        return error;
+        __builtin_memcpy(launch.executable + sizeof(directory) - 1, choice, length);
+    }
     char path[sizeof(launch.executable) + 8]{};
     size_t n = 0;
     while (launch.executable[n]) {
@@ -86,7 +107,7 @@ long Candidate::select(const vfs::Path& root, vfs::MountNamespace* space,
     }
     __builtin_memcpy(path + n, ".record", 8);
     error = vfs::trusted_snapshot(root, space, path, record, false);
-    if (error == -TU_ENOENT && !explicit_choice)
+    if (error == -TU_ENOENT && !choice)
         return 0;
     if (error)
         return error;

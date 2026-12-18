@@ -7,6 +7,10 @@ terminal service through a private shared ring. The terminal owns canonical/raw
 processing, echo and signal generation; kernel foreground/process authority is
 unchanged. Applications use their ordinary terminal descriptors, not raw keys.
 
+Use [`devctl tree`](device-management.md) for controller, hub, port and
+interface ancestry. `devctl monitor usb` includes unsupported devices.
+`devctl monitor input` follows admitted input interfaces without exposing reports.
+
 The input/terminal services also serve PS/2-only builds. `USB_BOOT=1` enables
 the USB hardware transport. The virtual fixture and the native DMAR/IVRS
 handoffs identify controllers by PCI class and revalidate their resource paths. The Q35

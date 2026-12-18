@@ -1,6 +1,7 @@
 #include "../services/nic/protocol.hpp"
 #include <tunix.h>
 #include <tunix/service.h>
+#include <tunix/internal/account_ids.hpp>
 #include <tunix/ipc.h>
 #include <sys/socket.h>
 #include <poll.h>
@@ -68,7 +69,7 @@ int main(int argc, char** argv) {
     raw_nic::encode(message, header);
     pollfd event{fd, POLLIN, 0};
     const bool sent = !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) &&
-                      peer.pid == endpoint.pid && peer.uid == 2 &&
+                      peer.pid == endpoint.pid && peer.uid == tunix::accounts::core::nic &&
                       send(fd, message, raw_nic::header_size + header.bytes, MSG_NOSIGNAL) ==
                           ssize_t(raw_nic::header_size + header.bytes);
     const bool ready = sent && poll(&event, 1, 3000) == 1;

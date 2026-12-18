@@ -57,7 +57,16 @@ def runtime_interface(library):
     soname, needed, exports, _ = _dynamic(library)
     if soname != 'libc.so.1' or needed:
         raise ValueError('unexpected native libc dependency contract')
-    return public_interface([dict(soname=soname, needed=needed, exports=exports)])
+    images = [dict(soname=soname, needed=needed, exports=exports)]
+    # The embedded core owns this DSO even when no ports are staged. New
+    # clients can bind its SONAME without making old images promise it.
+    device = library.with_name('libtunix-device.so.1')
+    if device.is_file():
+        name, deps, symbols, imports = _dynamic(device)
+        if name != device.name or deps or not set(imports) <= exports.keys():
+            raise ValueError('unexpected native device library dependency contract')
+        images.append(dict(soname=name, needed=deps, exports=symbols))
+    return public_interface(images)
 
 
 def _resolves(files, alias, target):

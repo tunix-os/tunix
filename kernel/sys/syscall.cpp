@@ -26,6 +26,7 @@
 #include <tunix/jit.h>
 #include <tunix/stack.h>
 #include <tunix/mount_namespace.h>
+#include <kernel/device_tree.hpp>
 
 namespace kernel::user {
 namespace {
@@ -117,6 +118,10 @@ long dispatch(x86::InterruptFrame& frame) {
         if (b || c || d || e || frame.r9 || a > UINT32_MAX)
             return -TU_EINVAL;
         return logging::open(unsigned(a));
+    case TU_DEVICE_MANAGER:
+        if (b || c || d || e || frame.r9)
+            return -TU_EINVAL;
+        return devtree::control(a);
     case TU_HARDWARE_QUERY:
         if (b || c || d || e || frame.r9)
             return -TU_EINVAL;

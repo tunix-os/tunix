@@ -72,7 +72,12 @@ directories and the target sysroot, so GCC cannot silently satisfy `-lm`,
 libgcc arithmetic helpers remain allowed. The target pkg-config wrapper searches only sysroot `.pc` directories
 and adds the sysroot to target `/usr` paths. Public headers come from
 `userspace/include` and `include/tunix`; kernel-private headers are not exported.
-General application C++, libstdc++ and compiler self-hosting remain future work.
+See the [native toolchain](native-toolchain.md) for GCC and libstdc++ on Tunix.
+
+For [device inventory and hotplug](device-management.md), include
+`<tunix/device_manager.h>` and link with `-ltunix-device`. The SDK and
+`tunix-devel` provide the archive and linker name. The runtime library is
+part of the boot-matched core.
 
 Libc startup, loader bootstrap and IFUNC primitives retain their non-LTO
 boundaries. SDK export resolves static libc's internal LTO into a native partial object

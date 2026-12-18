@@ -60,7 +60,12 @@ enum tunix_user_edit {
     TU_USER_EDIT_LOCK = 32,
     TU_USER_EDIT_UNLOCK = 64,
     TU_USER_EDIT_ADD_MEMBER = 128,
-    TU_USER_CREATE_HOME = 256 ///< ADD only: prepare /home/NAME privately before canonical commit.
+    TU_USER_CREATE_HOME = 256, ///< ADD only: prepare /home/NAME privately before canonical commit.
+    /** TU_USER_ADD or TU_GROUP_ADD only. Allocate from 100–999, including
+     * an automatically created private group. Exhaustion returns ENOSPC.
+     * Omit for ordinary login IDs starting at 1000. No operation allocates
+     * a core ID (0–99) or confers a service role. */
+    TU_USER_CREATE_SYSTEM = 512
 };
 
 /** Public login roster record. started_ns is CLOCK_REALTIME, zero if unknown.

@@ -278,7 +278,7 @@ while [ "$i" -lt 20 ]; do
     i=$((i + 1))
 done
 ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
-chown 9:9 /etc/ssh/ssh_host_ed25519_key
+chown sshd:sshd /etc/ssh/ssh_host_ed25519_key
 capctl stage-package sshd openssh
 capctl approve sshd 1
 capctl stage-package sshd-session openssh

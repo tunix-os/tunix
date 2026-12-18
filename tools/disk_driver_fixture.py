@@ -1,5 +1,6 @@
 """Boot the existing core with an independently endorsed replacement NIC."""
 import argparse
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -82,7 +83,25 @@ def run(build, output):
         subprocess.run(['strip', '-g', '-o', image, programs / 'e1000e-drv.elf'], check=True)
         image.chmod(0o755)
         record.write_bytes(endorsed)
-        assert 'authenticated disk image /usr/libexec/drivers/' + name in boot('local-update')
+        # A specific driverctl override wins over the rule set. Without that
+        # override, a rule can select an independently signed image, but the
+        # exact same key and digest checks still protect the grant.
+        rules = overlay / 'etc/device-rules.d'
+        rules.mkdir()
+        rules.chmod(0o755)
+        policy = rules / '80-local.rules'
+        policy.write_text('kind=pci candidate=e1000e-drv driver=off\n')
+        policy.chmod(0o644)
+        authenticated = 'authenticated disk image /usr/libexec/drivers/' + name
+        assert authenticated in boot('local-update')
+        (choices / '8086:10d3').unlink()
+        boot('disabled', errno.ECANCELED)
+        policy.write_text('kind=pci driver=invalid/path\n')
+        assert 'rejected rule generation' in boot('invalid-rules', errno.ECANCELED)
+        policy.write_text(f'kind=pci vendor=8086 product=10d3 driver={name}\n')
+        assert authenticated in boot('selected-by-rule')
+        image.write_bytes(image.read_bytes() + b'!')
+        boot('modified-rule-image', errno.EACCES)
 
 
 

@@ -32,6 +32,7 @@
 #include <kernel/ext2_vfs.hpp>
 #include <kernel/nvme.hpp>
 #include <kernel/device_runtime.hpp>
+#include <kernel/device_tree.hpp>
 #include <kernel/pci_catalog.hpp>
 #include <kernel/service_image.hpp>
 #include "user_internal.hpp"
@@ -109,7 +110,9 @@ static_assert(uint32_t(service_image::Role::none) == TU_ROLE_NONE &&
               uint32_t(service_image::Role::network) == TU_ROLE_NETWORK &&
               uint32_t(service_image::Role::users) == TU_ROLE_USER &&
               uint32_t(service_image::Role::storage) == TU_ROLE_STORAGE &&
-              uint32_t(service_image::Role::gpu_driver) == TU_ROLE_GPU);
+              uint32_t(service_image::Role::gpu_driver) == TU_ROLE_GPU &&
+              uint32_t(service_image::Role::display_policy) == TU_ROLE_DISPLAY_POLICY &&
+              uint32_t(service_image::Role::device_policy) == TU_ROLE_DEVICE);
 
 // Permanent retirement shards own creator references after off-stack publication.
 // Consumer identity follows the explicit queue pointer, not its current CPU.
@@ -149,6 +152,7 @@ void revoke_service(Process& p) {
         LockedIrq guard(service_lock);
         service_ledger.revoke(p.service);
     }
+    devtree::retire(p);
     ipc::retire_account_scope(p);
     compatibility::retire(p);
     stream_service::retire(p);
@@ -1814,6 +1818,7 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
         if (profile && (profile->device_count || profile->role == service_image::Role::network ||
                         profile->role == service_image::Role::users ||
                         profile->role == service_image::Role::storage ||
+                        profile->role == service_image::Role::device_policy ||
                         (flags & (TU_CLONE_VM | TU_CLONE_FILES)))) {
             parent.image_lock.unlock();
             // Hardware and network roles use threads or authorized launches.
@@ -2975,9 +2980,11 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     // startup arguments. Hardware selection remains inside the kernel.
     const auto* entry = service_policy::launch(role);
     if (!entry || (hardware && !service_policy::lookup(role)->device_count) || (network_start && role != Role::network) || (storage_start && role != Role::storage) ||
-        (provider && !network_start && !storage_start && role != Role::compatibility && role != Role::stream && role != Role::users) ||
+        (provider && !network_start && !storage_start && role != Role::compatibility && role != Role::stream &&
+         role != Role::users && role != Role::device_policy) ||
         (role == Role::gpu_driver && !hardware) ||
         (role == Role::users && !provider) || (role == Role::storage && !storage_start) ||
+        (role == Role::device_policy && !provider) ||
         (role == Role::display_policy && !display_policy)) {
         return -TU_EPERM;
     }
@@ -3049,8 +3056,11 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     const uint8_t* data;
     size_t bytes;
     auto selected = *entry;
-    if (hardware && (role == Role::gpu_driver || role == Role::nic_driver)) {
-        if (auto error = device::select_driver(*service_policy::lookup(role), restart_device, selected, indexed ? unsigned(scope + 1) : 0))
+    // Resolve the exact controller before policy and image selection. The grant
+    // must recheck that same record, even for single-backend driver roles.
+    if (hardware) {
+        if (auto error = device::select_driver(*service_policy::lookup(role), restart_device,
+                                               selected, indexed ? unsigned(scope + 1) : 0))
             return error;
     }
     const auto policy = selected.device_policy;
@@ -3071,8 +3081,9 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             product = function.device_id;
         }
         if (auto error = candidate.select(parent.filesystem->root, parent.filesystem->mounts,
-                                          *device, selected, vendor, product)) {
-            KLOG(error, "driver", "disk admission refused policy=%u errno=%u", policy, uint64_t(-error));
+                                          *device, selected, vendor, product, restart_device.record)) {
+            if (error != -TU_ECANCELED)
+                KLOG(error, "driver", "disk admission refused policy=%u errno=%u", policy, uint64_t(-error));
             return error;
         }
         if (!service_policy::valid_launch(*ceiling, selected)) return -TU_EPERM;
@@ -3190,7 +3201,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
     }
     if (endpoint) {
         auto error =
-            hardware ? device::service_grant(*child, *service_policy::lookup(role), restart_device)
+            hardware ? device::service_grant(*child, *service_policy::lookup(role), restart_device,
+                                             entry->executable)
                      : 0;
         if (provider) {
             // Device launches occupy slot zero with their operating handle.
@@ -3227,6 +3239,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
             return error;
         }
     }
+    if (role == Role::device_policy)
+        devtree::activate(*child);
     task->thread->machine.fs_base = tls;
     const auto pid = child->pid;
     workload::start(*child);

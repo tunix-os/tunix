@@ -1,0 +1,8 @@
+# These are metadata endpoints. They carry no access to hardware or raw data.
+# Override fields in /etc/device-rules.d/*.rules. A local file with the same
+# basename replaces this one, even when the local file is empty.
+kind=pci mode=0444
+kind=usb mode=0444
+kind=input mode=0444
+kind=disk mode=0444
+kind=partition mode=0444

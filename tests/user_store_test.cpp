@@ -38,6 +38,51 @@ int main() {
     auto db = std::make_unique<Database>();
     auto loaded = std::make_unique<Database>();
     {
+        const auto empty = etc + "/empty";
+        assert(!mkdir(empty.c_str(), 0700));
+        Store bootstrap;
+        Database fresh;
+        assert(!bootstrap.open(empty.c_str(), getuid()) && !bootstrap.load(fresh));
+        for (const auto& fixed : tunix::accounts::fixed_identities) {
+            if (fixed.executable)
+                continue;
+            const int user = fresh.user(fixed.name), group = fresh.group(fixed.name);
+            assert(user >= 0 && group >= 0 && fresh.accounts[user].uid == fixed.id &&
+                   fresh.accounts[user].gid == fixed.id && fresh.groups[group].gid == fixed.id &&
+                   !strcmp(fresh.accounts[user].hash, "!"));
+        }
+        assert(fresh.next_uid == 1000 && fresh.next_gid == 1000);
+    }
+    {
+        // A canonical v1 store can have legacy core-range SSH and a login-
+        // range admin group. Neither a load nor a subsequent edit renumbers
+        // them or reclaims the same ID from someone else's imported account.
+        const auto legacy = etc + "/old-system";
+        assert(!mkdir(legacy.c_str(), 0700) && !mkdir((legacy + "/tunix-users").c_str(), 0700));
+        write(legacy + "/tunix-users/accounts",
+              "tunix-accounts:1:7:1000:1002\n"
+              "p:root:x:0:0::/root:/bin/sh\np:sshd:x:9:9::/:/sbin/nologin\n"
+              "p:other:x:101:999::/:/sbin/nologin\n"
+              "g:root:x:0:\ng:sshd:x:9:\ng:other:x:999:\ng:admin:x:1001:\n"
+              "s:root:!:::::::\ns:sshd:!:::::::\ns:other:!:::::::\n",
+              0600);
+        Store migration;
+        Database imported;
+        assert(!migration.open(legacy.c_str(), getuid()) && !migration.load(imported));
+        assert(imported.add_user("sshd-auth", 999, "/", "/bin/sh", IdClass::system) == -EEXIST);
+        const int group = imported.add_group("daemon", IdClass::system);
+        assert(group >= 0 && imported.groups[group].gid == 998);
+        const int user = imported.add_user("daemon", 998, "/", "/sbin/nologin", IdClass::system);
+        assert(user >= 0 && imported.accounts[user].uid == 999);
+        ++imported.revision;
+        int error = 0;
+        assert(migration.commit(imported, error) == Store::Commit::complete && !error);
+        assert(!migration.load(imported) && imported.user("sshd") == imported.user(9u) &&
+               imported.group("admin") == imported.group(1001u));
+        assert(imported.next_uid == 1000 && imported.next_gid == 1002);
+        puts("PASS: account bootstrap, sparse imports and legacy numeric ownership");
+    }
+    {
         Store store;
         assert(!store.open(path, getuid()));
         assert(!store.load(*db));

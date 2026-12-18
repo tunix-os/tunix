@@ -73,6 +73,32 @@ def validate_root_options(filesystem, root_options):
         raise ValueError('fast_commit conflicts with data=journal')
 
 
+def initial_accounts(tree, root_shell):
+    """Read the same fixed Unix identities as user-srv's empty-store bootstrap."""
+    source = recovery_manifest.SOURCE_TREE / 'include/tunix/internal/account_ids.def'
+    names, ids = set(), set()
+    for line in source.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith('//'):
+            continue
+        core = re.fullmatch(r'TU_CORE_ID\(([a-z_][a-z0-9_]*), ([0-9]+)\)', line)
+        service = re.fullmatch(r'TU_SYSTEM_ID\("([a-z_][a-z0-9_-]*)", ([0-9]+), "(/[^"]+)"\)', line)
+        if core:
+            name, number = core.groups()
+        elif service:
+            name, number, path = service.groups()
+        else:
+            raise ValueError(f'invalid account declaration: {line}')
+        uid = int(number)
+        if name in names or uid in ids:
+            raise ValueError(f'duplicate fixed account: {line}')
+        names.add(name)
+        ids.add(uid)
+        if service and not (tree / path[1:]).is_file():
+            continue
+        yield name, uid, '/nonexistent' if uid else '/root', '/usr/sbin/nologin' if uid else root_shell
+
+
 def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated", packages=None, login="firstboot", package_seed=None, *, root_uuid,
                filesystem=DEFAULT_FILESYSTEM, root_options="rw", root_pass=1):
     """Populate a fresh OS tree from the shared recovery inventory."""
@@ -83,7 +109,8 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     programs, tree = Path(programs), Path(tree)
     for name in ('bin', 'sbin', 'lib', 'dev', 'etc', 'var', 'tmp', 'home', 'root', 'run',
                  'mnt', 'recovery', 'proc', 'sys', 'usr', 'usr/bin', 'usr/sbin', 'usr/lib',
-                 'usr/libexec', 'usr/libexec/drivers', 'usr/include', 'usr/share', 'usr/local', 'var/tmp'):
+                 'usr/libexec', 'usr/libexec/drivers', 'usr/include', 'usr/share', 'usr/local', 'var/tmp',
+                 'etc/device-rules.d'):
         (tree / name).mkdir(parents=True, exist_ok=True)
         (tree / name).chmod(0o755)
     (tree / 'tmp').chmod(0o1777)
@@ -212,18 +239,7 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     # Only fresh trees receive account defaults. create() returns before staging
     # existing images; update-tools never replaces identity/configuration files.
     shell_path = '/usr/bin/zsh' if (tree / 'usr/bin/zsh').is_file() else '/bin/bash' if shell == 'bash' else '/bin/sh'
-    accounts = [('root', 0, '/root', shell_path),
-                ('edu', 1, '/nonexistent', '/usr/sbin/nologin'),
-                ('nic', 2, '/nonexistent', '/usr/sbin/nologin'),
-                ('terminal', 3, '/nonexistent', '/usr/sbin/nologin'),
-                ('input', 4, '/nonexistent', '/usr/sbin/nologin'),
-                ('compat', 5, '/nonexistent', '/usr/sbin/nologin'),
-                ('stream', 6, '/nonexistent', '/usr/sbin/nologin'),
-                ('network', 7, '/nonexistent', '/usr/sbin/nologin'),
-                ('storage', 8, '/nonexistent', '/usr/sbin/nologin')]
-    if (tree / 'usr/sbin/sshd').is_file():
-        accounts.extend([(name, uid, '/nonexistent', '/usr/sbin/nologin')
-                         for name, uid in [('sshd', 9), ('sshd-auth', 10)]])
+    accounts = list(initial_accounts(tree, shell_path))
     (tree / 'etc/passwd').write_text(''.join(f'{name}:x:{uid}:{uid}:{name}:{home}:{sh}\n' for name, uid, home, sh in accounts))
     (tree / 'etc/group').write_text(''.join(f'{name}:x:{uid}:\n' for name, uid, _, _ in accounts))
     # Public libxcrypt yescrypt test vector for the empty password. Use the

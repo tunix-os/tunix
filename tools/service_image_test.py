@@ -29,7 +29,7 @@ def symbol_offsets(kernel, elf):
     for line in subprocess.check_output(['nm', '-P', kernel], text=True).splitlines():
         fields = line.split()
         if (fields[0].startswith('tunix_service_') or
-                fields[0] in ('tunix_init_start', PROFILES)):
+                fields[0] in ('tunix_init_start', 'tunix_device_policy_start', PROFILES)):
             symbols[fields[0]] = int(fields[2], 16)
     assert elf[:6] == b'\x7fELF\x02\x01'
     phoff = struct.unpack_from('<Q', elf, 32)[0]
@@ -72,12 +72,14 @@ def boot(args, image, case, directory):
                     if case == 'valid' and 'keytest: ready>' in text:
                         if (VERIFIED not in text or POLICY not in text or
                                 'service-launch: init role active' not in text or
+                                'init: signed device service ready' not in text or
                                 'service-demo: passed' not in text or '[panic]' in text):
                             raise RuntimeError('missing authenticated production service execution')
                         return
                     if case != 'valid' and REJECTED in text:
                         expected = {'signature': r'service-image: rejected role=2 reason=6',
                                     'image': r'service-image: rejected role=1 reason=7',
+                                    'device-policy': r'service-image: rejected role=13 reason=7',
                                     # All roles share the key, so the first checked role fails.
                                     'key': r'service-image: rejected role=[1-9][0-9]* reason=6',
                                     'policy': r'service-policy: rejected compiled profiles'}[case]
@@ -123,6 +125,7 @@ def main():
     changes = {'valid': None,
                'signature': offsets['tunix_service_edu_record_start'] + 223,
                'image': offsets['tunix_init_start'] + 4,
+               'device-policy': offsets['tunix_device_policy_start'] + 4,
                'key': offsets['tunix_service_trust_start'],
                'policy': offsets[PROFILES] + 4}
     results = []

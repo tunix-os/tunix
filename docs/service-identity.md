@@ -33,6 +33,7 @@ conventionally end in `d` (for example, `sshd`); that convention is advisory.
 
 | Executable | Responsibility | Signed role |
 | --- | --- | --- |
+| `init` | Controlled launch and supervision | 1 |
 | `terminal-srv` | Terminal line discipline and screen state | 4 |
 | `input-srv` | Central input handling, HID decoding, layout, repeat and LEDs | 5 |
 | `compat-srv` | Optional observation compatibility views | 6 |
@@ -40,16 +41,22 @@ conventionally end in `d` (for example, `sshd`); that convention is advisory.
 | `network-srv` | IPv4/IPv6 network stack and interface management | 8 |
 | `user-srv` | Local accounts, password policy and login roster | 9 |
 | `storage-srv` | Authenticated scoped disk grants and layout sessions | 10 |
+| `display-srv` | Seat, output ownership and compositor handoff | 12 |
+| `device-srv` | [Device discovery, devfs policy and driver preferences](device-management.md) | 13 |
 | `edu-drv` | EDU device qualification driver | 2 |
 | `e1000e-drv`, `virtio-net-drv` | Intel and virtio NIC drivers | 3 |
 | `rtl8169-drv` | Reviewed Realtek NIC driver | 3 |
 | `virtio-gpu-drv` | Protected virtio display control queue and scanout | 11 |
+| `intel-gpu-drv` | Intel display modesetting and scanout | 11 |
 
-Services live in `/sbin`, device drivers in `/usr/libexec/drivers`; the embedded
-root and fresh disk root share these paths. These names also apply to ELF build artifacts and controlled launch
-argv. Names do not grant authority: role IDs, signatures, capability ceilings
-and IPC contracts remain independent. Init and client/test commands such as
-`nic-info`, `compat-run` and `service-demo` are not renamed by this convention.
+**Signed roles and [Unix accounts](multi-user.md) have separate numbers.**
+For example, `device-srv` has role 13 and runs as UID/GID 12. Assigning
+file ownership or group membership never gives a process a signed role.
+
+The embedded and disk roots both install services in `/sbin` and drivers in
+`/usr/libexec/drivers`. ELF build artifacts and controlled launches use the
+same names. The naming convention leaves init and client commands such as
+`nic-info`, `compat-run` and `service-demo` unchanged.
 
 Each NIC executable has its own authenticated image and uses the NIC role.
 Device launch selects the image from the discovered provider and grants the
@@ -65,9 +72,8 @@ original names.
 
 1. **Image authentication:** Ed25519 verification of a domain-separated service
    record containing the full ELF's SHA-512 digest, role, ABI versions and build
-   identity. Implemented for embedded init, EDU, NIC, terminal-srv, input-srv,
-   compat-srv, stream-srv, network-srv, user-srv and storage-srv images. All are checked
-   in ordinary kernel thread context before any userspace execution. A failed
+   identity. Every embedded role image is checked in ordinary kernel thread
+   context before any userspace execution. A failed
    check stops startup. Exact immutable image spans subsequently identify the
    verified role without rehashing on every exec. This supplies identity only.
 2. **Compiled role profiles:** implemented metadata and checked policy helpers
@@ -117,7 +123,7 @@ metadata and nonloaded sections; stripping or changing the ELF requires re-signi
 | 16 | 4 | Record format version: 1 |
 | 20 | 4 | Signed payload length: 160 |
 | 24 | 4 | Algorithm suite: 1 = PureEd25519 + ELF SHA-512 |
-| 28 | 4 | Role: 1 = init, 2 = EDU driver, 3 = NIC driver, 4 = terminal service, 5 = input service, 6 = compatibility service, 7 = stream fixture, 8 = network service, 9 = account service, 10 = storage broker, 11 = GPU driver |
+| 28 | 4 | Signed role number from the executable table above |
 | 32 | 4 | Required image ABI: 1 |
 | 36 | 4 | Required role-policy ABI: 1 (compiled ceilings described below) |
 | 40 | 8 | Exact nonzero ELF byte length across the embedded linker extent |
@@ -152,9 +158,10 @@ up a signed executable or a profile does not create such an instance.
 
 | Role | Retained instance limit | Device ceiling per instance | Role-wide device ceiling | Privileged requests | Protected endpoints |
 | --- | --- | --- | --- | --- | --- |
-| init | 1, kernel boot only | None | None | Controlled start/restart of EDU/NIC; start of terminal/input roles | None |
+| init | 1, kernel boot only | None | None | Controlled service and driver launch | None |
 | EDU driver | 2 | One reviewed EDU grant, 8 KiB DMA, one DMA object, one IRQ route | Two grants, 16 KiB DMA, two DMA objects, two IRQ routes | None | None |
-| NIC driver | 4 | One reviewed NIC grant with provider-specific DMA size, one DMA object and one IRQ route | Four instance slots charged against the largest supported NIC arena per slot | None | None |
+| NIC and GPU drivers | Two retained instances per eligible device in the role | One exact hardware grant under its provider policy | Scales with the discovered count and per-instance budget | None | None |
+| Device service | 1 | No device grants | No device grants | Request a metadata scan, publish policy for a complete generation, answer reloads | None |
 | Terminal service | 1 | No device grants | No device grants | None | None |
 | Input service | 1 | No device grants | No device grants | None | None |
 | Account service | 1 | No device grants | No device grants | Explicit root software-provider exception | Private account listener |
@@ -483,7 +490,7 @@ stores, stable release signing, rotation and rollback policy are future work.
 
 ## Validation
 
-`make -j2 test-service-signing` runs ASan/UBSan against the production verifier,
+`make -j32 test-service-signing` runs ASan/UBSan against the production verifier,
 RFC 8032 known answers, SHA-512 padding/block/large-input comparisons, every-byte
 record/trust tampering, malformed bounds, image changes, role/ABI/build binding,
 OpenSSL interoperability, stable/concurrent key reuse and missing/insecure keys.
@@ -492,11 +499,11 @@ It is part of `make test`; `check-gpr` covers both vendor translation units.
 Unused signing/key-generation primitives are discarded from the kernel link.
 
 `test-service-images` and `test-service-images-uefi` run two-vCPU KVM boots of a
-production service-demo image, followed by altered signature, executable and
-public-key images and a damaged compiled policy ABI. The real guest must stop
-before userspace on every altered image. Serial/command/image-hash evidence remains
-under BUILD_DIR. These checks authenticate images and validate profiles; they do
-not by themselves qualify hardware grants.
+production service-demo image. They require a ready device manager, then boot
+variants with a damaged signature, altered init or device manager, changed
+public key and invalid policy ABI. Every altered image must stop before
+userspace. Serial output, commands and kernel hashes stay under `BUILD_DIR`.
+Hardware grants have their own tests below.
 
 `test-service-policy` runs ASan/UBSan over the production policy implementation,
 compiled positive/negative permissions, narrowing, every budget dimension at
@@ -532,9 +539,11 @@ live VT-d engines.
 
 `test-service-device-quarantine` and its `-uefi` variant use the retirement image.
 The host sets only the explicit EDU missing-readback fixture; tunix launches,
-kills and collects the driver, quarantines its backing, refuses a third role
-(including the grant-free entry), and repeatedly starts/stops the independent
-peer. Both the role slot and exact 8 KiB allocation remain charged after waitpid.
+kills and collects the driver, then checks for a fault with the original
+binding retained. Restart through that directory fails. The independent device
+gets its own directory and can restart there. A third role is refused even for
+a grant-free launch. The quarantined role slot and 8 KiB remain charged after
+`waitpid`.
 The ordinary retirement suite still checks delayed DMA, missing reuse proof,
 manager loss and cleanup through the legacy test adapter.
 

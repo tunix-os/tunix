@@ -3,6 +3,7 @@
 from qemu_platform import GUEST_MEMORY_MIB, native_wait_args, native_wait_profile
 import argparse
 import contextlib
+import errno
 import json
 import os
 import shutil
@@ -894,7 +895,8 @@ def run(args):
                             break
                         raise RuntimeError('guest panic; see serial')
                     if args.driver_refusal and has_shell_prompt(text):
-                        expected = f'disk admission refused policy=2 errno={args.driver_refusal}'
+                        expected = ('disabled by device policy' if args.driver_refusal == errno.ECANCELED
+                                    else f'disk admission refused policy=2 errno={args.driver_refusal}')
                         if expected not in text or 'nic: backend=' in text:
                             raise RuntimeError('unexpected disk driver admission result')
                         print('PASS: NIC refusal before activation, shell available: ' + expected)
@@ -1263,7 +1265,7 @@ def run(args):
                     if args.profile in ('ext2-write', 'root'):
                         if n == 1 and args.storage_tools:
                             import storage_fixture
-                            storage_fixture.verify(path)
+                            storage_fixture.verify(path, serial)
                             continue
                         if n:
                             assert disk_digest(path) == original_hashes[n]

@@ -18,7 +18,8 @@ bool bootstrap(user::Process&);
 // unpublished authorized process; no manager or transferable claim ticket.
 long service_device_count(const service_policy::Profile&);
 long select_driver(const service_policy::Profile&, service_instance::DeviceIdentity&, service_policy::Launch&, unsigned ordinal = 0);
-long service_grant(user::Process&, const service_policy::Profile&, service_instance::DeviceIdentity exact = {});
+long service_grant(user::Process&, const service_policy::Profile&, service_instance::DeviceIdentity,
+                   const char* executable);
 void owner_lost(user::Process&);  // Nonblocking latch; call before destroying files/space.
 void exec_detach(user::Process&); // Retire CPU aliases before committing a new image.
 bool may_fork(const user::Process&);

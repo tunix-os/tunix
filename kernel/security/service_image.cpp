@@ -16,6 +16,8 @@ extern "C" {
 extern const uint8_t tunix_intel_gpu_start[], tunix_intel_gpu_end[];
 extern const uint8_t tunix_intel_gpu_record_start[], tunix_intel_gpu_record_end[];
 extern const uint8_t tunix_display_policy_start[], tunix_display_policy_end[];
+extern const uint8_t tunix_device_policy_start[], tunix_device_policy_end[];
+extern const uint8_t tunix_device_policy_record_start[], tunix_device_policy_record_end[];
 extern const uint8_t tunix_service_display_policy_record_start[], tunix_service_display_policy_record_end[];
 extern const uint8_t tunix_storage_start[], tunix_storage_end[];
 extern const uint8_t tunix_gpu_start[], tunix_gpu_end[];
@@ -53,6 +55,8 @@ struct Entry {
 const Entry entries[] = {
     {tunix_intel_gpu_start, tunix_intel_gpu_end, tunix_intel_gpu_record_start,
      tunix_intel_gpu_record_end, Role::gpu_driver, &device::intel_display::policy},
+    {tunix_device_policy_start, tunix_device_policy_end, tunix_device_policy_record_start,
+     tunix_device_policy_record_end, Role::device_policy},
     {tunix_display_policy_start, tunix_display_policy_end, tunix_service_display_policy_record_start,
      tunix_service_display_policy_record_end, Role::display_policy},
 #if !TUNIX_DISPLAY_DISK_ONLY_TEST

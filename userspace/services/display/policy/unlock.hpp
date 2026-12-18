@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <tunix/greeter.h>
+#include <tunix/internal/account_ids.hpp>
 #include <tunix/jit.h>
 
 namespace tunix::display::policy {
@@ -18,12 +19,12 @@ namespace tunix::display::policy {
 inline pid_t launch_greeter(int control, int conversation) {
     const auto child = fork();
     if (!child) {
+        constexpr auto id = tunix::accounts::core::greeter;
         const int policy = fcntl(control, F_DUPFD_CLOEXEC, 8);
         const int dialog = fcntl(conversation, F_DUPFD_CLOEXEC, 8);
         if (policy < 0 || dialog < 0 || dup2(policy, 3) != 3 || dup2(dialog, 4) != 4 ||
             close_range(5, UINT32_MAX, 0) || close_range(0, 2, 0) || setgroups(0, nullptr) ||
-            setresgid(65534, 65534, 65534) || setresuid(65534, 65534, 65534) ||
-            tunix_jit_disable())
+            setresgid(id, id, id) || setresuid(id, id, id) || tunix_jit_disable())
             _exit(1);
         execl("/usr/libexec/tunix-greeter", "tunix-greeter", nullptr);
         _exit(1);

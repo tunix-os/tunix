@@ -160,8 +160,9 @@ blkid -p tunix:disk1p1
 
 `blkid -p` requires explicit content-read authorization; its partition-relative
 raw reader does not gain writable table rights. An ordinary image-file path
-requires only its ordinary VFS permissions. No ambient `/dev/diskN` raw nodes or
-Linux block-control ioctls are introduced. A nonroot native tool prompts on
+requires only its ordinary VFS permissions. [Device nodes](device-management.md)
+such as `/dev/diskN` describe hardware. They provide neither raw bytes nor
+Linux block-control ioctls. A nonroot native tool prompts on
 `/dev/tty`, preserving piped scripts on stdin and restoring echo on cancellation.
 The table-only descriptors cannot inspect or erase filesystem signatures;
 request `--wipe never --wipe-partitions never` when scripting native edits.

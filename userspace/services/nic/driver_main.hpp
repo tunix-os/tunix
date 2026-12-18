@@ -8,6 +8,7 @@
 #include <tunix.h>
 #include <tunix/capability.h>
 #include <tunix/device.h>
+#include <tunix/internal/account_ids.hpp>
 #include <tunix/ipc.h>
 #include <tunix/service.h>
 #include <tunix/network_service.h>
@@ -600,7 +601,8 @@ extern "C" int main(int argc, char** argv, char** env) {
 #endif
     if (tunix_service_role() != TU_ROLE_NIC) return 77;
     if (argc == 2 && !strcmp(argv[1], "--service-bootstrap")) for (;;) pause();
-    check(argc == 3 && !strcmp(argv[1], "--service-device") && env && !*env && geteuid() == 2,
+    check(argc == 3 && !strcmp(argv[1], "--service-device") && env && !*env &&
+              geteuid() == tunix::accounts::core::nic,
           "controlled NIC context");
     Driver driver{};
     const auto instance = strtoull(argv[2], nullptr, 10);

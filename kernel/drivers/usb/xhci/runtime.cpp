@@ -15,6 +15,7 @@ void close_device(Controller& c, Controller::Device& d) {
     KLOG(info, "usb", "retiring controller=%u slot=%u port=%u route=%x",
          uint64_t(c.ordinal), uint64_t(d.slot), uint64_t(d.port), uint64_t(d.route.route));
     d.retiring = true;
+    devtree::change(d.tree, TU_DEV_F_REMOVING | (d.hub ? TU_DEV_F_HUB : 0), TU_DEV_REMOVING);
     close_storage(d);
     if (d.observation)
         inventory::update(d.observation,
@@ -145,7 +146,7 @@ bool prepare_hid(Controller& c, Controller::Device& d, const Configuration& conf
         if (!h.input_dma.base)
             continue;
         const runtime::OutputRoute route{c.ordinal, d.slot, uint8_t(i), h.output_endpoint != 0};
-        if (!runtime::publish_usb(route, descriptions[i], h.handle)) {
+        if (!runtime::publish_usb(route, descriptions[i], h.handle, d.tree.record.id)) {
             for (unsigned j = 0; j < i; ++j)
                 if (d.hid[j].active)
                     runtime::withdraw(d.hid[j].handle);
@@ -249,6 +250,7 @@ bool retire(Controller& c, Controller::Device& d) {
          uint64_t(d.slot), uint64_t(d.route.route));
     if (d.observation && !inventory::withdraw(d.observation))
         return false;
+    devtree::remove(d.tree);
     if (!release_slot_dma(c, d))
         return false;
     d.~Device();
@@ -453,6 +455,8 @@ void worker(void* context) {
         if (d.observation)
             inventory::update(d.observation,
                               TU_USB_DESCRIPTOR | TU_USB_RETAINED | (d.hub ? TU_USB_HUB : 0));
+    for (auto& d : c.devices)
+        devtree::change(d.tree, TU_DEV_F_FAULT | (d.hub ? TU_DEV_F_HUB : 0), TU_DEV_FAULT);
     // Unknown completion or uncertain retirement closes all interface authority.
     // Keep every DMA page, domain and IRQ object: failure never means reuse.
     for (auto& d : c.devices)

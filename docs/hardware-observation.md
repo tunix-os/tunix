@@ -61,8 +61,9 @@ numbering.
 Parent indexes become addresses, never pointers. JSON uses null for
 an unknown parent. Overall complete/partial/unavailable status comes from PCI
 discovery; absence of records is not evidence of complete discovery.
-BAR addresses, raw config bytes, serials, grant tickets and service authority are
-not exposed. Live provider binding remains pending; eligibility is not binding.
+These records omit BAR addresses, raw config bytes, serials and grant tickets.
+Use [`devctl drivers`](device-management.md) for live provider bindings.
+An eligible candidate can have no active grant.
 
 ## Block and USB
 
@@ -119,9 +120,15 @@ is presented as a current table.
 `lsblk` takes a bounded generation-consistent metadata snapshot before output,
 retrying changes up to four times. JSON nests partition records under each disk
 and distinguishes `partitions_known:false` from a known empty table. Human output
-shows `disk0p1`, filesystem kind and `/` for the actual boot root. Names remain
-observational labels, not device nodes. The command sizes its snapshots from the reported inventory and checks identities
-before emitting output.
+shows `disk0p1`, filesystem kind and `/` for the actual boot root. The command
+sizes its snapshots from the reported inventory and checks identities before
+emitting output. The same names under `/dev` refer to read-only metadata.
+Use a [storage grant](storage-capabilities.md) for data access.
+
+`BLOCK_DETAIL` joins `BLOCK` by boot-local identity. It adds the transport,
+PCI location, AHCI port or NVMe namespace ID and sanitized model and serial
+strings. These descriptions appear in text and JSON. They can repeat across
+devices.
 
 USB reports validated device descriptors from managed xHCI transports,
 independently of the privileged HID report interface. Hubs and devices without
@@ -142,8 +149,9 @@ operations, allocation, waits or userspace copies under it.
 The query covers **managed xHCI transports**, including directly attached
 SuperSpeed devices. With zero enrolled controllers it reports unavailable.
 `lsusb` prints this scope, allocates its snapshot from the observed count, and retries a generation change up to four times. Repeated
-churn fails without printing a mixed listing. The kernel sizes the observation registry from the enrolled controller count.
-Each controller currently supplies eight transport slots.
+churn fails without printing a mixed listing. The kernel sizes the observation
+registry from enrolled controllers and their available slots. Use
+`devctl monitor usb` to follow a particular attachment through retirement.
 
 ## Commands and validation
 
@@ -154,10 +162,17 @@ JSON version 1 denotes the output schema. Exit status is 0 for complete output,
 1 for partial/unavailable discovery or query/output failure, and 2 for usage
 errors.
 
-There is no automatic pager or network-based ID database lookup.
-All four commands share the native utility ELF with argv[0] dispatch. Embedded
-/bin exposes them; fresh roots install them. Existing persistent roots can use
-/recovery/bin. Selectable columns, filters and friendly ID databases remain pending.
+All four commands share the native utility ELF with `argv[0]` dispatch.
+Fresh roots install them under `/bin`. Older roots can use `/recovery/bin`.
+`lspci` resolves names from `/usr/share/pci.ids` with a recovery fallback.
+It accepts the following options in text mode.
+
+| Option | Result |
+| --- | --- |
+| `-n`, `-nn` | Numeric IDs only, or names with IDs. |
+| `-D`, `-v` | Always show the PCI domain, or request more detail. |
+| `-s SLOT`, `-d ID` | Filter by PCI address or hardware IDs. |
+| `-i FILE` | Use another local database. |
 
 `test-hardware-commands` runs production rendering with deterministic paginated
 providers under ASan/UBSan. It parses JSON and checks text sanitization, fixed-width
@@ -174,25 +189,5 @@ check shared-reader/slice retention, whole-disk mutation and final-owner invalid
 check publication, busy unmount, detach with retained files and final withdrawal. USB runtime tests run lsusb before and after
 three unplug/replug cycles, checking hubs and fresh observation IDs.
 
-These are functional emulator results. New queries do not qualify physical
-providers or replace N100 tests. Validation transcripts stay under BUILD_DIR,
-not in Git; see the work plan for the latest run status.
-
-## Follow-on inventory work
-
-Live PCI binding must be published by acquisition/grant/retirement owners, never
-inferred from matching policy or firmware reservations. Observation identities
-remain distinct from device authority. Arbitrary mount-path reporting must follow
-current namespace topology rather than cached names. Broader CPU feature coverage,
-USB interface summaries and selectable columns/filters are separate extensions;
-inventory coverage follows the controllers and ports admitted by each platform.
-
-Logging, paging, runtime loading and optional compatibility views are implemented;
-see [kernel logs](kernel-log.md), [BusyBox](busybox-port.md),
-[runtime loading](runtime-loader.md) and [compatibility](observation-compatibility.md).
-
-BLOCK_DETAIL joins BLOCK by boot-local identity and copies transport, PCI location,
-AHCI port/NVMe namespace ID and sanitized model/serial strings. `lsblk` reports
-these fields in text and JSON. They are descriptions, not persistent unique keys
-or authority to access raw media. Existing query sizes and record strides remain
-unchanged.
+Emulator tests cover the admitted virtual controllers. Physical qualification
+is recorded separately in the [N100 guide](n100-hardware.md).

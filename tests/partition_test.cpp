@@ -12,8 +12,11 @@ int main(int argc, char** argv) {
             std::ifstream file(filename, std::ios::binary);
             assert(file);
             Disk original{{std::istreambuf_iterator<char>(file), {}}, sector};
+            if (!gpt)
+                put32(original.bytes.data() + 440, 0x76543210);
             assert(discover(original.reader(), work, out) == Error::none);
             assert(out.count == 2 && out.format == (gpt ? Format::gpt : Format::mbr));
+            assert(out.mbr_signature == (gpt ? 0u : 0x76543210u));
             assert(out.entries[0].first == (sector == 512 ? 2049 : 65));
             assert(out.entries[0].sectors == 17 && out.entries[1].sectors == 32);
             assert(out.entries[0].number == 1 && out.entries[1].number == 3);
@@ -35,6 +38,7 @@ int main(int argc, char** argv) {
             assert(discover(original.reader(), work, saved) == Error::none);
             const auto matches_saved = [&] {
                 return out.count == saved.count && out.format == saved.format &&
+                       out.mbr_signature == saved.mbr_signature &&
                        !memcmp(saved.disk_guid, out.disk_guid, sizeof(out.disk_guid)) &&
                        !memcmp(saved.entries.data, out.entries.data, out.count * sizeof(Entry));
             };

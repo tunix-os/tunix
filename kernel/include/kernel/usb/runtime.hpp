@@ -8,7 +8,7 @@ namespace kernel::usb::runtime {
 // before exposing inventory, events, LED requests or wait observations.
 // Producer runs in the controller worker, never its hard IRQ.
 bool publish_ps2(const Description&, Handle&);
-bool publish_usb(OutputRoute route, const Description&, Handle&);
+bool publish_usb(OutputRoute route, const Description&, Handle&, uint64_t parent);
 void withdraw(Handle);
 bool report(Handle, const uint8_t*, size_t, bool ps2 = false);
 bool describe(Handle, Description&);

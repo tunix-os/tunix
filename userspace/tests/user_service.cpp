@@ -91,6 +91,24 @@ extern "C" void user_service_tests() {
     check(!client.connect(users.scope()), "attested account provider");
     auto status = call(client, TU_USER_STATUS);
     check(!status.error && !status.flags && status.revision, "canonical store ready");
+    // Exercise the shipped clients before the first ordinary account. Neither
+    // system IDs nor a separately selected primary group consume login IDs.
+    tool(users.scope(), "/usr/sbin/groupadd", "--system", "spool");
+    tool(users.scope(), "/usr/sbin/useradd", "-r", "-g", "spool", "spooler");
+    tool(users.scope(), "/usr/sbin/useradd", "--system", "worker");
+    const auto spool = call(client, TU_GROUP_LOOKUP, "spool");
+    const auto daemon = call(client, TU_USER_LOOKUP, "spooler");
+    const auto worker_account = call(client, TU_USER_LOOKUP, "worker");
+    const auto team = call(client, TU_GROUP_LOOKUP, "worker");
+    check(!spool.error && !daemon.error && !worker_account.error && !team.error &&
+              spool.gid == 999 && daemon.uid == 999 && daemon.gid == spool.gid &&
+              worker_account.uid == 998 && worker_account.gid == team.gid && team.gid == 998 &&
+              !strcmp(worker_account.home, "/nonexistent") &&
+              !strcmp(worker_account.shell, "/usr/sbin/nologin") && access("/home/worker", F_OK) &&
+              errno == ENOENT,
+          "locked system allocation with explicit and private groups");
+    status = call(client, TU_USER_STATUS);
+    check(!status.error, "revision after system account creation");
     auto group = call(client, TU_GROUP_LOOKUP, "staff");
     if (group.error == ENOENT) {
         auto added = call(client, TU_GROUP_ADD, "staff", status.revision);
@@ -181,7 +199,10 @@ extern "C" void user_service_tests() {
                     setup_transport, setup.error, (unsigned long long)setup.revision, setup.flags);
         check(!setup_transport && !setup.error, "first-boot administrator transaction");
         auto administrator = call(auth, TU_USER_LOOKUP, "firstadmin");
-        check(!administrator.error && administrator.uid == 1001 && administrator.group_count == 2,
+        const auto admin = call(auth, TU_GROUP_LOOKUP, "admin");
+        check(!administrator.error && administrator.uid == 1001 && administrator.gid >= 1000 &&
+                  administrator.group_count == 2 && !admin.error && admin.gid >= 100 &&
+                  admin.gid < 1000 && administrator.groups[1] == admin.gid,
               "regular admin and supplementary policy group");
         struct stat home{};
         check(!stat("/home/firstadmin", &home) && home.st_uid == 1001 &&
@@ -263,6 +284,13 @@ extern "C" void user_service_tests() {
         check(!ordinary.connect(users.scope()), "ordinary account connection");
         auto denied = call(ordinary, TU_GROUP_ADD, "forbidden", reply.revision);
         check(denied.error == EPERM, "nonroot cannot administer accounts");
+        tunix_user_request system{};
+        system.operation = TU_GROUP_ADD;
+        system.flags = TU_USER_CREATE_SYSTEM;
+        system.revision = reply.revision;
+        strcpy(system.name, "forbidden");
+        check(!ordinary.call(system, denied) && denied.error == EPERM,
+              "system allocation requires the same administrator authority");
         auto uid = call(ordinary, TU_USER_LOOKUP, "alice");
         check(!uid.error && uid.uid == 1000 && !strcmp(getlogin(), "alice"),
               "ordinary metadata and login");
@@ -358,7 +386,25 @@ extern "C" void user_service_tests() {
     check(!client.connect(users.scope()), "fresh provider enrollment");
     account = call(client, TU_USER_LOOKUP, "alice");
     check(!account.error && account.uid == 1000, "canonical accounts survive restart");
+    const auto restored = call(client, TU_USER_LOOKUP, "worker");
+    check(!restored.error && restored.uid == worker_account.uid &&
+              restored.gid == worker_account.gid,
+          "system UID and GID survive restart");
+    puts("user-service: core, system, first admin and login ID ranges passed");
     client.close();
+    // An ordinary account sharing the policy group's name must not acquire
+    // administration through primary membership.
+    tool(users.scope(), "/usr/sbin/useradd", "admin");
+    check(!client.connect(users.scope()), "private admin name lookup");
+    const auto named_admin = call(client, TU_USER_LOOKUP, "admin");
+    const auto policy_group = call(client, TU_GROUP_LOOKUP, "admin");
+    check(!named_admin.error && !policy_group.error && named_admin.uid >= 1000 &&
+              named_admin.gid >= 1000 && named_admin.gid != policy_group.gid &&
+              named_admin.group_count == 1,
+          "a login name alone does not grant admin");
+    client.close();
+    tool(users.scope(), "/usr/sbin/userdel", "admin");
+    tool(users.scope(), "/usr/sbin/groupdel", "admin-login");
     tool(users.scope(), "/usr/sbin/groupadd", "toolgroup");
     char wide[128] = "/etc/skel";
     for (unsigned depth = 0; depth < 12; ++depth) {

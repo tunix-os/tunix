@@ -1,4 +1,5 @@
 #include <kernel/usb/runtime.hpp>
+#include <kernel/device_tree.hpp>
 #include <kernel/interactive_profile.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/heap.hpp>
@@ -78,7 +79,8 @@ static bool publish_event(Operation operation) {
     }
 }
 
-static bool publish(bool ps2, OutputRoute route, const Description& description, Handle& handle) {
+static bool publish(bool ps2, OutputRoute route, const Description& description, Handle& handle,
+                    uint64_t parent) {
     auto* storage = memory::allocate(sizeof(Interface), alignof(Interface));
     if (!storage)
         return false;
@@ -90,16 +92,24 @@ static bool publish(bool ps2, OutputRoute route, const Description& description,
         memory::deallocate(item);
         return false;
     }
+    tunix_device_record node{};
+    node.kind = TU_DEV_INPUT;
+    node.parent = parent;
+    node.source = handle.generation;
+    node.unit = handle.index;
+    node.flags = TU_DEV_F_READY | (ps2 ? TU_DEV_F_PS2 : 0);
+    node.class_code = (3u << 16) | (unsigned(description.subclass) << 8) | description.protocol;
+    devtree::add(item->tree, node);
     notify_change();
     return true;
 }
 
 bool publish_ps2(const Description& description, Handle& handle) {
-    return publish(true, {}, description, handle);
+    return publish(true, {}, description, handle, 0);
 }
 
-bool publish_usb(OutputRoute route, const Description& description, Handle& handle) {
-    return publish(false, route, description, handle);
+bool publish_usb(OutputRoute route, const Description& description, Handle& handle, uint64_t parent) {
+    return publish(false, route, description, handle, parent);
 }
 
 void withdraw(Handle handle) {
@@ -114,6 +124,7 @@ void withdraw(Handle handle) {
         return true;
     }))
         return;
+    devtree::remove(retired->tree);
     memory::deallocate(retired);
     notify_change();
 }

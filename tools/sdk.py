@@ -28,6 +28,9 @@ def _export(build, output, cc, ar, ranlib):
         shutil.copyfile(build / 'userspace/libc/entry.o', library / 'crt1.o')
         runtime = stage / 'sysroot/lib'
         runtime.mkdir()
+        shutil.copyfile(build / 'userspace/libtunix-device.a', library / 'libtunix-device.a')
+        shutil.copyfile(build / 'userspace/libtunix-device.so.1', runtime / 'libtunix-device.so.1')
+        (library / 'libtunix-device.so').symlink_to('../../lib/libtunix-device.so.1')
         licenses = stage / 'sysroot/usr/share/licenses/tunix-runtime'
         licenses.mkdir(parents=True)
         shutil.copyfile(root / 'LICENSE', licenses / 'COPYING')

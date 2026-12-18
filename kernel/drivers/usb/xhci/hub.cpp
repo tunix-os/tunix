@@ -149,7 +149,7 @@ bool scan_hub(Controller& c, Controller::Device& hub, unsigned& count) {
             route.tt_port = hub.rate == Speed::high ? port : hub.route.tt_port;
             route.multiple_tt = hub.rate == Speed::high ? multiple : hub.route.multiple_tt;
         }
-        if (!probe_device(c, route, rate, depth + 1, count))
+        if (!probe_device(c, route, rate, depth + 1, count, hub.tree.record.id, port))
             return false;
     }
     return true;

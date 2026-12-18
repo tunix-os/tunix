@@ -1,6 +1,7 @@
 #include <tunix/storage_service.h>
 #include <tunix/network_service.h>
 #include <tunix/login.h>
+#include <tunix/internal/account_ids.hpp>
 #include <tunix/ipc.h>
 #include <sys/socket.h>
 #include <poll.h>
@@ -50,7 +51,7 @@ extern "C" int tunix_storage_service_call(int scope, const tunix_storage_service
     tunix_service_endpoint provider{};
     if (tunix_service_query(scope, &provider))
         return -1;
-    if (provider.uid != 8 || !provider.instance) {
+    if (provider.uid != tunix::accounts::core::storage || !provider.instance) {
         errno = EPERM;
         return -1;
     }
@@ -70,8 +71,8 @@ extern "C" int tunix_storage_service_call(int scope, const tunix_storage_service
     tunix_login_peer peer{};
     socklen_t bytes = sizeof(peer);
     if (getsockopt(fd, SOL_SOCKET, TUNIX_SO_LOGIN_PEER, &peer, &bytes) || bytes != sizeof(peer) ||
-        peer.version != TUNIX_LOGIN_VERSION || peer.size != sizeof(peer) || peer.uid != 8 ||
-        peer.pid != provider.pid || peer.process != provider.instance) {
+        peer.version != TUNIX_LOGIN_VERSION || peer.size != sizeof(peer) ||
+        peer.uid != provider.uid || peer.pid != provider.pid || peer.process != provider.instance) {
         errno = EPERM;
         return -1;
     }

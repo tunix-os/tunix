@@ -2,6 +2,7 @@
 #include <kernel/edu_policy.hpp>
 #include <kernel/virtio_gpu_policy.hpp>
 #include <kernel/rtl8169_policy.hpp>
+#include <tunix/internal/account_ids.hpp>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -11,6 +12,15 @@ using namespace kernel::service_policy;
 
 int main() {
     assert(validate_compiled());
+    namespace id = tunix::accounts::core;
+    const auto& supervisor = *lookup(Role::init);
+    for (size_t i = 0; i < supervisor.launch_count; ++i) {
+        const auto& entry = *launch(supervisor.launches[i]);
+        assert(entry.uid == entry.gid && entry.uid < tunix::accounts::system_min);
+        assert(entry.uid != 9 && entry.uid != 10 && entry.uid != id::greeter);
+    }
+    assert(launch(Role::device_policy)->uid == id::device);
+    assert(launch(Role::gpu_driver)->uid == id::gpu);
 #if TUNIX_N100_NIC
     assert(launch(Role::nic_driver)->device_policy == device::nic::rtl8169_policy.id);
     assert(!strcmp(launch(Role::nic_driver)->executable, "/usr/libexec/drivers/rtl8169-drv"));
@@ -33,6 +43,14 @@ int main() {
     assert(!eligible_device(gpu, device::edu::policy.id, device::edu::policy.limits));
     assert(!eligible_device(gpu, rtl->policy->id, rtl->limits));
     assert(!may_launch(gpu, gpu.role) && !gpu.endpoint_count);
+    const auto& manager = *lookup(Role::device_policy);
+    const auto& manager_launch = *launch(Role::device_policy);
+    assert(valid_launch(manager, manager_launch) && may_launch(*lookup(Role::init), manager.role));
+    assert(manager.instances == 1 && !manager.device_count && !manager.launch_count &&
+           !manager.endpoint_count && !manager.total.device_grants && !manager.total.dma_bytes &&
+           !manager.total.publications && !manager.total.irq_routes);
+    assert(!strcmp(manager_launch.executable, "/sbin/device-srv"));
+    assert(!may_launch(manager, Role::nic_driver) && !may_launch(manager, Role::gpu_driver));
     const auto& storage = *lookup(Role::storage);
     const auto& storage_launch = *launch(Role::storage);
     assert(storage.instances == 1 && !storage.device_count && !storage.launch_count &&
@@ -95,6 +113,8 @@ int main() {
     };
     bad_launch([](auto& e) { e.uid = 0; });
     bad_launch([](auto& e) { e.gid = UINT32_MAX; });
+    bad_launch([](auto& e) { e.uid = tunix::accounts::system_min; });
+    bad_launch([](auto& e) { e.gid = tunix::accounts::login_min; });
     bad_launch([](auto& e) { e.umask = 01000; });
     bad_launch([](auto& e) { e.device_policy++; });
     bad_launch([](auto& e) { e.executable[0] = 'x'; });

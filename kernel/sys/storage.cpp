@@ -2,6 +2,7 @@
 #include <kernel/storage_layout.hpp>
 #include <kernel/volume_selector.hpp>
 #include <kernel/storage_control.hpp>
+#include <kernel/device_tree.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/partition_view.hpp>
 #include <kernel/partition_media.hpp>
@@ -334,6 +335,7 @@ struct Data {
     uint64_t generation = 0, source_first = 0, first = 0, sectors = 0;
     unsigned access = 0;
     bool partition_bound = false;
+    bool registered_writer = false;
     uint64_t write_first = 0, write_end = 0; ///< Whole-disk data fence, in bytes.
     partition::WritableView writer;
     partition::Preview* preview = nullptr;
@@ -346,7 +348,11 @@ struct Data {
 };
 
 void release_data(vfs::File& file) {
-    destroy(static_cast<Data*>(file.context));
+    auto* data = static_cast<Data*>(file.context);
+    auto* disk = data->registered_writer ? data->device : nullptr;
+    destroy(data);
+    if (disk)
+        devtree::raw_writer(*disk, false);
 }
 
 void data_stat(vfs::File& file, tunix_stat& stat) {
@@ -684,6 +690,7 @@ long commit(Edit& edit) {
         writer.end_edit();
         return -TU_EOVERFLOW;
     }
+    devtree::media_changed(*edit.device);
     error = writer.write(0, edit.layout.proposed(), head);
     if (!error)
         error = writer.write(edit.layout.sectors() * edit.layout.sector_bytes() - tail,
@@ -780,6 +787,10 @@ long open_boot_check_partition(const storage::Volume& volume) {
         destroy(data);
         return error;
     }
+    // This checker may modify a real superblock. The earlier root preview
+    // above is private and cannot change the public volume identity.
+    devtree::raw_writer(device, true, volume.partition);
+    data->registered_writer = true;
     return publish(data, checker_operations, checker_rights, TU_O_RDWR);
 }
 
@@ -1059,8 +1070,11 @@ long storage_control(uintptr_t address) {
             TU_RIGHT_STAT | TU_RIGHT_SEEK | TU_RIGHT_IOCTL | TU_RIGHT_TRANSFER | TU_RIGHT_SYNC;
         if (request.flags & TU_STORAGE_READ)
             rights |= TU_RIGHT_READ;
-        if (request.flags & TU_STORAGE_WRITE)
+        if (request.flags & TU_STORAGE_WRITE) {
             rights |= TU_RIGHT_WRITE;
+            devtree::raw_writer(*device, true, parent->partition);
+            data->registered_writer = true;
+        }
         return publish(data, data_operations, rights & outer,
                        request.flags == TU_STORAGE_READ    ? TU_O_RDONLY
                        : request.flags == TU_STORAGE_WRITE ? TU_O_WRONLY

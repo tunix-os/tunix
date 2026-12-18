@@ -12,7 +12,7 @@ export TPKG_CACHE_DIR
 include mk/demo-ports.mk
 PORTS ?= $(if $(filter demo live-usb,$(MAKECMDGOALS)),$(DEMO_PORTS))
 .PHONY: sdk ports-list ports-plan port-fetch port-build port-test ports-stage test-ports
-sdk: native-libc $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libc.so.1
+sdk: native-libc device-library $(BUILD_DIR)/userspace/ld.so $(BUILD_DIR)/userspace/libc.so.1
 	$(PYTHON) tools/sdk.py --build-dir "$(BUILD_DIR)" --output "$(SDK_DIR)" --cc "$(CC)" --ar "$(USER_AR)" --ranlib "$(USER_RANLIB)"
 ports-list:
 	$(PYTHON) tools/ports.py list

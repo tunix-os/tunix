@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host root-image preservation, atomic reset and ext2 and ext4 completeness checks."""
 import fcntl
+import json
 import importlib.util
 from pathlib import Path
 import shutil
@@ -100,6 +101,8 @@ with tempfile.TemporaryDirectory() as name:
     inventory = module.recovery_manifest.entries('busybox', include_bash=True, disk_boot=True)
     assert {'sbin/boot-e2fsck', 'sbin/boot-fsck.fat'} <= inventory.keys()
     assert 'sbin/terminal-srv' in inventory and 'bin/lsblk' in inventory
+    assert {'sbin/device-srv', 'bin/devctl', 'lib/libtunix-device.so.1',
+            'usr/lib/tunix/device-rules.d/10-defaults.rules'} <= inventory.keys()
     assert all(path in inventory for path in ('sbin/user-srv', 'usr/bin/login', 'usr/bin/passwd',
                                              'usr/bin/who', 'usr/sbin/useradd', 'usr/sbin/groupadd'))
     assert 'sbin/input-srv' in inventory and all('usr/libexec/drivers/' + name in inventory
@@ -120,6 +123,39 @@ with tempfile.TemporaryDirectory() as name:
     assert (autologin / 'bin/bash').readlink() == Path('../usr/bin/bash')
     assert not (autologin / 'etc/tunix-users/firstboot').exists()
     assert (autologin / 'etc/shadow').stat().st_mode & 0o777 == 0o600
+    # Full roots also carry independently profiled SSH monitors. Keep service
+    # IDs distinct even when the GPU and desktop are running at login.
+    ssh = directory / 'ssh'
+    for path in ('usr', 'usr/sbin'):
+        (ssh / path).mkdir(parents=True, mode=0o755)
+    (ssh / 'usr/sbin/sshd').write_text('fixture')
+    complete = directory / 'complete'
+    module.stage_tree(programs, complete, packages=ssh, root_uuid=uuid.uuid4())
+    passwd = [line.split(':') for line in (complete / 'etc/passwd').read_text().splitlines()]
+    assert len({row[2] for row in passwd}) == len({row[3] for row in passwd}) == len(passwd)
+    users = {name: int(uid) for name, _, uid, *_ in passwd}
+    groups = {row[0]: int(row[2]) for row in
+              (line.split(':') for line in (complete / 'etc/group').read_text().splitlines())}
+    assert users == groups
+    core = {name: uid for name, uid, *_ in module.initial_accounts(autologin, '/bin/sh')}
+    assert core['root'] == 0 and core['greeter'] == 13
+    assert all(0 <= uid < 100 and uid not in (9, 10) for uid in core.values())
+    assert users == {**core, 'sshd': 100, 'sshd-auth': 101}
+    shadow = (complete / 'etc/shadow').read_text().splitlines()
+    for name, _, uid, gid, _, home, shell in passwd:
+        assert uid == gid and f'{name}:!:::::::' in shadow
+        if name != 'root':
+            assert home == '/nonexistent' and shell == '/usr/sbin/nologin'
+    # The launcher and image read one registry. The independently packaged
+    # OpenSSH grant chain must match both run and caller credentials.
+    recipe = module.recovery_manifest.SOURCE_TREE / 'ports/openssh/package.json'
+    profiles = {p['name']: p for p in json.loads(recipe.read_bytes())['capability_profiles']}
+    for name, caller, run in [('sshd', 'root', 'sshd'), ('sshd-session', 'sshd', 'sshd'),
+                              ('sshd-auth', 'sshd', 'sshd-auth')]:
+        profile = profiles[name]
+        assert profile['launcher_uid'] == users[caller]
+        assert profile['uid'] == users[run] and profile['gid'] == groups[run]
+    assert (complete / 'etc/device-rules.d').is_dir()
     account_profiles = {}
     for policy, mode, firstboot in (('demo', 'login', False),
                                     ('demo-graphical', 'graphical', False),

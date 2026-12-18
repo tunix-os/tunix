@@ -165,8 +165,8 @@
       "name": "sshd",
       "entry": "/usr/sbin/sshd",
       "launcher_uid": 0,
-      "uid": 9,
-      "gid": 9,
+      "uid": 100,
+      "gid": 100,
       "family": 4,
       "port": 22,
       "grants": [
@@ -181,9 +181,9 @@
     {
       "name": "sshd-session",
       "entry": "/usr/libexec/openssh/sshd-session",
-      "launcher_uid": 9,
-      "uid": 9,
-      "gid": 9,
+      "launcher_uid": 100,
+      "uid": 100,
+      "gid": 100,
       "family": 0,
       "port": 0,
       "grants": [
@@ -199,9 +199,9 @@
     {
       "name": "sshd-auth",
       "entry": "/usr/libexec/openssh/sshd-auth",
-      "launcher_uid": 9,
-      "uid": 10,
-      "gid": 10,
+      "launcher_uid": 100,
+      "uid": 101,
+      "gid": 101,
       "family": 0,
       "port": 0,
       "grants": [],
@@ -269,5 +269,5 @@
     "runit",
     "tpkg"
   ],
-  "package_revision": 1
+  "package_revision": 2
 }

@@ -77,6 +77,59 @@ bool identifier(const char* requested, const char* actual) {
     return !*requested && !*actual;
 }
 
+}
+
+void partition_id(const partition::Catalog& catalog, const partition::Entry& entry,
+                  char (&name)[37]) {
+    if (catalog.format == partition::Format::gpt) {
+        uuid(entry.unique_guid, true, name);
+    } else {
+        constexpr char digits[] = "0123456789abcdef";
+        for (unsigned i = 0; i < 8; ++i)
+            name[i] = digits[(catalog.mbr_signature >> (28 - 4 * i)) & 15];
+        name[8] = '-';
+        name[9] = digits[(entry.number >> 4) & 15];
+        name[10] = digits[entry.number & 15];
+        name[11] = 0;
+    }
+}
+
+long filesystem_id(const partition::Reader& reader, const partition::Extent& range, Labels& labels) {
+    uint8_t super[136], boot[90];
+    labels = {};
+    if (range.bytes < 1024 + sizeof(super))
+        return 0;
+    // ext magic and identity are in the superblock at byte 1024. Avoid a
+    // second read at byte zero for the common ext2/ext4 case.
+    if (!reader.read(reader.context, range.offset + 1024, super, sizeof(super)))
+        return -TU_EIO;
+    if (super[56] == 0x53 && super[57] == 0xef) {
+        uuid(super + 104, false, labels.uuid);
+        __builtin_memcpy(labels.label, super + 120, 16);
+        return 0;
+    }
+    if (!reader.read(reader.context, range.offset, boot, sizeof(boot)))
+        return -TU_EIO;
+    if (boot[82] == 'F' && boot[83] == 'A' && boot[84] == 'T' &&
+        boot[85] == '3' && boot[86] == '2') {
+        constexpr char digits[] = "0123456789abcdef";
+        unsigned n = 0;
+        for (unsigned j = 4; j; --j) {
+            if (j == 2)
+                labels.uuid[n++] = '-';
+            const auto b = boot[67 + j - 1];
+            labels.uuid[n++] = digits[b >> 4];
+            labels.uuid[n++] = digits[b & 15];
+        }
+        __builtin_memcpy(labels.label, boot + 71, 11);
+        n = 11;
+        while (n && labels.label[n - 1] == ' ')
+            labels.label[--n] = 0;
+    }
+    return 0;
+}
+
+namespace {
 struct Search {
     const char* source;
     const block::Device* device;
@@ -96,67 +149,21 @@ long probe(void* context, const partition::Reader& reader, const partition::Cata
         partition::Extent range;
         if (partition::extent(reader, entry, range) != partition::Error::none)
             return -TU_EIO;
-        char name[128];
-        volume_name(name, search.disk, entry.number);
-        bool match = !search.fs_uuid && equal(name, search.source);
+        char name[37];
+        bool match = false;
         if (!search.fs_uuid && prefix(search.source, "PARTUUID=", 9)) {
-            if (catalog.format == partition::Format::gpt) {
-                uuid(entry.unique_guid, true, name);
-            } else {
-                uint8_t signature[4];
-                if (!reader.read(reader.context, 440, signature, sizeof(signature)))
-                    return -TU_EIO;
-                constexpr char digits[] = "0123456789abcdef";
-                unsigned n = 0;
-                for (unsigned j = 4; j; --j) {
-                    name[n++] = digits[signature[j - 1] >> 4];
-                    name[n++] = digits[signature[j - 1] & 15];
-                }
-                name[n++] = '-';
-                name[n++] = digits[(entry.number >> 4) & 15];
-                name[n++] = digits[entry.number & 15];
-                name[n] = 0;
-            }
+            partition_id(catalog, entry, name);
             match = identifier(search.source + 9, name);
         } else if (search.fs_uuid || prefix(search.source, "LABEL=", 6)) {
-            uint8_t super[136], boot[90];
-            if (range.bytes < 1160)
-                continue;
-            if (!reader.read(reader.context, range.offset + 1024, super, sizeof(super)) ||
-                !reader.read(reader.context, range.offset, boot, sizeof(boot)))
-                return -TU_EIO;
-            const bool ext = super[56] == 0x53 && super[57] == 0xef;
-            const bool fat = boot[82] == 'F' && boot[83] == 'A' && boot[84] == 'T' &&
-                             boot[85] == '3' && boot[86] == '2';
-            if (ext || fat) {
-                if (search.fs_uuid) {
-                    if (ext)
-                        uuid(super + 104, false, name);
-                    else {
-                        constexpr char digits[] = "0123456789abcdef";
-                        unsigned n = 0;
-                        for (unsigned j = 4; j; --j) {
-                            if (j == 2)
-                                name[n++] = '-';
-                            const auto b = boot[67 + j - 1];
-                            name[n++] = digits[b >> 4];
-                            name[n++] = digits[b & 15];
-                        }
-                        name[n] = 0;
-                    }
-                    match = identifier(search.fs_uuid, name);
-                } else {
-                    const unsigned length = ext ? 16 : 11;
-                    __builtin_memcpy(name, ext ? super + 120 : boot + 71, length);
-                    name[length] = 0;
-                    if (fat) {
-                        unsigned n = length;
-                        while (n && name[n - 1] == ' ')
-                            name[--n] = 0;
-                    }
-                    match = equal(search.source + 6, name);
-                }
-            }
+            Labels labels{};
+            if (const auto error = filesystem_id(reader, range, labels))
+                return error;
+            if (labels.uuid[0])
+                match = search.fs_uuid ? identifier(search.fs_uuid, labels.uuid)
+                                       : equal(search.source + 6, labels.label);
+        } else {
+            volume_name(name, search.disk, entry.number);
+            match = equal(name, search.source);
         }
         if (match) {
             if (search.found.device)

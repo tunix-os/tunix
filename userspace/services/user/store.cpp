@@ -1,6 +1,7 @@
 #include "store.hpp"
 #include "home.hpp"
 #include <tunix/accounts/records.hpp>
+#include <tunix/internal/account_ids.hpp>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -367,27 +368,32 @@ int Store::import(Database& db) {
             close(shadow);
         if (group != -ENOENT || shadow != -ENOENT)
             return EINVAL; // Never overwrite a partial existing installation.
-        const char* names[]{"root",  "edu",    "nic",    "terminal",
-                            "input", "compat", "stream", "network"};
-        constexpr auto count = sizeof(names) / sizeof(names[0]);
-        if (!db.accounts.grow(count) || !db.groups.grow(count))
-            return ENOMEM;
-        for (unsigned i = 0; i < count; ++i) {
-            auto& account = db.accounts[i];
+        // No account files exist. Bootstrap the same locked principals as a
+        // fresh disk without assuming the list is dense or ordered by slot.
+        for (const auto& identity : tunix::accounts::fixed_identities) {
+            if (identity.executable && access(identity.executable, F_OK)) {
+                if (errno != ENOENT)
+                    return errno;
+                continue;
+            }
+            const int user = db.account_slot(false), group = db.group_slot(false);
+            if (user < 0 || group < 0)
+                return user < 0 ? -user : -group;
+            auto& account = db.accounts[user];
             account.used = true;
-            account.uid = account.gid = i;
-            strcpy(account.name, names[i]);
-            strcpy(account.description, names[i]);
-            strcpy(account.home, i ? "/nonexistent" : "/root");
-            const char* shell = i                               ? "/usr/sbin/nologin"
+            account.uid = account.gid = identity.id;
+            strcpy(account.name, identity.name);
+            strcpy(account.description, identity.name);
+            strcpy(account.home, identity.id ? "/nonexistent" : "/root");
+            const char* shell = identity.id                     ? "/usr/sbin/nologin"
                                 : !access("/usr/bin/zsh", X_OK) ? "/usr/bin/zsh"
                                 : !access("/bin/sh", X_OK)      ? "/bin/sh"
                                                                 : "/bin/bash";
             strcpy(account.shell, shell);
             strcpy(account.hash, "!");
-            db.groups[i].used = true;
-            db.groups[i].gid = i;
-            strcpy(db.groups[i].name, names[i]);
+            db.groups[group].used = true;
+            db.groups[group].gid = identity.id;
+            strcpy(db.groups[group].name, identity.name);
         }
         return db.validate();
     }

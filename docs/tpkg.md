@@ -628,11 +628,13 @@ Install the executable and its detached endorsement together as
 | `driverctl select 8086:10d3 NAME-drv` | Select the disk executable for matching PCI vendor/device IDs at the next controlled launch. |
 | `driverctl selected 8086:10d3` | Report the configured choice. |
 | `driverctl select 8086:10d3 embedded` | Request the boot copy. |
-| `driverctl select 8086:10d3 default` | Clear the override. A missing default record permits embedded fallback. |
+| `driverctl select 8086:10d3 default` | Clear the override and consult the current device rules. |
 
-Selection changes require root. A broken record or an unavailable explicitly
-selected driver fails admission. Revoking a key affects subsequent launches;
-retire the current owner to stop an already running driver.
+Selection changes require root. An explicit selection takes precedence over
+[device rules](device-management.md). Without either override, a missing
+default driver record permits embedded fallback. A broken record or missing
+explicitly selected driver fails admission. Key revocation affects subsequent
+launches. Retire the current owner to stop an already running driver.
 
 The ELF contains a retained Tunix note naming its target, system API release,
 driver class, and versioned interfaces. The kernel checks the same descriptor

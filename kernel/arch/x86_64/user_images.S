@@ -233,6 +233,31 @@ tunix_service_display_policy_record_start:
 .incbin TUNIX_SERVICE_DISPLAY_POLICY_RECORD
 tunix_service_display_policy_record_end:
 
+.balign 16
+.global tunix_device_policy_start, tunix_device_policy_end
+tunix_device_policy_start:
+.incbin TUNIX_DEVICE_POLICY_ELF
+tunix_device_policy_end:
+.balign 16
+.global tunix_device_policy_record_start, tunix_device_policy_record_end
+tunix_device_policy_record_start:
+.incbin TUNIX_DEVICE_POLICY_RECORD
+tunix_device_policy_record_end:
+.balign 16
+.global tunix_devctl_start, tunix_devctl_end
+tunix_devctl_start:
+.incbin TUNIX_DEVCTL_ELF
+tunix_devctl_end:
+.balign 16
+.global tunix_deviceso_start, tunix_deviceso_end
+tunix_deviceso_start:
+.incbin TUNIX_DEVICE_SO
+tunix_deviceso_end:
+.global tunix_device_rules_start, tunix_device_rules_end
+tunix_device_rules_start:
+.incbin "userspace/services/device/10-defaults.rules"
+tunix_device_rules_end:
+
 #if TUNIX_ROOT_DISK
 .section .rodata.user_images,"a"
 .balign 16

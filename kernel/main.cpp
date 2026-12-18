@@ -7,6 +7,7 @@
 #include <kernel/acpi.hpp>
 #include <kernel/acpi_namespace.hpp>
 #include <kernel/pci.hpp>
+#include <kernel/device_tree.hpp>
 #include <kernel/pci_laboratory.hpp>
 #include <kernel/iommu_platform.hpp>
 #include <kernel/apic.hpp>
@@ -110,6 +111,8 @@ extern "C" [[noreturn]] void x86_cet_start(void (*continuation)(void*), void* ar
         !kernel::pci::run_resource_laboratory(kernel::pci::platform_inventory())) {
         kernel::debug::panic("pci", "laboratory fixture failed");
     }
+    if (!kernel::devtree::initialize())
+        kernel::debug::panic("devices", "cannot publish PCI inventory");
     kernel::diagnostic::checkpoint("19 IOMMU admission");
     if (TUNIX_IOMMU_BOOT && !TUNIX_IOMMU_LAB && !kernel::iommu::initialize_platform()) {
         kernel::debug::panic("iommu", "platform initialization failed; hardware/backing retained");

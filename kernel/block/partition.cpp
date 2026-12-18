@@ -218,6 +218,9 @@ Error discover(const Reader& reader, Workspace& work, Catalog& output, GeometryP
         error = gpt(bounded, work);
     } else {
         work.candidate.format = Format::mbr;
+        // Keep PARTUUID construction in the same observation as the layout.
+        // Each primary partition uses this little-endian signature and its slot.
+        work.candidate.mbr_signature = u32(work.primary + 440);
         for (unsigned i = 0; i < 4; ++i) {
             const auto* p = work.primary + 446 + i * 16;
             if (zero(p, 16))

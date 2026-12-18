@@ -3,7 +3,10 @@
 #include "../services/supervisor.hpp"
 #include <tunix/service.h>
 #include <tunix/capability.h>
+#include <tunix/device_manager.h>
 #include <tunix/ipc.h>
+#include <fcntl.h>
+#include <string.h>
 #include <sys/socket.h>
 #if TUNIX_IOMMU_USER_LAB
 namespace {
@@ -155,6 +158,23 @@ void supervision() {
 }
 
 #if TUNIX_IOMMU_RETIRE_TEST
+// The fixture has no unrelated hardware launches. Observe the grant owner
+// directly instead of inferring retirement from a process exit or a delay.
+uint64_t binding(int fd, unsigned action) {
+    pollfd event{fd, POLLIN, 0};
+    tunix_device_event next{};
+    check(poll(&event, 1, 10000) == 1 && read(fd, &next, sizeof(next)) == sizeof(next) &&
+              next.action == action && next.device.id,
+          "PCI grant lifecycle");
+    const auto& r = next.device;
+    check(action == TU_DEV_UNBIND ? !(r.flags & TU_DEV_F_BOUND) && !r.driver[0]
+                                  : (r.flags & TU_DEV_F_BOUND) && !strcmp(r.driver, "edu-drv"),
+          "binding follows grant lifetime");
+    check(bool(r.flags & TU_DEV_F_FAULT) == (action == TU_DEV_FAULT),
+          "only quarantined hardware reports a fault");
+    return r.id;
+}
+
 bool quarantine() {
     printf("service-device: QEMU role retirement profile ready\n");
     fflush(stdout);
@@ -164,7 +184,10 @@ bool quarantine() {
     if (line[0] == 'n') {
         return false;
     }
+    const int events = tunix_device_watch(TU_DEV_MASK(TU_DEV_PCI), O_NONBLOCK);
+    check(events >= 0, "monitor role grant retirement");
     const auto first = start();
+    const auto original = binding(events, TU_DEV_BIND);
     printf("service-device: QEMU role readback injection ready\n");
     fflush(stdout);
     check(read(0, line, sizeof(line)) >= 1 && line[0] == 'q', "role readback injection");
@@ -174,11 +197,22 @@ bool quarantine() {
               WTERMSIG(status) == SIGKILL,
           "quarantined role collected");
     close(first.stop);
-    // Wait beyond the normal drain budget and let process retirement finish.
-    const timespec delay{3, 0};
-    nanosleep(&delay, nullptr);
+    check(binding(events, TU_DEV_FAULT) == original, "quarantine retains original binding");
+    // A supervised directory is bound to one controller. Its restart must
+    // fail, even though a fresh request can use the independent peer.
+    tunix_service_launch refused{};
+    check(tunix_service_restart_device(TU_ROLE_EDU, first.scope, &refused) == -1 && errno == EAGAIN,
+          "quarantine cannot retarget the original directory");
+    int directory = -1;
+    uint64_t independent = 0;
     for (unsigned round = 0; round < 2; ++round) {
-        const auto peer = start(first.scope); // Only the independent second device is reusable.
+        const auto peer = start(directory);
+        const auto id = binding(events, TU_DEV_BIND);
+        if (directory < 0) {
+            directory = peer.scope;
+            independent = id;
+        }
+        check(id != original && id == independent, "peer scope retains its own identity");
         tunix_service_launch excess{};
         check(tunix_service_start_device(TU_ROLE_EDU, &excess) == -1 && errno == EAGAIN,
               "quarantined role keeps its instance and budget charged");
@@ -186,6 +220,7 @@ bool quarantine() {
               "quarantine forbids even a grant-free third role");
         close(peer.stop);
         completed(peer.pid); // Keep the inherited rendezvous across replacements.
+        check(binding(events, TU_DEV_UNBIND) == independent, "only the peer retires");
         const auto deadline = service_reference::monotonic_ns() + 5000000000;
         do {
             auto r = edu::request(TUNIX_DEVICE_STATUS);
@@ -200,6 +235,8 @@ bool quarantine() {
     }
     printf(
         "service-device: collected quarantine retains role and 8192 bytes; peer restart passed\n");
+    close(events);
+    close(directory);
     close(first.scope);
     close(3);
     return true;

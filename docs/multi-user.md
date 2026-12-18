@@ -50,9 +50,39 @@ repairs projections from the canonical store. Initial import preserves existing
 IDs, locked hashes and shadow aging. Once canonical data exists, offline edits to
 projections are not an online account-management interface.
 
-Root is UID/GID 0. Service UID/GIDs 1–8 are reserved, including 8 for the storage broker. New human IDs start
-at 1000 and advance monotonically; deletion does not automatically reuse IDs,
-remove homes, revoke existing descriptors or rewrite live process credentials.
+## UID and GID allocation
+
+UIDs and GIDs have separate allocation histories. The same ranges apply to
+each. Neither an account number nor its name grants a [signed service
+role](service-identity.md).
+
+| Range | Purpose | Allocation |
+| --- | --- | --- |
+| 0–99 | Core Tunix components | Fixed at build time. Account tools cannot allocate these numbers. |
+| 100–999 | System services and groups | Fixed package reservations start at 100. Local system IDs count down from 999, skipping reservations and imported IDs. Exhaustion returns `ENOSPC`. |
+| 1000 and up | Login users and ordinary groups | Separate monotonic counters. Deleting a record never reissues its ID or removes files, open descriptors or live process credentials. |
+
+Fresh images and the empty-store bootstrap read the same fixed identities
+from `include/tunix/internal/account_ids.def`. Each gets a matching primary
+group. Only root has a login shell by default.
+
+| ID | Identity |
+| --- | --- |
+| 0 | Root, including the privileged account and display policy services |
+| 1–8 | EDU, NIC, terminal, input, compatibility, stream, network and storage |
+| 9–10 | Vacant for compatibility with earlier OpenSSH installations |
+| 11–13 | GPU drivers, device policy and the unprivileged graphical greeter |
+| 100–101 | `sshd` and `sshd-auth` when [OpenSSH](openssh.md) is installed |
+
+First boot creates the administrator's ordinary private group and adds the
+account to the system group `admin`. A user named `admin` gets a private group
+named `admin-login` so that the name alone never grants membership.
+
+Existing installations keep their numeric owners, including older `admin`
+groups and SSH accounts. Review local conflicts before changing a daemon's
+profile. The account tools protect IDs below 1000 from rename and deletion,
+so removing a package cannot free its IDs for a different owner.
+
 Accounts, groups and membership lists grow with the stored records. The loader
 grows its line buffer as needed and indexes account names for group and shadow
 references. Edits allocate a private clone before publication. The account
@@ -173,19 +203,22 @@ connection, login, terminal, expiry and account revision. It rechecks authority
 at publication. An edit invalidates the cached authorization. The invoking
 process retains its numeric credentials.
 
-`useradd`,
-`usermod`, `userdel`, `groupadd`, `groupmod`, `groupdel` and `userctl member` are
-small native administration frontends, with explicitly supported options in
-usage output. `useradd -m NAME` creates a private group/home in the same account
-transaction. Home creation currently supports `/home/NAME`; deleting/renaming an
-account does not silently move or remove files. `who`/`users` read the live roster.
-Full-userland `id`, `groups` and `whoami` use the public libc database.
+| Command | Result |
+| --- | --- |
+| `useradd -m timothy` | Creates a locked login account, its private group and `/home/timothy` in one transaction. Use `passwd timothy` to set its password. |
+| `useradd -r spooler` | Creates a locked system account and private system group. Defaults to `/nonexistent` and `/usr/sbin/nologin`. No home is created without `-m`. |
+| `groupadd --system spool` | Allocates a system group. Both creation tools accept `-r` and `--system`. Plain `groupadd` creates ordinary groups except for the policy group `admin`. |
+| `useradd -r -g spool printd` | Uses an existing primary group. Fixed package accounts require their matching reserved group. |
+| `usermod`, `userdel`, `groupmod`, `groupdel`, `userctl member` | Edit accounts or membership. Renaming and deletion leave home directories in place. |
+| `who`, `users` | Read the live roster. Full-userland `id`, `groups` and `whoami` use the public libc database. |
 
 [tunix/user_service.h](../include/tunix/user_service.h) defines the versioned copied
 control protocol. Clients inherit `TUNIX_USER_FD`, a connect-only directory, and
 verify the exact provider incarnation before sending secrets. They must preserve
 unknown outcomes, revision checks and connection-bound attempt state. Headers
 for the private client and account modules document lifetimes and concurrency.
+Set `TU_USER_CREATE_SYSTEM` on `TU_USER_ADD` or `TU_GROUP_ADD` to request a
+system ID. The same administrator and revision checks apply to both ranges.
 
 Credential replies carry up to 16 groups inline. Clients that request
 `TU_USER_EXTENDED_GROUPS` receive larger vectors in one sealed descriptor and

@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include "../nic/protocol.hpp"
 #include <tunix/network_service.h>
+#include <tunix/internal/account_ids.hpp>
 #include <tunix/ipc.h>
 #include <tunix/capability.h>
 #include <sys/socket.h>
@@ -161,8 +162,8 @@ extern "C" int main(int argc, char** argv, char** env) {
         for (;;)
             pause();
     }
-    check(argc == 3 && !strcmp(argv[1], "--service-provider") && env && !*env && geteuid() == 7 &&
-              strtoull(argv[2], nullptr, 10),
+    check(argc == 3 && !strcmp(argv[1], "--service-provider") && env && !*env &&
+              geteuid() == tunix::accounts::core::network && strtoull(argv[2], nullptr, 10),
           "controlled context");
     // No other descriptors have been opened since the controlled launch.
     unsigned inherited = 0;

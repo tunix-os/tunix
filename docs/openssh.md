@@ -48,14 +48,21 @@ daemon provisioning and forwarding.
 
 ### Other installations
 
-The package installs `/etc/sv/sshd` under runit with a `down` file. New images
-reserve UID/GID 9 for the listener and monitor and 10 for the pre-auth parser.
-Both accounts are locked. On an existing installation verify those identities before enabling the daemon. Generate a unique host key on
-each machine. The private key must be readable by the listener.
+The package installs `/etc/sv/sshd` under runit with a `down` file. Fresh images
+include two locked [system accounts](multi-user.md). The listener and session
+monitor use `sshd` (UID/GID 100). The pre-auth parser uses `sshd-auth`
+(UID/GID 101). If installing later, create missing accounts with
+`useradd -r sshd` and `useradd -r sshd-auth`.
+
+**Check existing installations before approving the profiles.** Earlier
+releases used IDs 9 and 10. Account import preserves those owners. Review
+the local account numbers, host-key ownership and all three profiles
+together. A package update cannot silently renumber accounts. Generate a
+unique host key only on a new installation.
 
 ```sh
 ssh-keygen -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
-chown 9:9 /etc/ssh/ssh_host_ed25519_key
+chown sshd:sshd /etc/ssh/ssh_host_ed25519_key
 chmod 600 /etc/ssh/ssh_host_ed25519_key
 capctl stage-package sshd openssh
 capctl show sshd
@@ -79,7 +86,7 @@ current, nonempty password. Create one with `useradd -m NAME` and `passwd NAME`.
 | Participant | Responsibility |
 | --- | --- |
 | Listener | Owns the mode-0600 host key and binds port 22 through `network-srv`. |
-| Pre-auth packet parser | Runs in capability mode as UID 10 with no profile grant. |
+| Pre-auth packet parser | Runs in capability mode as `sshd-auth` with no profile grant. |
 | Approved connection monitor | Sends passwords to `user-srv` over a private capability-scoped connection. For public-key login it verifies the signature and binds it to this SSH connection. |
 | `user-srv` | Checks account status and reads that account's `~/.ssh/authorized_keys` before the key offer and again before admitting the session. |
 | Authenticated session | Receives the account credentials and can use a Tunix PTY or the built-in SFTP subsystem. |
