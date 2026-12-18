@@ -176,6 +176,10 @@ struct RealTimer {
 
 FsContext* create_fs_context();
 void retain_fs_context(FsContext&);
+/** Thread context, current process only. EBUSY for a linked sibling.
+ * Sleep only for already unlinked retirement, before taking topology locks.
+ */
+long require_context_owner(Process&);
 long enter_fs_context(FsContext&);
 long mount_control(uintptr_t request);
 /// Boot-only leaf for an offline userspace checker. Mount admission checks the signed init role.

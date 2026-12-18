@@ -16,6 +16,8 @@ TU_CORE_ID(device, 12)
 TU_CORE_ID(greeter, 13)
 
 // Reserve even on minimal images, but create the locked accounts only when
-// the corresponding package is present. Its reviewed profiles use these IDs.
+// the corresponding package is present. Profiles can reference these IDs.
 TU_SYSTEM_ID("sshd", 100, "/usr/sbin/sshd")
 TU_SYSTEM_ID("sshd-auth", 101, "/usr/sbin/sshd")
+TU_SYSTEM_ID("messagebus", 102, "/usr/bin/dbus-daemon")
+TU_SYSTEM_ID("udisks", 103, "/usr/libexec/udisks2/udisksd")

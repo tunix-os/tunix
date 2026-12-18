@@ -27,135 +27,164 @@ struct Result {
     }
 };
 
+struct Offer {
+    unsigned interface;
+    void* control;
+};
+
 struct Adapter {
-    // Enrollment returns protected, permanently reserved control storage. Live
-    // checks must tolerate closed fork/retirement pages. Neither is authority
-    // supplied by the service; the kernel owns enrollment and revocation.
-    void* (*enroll)(unsigned);
-    bool (*live)(void*);
+    unsigned interface;
+    void (*activate)(void*); ///< Optional per-enrollment client setup.
+    bool (*live)(void*);     ///< Must tolerate inert fork and retirement pages.
     Result (*read)(void*, void*, size_t);
     Result (*write)(void*, const void*, size_t);
 };
 
+struct Binding {
+    const Adapter* adapter;
+    void* control;
+};
+
 /**
- * Each adapter has a per-thread dense cache for low descriptors and a tagged
- * cache for larger numbers. A collision drops only cached metadata. Signal
- * reentry may skip a tagged slot while interrupted code is updating it.
+ * One descriptor has one built-in protocol. Probe once per cold descriptor,
+ * including ordinary files, and dispatch by the kernel's answer. The TLS
+ * cache is only a hint. A collision costs a lookup and cannot redirect I/O.
  */
-template <size_t Count> class Dispatcher {
-    static_assert(Count && Count <= 8);
+template <const auto& Adapters, Offer (*Enroll)(unsigned)> class Dispatcher {
+    static constexpr unsigned count = sizeof(Adapters) / sizeof(*Adapters);
     static constexpr unsigned descriptors = 1024;
     static constexpr unsigned tagged_slots = 64;
+    // Built-in controls are at least 8-byte aligned. Keep the adapter slot
+    // and its address in one atomic word across async signal entry. This
+    // private index is independent of public interface and descriptor IDs.
+    static constexpr uintptr_t tag = alignof(uint64_t) - 1;
+    static_assert(count && count <= tag + 1);
+    static constexpr uintptr_t negative = 1;
 
     struct Tagged {
-        void* control{};
-        unsigned descriptor_tag{};
-        unsigned busy{}, dirty{};
+        uintptr_t value{};
+        unsigned descriptor_tag{}, busy{}, dirty{};
     };
 
-    struct Cache {
-        void* controls[descriptors]{};
-        uint32_t attempted[descriptors / 32]{};
-        Tagged tagged[tagged_slots];
-    } caches_[Count];
+    uintptr_t dense_[descriptors]{};
+    Tagged slots_[tagged_slots]{};
 
-    static Tagged& tagged(Cache& cache, unsigned fd) {
-        return cache.tagged[(fd ^ (fd >> 6)) & (tagged_slots - 1)];
+    Tagged& tagged(unsigned fd) {
+        return slots_[(fd ^ (fd >> 6)) & (tagged_slots - 1)];
     }
 
-    static void* tagged_connection(Cache& cache, unsigned fd, const Adapter& adapter) {
-        auto& entry = tagged(cache, fd);
+    static uintptr_t probe(unsigned fd) {
+        const auto offer = Enroll(fd);
+        const auto address = uintptr_t(offer.control);
+        if (!address || (address & tag))
+            return negative;
+        for (unsigned i = 0; i < count; ++i) {
+            const auto& adapter = *Adapters[i];
+            if (adapter.interface == offer.interface) {
+                if (adapter.activate)
+                    adapter.activate(offer.control);
+                return address | i;
+            }
+        }
+        return negative; // A newer kernel may know additional interfaces.
+    }
+
+    static Binding decode(uintptr_t value) {
+        if (value <= tag)
+            return {};
+        auto* control = reinterpret_cast<void*>(value & ~tag);
+        auto* adapter = Adapters[value & tag];
+        return adapter->live(control) ? Binding{adapter, control} : Binding{};
+    }
+
+    // A signal handler may use mediated I/O when it interrupts an update.
+    // If it replaces the FD, dirty survives the update and forces a lookup.
+    Binding sparse(unsigned fd, bool enroll) {
+        auto& entry = tagged(fd);
         if (__atomic_exchange_n(&entry.busy, 1u, __ATOMIC_ACQUIRE))
-            return nullptr;
-        if (__atomic_exchange_n(&entry.dirty, 0u, __ATOMIC_RELAXED) ||
-            entry.descriptor_tag != fd + 1 || (entry.control && !adapter.live(entry.control))) {
+            return {};
+        uintptr_t value = entry.descriptor_tag == fd + 1 ? entry.value : 0;
+        if (enroll && __atomic_exchange_n(&entry.dirty, 0u, __ATOMIC_RELAXED))
+            value = 0;
+        auto result = decode(value);
+        if (enroll && !result.control && value != negative) {
             entry.descriptor_tag = fd + 1;
-            entry.control = adapter.enroll(fd);
+            entry.value = probe(fd);
+            result = decode(entry.value);
         }
-        auto* control = entry.control;
         __atomic_store_n(&entry.busy, 0u, __ATOMIC_RELEASE);
-        return control && adapter.live(control) ? control : nullptr;
-    }
-
-    void* connection(unsigned index, unsigned fd, const Adapter& adapter) {
-        auto& cache = caches_[index];
-        if (fd >= descriptors)
-            return tagged_connection(cache, fd, adapter);
-        auto* control = __atomic_load_n(&cache.controls[fd], __ATOMIC_ACQUIRE);
-        if (control && adapter.live(control))
-            return control;
-        const auto mask = uint32_t(1) << (fd % 32);
-        if (control) {
-            __atomic_store_n(&cache.controls[fd], static_cast<void*>(nullptr), __ATOMIC_RELEASE);
-            __atomic_fetch_and(&cache.attempted[fd / 32], ~mask, __ATOMIC_RELAXED);
-        }
-        // Warm negative hits are reads, including ordinary disk descriptors.
-        // The atomic claim below arbitrates the first probe with signal reentry.
-        if (__atomic_load_n(&cache.attempted[fd / 32], __ATOMIC_RELAXED) & mask)
-            return nullptr;
-        // Mark before enrollment: an interrupting signal handler can use the
-        // mediated path rather than recursively enrolling this same descriptor.
-        if (__atomic_fetch_or(&cache.attempted[fd / 32], mask, __ATOMIC_RELAXED) & mask)
-            return nullptr;
-        control = adapter.enroll(fd);
-        if (!control)
-            return nullptr;
-        __atomic_store_n(&cache.controls[fd], control, __ATOMIC_RELEASE);
-        return adapter.live(control) ? control : nullptr;
+        return result;
     }
 
 public:
-    void* binding(unsigned index, int fd, const Adapter& adapter) {
-        if (index >= Count || fd < 0)
-            return nullptr;
-        return connection(index, unsigned(fd), adapter);
+    Binding binding(int fd) {
+        if (fd < 0)
+            return {};
+        if (unsigned(fd) >= descriptors)
+            return sparse(unsigned(fd), true);
+        auto& slot = dense_[fd];
+        auto value = __atomic_load_n(&slot, __ATOMIC_ACQUIRE);
+        const auto current = decode(value);
+        if (current.control || value == negative)
+            return current;
+        // Publish a negative hint before enrollment. Reentry cannot recurse
+        // and an intervening reset or replacement wins over a stale result.
+        if (!__atomic_compare_exchange_n(&slot, &value, negative, false, __ATOMIC_ACQ_REL,
+                                         __ATOMIC_RELAXED))
+            return {};
+        value = probe(unsigned(fd));
+        if (value == negative)
+            return {};
+        auto expected = negative;
+        if (!__atomic_compare_exchange_n(&slot, &expected, value, false, __ATOMIC_RELEASE,
+                                         __ATOMIC_RELAXED))
+            return {};
+        return decode(value);
+    }
+
+    /// A readiness probe never enrolls an FD or caches a negative result.
+    Binding cached(int fd) {
+        if (fd < 0)
+            return {};
+        if (unsigned(fd) >= descriptors)
+            return sparse(unsigned(fd), false);
+        return decode(__atomic_load_n(&dense_[fd], __ATOMIC_ACQUIRE));
     }
 
     void reset(int fd) {
-        for (auto& cache : caches_) {
-            if (fd < 0) {
-                for (auto& bits : cache.attempted)
-                    __atomic_store_n(&bits, 0u, __ATOMIC_RELAXED);
-                for (auto& entry : cache.tagged)
-                    __atomic_store_n(&entry.dirty, 1u, __ATOMIC_RELAXED);
-            } else if (unsigned(fd) < descriptors) {
-                __atomic_fetch_and(&cache.attempted[unsigned(fd) / 32],
-                                   ~(uint32_t(1) << (unsigned(fd) % 32)), __ATOMIC_RELAXED);
-            } else
-                __atomic_store_n(&tagged(cache, unsigned(fd)).dirty, 1u, __ATOMIC_RELAXED);
-        }
+        if (fd < 0) {
+            for (auto& slot : dense_)
+                __atomic_store_n(&slot, uintptr_t(0), __ATOMIC_RELAXED);
+            for (auto& entry : slots_)
+                __atomic_store_n(&entry.dirty, 1u, __ATOMIC_RELAXED);
+        } else if (unsigned(fd) < descriptors)
+            __atomic_store_n(&dense_[fd], uintptr_t(0), __ATOMIC_RELAXED);
+        else
+            __atomic_store_n(&tagged(unsigned(fd)).dirty, 1u, __ATOMIC_RELAXED);
     }
 
-    Result invoke(const Adapter* const (&adapters)[Count], int fd, void* output, const void* input,
-                  size_t bytes, bool writing) {
+    Result invoke(int fd, void* output, const void* input, size_t bytes, bool writing) {
         if (fd < 0 || !bytes || bytes > INT64_MAX)
             return {};
-        for (unsigned i = 0; i < Count; ++i) {
-            const auto& adapter = *adapters[i];
-            if (writing ? !adapter.write : !adapter.read)
-                continue;
-            auto* control = connection(i, unsigned(fd), adapter);
-            if (!control)
-                continue;
-            const auto result = writing ? adapter.write(control, input, bytes)
-                                        : adapter.read(control, output, bytes);
-            ///< After selecting an enrolled backend, fallback goes to the native
-            // operation, never to a second independently probed service.
-            switch (result.state) {
-            case State::not_submitted:
-            case State::rejected_without_effects:
-                return result.value == 0 ? result : Result::unknown();
-            case State::completed:
-                return result.value >= -4095 &&
-                               (result.value < 0 || uint64_t(result.value) <= bytes)
-                           ? result
-                           : Result::unknown();
-            case State::unknown:
-                return Result::unknown();
-            }
-            return Result::unknown();
+        const auto link = binding(fd);
+        if (!link.control)
+            return {};
+        const auto& adapter = *link.adapter;
+        const auto result = writing ? adapter.write(link.control, input, bytes)
+                                    : adapter.read(link.control, output, bytes);
+        // Only an explicit no-effect answer permits the native syscall.
+        switch (result.state) {
+        case State::not_submitted:
+        case State::rejected_without_effects:
+            return result.value == 0 ? result : Result::unknown();
+        case State::completed:
+            if (result.value >= -4095 && (result.value < 0 || uint64_t(result.value) <= bytes))
+                return result;
+            break;
+        case State::unknown:
+            break;
         }
-        return {};
+        return Result::unknown();
     }
 };
 

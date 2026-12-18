@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "dbus-qt-probe",
+  "package_version": "1",
+  "source": {"kind": "local", "path": "tests/ports/dbus/qt"},
+  "host_tools": ["make", "pkg-config"],
+  "build_system": "make",
+  "cxx": true,
+  "build_dependencies": ["qt6-base-dev=6.11.3", "libdbus-1-dev"],
+  "runtime_dependencies": ["libqt6dbus6=6.11.3", "dbus-probe", "libdbus-1-3"],
+  "install_files": [
+    {"from": "dbus-qt-probe", "to": "usr/bin/dbus-qt-probe", "mode": "755"}
+  ]
+}

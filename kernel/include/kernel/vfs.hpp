@@ -384,6 +384,9 @@ long open(Files& files, const Path& base, const char* path, unsigned flags,
 long close(Files& files, int descriptor);
 /// Ignore vacant slots and close each live descriptor in the inclusive range.
 void close_range(Files&, unsigned first, unsigned last);
+/// Set FD_CLOEXEC on open slots in the inclusive range. Does not close,
+/// withdraw bindings or change a different alias of an open description.
+void cloexec_range(Files&, unsigned first, unsigned last);
 long duplicate(Files& files, int fd, int minimum, int target, bool cloexec,
                bool fcntl_minimum = false);
 long fcntl(Files& files, int fd, int command, uint64_t value);

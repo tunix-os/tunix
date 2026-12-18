@@ -5,12 +5,21 @@ umask 077
 runtime=$(mktemp -d /tmp/wayland-session.XXXXXXXX)
 export XDG_RUNTIME_DIR="$runtime" WAYLAND_DISPLAY=wayland-0
 cleanup() {
+    if [ -n "${bus_supervisor-}" ]; then
+        stop_session_bus
+    fi
     rm -f -- "$runtime/wayland-0" "$runtime/wayland-0.lock"
     # These logs and live instance links belong to this private session.
     rm -rf -- "$runtime/quickshell"
     rmdir "$runtime" 2>/dev/null || :
 }
+unset bus_supervisor
 trap cleanup EXIT
+if [ -r /usr/libexec/dbus-user-session ]; then
+    export XDG_CURRENT_DESKTOP=TVVT XDG_SESSION_TYPE=wayland
+    . /usr/libexec/dbus-user-session
+    start_session_bus || echo "startwayland: private D-Bus unavailable, continuing" >&2
+fi
 # The terminal package may be upgraded before the optional desktop package.
 desktop=/usr/bin/tvvt-wc
 [ -x "$desktop" ] || desktop=/usr/bin/tunix-desktop

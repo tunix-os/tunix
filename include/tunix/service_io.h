@@ -33,7 +33,12 @@ enum {
     TU_INTERFACE_TERMINAL = 1,
     TU_INTERFACE_STREAM = 2,
     TU_INTERFACE_NETWORK_V1 = 3, ///< Retired per-socket layout; enrollment returns ENOTSUP.
-    TU_INTERFACE_NETWORK = 4     ///< Grouped owner lanes with explicit member identities.
+    TU_INTERFACE_NETWORK = 4,    ///< Grouped owner lanes with explicit member identities.
+    TU_INTERFACE_UNIX = 5,       ///< Negotiated pathname streams, see tunix/socket_options.h.
+    /** ENROLL only. Select a built-in protocol by descriptor in one call.
+     * The result names the actual interface to use for later operations.
+     * Returns ENOTSUP when the descriptor has no eligible direct provider. */
+    TU_INTERFACE_FD = 6
 };
 
 /** Version-1 operation record; initialize all reserved and unused fields to zero. */

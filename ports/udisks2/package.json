@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "udisks2",
+  "package_version": "1.0+tunix1",
+  "source": {"kind": "local", "path": "userspace/compat/udisks"},
+  "host_tools": ["make", "pkg-config", "gdbus-codegen", "install", "ln"],
+  "build_system": "make",
+  "build_dependencies": ["libglib2.0-dev"],
+  "runtime_dependencies": ["libglib2.0-0t64", "dbus"]
+}

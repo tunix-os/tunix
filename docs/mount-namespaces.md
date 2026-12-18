@@ -47,10 +47,16 @@ selected membership survives exec. Creating a view grants no device, storage,
 service-image or general mount-management authority.
 
 Entry prepares a replacement context, takes the process image gate and requires
-exactly one actual kernel task, including retiring tasks and hidden libc helpers.
-Libc retires its reaper and restarts it lazily; it never stops application siblings.
-Live siblings or unknown raw clones yield EBUSY. Entry keeps the caller's umask and
-credentials. Confined processes cannot create/enter views to recover pathname
+exactly one actual kernel task. Libc joins its hidden helper and restarts it on
+demand. Mount and network context changes share the same retirement check.
+
+| Other task | Result |
+| --- | --- |
+| Linked application thread or raw clone | Return EBUSY immediately. |
+| Already unlinked, finishing its final futex wake | Park on the process event queue until the task count reaches one. |
+| No other task | Proceed immediately. |
+
+Entry keeps the caller's umask and credentials. Confined processes cannot create/enter views to recover pathname
 access, and signed roles cannot change their controlled launch view.
 
 | Request | Effect on the filesystem view |

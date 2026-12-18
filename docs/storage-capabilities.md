@@ -96,7 +96,7 @@ The broker has no ambient device, mount, MMIO, DMA or process-launch authority.
 Clients inherit a discovery directory through `TUNIX_STORAGE_FD`; this permits
 connecting, not opening a disk without authorization.
 
-For each request, the kernel makes a leaf descriptor containing the accepted
+For a storage administration request, the kernel makes a leaf descriptor containing the accepted
 caller's stamped principal and the broker's exact process/image incarnation.
 It holds values, not an endpoint reference. The broker transfers this proof over
 its init-delegated, process-bound user-srv connection. The account service checks
@@ -120,6 +120,37 @@ perform control requests only. Issued data descriptors use
 the kernel directly, without per-IO broker calls. On account-provider replacement,
 init restarts the broker with a fresh delegated dependency; old discovery
 connections cannot silently authorize through an unrelated incarnation.
+
+### Interactive removable media
+
+An ordinary user can request one operation on a ready USB partition from
+the [TVVT dashboard](tvvt-shell.md#desktop-services) or a compatible
+[D-Bus client](desktop-bus.md#storage-objects-and-permissions). This path is
+independent of the raw administration masks.
+
+| `removable` in `/etc/storage-srv.conf` | New mounts | Unmount |
+| --- | --- | --- |
+| `0` | Disabled | An existing personal attachment |
+| `1` | Read-only | An existing personal attachment |
+| `2` (default) | Read-only or explicitly writable | An existing personal attachment |
+
+1. The bridge uses the bus-authenticated UID to find a desktop agent. The
+   panel forwards a request through its private compositor connection.
+2. The compositor asks `storage-srv` for a one-use ticket. The kernel checks
+   the accepted peer, active physical seat, login, process image, mount
+   namespace, broker incarnation and partition lifetime.
+3. The compositor formats its own prompt from the device record. **Alt+Y**
+   approves after presentation. **Escape** dismisses it. A worker handles
+   broker and filesystem calls without blocking the display loop.
+4. `TU_MOUNT_MEDIA` consumes the ticket. The kernel derives the source and
+   filesystem type, revalidates the seat, broker and current volume and uses
+   `/run/media/<uid>/<device-id>` under the login's private directory.
+
+Mounts always carry `nodev,nosuid,noexec` and default to `ro`. A symlink
+cannot redirect the leaf. Unmount requires the exact personal attachment and
+uses normal busy checks and writeback. The ticket supplies neither raw device
+access nor general mount authority. Cancellation after submission cannot
+roll back a completed operation. Check the mount list before retrying.
 
 ### Selecting a disk or partition
 

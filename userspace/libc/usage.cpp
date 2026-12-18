@@ -85,6 +85,10 @@ extern "C" long sysconf(int name) {
         return 100;
     case _SC_PAGESIZE:
         return 4096;
+    case _SC_GETPW_R_SIZE_MAX:
+    case _SC_GETGR_R_SIZE_MAX:
+        // Initial scratch space only. Retry a larger account record on ERANGE.
+        return 1024;
     case _SC_HOST_NAME_MAX:
         return HOST_NAME_MAX;
     case _SC_THREAD_ATTR_STACKSIZE:

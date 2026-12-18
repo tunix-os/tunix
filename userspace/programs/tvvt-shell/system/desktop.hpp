@@ -10,6 +10,8 @@
 
 namespace tunix::shell {
 
+class Media;
+
 /**
  * Session control and compositor-published workspaces on Qt's own connection.
  *
@@ -23,6 +25,7 @@ class Desktop : public QAbstractListModel {
     QML_SINGLETON
     Q_PROPERTY(bool panel READ panel NOTIFY panelChanged)
     Q_PROPERTY(QVariantList monitors READ monitors NOTIFY monitorsChanged)
+    Q_PROPERTY(QVariantList volumes READ volumes NOTIFY volumesChanged)
     Q_PROPERTY(int count READ count NOTIFY countChanged)
     Q_PROPERTY(QColor accent READ accent NOTIFY accentChanged)
     Q_PROPERTY(QColor accentInk READ accentInk NOTIFY accentChanged)
@@ -57,6 +60,14 @@ public:
     QVariant data(const QModelIndex& index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
+    /// Removable filesystems from the system bus. The object path is valid
+    /// only for the current attachment. No raw storage handle crosses Qt.
+    QVariantList volumes() const;
+
+    /// Request an interactive operation on a published path. Completion or
+    /// refusal is reported through mediaMessage. Never retry automatically.
+    Q_INVOKABLE void requestVolume(const QString& path, const QString& operation);
+
     /// Send a named compositor action. True means queued. Await actionFinished.
     Q_INVOKABLE bool action(const QString& name, const QString& argument = {});
 
@@ -65,6 +76,8 @@ public:
 
 signals:
     void panelChanged();
+    void volumesChanged();
+    void mediaMessage(const QString& message);
     void monitorsChanged();
     void countChanged();
     void accentChanged();
@@ -72,8 +85,18 @@ signals:
     /// One ordered result per submitted action. Zero means success.
     void actionFinished(const QString& name, int error);
 
+private slots:
+    void sessionBusLost();
+
 private:
     friend class OutputWorkspaces;
+    friend class Media;
+    int sessionRetryMs_ = 0; ///< Zero while healthy. Only one broker probe can be pending.
+    void retrySessionBus();
+
+    std::unique_ptr<Media> media_;
+    void confirmMedia(quint32 cookie, quint64 id, const QString& operation, quint64 attachment);
+    void cancelMedia(quint32 cookie);
 
     enum Role { Id = Qt::UserRole, Name, Ordinal, Active, Urgent, Hidden, CanActivate, Outputs };
 

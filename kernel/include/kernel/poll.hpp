@@ -24,6 +24,9 @@ struct PollLink {
     /// Optional persistent observer. Called under the source lock.
     void (*callback)(void*) = nullptr;
     void* context = nullptr;
+    // Read and write are the only transitions that data publication can
+    // produce. Error, hangup and retirement always notify from the kernel.
+    unsigned interest = ~0u;
 };
 
 // Source -> wait queue -> thread -> run queue. Consumers never hold a wait
@@ -34,15 +37,24 @@ public:
     void unsubscribe(PollLink& link);
     void notify();
 
-    /// Trusted provider hook, configured before publication; backing outlives links.
-    void waiter_counter(uint32_t* count) {
-        shared_waiters_ = count;
+    /// Counters are kernel-owned, pinned through detach and read-only to
+    /// peers. Installation also accounts for links subscribed before connect.
+    void waiter_counters(uint32_t* readable, uint32_t* writable);
+
+    /// A device or PTY may expose a single level for all subscriptions.
+    void waiter_counter(uint32_t* counter) {
+        waiter_counters(counter, counter);
     }
+
+    /// Arm before rechecking a persistent watch. A queued callback already
+    /// guarantees a recheck, so another peer notification would be redundant.
+    void interest(PollLink& link, unsigned events);
 
 private:
     SpinLock lock_;
     PollLink* head_ = nullptr;
-    uint32_t* shared_waiters_ = nullptr;
+    uint32_t *readable_ = nullptr, *writable_ = nullptr;
+    void adjust_interest(unsigned before, unsigned after);
 };
 
 long poll(uintptr_t address, uint64_t count, int timeout);

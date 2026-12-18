@@ -354,7 +354,7 @@ Result scalar(void* binding, void* data, size_t bytes, bool sending) {
 }
 
 const Adapter socket_adapter{
-    Shared::enroll,
+    Wire::interface, Shared::activate,
     [](void* p) { return Shared::opened(static_cast<tunix_service_control_page*>(p)); },
     [](void* p, void* data, size_t bytes) { return scalar(p, data, bytes, false); },
     [](void* p, const void* data, size_t bytes) {
@@ -364,12 +364,15 @@ const Adapter socket_adapter{
 Result socket_message(int fd, msghdr* message, unsigned flags, bool sending,
                       socklen_t* address_length, bool descriptor_io) {
     const int saved = errno;
-    auto* binding = socket_binding(fd);
-    const auto result =
-        binding ? transfer(binding, message, flags, sending, address_length, descriptor_io)
-                : Result{};
+    const auto link = binding(fd);
+    Result result;
+    if (link.adapter == &local_adapter && !address_length)
+        result = local_message(link.control, message, flags, sending);
+    else if (link.adapter == &socket_adapter)
+        result = transfer(link.control, message, flags, sending, address_length, descriptor_io);
 #if TUNIX_NETWORK_BENCHMARK
-    if (result.state == State::completed && result.value >= 0) ++benchmark_direct;
+    if (link.adapter == &socket_adapter && result.state == State::completed && result.value >= 0)
+        ++benchmark_direct;
 #endif
     errno = saved;
     return result;

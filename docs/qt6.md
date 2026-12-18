@@ -1,21 +1,24 @@
 # Qt 6 and native QML {#qt6_port}
 
 Tunix packages Qt 6.11.3 and Quickshell 0.3.2 as native applications and
-libraries. See the [panel guide](tvvt-shell.md) to start a session. The guest
-does not need a Linux compatibility mount, a Linux service manager or D-Bus.
+libraries. See the [panel guide](tvvt-shell.md) to start a session. QtDBus
+uses the [Tunix D-Bus packages](desktop-bus.md) for desktop services. Neither
+a Linux compatibility mount nor a Linux service manager is required.
 
 ## Cross build
 
 | Input | Where it runs | Purpose |
 | --- | --- | --- |
-| Qt Base, Shader Tools and Declarative generators | Build host | `moc`, `uic`, `rcc`, `qtwaylandscanner`, `qsb`, QML type registration, import scanning and ahead-of-time compilation |
-| Qt Base and SVG | Tunix | Core, Concurrent, Network, Test, GUI, Widgets, OpenGL, Wayland QPA, TLS and image plugins |
+| Qt Base, Shader Tools and Declarative generators | Build host | `moc`, `uic`, `rcc`, `qtwaylandscanner`, `qdbusxml2cpp`, `qdbuscpp2xml`, `qsb`, QML type registration, import scanning and ahead-of-time compilation |
+| Qt Base and SVG | Tunix | Core, Concurrent, Network, DBus, Test, GUI, Widgets, OpenGL, Wayland QPA, TLS and image plugins |
 | Qt Shader Tools and Declarative | Tunix | QML and JavaScript, Qt Quick, Controls, Shapes, layouts, effects and QML imports |
 | Quickshell | Tunix | Wayland panels, popup surfaces, task models, subprocesses and instance IPC |
 | `qml6-module-tunix-system` and `tvvt-shell` | Tunix | Native models and the packaged TVVT layouts |
 
 Use the [host build prerequisites](ports.md#wayland-packages), CMake, Ninja,
-a C++20 host compiler and the [GNU target runtime](native-toolchain.md).
+a C++20 host compiler, host `libdbus-1-dev` and the
+[GNU target runtime](native-toolchain.md). The host Qt tools link to the
+host D-Bus library. The target uses the separately packaged Tunix build.
 The Tunix build of `libstdc++6` must be at least `0:15.2.0-2`. That revision
 uses the same monotonic clock as pthread deadlines. If an older checkout
 has only pre-change compiler products, refresh the packages or regenerate

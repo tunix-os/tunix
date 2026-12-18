@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "name": "libudev",
+  "package_name": "libudev1",
+  "package_version": "1.0",
+  "source": {"kind": "local", "path": "userspace/compat/udev"},
+  "host_tools": ["make", "install", "ln"],
+  "build_system": "make",
+  "cxx": true,
+  "subpackages": {
+    "libudev-dev": {
+      "paths": ["usr/lib/libudev.so", "usr/lib/pkgconfig/libudev.pc", "usr/include/libudev.h"],
+      "runtime_dependencies": ["libudev1=1.0"]
+    }
+  }
+}

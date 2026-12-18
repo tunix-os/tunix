@@ -1,0 +1,35 @@
+#!/bin/sh
+# Sourced by the graphical session launcher. Each login owns its own runsv
+# state in its newly created private runtime directory, even for the same uid.
+start_session_bus() {
+    unset DBUS_SESSION_BUS_ADDRESS DBUS_SESSION_BUS_PID DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE
+    bus_dir=$XDG_RUNTIME_DIR/dbus-session
+    mkdir -m 700 "$bus_dir" || return 1
+    ln -s /usr/libexec/dbus-session-run "$bus_dir/run" || { rmdir "$bus_dir"; return 1; }
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+    /usr/bin/runsv "$bus_dir" </dev/null &
+    bus_supervisor=$!
+    # The first panel should be able to own names immediately. Bound startup
+    # only. The supervisor itself parks in poll and retries failed children.
+    retries=50
+    until [ -S "$XDG_RUNTIME_DIR/bus" ] &&
+        dbus-send --session --reply-timeout=500 --print-reply --dest=org.freedesktop.DBus \
+            / org.freedesktop.DBus.GetId >/dev/null 2>&1; do
+        if [ "$retries" -eq 0 ] || ! kill -0 "$bus_supervisor" 2>/dev/null; then
+            return 1
+        fi
+        retries=$((retries - 1))
+        sleep 0.02 || return 1
+    done
+}
+
+stop_session_bus() {
+    [ -n "${bus_supervisor-}" ] || return 0
+    /usr/bin/sv -w 2 force-shutdown "$bus_dir" >/dev/null 2>&1 ||
+        kill -TERM "$bus_supervisor" 2>/dev/null || :
+    wait "$bus_supervisor" || :
+    rm -f -- "$XDG_RUNTIME_DIR/bus"
+    # Upstream creates the activation search directory even when empty.
+    rm -rf -- "$bus_dir" "$XDG_RUNTIME_DIR/dbus-1"
+    unset bus_supervisor
+}

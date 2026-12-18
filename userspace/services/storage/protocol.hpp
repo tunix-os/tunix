@@ -19,6 +19,14 @@ inline bool valid(const tunix_storage_service_request& r, uint64_t next, unsigne
         if (r.password[at++])
             return false;
     if (r.operation == TU_STORAGE_BROKER_OPEN) {
+        if (r.kind == TU_STORAGE_BROKER_MEDIA) {
+            if (descriptors || !r.device || r.password[0] || r.partition || r.sectors ||
+                r.slots[0] || r.slots[1])
+                return false;
+            return r.first ? !r.access
+                           : (r.access == TU_STORAGE_READ ||
+                              r.access == (TU_STORAGE_READ | TU_STORAGE_WRITE));
+        }
         if (r.kind == TU_STORAGE_BROKER_UUID_DATA || r.kind == TU_STORAGE_BROKER_LABEL_DATA ||
             r.kind == TU_STORAGE_BROKER_PARTUUID_DATA) {
             const bool label = r.kind == TU_STORAGE_BROKER_LABEL_DATA;

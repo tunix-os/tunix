@@ -1,0 +1,553 @@
+Use the native epoll ABI, verified socket credentials and direct streams.
+Keep the wire, authentication and optional descriptor control upstream.
+
+--- a/bus/connection.c
++++ b/bus/connection.c
+@@ -118,6 +118,7 @@
+ #endif
+   int n_pending_unix_fds;
+   DBusTimeout *pending_unix_fds_timeout;
++  DBusLoopDeadline *pending_fd_deadline;
+ 
+   /** non-NULL if and only if this is a monitor */
+   DBusList *link_in_monitors;
+@@ -327,8 +328,8 @@
+ 
+   if (d->pending_unix_fds_timeout)
+     {
+-      _dbus_loop_remove_timeout (bus_context_get_loop (d->connections->context),
+-                                 d->pending_unix_fds_timeout);
++      _dbus_loop_deadline_free (d->pending_fd_deadline);
++      d->pending_fd_deadline = NULL;
+       _dbus_timeout_unref (d->pending_unix_fds_timeout);
+     }
+   d->pending_unix_fds_timeout = NULL;
+@@ -734,13 +735,13 @@
+ 
+   if (n_pending_unix_fds_old == 0 && n_pending_unix_fds_new > 0)
+     {
+-      _dbus_timeout_restart (d->pending_unix_fds_timeout,
++      _dbus_loop_deadline_set (d->pending_fd_deadline,
+               bus_context_get_pending_fd_timeout (d->connections->context));
+     }
+ 
+   if (n_pending_unix_fds_old > 0 && n_pending_unix_fds_new == 0)
+     {
+-      _dbus_timeout_disable (d->pending_unix_fds_timeout);
++      _dbus_loop_deadline_set (d->pending_fd_deadline, -1);
+     }
+ 
+ 
+@@ -876,9 +877,9 @@
+   if (d->pending_unix_fds_timeout == NULL)
+     goto oom;
+ 
+-  _dbus_timeout_disable (d->pending_unix_fds_timeout);
+-  if (!_dbus_loop_add_timeout (bus_context_get_loop (connections->context),
+-                               d->pending_unix_fds_timeout))
++  d->pending_fd_deadline = _dbus_loop_deadline_new (bus_context_get_loop (connections->context),
++                                                    d->pending_unix_fds_timeout);
++  if (d->pending_fd_deadline == NULL)
+     goto oom;
+ 
+   _dbus_connection_set_pending_fds_function (connection,
+@@ -938,6 +939,8 @@
+       dbus_connection_set_dispatch_status_function (connection,
+                                                     NULL, NULL, NULL);
+ 
++      _dbus_loop_deadline_free (d->pending_fd_deadline);
++      d->pending_fd_deadline = NULL;
+       if (d->pending_unix_fds_timeout)
+         _dbus_timeout_unref (d->pending_unix_fds_timeout);
+ 
+--- a/bus/system.conf.in
++++ b/bus/system.conf.in
+@@ -20,17 +20,13 @@
+   <!-- Fork into daemon mode -->
+   <fork/>
+ 
+-  <!-- We use system service launching using a helper -->
+-  <standard_system_servicedirs/>
+-
+-  <!-- This is a setuid helper that is used to launch system services -->
+-  <servicehelper>@DBUS_LIBEXECDIR@/dbus-daemon-launch-helper</servicehelper>
++  <!-- Privileged services have independent runit jobs. The bus never
++       runs an application under an identity chosen by a service file. -->
+ 
+   <!-- Write a pid file -->
+   <pidfile>@DBUS_SYSTEM_PID_FILE@</pidfile>
+ 
+-  <!-- Enable logging to syslog -->
+-  <syslog/>
++  <!-- The supervisor captures diagnostics on stderr. -->
+ 
+   <!-- Only allow socket-credentials-based authentication -->
+   <auth>EXTERNAL</auth>
+--- a/dbus/Version.in
++++ b/dbus/Version.in
+@@ -1,10 +1,7 @@
+-LIBDBUS_1_@SOVERSION@ {
++{
+   global:
+     dbus_*;
++    _dbus_*;
+   local:
+     *;
+ };
+-LIBDBUS_PRIVATE_@DBUS_VERSION@ {
+-  global:
+-    _dbus_*;
+-};
+--- a/dbus/dbus-mainloop.c
++++ b/dbus/dbus-mainloop.c
+@@ -63,6 +63,71 @@
+ 
+ #define TIMEOUT_CALLBACK(callback) ((TimeoutCallback*)callback)
+ 
++/* A DBusLoop normally visits every timeout (even a disabled one)
++ * before and after poll. Idle connections have no pending fd obligation.
++ * Reserve the node during admission, and link it only for the interval
++ * during which an incomplete message owns descriptors. No allocation or
++ * failure path is permitted when a message first supplies an fd. */
++struct DBusLoopDeadline
++{
++  DBusLoop *loop;
++  TimeoutCallback callback;
++  DBusList link;
++};
++
++DBusLoopDeadline *
++_dbus_loop_deadline_new (DBusLoop *loop, DBusTimeout *timeout)
++{
++  DBusLoopDeadline *deadline = dbus_new0 (DBusLoopDeadline, 1);
++
++  if (deadline == NULL)
++    return NULL;
++
++  deadline->loop = loop;
++  deadline->callback.timeout = timeout;
++  deadline->link.data = &deadline->callback;
++  _dbus_timeout_disable (timeout);
++  return deadline;
++}
++
++void
++_dbus_loop_deadline_set (DBusLoopDeadline *deadline, int interval)
++{
++  DBusLoop *loop = deadline->loop;
++  DBusTimeout *timeout = deadline->callback.timeout;
++  dbus_bool_t armed = dbus_timeout_get_enabled (timeout);
++
++  if (interval < 0)
++    {
++      if (!armed)
++        return;
++
++      _dbus_timeout_disable (timeout);
++      _dbus_list_unlink (&loop->timeouts, &deadline->link);
++      loop->timeout_count--;
++    }
++  else
++    {
++      _dbus_timeout_restart (timeout, interval);
++      if (armed)
++        return;
++
++      _dbus_list_append_link (&loop->timeouts, &deadline->link);
++      loop->timeout_count++;
++    }
++  loop->callback_list_serial++;
++}
++
++void
++_dbus_loop_deadline_free (DBusLoopDeadline *deadline)
++{
++  if (deadline != NULL)
++    {
++      _dbus_loop_deadline_set (deadline, -1);
++      dbus_free (deadline);
++    }
++}
++
+ static TimeoutCallback*
+ timeout_callback_new (DBusTimeout         *timeout)
+ {
+@@ -728,14 +793,19 @@
+       link = _dbus_list_get_first_link (&loop->timeouts);
+       while (link != NULL)
+         {
+-          DBusList *next = _dbus_list_get_next_link (&loop->timeouts, link);
+-          TimeoutCallback *tcb = link->data;
+-
++          DBusList *next;
++          TimeoutCallback *tcb;
++
++          /* A callback may have retired a connection, including its
++           * embedded deadline link. Validate before following next. */
+           if (initial_serial != loop->callback_list_serial)
+             goto next_iteration;
+ 
+           if (loop->depth != orig_depth)
+             goto next_iteration;
++
++          next = _dbus_list_get_next_link (&loop->timeouts, link);
++          tcb = link->data;
+ 
+           if (dbus_timeout_get_enabled (tcb->timeout))
+             {
+--- a/dbus/dbus-mainloop.h
++++ b/dbus/dbus-mainloop.h
+@@ -31,6 +31,14 @@
+ #include <dbus/dbus.h>
+ 
+ typedef struct DBusLoop DBusLoop;
++typedef struct DBusLoopDeadline DBusLoopDeadline;
++
++/* Prepaid private timer for an intermittent broker obligation. */
++DBusLoopDeadline *_dbus_loop_deadline_new     (DBusLoop *loop,
++                                               DBusTimeout *timeout);
++void              _dbus_loop_deadline_set     (DBusLoopDeadline *deadline,
++                                               int interval);
++void              _dbus_loop_deadline_free    (DBusLoopDeadline *deadline);
+ 
+ typedef dbus_bool_t (* DBusWatchFunction)   (DBusWatch     *watch,
+                                              unsigned int   condition,
+--- a/dbus/dbus-message-internal.h
++++ b/dbus/dbus-message-internal.h
+@@ -105,6 +105,8 @@
+ DBUS_PRIVATE_EXPORT
+ dbus_bool_t _dbus_message_remove_unknown_fields (DBusMessage  *message);
+ 
++void               _dbus_message_cache_hint                   (int hint);
++
+ DBUS_PRIVATE_EXPORT
+ DBusMessageLoader* _dbus_message_loader_new                   (void);
+ DBUS_PRIVATE_EXPORT
+--- a/dbus/dbus-message.c
++++ b/dbus/dbus-message.c
+@@ -505,7 +505,7 @@
+  */
+ 
+ /** Avoid caching huge messages */
+-#define MAX_MESSAGE_SIZE_TO_CACHE 10 * _DBUS_ONE_KILOBYTE
++#define MAX_MESSAGE_SIZE_TO_CACHE (10 * _DBUS_ONE_KILOBYTE)
+ 
+ /** Avoid caching too many messages */
+ #define MAX_MESSAGE_CACHE_SIZE    5
+@@ -515,6 +515,90 @@
+ static int message_cache_count = 0;
+ static dbus_bool_t message_cache_shutdown_registered = FALSE;
+ 
++/* Tunix maps large mallocs independently. Recycle large bodies in the
++ * existing process cache, and exchange one empty staging buffer among all
++ * loaders. Never leave a bulk allocation at each idle connection.
++ *
++ * Budget each pool for a socket window each way, allowing for DBusString's
++ * geometric growth. Cap both pools together at one protocol-maximum frame.
++ * This is a retention policy only, never a wire limit or a preallocation. */
++static size_t bulk_budget;
++static DBusString bulk_spare;
++static dbus_bool_t have_spare;
++
++void
++_dbus_message_cache_hint (int hint)
++{
++  size_t bytes = 4u * (size_t) MIN (hint, DBUS_MAXIMUM_MESSAGE_LENGTH / 8);
++
++  if (_DBUS_LOCK (message_cache))
++    {
++      bulk_budget = MAX (bytes, bulk_budget);
++      _DBUS_UNLOCK (message_cache);
++    }
++}
++
++static size_t
++cache_bytes (DBusMessage *message)
++{
++  return (size_t) _dbus_string_get_allocated_size (&message->body) +
++         _dbus_string_get_allocated_size (&message->header.data);
++}
++
++static dbus_bool_t
++cache_fits (DBusMessage *message)
++{
++  size_t bytes = cache_bytes (message);
++  int i;
++
++  if (bytes <= MAX_MESSAGE_SIZE_TO_CACHE)
++    return TRUE;
++
++  for (i = 0; i < MAX_MESSAGE_CACHE_SIZE; i++)
++    if (message_cache[i] != NULL)
++      bytes += cache_bytes (message_cache[i]);
++
++  return bytes <= bulk_budget;
++}
++
++/* A loan copies only the small prefix of an already-started frame. Return
++ * storage only after the loader has dequeued every byte. Swapping entire
++ * strings preserves alignment and never aliases a delivered message. */
++static void
++exchange_buffer (DBusString *data, dbus_bool_t borrow)
++{
++  const int size = _dbus_string_get_allocated_size (data);
++  DBusString tmp;
++
++  if (!_DBUS_LOCK (message_cache))
++    return;
++
++  if (!message_cache_shutdown_registered || !_dbus_enable_message_cache ())
++    goto out;
++
++  if (borrow)
++    {
++      if (!have_spare || _dbus_string_get_allocated_size (&bulk_spare) <= size ||
++          !_dbus_string_copy (data, 0, &bulk_spare, 0))
++        goto out;
++      _dbus_string_set_length (data, 0);
++    }
++  else
++    {
++      if ((size_t) size > bulk_budget ||
++          (have_spare && _dbus_string_get_allocated_size (&bulk_spare) >= size))
++        goto out;
++      if (!have_spare && !_dbus_string_init (&bulk_spare))
++        goto out;
++      have_spare = TRUE;
++    }
++  tmp = *data;
++  *data = bulk_spare;
++  bulk_spare = tmp;
++ out:
++  _DBUS_UNLOCK (message_cache);
++}
++
+ static void
+ dbus_message_cache_shutdown (void *data)
+ {
+@@ -535,6 +619,10 @@
+ 
+   message_cache_count = 0;
+   message_cache_shutdown_registered = FALSE;
++  if (have_spare)
++    _dbus_string_free (&bulk_spare);
++  have_spare = FALSE;
++  bulk_budget = 0;
+ 
+   _DBUS_UNLOCK (message_cache);
+ }
+@@ -701,9 +789,7 @@
+   if (!_dbus_enable_message_cache ())
+     goto out;
+ 
+-  if ((_dbus_string_get_length (&message->header.data) +
+-       _dbus_string_get_length (&message->body)) >
+-      MAX_MESSAGE_SIZE_TO_CACHE)
++  if (!cache_fits (message))
+     goto out;
+ 
+   if (message_cache_count >= MAX_MESSAGE_CACHE_SIZE)
+@@ -4299,6 +4385,9 @@
+ {
+   _dbus_assert (!loader->buffer_outstanding);
+ 
++  if (_dbus_string_get_length (&loader->data) >= 2048 &&
++      _dbus_string_get_allocated_size (&loader->data) < MAX_MESSAGE_SIZE_TO_CACHE)
++    exchange_buffer (&loader->data, TRUE);
+   *buffer = &loader->data;
+ 
+   loader->buffer_outstanding = TRUE;
+@@ -4663,7 +4752,11 @@
+ 
+   _dbus_string_delete (&loader->data, 0, header_len + body_len);
+ 
+-  /* don't waste more than 2k of memory */
++  if (_dbus_string_get_length (&loader->data) == 0 &&
++      _dbus_string_get_allocated_size (&loader->data) > MAX_MESSAGE_SIZE_TO_CACHE)
++    exchange_buffer (&loader->data, FALSE);
++
++  /* Keep upstream's 2k idle slack even after a bulk read. */
+   _dbus_string_compact (&loader->data, 2048);
+ 
+   _dbus_assert (_dbus_string_get_length (&message->header.data) == header_len);
+--- a/dbus/dbus-pollable-set-epoll.c
++++ b/dbus/dbus-pollable-set-epoll.c
+@@ -30,7 +30,7 @@
+ #include <dbus/dbus-internals.h>
+ #include <dbus/dbus-sysdeps.h>
+ 
+-#ifndef __linux__
++#if !defined(__linux__) && !defined(__tunix__)
+ # error This file is for Linux epoll(4)
+ #endif
+ 
+--- a/dbus/dbus-sysdeps-pthread.c
++++ b/dbus/dbus-sysdeps-pthread.c
+@@ -29,6 +29,7 @@
+ #include "dbus-threads.h"
+ 
+ #include <sys/time.h>
++#include <time.h>
+ #include <pthread.h>
+ #include <stdio.h>
+ #include <string.h>
+--- a/dbus/dbus-sysdeps-unix.c
++++ b/dbus/dbus-sysdeps-unix.c
+@@ -1297,6 +1297,18 @@
+       _dbus_close (listen_fd, NULL);
+       return s;
+     }
++
++#ifdef SO_TUNIX_DIRECT_IO
++  /* Same path, peer credentials and EXTERNAL handshake in both modes.
++   * Enrollment is opportunistic even if this option succeeds. */
++  if (_dbus_getenv ("DBUS_TUNIX_MEDIATED") == NULL)
++    {
++      const int direct = 1;
++      if (setsockopt (listen_fd, SOL_SOCKET, SO_TUNIX_DIRECT_IO,
++                      &direct, sizeof (direct)) != 0)
++        _dbus_verbose ("Using mediated local socket: %s", _dbus_strerror (errno));
++    }
++#endif
+ 
+   if (listen (listen_fd, SOMAXCONN /* backlog */) < 0)
+     {
+--- a/dbus/dbus-sysdeps-util-unix.c
++++ b/dbus/dbus-sysdeps-util-unix.c
+@@ -25,6 +25,9 @@
+  */
+ 
+ #include <config.h>
++#ifdef __tunix__
++#include <tunix/internal/system_account.h>
++#endif
+ #include "dbus-sysdeps.h"
+ #include "dbus-sysdeps-unix.h"
+ #include "dbus-internals.h"
+@@ -347,6 +350,24 @@
+       return FALSE;
+     }
+ 
++#ifdef __tunix__
++  /* Refuse to run the packaged system daemon as a same-named login
++   * from an older installation. Never keep the supervisor's groups. */
++  if (strcmp (user, "messagebus") == 0 &&
++      !tunix_system_account_matches (user, uid, gid))
++    {
++      dbus_set_error_const (error, DBUS_ERROR_ACCESS_DENIED,
++                            "Conflicting local messagebus account");
++      return FALSE;
++    }
++
++  if (setgroups (0, NULL) < 0 && getgroups (0, NULL) != 0)
++    {
++      dbus_set_error_const (error, DBUS_ERROR_ACCESS_DENIED,
++                            "Unable to clear supplementary groups");
++      return FALSE;
++    }
++#else
+   /* setgroups() only works if we are a privileged process,
+    * so we don't return error on failure; the only possible
+    * failure is that we don't have perms to do it.
+@@ -358,6 +379,7 @@
+     _dbus_warn ("Failed to drop supplementary groups: %s",
+                 _dbus_strerror (errno));
+ 
++#endif
+   /* Set GID first, or the setuid may remove our permission
+    * to change the GID
+    */
+--- a/dbus/dbus-transport-socket.c
++++ b/dbus/dbus-transport-socket.c
+@@ -26,6 +26,9 @@
+ #include <config.h>
+ 
+ #include <stdio.h>
++#ifdef __tunix__
++#include <sys/socket.h>
++#endif
+ 
+ #include "dbus-internals.h"
+ #include "dbus-connection-internal.h"
+@@ -58,6 +61,9 @@
+   DBusWatch *read_watch;                /**< Watch for readability. */
+   DBusWatch *write_watch;               /**< Watch for writability. */
+ 
++#ifdef __tunix__
++  int bulk_read;                       /**< Local socket receive hint, bytes. */
++#endif
+   int max_bytes_read_per_iteration;     /**< To avoid blocking too long. */
+   int max_bytes_written_per_iteration;  /**< To avoid blocking too long. */
+ 
+@@ -843,6 +849,7 @@
+   else
+     {
+       int max_to_read = DBUS_MAXIMUM_MESSAGE_LENGTH;
++      int quantum = socket_transport->max_bytes_read_per_iteration;
+       dbus_bool_t may_read_unix_fds = TRUE;
+ 
+       _dbus_message_loader_get_buffer (transport->loader,
+@@ -850,8 +857,17 @@
+                                        &max_to_read,
+                                        &may_read_unix_fds);
+ 
+-      if (max_to_read > socket_transport->max_bytes_read_per_iteration)
+-        max_to_read = socket_transport->max_bytes_read_per_iteration;
++#ifdef __tunix__
++      /* Preserve upstream's small first read and per-turn fairness. For
++       * a partial frame, grow one read with observed buffered bytes. Never
++       * size a read from a claimed wire length, nor cross the loader's
++       * Unix FD boundary. After one such read, yield to other connections. */
++      if (_dbus_string_get_length (buffer) > quantum &&
++          socket_transport->bulk_read > quantum)
++        quantum = MIN (_dbus_string_get_length (buffer), socket_transport->bulk_read);
++#endif
++      if (max_to_read > quantum)
++        max_to_read = quantum;
+ 
+ #ifdef HAVE_UNIX_FD_PASSING
+       if (DBUS_TRANSPORT_CAN_SEND_UNIX_FD(transport) && may_read_unix_fds)
+@@ -1363,6 +1379,20 @@
+   /* These values should probably be tunable or something. */     
+   socket_transport->max_bytes_read_per_iteration = 2048;
+   socket_transport->max_bytes_written_per_iteration = 2048;
++#ifdef __tunix__
++  {
++    int hint;
++    socklen_t length = sizeof (hint);
++    socket_transport->bulk_read = 0;
++    if (_dbus_socket_can_pass_unix_fd (fd) &&
++        getsockopt (fd.fd, SOL_SOCKET, SO_RCVBUF, &hint, &length) == 0 &&
++        length == sizeof (hint) && hint > 0)
++      {
++        socket_transport->bulk_read = hint;
++        _dbus_message_cache_hint (hint);
++      }
++  }
++#endif
+   
+   return (DBusTransport*) socket_transport;
+ 
+--- a/test/disable-crash-handling.c
++++ b/test/disable-crash-handling.c
+@@ -89,7 +89,7 @@
+ void
+ _dbus_disable_crash_handling (void)
+ {
+-#ifdef HAVE_SETRLIMIT
++#if defined(HAVE_SETRLIMIT) && defined(RLIMIT_CORE)
+   /* No core dumps please, we know we crashed. */
+   struct rlimit r = { 0, };
+ 
+--- a/tools/dbus-print-message.c
++++ b/tools/dbus-print-message.c
+@@ -31,7 +31,9 @@
+ #include <sys/un.h>
+ #include <unistd.h>
+ #include <netinet/in.h>
++#ifndef __tunix__
+ #include <netinet/ip.h>
++#endif
+ #include <arpa/inet.h>
+ #endif
+ 

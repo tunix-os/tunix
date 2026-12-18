@@ -13,6 +13,9 @@ struct Process;
 namespace kernel::devtree {
 /// Boot after PCI discovery. Fails if the full inventory cannot be indexed.
 bool initialize();
+/// Copy a single live observation under the catalog lock. Callers still
+/// recheck the device generation before admission to any active operation.
+bool lookup(uint64_t id, tunix_device_record&);
 /// Look up a one-based PCI inventory record. Zero denotes an unknown parent.
 uint64_t pci_id(uint64_t record);
 /// Publish the default executable only after the provider has enrolled the device.
@@ -50,6 +53,8 @@ void raw_writer(const block::Device&, bool opening, unsigned partition = 0);
 void disk_removed(const block::Device&);
 /// Invalidate at the layout mutation boundary, even if a later write fails.
 void media_changed(const block::Device&);
+/// Tell watchers to refresh their own namespace. The ID and layout are unchanged.
+void mount_changed(const block::Device&, unsigned partition);
 
 /// Syscall and service lifecycle. Authorization belongs to the active image.
 long control(uintptr_t);

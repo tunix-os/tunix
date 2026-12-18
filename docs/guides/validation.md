@@ -20,5 +20,7 @@ hardware.
 
 ## Runtime and SDK qualification
 
+- @subpage dbus_validation "D-Bus and desktop qualification"
+
 - @subpage vm_compression_validation "Compressed paging qualification"
 - @subpage ports_validation "Ports and native SDK qualification"

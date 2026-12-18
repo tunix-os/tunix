@@ -1,4 +1,7 @@
 #include "../proc/user_internal.hpp"
+#include "media.hpp"
+#include <kernel/device_tree.hpp>
+#include <tunix/internal/device_names.hpp>
 #include <kernel/partition_media.hpp>
 #include <kernel/storage_control.hpp>
 #include <kernel/block_observation.hpp>
@@ -11,6 +14,7 @@
 #include <kernel/thread.hpp>
 #include <kernel/debug.hpp>
 #include <tunix/mount.h>
+#include <tunix/storage.h>
 #include <new>
 
 namespace kernel::user {
@@ -76,6 +80,8 @@ struct Instance {
     Instance* next = nullptr; ///< Administrative list. Only published instances own a link.
     Volume volume;
     bool fat = false;
+    // Only a view created by the media path may later be detached by it.
+    uint64_t media_attachment = 0;
     ext2::Filesystem ext2;
     fat32::Filesystem fat32;
 
@@ -179,6 +185,92 @@ struct Handle {
         release_fs_context(context);
     }
 };
+
+// The desktop receives no general purpose mount handle. Derive a temporary
+// single-volume scope and use the normal backing, sync and retirement paths.
+long prepare_media(Process& caller, tunix_mount_request& request, MediaAccess& access,
+                   Handle& scope, vfs::File*& pin) {
+    if (request.rights || request.options || request.allowed_options || request.type[0] ||
+        request.source[0] || request.target[0])
+        return -TU_EINVAL;
+    if (auto error = vfs::get(*caller.files, request.handle, TU_RIGHT_IOCTL, pin))
+        return error;
+    if (auto error = claim_media(caller, *pin, access))
+        return error;
+
+    tunix_device_record partition;
+    if (!devtree::lookup(access.id, partition) || partition.kind != TU_DEV_PARTITION ||
+        partition.transport != TU_DISK_USB || !partition.source || !partition.unit ||
+        !(partition.flags & TU_DEV_F_READY) ||
+        (partition.flags & (TU_DEV_F_BUSY | TU_DEV_F_FAULT | TU_DEV_F_REMOVING)))
+        return -TU_ENODEV;
+    if ((access.flags & TU_STORAGE_WRITE) && !(partition.flags & TU_DEV_F_WRITABLE))
+        return -TU_EROFS;
+    char source[sizeof(request.source)]{};
+    volume_name(source, partition.source - 1, partition.unit);
+    if (auto error = resolve_volume(source, scope.source))
+        return error;
+    const auto& volume = scope.source;
+    if (volume.disk + uint64_t(1) != partition.source || volume.partition != partition.unit ||
+        volume.generation != partition.revision || volume.first != partition.first ||
+        volume.sectors != partition.sectors)
+        return -TU_ESTALE;
+
+    tunix::devices::decimal(request.target, access.id);
+    if (access.attachment) {
+        scope.rights = TU_MOUNT_DETACH;
+        request.operation = TU_MOUNT_REMOVE;
+    } else {
+        if (!partition.filesystem || partition.filesystem > TU_DEV_FS_FAT32)
+            return -TU_ENOTSUP;
+        text(request.type, tunix::devices::filesystems[partition.filesystem], sizeof(request.type));
+        text(request.source, source, sizeof(request.source));
+        scope.rights = TU_MOUNT_ATTACH;
+        // All restrictions except RO are compulsory. Even root in a graphical
+        // session cannot use this narrow ticket for executable or setuid media.
+        scope.allowed = access.flags & TU_STORAGE_WRITE ? TU_MOUNT_RO : 0;
+        request.operation = TU_MOUNT_ADD;
+    }
+    return 0;
+}
+
+long media_target(FsContext& context, const security::Credentials& credentials,
+                  const MediaAccess& access, Handle& scope, const char* leaf, vfs::Path& target) {
+    char directory[sizeof("/run/media/") + 10] = "/run/media/";
+    tunix::devices::decimal(directory + sizeof("/run/media/") - 1, access.uid);
+    auto& space = *context.mounts;
+    if (auto error = vfs::namespace_resolve(space, context.root, directory, scope.boundary,
+                                            &credentials, false, false))
+        return error;
+    auto private_directory = [&](const vfs::Path& path) {
+        tunix_stat info{};
+        vfs::stat(*path, info);
+        return vfs::directory(*path) && info.st_uid == access.uid && !(info.st_mode & 077);
+    };
+    if (!private_directory(scope.boundary))
+        return -TU_EACCES;
+    if (auto error =
+            vfs::namespace_resolve(space, scope.boundary, leaf, target, &credentials, true, false))
+        return error;
+    if (access.attachment) {
+        if (!target.view() || target.view()->identity != access.attachment)
+            return -TU_ESTALE;
+        for (auto* instance = instances; instance; instance = instance->next)
+            if (instance->media_attachment == access.attachment &&
+                instance->volume.same(scope.source))
+                return 0;
+        return -TU_EPERM;
+    }
+    return target.view() == scope.boundary.view() && private_directory(target) ? 0 : -TU_EACCES;
+}
+
+bool live_media(Process& process, const MediaAccess& access, const Volume& volume) {
+    tunix_device_record current{};
+    return current_media_access(process, access) && devtree::lookup(access.id, current) &&
+           current.revision == volume.generation && (current.flags & TU_DEV_F_READY) &&
+           !(current.flags & (TU_DEV_F_BUSY | TU_DEV_F_FAULT | TU_DEV_F_REMOVING)) &&
+           block::online(*volume.device);
+}
 
 void handle_stat(vfs::File& file, tunix_stat& output) {
     auto& handle = *static_cast<Handle*>(file.context);
@@ -470,17 +562,11 @@ long mount_control(uintptr_t address) {
     if (!copy_from(*process.space, &request, address, sizeof(request)))
         return -TU_EFAULT;
     if (request.version != TU_MOUNT_VERSION || request.bytes != sizeof(request) ||
-        request.reserved || request.operation > TU_MOUNT_BOOT_PREVIEW_FD ||
+        request.reserved || request.operation > TU_MOUNT_MEDIA ||
         request.rights & ~TU_MOUNT_RIGHTS ||
         (request.operation != TU_MOUNT_CHECK &&
          (request.allowed_options & ~(unsigned(TU_MOUNT_OPTIONS) | TU_MOUNT_ALLOW_JOURNAL))) ||
         !terminated(request.source) || !terminated(request.type) || !terminated(request.target))
-        return -TU_EINVAL;
-    const bool modern = equal(request.type, "ext4");
-    const auto journal = request.options & TU_MOUNT_JOURNAL_OPTIONS;
-    const auto data = journal & TU_MOUNT_DATA_MASK;
-    if (journal && (!modern || (journal & TU_MOUNT_FAST_MASK) == TU_MOUNT_FAST_MASK ||
-                    ((journal & TU_MOUNT_FAST_COMMIT) && data == TU_MOUNT_DATA_JOURNAL)))
         return -TU_EINVAL;
     vfs::File* pin = nullptr;
 
@@ -524,9 +610,21 @@ long mount_control(uintptr_t address) {
     if (!administrative.held)
         return -TU_EINTR;
     collect();
+    MediaAccess access{};
+    Handle media_scope;
+    const bool media = request.operation == TU_MOUNT_MEDIA;
+    if (media) {
+        if (auto error = prepare_media(process, request, access, media_scope, pin))
+            return error;
+    }
+    const bool modern = equal(request.type, "ext4");
+    const auto journal = request.options & TU_MOUNT_JOURNAL_OPTIONS;
+    const auto data = journal & TU_MOUNT_DATA_MASK;
+    if (journal && (!modern || (journal & TU_MOUNT_FAST_MASK) == TU_MOUNT_FAST_MASK ||
+                    ((journal & TU_MOUNT_FAST_COMMIT) && data == TU_MOUNT_DATA_JOURNAL)))
+        return -TU_EINVAL;
     if (request.operation >= TU_MOUNT_BOOT_CHECK_FD)
         return boot_control(process, request);
-
     Handle* parent = nullptr;
     uint64_t outer = TU_RIGHT_ALL;
     if (request.operation == TU_MOUNT_OPEN) {
@@ -534,6 +632,8 @@ long mount_control(uintptr_t address) {
             return -TU_EINVAL;
         if (!may_administer_machine(process))
             return -TU_EPERM;
+    } else if (media) {
+        parent = &media_scope;
     } else {
         vfs::Descriptor descriptor;
         if (auto error =
@@ -553,7 +653,7 @@ long mount_control(uintptr_t address) {
                                                : 0;
     if (parent && (required & ~parent->rights))
         return -TU_EPERM;
-    FsContext& context = parent ? *parent->context : *process.filesystem;
+    FsContext& context = parent && !media ? *parent->context : *process.filesystem;
     vfs::Path target;
     if (!request.target[0])
         return -TU_EINVAL;
@@ -562,8 +662,10 @@ long mount_control(uintptr_t address) {
         LockedIrq authority(process.authority_lock);
         credentials = process.credentials;
     }
-    auto error = vfs::namespace_resolve(*context.mounts, context.root, request.target, target,
-                                        &credentials, false);
+    auto error =
+        media ? media_target(context, credentials, access, media_scope, request.target, target)
+              : vfs::namespace_resolve(*context.mounts, context.root, request.target, target,
+                                       &credentials, false);
     if (error)
         return error;
     if (!vfs::directory(*target))
@@ -628,14 +730,24 @@ long mount_control(uintptr_t address) {
         if (backing->filesystem->sync_backing)
             if ((error = backing->filesystem->sync_backing(*target->node)))
                 return error;
+        if (media && !live_media(process, access, parent->source))
+            return -TU_ESTALE;
         error = vfs::namespace_unmount(*context.mounts, target, parent->boundary);
         target.reset();
-        if (!error)
+        if (!error) {
+            for (auto* instance = instances; instance; instance = instance->next)
+                if (instance->root()->node->mount == backing) {
+                    devtree::mount_changed(*instance->volume.device, instance->volume.partition);
+                    break;
+                }
             collect();
+        }
         return error;
     }
     Volume volume;
-    if ((error = resolve_volume(request.source, volume, &parent->source)))
+    if (media)
+        volume = parent->source;
+    else if ((error = resolve_volume(request.source, volume, &parent->source)))
         return error;
     if (parent->source.device && !parent->source.same(volume))
         return -TU_EPERM;
@@ -673,6 +785,8 @@ long mount_control(uintptr_t address) {
             root = instance->root();
             break;
         }
+    if (media && (existing || root))
+        return -TU_EBUSY;
     Instance* prepared = nullptr;
     if (root) {
         if (!equal(root->node->mount->filesystem->name, fat ? "fat32" : request.type))
@@ -709,10 +823,17 @@ long mount_control(uintptr_t address) {
         root->node->mount->view_retired = reclaim_hint;
     }
     vfs::Path attached;
-    error = vfs::namespace_attach(*context.mounts, target, root, attached,
-                                  vfs::mount_policy_flags(options), parent->boundary);
+    if (media && !live_media(process, access, volume))
+        error = -TU_ESTALE;
+    else
+        error = vfs::namespace_attach(*context.mounts, target, root, attached,
+                                      vfs::mount_policy_flags(options), parent->boundary);
+    if (!error)
+        devtree::mount_changed(*volume.device, volume.partition);
     if (prepared) {
         if (!error) {
+            if (media)
+                prepared->media_attachment = attached.view()->identity;
             prepared->next = instances;
             instances = prepared;
         } else {

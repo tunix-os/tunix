@@ -1352,8 +1352,8 @@ long control(unsigned command, uintptr_t address, uint64_t scope) {
             return -TU_EINVAL;
         if (user::capability_mode(process))
             return -TU_EPERM;
-        if (__atomic_load_n(&process.task_count, __ATOMIC_ACQUIRE) != 1)
-            return -TU_EBUSY;
+        if (auto error = user::require_context_owner(process))
+            return error;
         const auto role = user::active_service_role(process);
         if (role != service_image::Role::none && role != service_image::Role::init)
             return -TU_EPERM;

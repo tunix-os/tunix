@@ -49,19 +49,26 @@ template <class Wire> struct StreamAdapter {
                __atomic_load_n(&response->sequence, __ATOMIC_ACQUIRE) == sequence;
     }
 
+    // A loadable adapter requests its own protocol. Built-ins instead receive
+    // an already selected binding from the descriptor dispatcher.
     static void* enroll(unsigned fd) {
         tunix_service_binding message{
             1, sizeof(tunix_service_binding), Wire::interface, 0, int32_t(fd), 0, 0, 0, 0, 0};
         if (tunix_service_binding_control(TU_BINDING_ENROLL, &message))
             return nullptr;
         auto* control = reinterpret_cast<tunix_service_control_page*>(message.control);
+        activate(control);
+        return control;
+    }
+
+    static void activate(void* address) {
+        auto* control = static_cast<tunix_service_control_page*>(address);
         if constexpr (requires (typename Wire::Request& page) { page.wake_capable; }) {
             if (opened(control)) {
                 auto* request = reinterpret_cast<typename Wire::Request*>(control->request_address);
                 if (request) __atomic_store_n(&request->wake_capable, 1u, __ATOMIC_RELEASE);
             }
         }
-        return control;
     }
 
     static Result write(void* binding, const void* source, size_t bytes) {

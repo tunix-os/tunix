@@ -879,6 +879,14 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
             // Keep the accepted transport private. Storage snapshots these
             // immutable identities into a transferable leaf proof for user-srv;
             // the endpoint itself never enters the account-service FD graph.
+            // A storage connection from the physical compositor also stamps
+            // the current seat epoch. Never upgrade a pre-login or inherited
+            // connection to a newly acquired seat.
+            if (!delegated.flags && listener->scope->role == service_image::Role::storage) {
+                display_grant = usb::seat::active_login_epoch(process);
+                if (display_grant)
+                    delegated.image = process.image_epoch;
+            }
             set_service_peer(*endpoints[1], delegated, display_grant);
             if (delegated.flags)
                 bind_service_transport(*endpoints[0]);

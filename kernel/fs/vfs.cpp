@@ -1790,6 +1790,23 @@ void close_range(Files& files, unsigned first, unsigned last) {
     }
 }
 
+void cloexec_range(Files& files, unsigned first, unsigned last) {
+    // Follow occupancy, not RLIMIT_NOFILE. An older descriptor may still
+    // exist above today's soft limit. Limit IRQ-off work to one leaf's
+    // worth of slots per batch, as close_exec does for retiring entries.
+    while (first <= last) {
+        LockedIrq guard(files.lock);
+        for (unsigned scanned = 0; scanned < initial_descriptors; ++scanned) {
+            const auto fd = files.find(first, true);
+            if (fd == max_descriptors || fd > last)
+                return;
+            if (auto* entry = files.lookup(fd))
+                entry->close_on_exec = true;
+            first = fd + 1;
+        }
+    }
+}
+
 void close_exec(Files& files) {
     // Exec either prepares an unpublished table or has retired its siblings
     // and unshared CLONE_FILES. No caller can publish into a processed batch.

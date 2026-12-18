@@ -111,6 +111,14 @@ enum {
 
 /* Upstream network libraries use preprocessor feature checks for families.
  * Keep these macros aligned with the native ABI values above. */
+#define SO_PEERCRED SO_PEERCRED
+#define MSG_CMSG_CLOEXEC MSG_CMSG_CLOEXEC
+#define MSG_NOSIGNAL MSG_NOSIGNAL
+#define MSG_DONTWAIT MSG_DONTWAIT
+#define SCM_RIGHTS SCM_RIGHTS
+#define MSG_CTRUNC MSG_CTRUNC
+#define SO_TUNIX_DIRECT_IO TU_SO_DIRECT_IO
+#define SO_TUNIX_STREAM_INFO TU_SO_STREAM_INFO
 #define AF_UNSPEC 0
 #define AF_INET 2
 #define AF_INET6 10

@@ -272,6 +272,27 @@ void execute(Runtime& runtime, Conversation& client) {
         reply(runtime, client, EAGAIN);
         return;
     }
+    // A live foreground compositor may request the much narrower media
+    // operation. The kernel checks the accepted peer and chooses the volume
+    // and target. No raw descriptor or general mount authority is released.
+    if (r.kind == TU_STORAGE_BROKER_MEDIA && r.operation == TU_STORAGE_BROKER_OPEN) {
+        const unsigned needed = (r.access & TU_STORAGE_WRITE) ? 2 : (r.access ? 1 : 0);
+        if (runtime.policy.removable < needed) {
+            reply(runtime, client, EPERM);
+            return;
+        }
+        tunix_storage_request ticket{};
+        ticket.version = TUNIX_STORAGE_VERSION;
+        ticket.size = sizeof(ticket);
+        ticket.operation = TU_STORAGE_AUTHORIZE_MEDIA;
+        ticket.handle = client.proof;
+        ticket.device = r.device;
+        ticket.flags = r.access;
+        ticket.first = r.first;
+        client.result = tunix_storage_control(&ticket);
+        reply(runtime, client, client.result < 0 ? errno : 0);
+        return;
+    }
     // The dispatcher already validated kind and shape before queueing.
     if (r.operation != TU_STORAGE_BROKER_OPEN || !runtime.policy.permits(client.peer.uid, rights)) {
         reply(runtime, client, EPERM);

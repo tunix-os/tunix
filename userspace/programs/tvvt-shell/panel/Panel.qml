@@ -12,10 +12,11 @@ Scope {
     // or position survives a detach merely because the list index survived.
     readonly property var outputs: Quickshell.screens.filter(screen => screen && screen.name
         && Desktop.monitors.some(m => m.name === screen.name))
+    Session { id: bus }
     Variants {
         id: layers
         model: root.outputs
-        delegate: Bar {}
+        delegate: Bar { services: bus }
     }
 
     // One sampler and clock per engine, regardless of monitor count. Retire
@@ -32,6 +33,7 @@ Scope {
             if (Desktop.panel && ["night", "light", "console"].includes(greeter))
                 Style.action("lock-style", greeter);
         }
+        function onMediaMessage(message) { Style.message(message); }
         function onActionFinished(name, error) {
             if (error) Style.message(name + " unavailable (" + error + ")");
         }
@@ -47,7 +49,9 @@ Scope {
             for (const bar of layers.instances)
                 if (bar.modelData) renderers[bar.modelData.name] = bar.backend;
             return JSON.stringify({ style: Style.name, outputs: root.outputs.map(s => s.name),
-                                    renderers: renderers, workspaces: Desktop.count, panel: Desktop.panel });
+                                    renderers: renderers, workspaces: Desktop.count, panel: Desktop.panel,
+                                    notifications: bus.notifications.length, tray: bus.tray.length,
+                                    players: bus.players.length });
         }
     }
 }

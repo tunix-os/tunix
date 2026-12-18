@@ -2,6 +2,8 @@
 #include <kernel/storage_control.hpp>
 #include <kernel/partition_media.hpp>
 #include <tunix/abi.h>
+#include <tunix/device_manager.h>
+#include <kernel/ext2.hpp>
 
 namespace kernel::storage {
 namespace {
@@ -104,6 +106,10 @@ long filesystem_id(const partition::Reader& reader, const partition::Extent& ran
     if (!reader.read(reader.context, range.offset + 1024, super, sizeof(super)))
         return -TU_EIO;
     if (super[56] == 0x53 && super[57] == 0xef) {
+        uint32_t incompat;
+        __builtin_memcpy(&incompat, super + 96, sizeof(incompat)); // s_feature_incompat
+        labels.filesystem =
+            ext2::format_hint(incompat) == ext2::Format::ext4 ? TU_DEV_FS_EXT4 : TU_DEV_FS_EXT2;
         uuid(super + 104, false, labels.uuid);
         __builtin_memcpy(labels.label, super + 120, 16);
         return 0;
@@ -121,6 +127,7 @@ long filesystem_id(const partition::Reader& reader, const partition::Extent& ran
             labels.uuid[n++] = digits[b >> 4];
             labels.uuid[n++] = digits[b & 15];
         }
+        labels.filesystem = TU_DEV_FS_FAT32;
         __builtin_memcpy(labels.label, boot + 71, 11);
         n = 11;
         while (n && labels.label[n - 1] == ' ')

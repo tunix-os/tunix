@@ -204,8 +204,10 @@ static int virtual_panel(bool wallpaper) {
     wl_list_init(&spaces.entries);
     struct Probe probe = {.spaces = &spaces};
     struct Snapshot state = {0};
-    static const struct tvvt_shell_v1_listener events = {monitor, snapshot_done, shell_result,
-                                                         outputs_changed};
+    static const struct tvvt_shell_v1_listener events = {
+        .monitor = monitor, .done = snapshot_done, .result = shell_result,
+        .changed = outputs_changed,
+    };
     connect_display(&probe);
     CHECK(probe.control && !tvvt_shell_v1_add_listener(probe.control, &events, &state));
     read_outputs(&probe, &state, !wallpaper);

@@ -1,0 +1,9 @@
+#!/bin/sh
+# runit owns the lifetime. The daemon drops to messagebus after opening
+# the socket in this root-owned directory. No privileged launch helper.
+set -e
+exec 2>&1
+umask 022
+mkdir -p /run/dbus /var/lib/dbus
+/usr/bin/dbus-uuidgen --ensure
+exec /usr/bin/dbus-daemon --system --nofork --nopidfile --nosyslog

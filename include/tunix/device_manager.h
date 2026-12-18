@@ -22,6 +22,11 @@ enum tunix_device_kind {
 
 #define TU_DEV_MASK(kind) (1u << ((kind) - 1u))
 
+/** Probe hint only. The mount path independently validates the superblock. */
+enum tunix_device_filesystem {
+    TU_DEV_FS_UNKNOWN, TU_DEV_FS_EXT2, TU_DEV_FS_EXT4, TU_DEV_FS_FAT32
+};
+
 /** Ordered lifecycle transitions. ADD establishes an ID. REMOVE retires it
  * permanently. A policy reload is a request with no associated device ID. */
 enum tunix_device_action {
@@ -67,7 +72,8 @@ struct tunix_device_record {
     uint32_t class_code;   ///< Class, subclass and programming interface, most significant first.
     uint32_t transport;    ///< TU_DISK_* from <tunix/hardware_info.h> for disks and partitions.
     uint16_t vendor, product, segment;
-    uint8_t bus, slot, function, pci_revision, reserved[2];
+    uint8_t bus, slot, function, pci_revision;
+    uint8_t filesystem, reserved; ///< TU_DEV_FS_* for partitions, zero otherwise.
     char candidate[64]; ///< Default driver basename, empty when no provider is enrolled.
     char driver[64];    ///< Bound executable, including a retained grant after failed retirement.
     char uuid[37], partuuid[37]; ///< Canonical filesystem and partition identifiers, if known.
@@ -114,6 +120,9 @@ int tunix_device_watch(uint32_t kinds, unsigned flags);
 int tunix_device_snapshot(int fd, struct tunix_device_list* list);
 /** Release the record buffer and zero the list. Safe on an empty list. */
 void tunix_device_list_free(struct tunix_device_list* list);
+/** Copy one current public record by boot-local ID. Avoids a second inventory
+ * scan when resolving an enumerated object. ENODEV after withdrawal. */
+int tunix_device_lookup(uint64_t id, struct tunix_device_record* record);
 /** Resolve a metadata endpoint with READ and STAT rights. ENODEV after withdrawal. */
 int tunix_device_from_fd(int fd, struct tunix_device_record* record);
 /** Return applied settings for a live identity. EAGAIN while awaiting policy. */

@@ -1,0 +1,127 @@
+{
+  "version": 1,
+  "name": "dbus",
+  "package_version": "1.16.6",
+  "source": {
+    "kind": "archive",
+    "url": "https://dbus.freedesktop.org/releases/dbus/dbus-1.16.6.tar.xz",
+    "sha256": "b22886548ec21a2a8347b47f32f0b97ec911c4cac86c421dc1e9ac52ed4d354a"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install",
+    "cp",
+    "python3"
+  ],
+  "build_system": "meson",
+  "build_dependencies": [
+    "libexpat1-dev"
+  ],
+  "runtime_dependencies": [
+    "dbus-daemon=1.16.6",
+    "dbus-bin=1.16.6",
+    "dbus-system-bus-common=1.16.6",
+    "runit"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "--sysconfdir=/etc",
+    "--localstatedir=/var",
+    "-Dauto_features=disabled",
+    "-Depoll=enabled",
+    "-Dmodular_tests=disabled",
+    "-Dinstalled_tests=false",
+    "-Duser_session=false",
+    "-Druntime_dir=/run",
+    "-Dsystem_socket=/run/dbus/system_bus_socket",
+    "-Dsystem_pid_file=/run/dbus/pid",
+    "-Dtraditional_activation=true"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libdbus-1-3/COPYING"
+    ],
+    [
+      "cp",
+      "-R",
+      "{source}/LICENSES",
+      "{destdir}/usr/share/licenses/libdbus-1-3/"
+    ],
+    [
+      "python3",
+      "{recipe}/install.py",
+      "{destdir}"
+    ]
+  ],
+  "subpackages": {
+    "dbus-user-session": {
+      "paths": ["usr/libexec/dbus-user-session", "usr/libexec/dbus-session-run"],
+      "runtime_dependencies": ["dbus-daemon=1.16.6", "dbus-bin=1.16.6", "runit", "coreutils"]
+    },
+    "libdbus-1-3": {
+      "paths": [
+        "usr/share/licenses/libdbus-1-3"
+      ],
+      "globs": [
+        "usr/lib/libdbus-1.so.*"
+      ]
+    },
+    "libdbus-1-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/dbus-1.0",
+        "usr/lib/libdbus-1.so",
+        "usr/lib/cmake/DBus1",
+        "usr/lib/pkgconfig/dbus-1.pc",
+        "usr/share/xml/dbus-1"
+      ],
+      "runtime_dependencies": [
+        "libdbus-1-3=1.16.6"
+      ]
+    },
+    "dbus-system-bus-common": {
+      "paths": [
+        "etc/dbus-1/system.conf",
+        "usr/share/dbus-1/system.conf"
+      ]
+    },
+    "dbus-session-bus-common": {
+      "paths": [
+        "etc/dbus-1/session.conf",
+        "usr/share/dbus-1/session.conf"
+      ]
+    },
+    "dbus-daemon": {
+      "paths": [
+        "usr/bin/dbus-daemon",
+        "usr/bin/dbus-run-session",
+        "usr/bin/dbus-launch",
+        "usr/bin/dbus-cleanup-sockets",
+        "usr/share/doc/dbus"
+      ],
+      "runtime_dependencies": [
+        "libdbus-1-3=1.16.6",
+        "libexpat1",
+        "dbus-session-bus-common=1.16.6"
+      ]
+    },
+    "dbus-bin": {
+      "paths": [
+        "usr/bin/dbus-send",
+        "usr/bin/dbus-monitor",
+        "usr/bin/dbus-test-tool",
+        "usr/bin/dbus-update-activation-environment",
+        "usr/bin/dbus-uuidgen"
+      ],
+      "runtime_dependencies": [
+        "libdbus-1-3=1.16.6"
+      ]
+    }
+  }
+}

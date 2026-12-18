@@ -20,9 +20,10 @@ from port_sources import fetch_file, file_digest
 SCANNER_FIX = Path(__file__).resolve().parents[1] / 'ports/qt6-base/host/nullable-proxy.patch'
 
 MODULES = {
-    'qt6-base': ('qtbase', ['dbus', 'xcb', 'opengl', 'sql', 'widgets', 'printsupport',
+    'qt6-base': ('qtbase', ['xcb', 'opengl', 'sql', 'widgets', 'printsupport',
                             'icu', 'wayland_client'],
-                 ['libexec/' + name for name in ('moc', 'rcc', 'uic', 'syncqt', 'qtwaylandscanner')]),
+                 ['libexec/' + name for name in ('moc', 'rcc', 'uic', 'syncqt', 'qtwaylandscanner')]
+                 + ['bin/qdbusxml2cpp', 'bin/qdbuscpp2xml']),
     'qt6-shadertools': ('qtshadertools', [], ['bin/qsb']),
     'qt6-declarative': ('qtdeclarative', ['qml_animation', 'qml_labs'],
                         ['libexec/' + name for name in ('qmlcachegen', 'qmltyperegistrar',
@@ -98,7 +99,7 @@ def prepare(build, pins, through, jobs):
                     '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG',
                     '-DQT_BUILD_EXAMPLES=OFF', '-DQT_BUILD_TESTS=OFF', '-DQT_BUILD_DOCS=OFF',
                     *['-DFEATURE_' + feature + '=OFF' for feature in disabled],
-                    *(['-DFEATURE_qtwaylandscanner=ON'] if name == 'qtbase' else []),
+                    *(['-DFEATURE_qtwaylandscanner=ON', '-DFEATURE_dbus=ON'] if name == 'qtbase' else []),
                 ], check=True, env=env)
                 subprocess.run(['ninja', '-C', str(output), *jobs, 'install'],
                                env=env, close_fds=False, check=True)

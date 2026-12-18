@@ -1343,7 +1343,6 @@ static long context_enter(int descriptor, bool network) {
         transactions.unlock();
         raw(TU_YIELD);
     }
-    const bool retired_helper = worker;
     if (worker) {
         __atomic_store_n(&stop_worker, 1u, __ATOMIC_RELEASE);
         notify_reaper();
@@ -1352,17 +1351,11 @@ static long context_enter(int descriptor, bool network) {
         worker = nullptr;
         __atomic_store_n(&stop_worker, 0u, __ATOMIC_RELEASE);
     }
-    // clear_tid precedes the kernel's final task-count decrement. Permit that
-    // short retirement tail, but do not wait indefinitely for unknown raw clones.
-    long result;
-    unsigned retries = retired_helper ? 64 : 0;
-    do {
-        result = network ? raw(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, 4, 0, descriptor)
-                         : raw(TU_NAMESPACE, TU_NS_ENTER, descriptor);
-        if (result != -TU_EBUSY || !retries--)
-            break;
-        raw(TU_YIELD);
-    } while (true);
+    // The kernel can distinguish a live raw clone from an unlinked task
+    // completing its final futex wake. Only the former is a real EBUSY.
+    const long result = network
+                            ? raw(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, 4, 0, descriptor)
+                            : raw(TU_NAMESPACE, TU_NS_ENTER, descriptor);
     transactions.unlock();
     raw(TU_SIGPROCMASK, SIG_SETMASK, uintptr_t(&previous), 0, sizeof(sigset_t));
     return result;

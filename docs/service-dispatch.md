@@ -2,7 +2,8 @@
 
 Ordinary libc `read`/`write` select trusted local adapters for kernel-enrolled service
 bindings. Explicitly registered loadable adapters precede built-ins; there is no
-automatic provider-supplied library loading. Terminal I/O, [Internet sockets](network-direct.md) and the independent echo-stream fixture use this path.
+automatic provider-supplied library loading. Terminal I/O, [Internet sockets](network-direct.md), [Unix streams](unix-direct.md)
+and the independent echo-stream fixture use this path.
 Native syscalls keep the same descriptor operations, including blocking and
 nonblocking behavior, access modes, per-FD rights and kernel poll aggregation.
 There is no service-injected code, new vDSO or implicit dynamic-library loading.
@@ -11,17 +12,24 @@ and [terminal transport](terminal-direct.md) for foreground/read-lease policy.
 
 ## Selection and acceptance
 
-`userspace/libc/service_dispatch.hpp` keeps a per-thread cache for each compiled
-adapter. Low descriptors use dense slots and larger numbers use tagged slots.
-A collision may require another lookup of an existing kernel binding. A kernel-written control page
-is the sole source of mapping addresses and live binding identity. Peer responses
-carry bounded bytes and tokens, never trusted application pointers. A numeric
-interface ID chooses a protocol; it grants no authority.
+Libc makes one `TU_BINDING_ENROLL` request with `TU_INTERFACE_FD` on
+first use. The kernel classifies the file, then the chosen backend checks
+the current descriptor again under its enrollment gate. A successful reply
+names the actual interface and its kernel-published control address.
+Applications targeting a specific interface can still request it explicitly.
 
-The first dense probe claims an attempted bit atomically. A tagged probe holds
-the slot while it updates the descriptor and control pointer. Signal reentry
-can fall back while either probe is in progress. Scalar, vectored and message socket I/O
-share one socket row. Libc descriptor/control wrappers reset negative hints.
+| Lookup in `userspace/libc/service_dispatch.hpp` | Behavior |
+| --- | --- |
+| First read or write | Make one probe even if the FD belongs to a regular file. |
+| Positive hit | Check the live word before dispatch. The control address and local adapter index occupy one atomic word. |
+| Negative hit | Use the native FD operation. Libc descriptor and control wrappers reset the hint. |
+| Signal during enrollment | Try once. An occupied slot falls back without waiting. |
+| Large FD | Check the descriptor tag. A collision can cost another lookup of an existing kernel binding. |
+| Single-socket poll | Inspect the cache without creating a binding or negative hint. |
+
+Scalar, vectored and message I/O share this per-thread cache. The tag is
+private to libc. Only compiled-in adapters interpret control pages. Neither
+a peer nor a numeric interface ID can supply callbacks or grant authority.
 
 Raw changes can leave a thread using mediated I/O longer, without
 changing correctness. Positive entries check their control word every time.
@@ -40,12 +48,12 @@ Once dispatch selects an adapter it never tries another adapter for that
 operation. Try-only arbitration lets a signal handler reenter without waiting
 on a userspace lock held by the interrupted caller.
 
-`service_stream_adapter.hpp` shares the checked-copy, sequence, wait and ACK
-mechanics between the reviewed stream protocols. The socket adapter uses a separate bounded batch/metadata protocol; it shares enrollment
-and wait helpers, not the terminal byte-stream wire format. Concrete adapters retain their
-operation IDs, page types and instrumentation. This is not a universal RPC wire
-format. The reference ServiceClient still has its separate single-owner/no-signal
-contract. Native bootstrap I/O in the interpreter bypasses dispatch entirely.
+The terminal and echo stream share sequence, wait and ACK logic in
+`service_stream_adapter.hpp`. Internet sockets use their own batch protocol
+and the same wait helpers. Local streams use two independent byte cursors.
+Each adapter retains its operation IDs, page types and instrumentation.
+`ServiceClient` retains its single-owner contract and excludes signal reentry.
+Bootstrap I/O in the interpreter bypasses dispatch entirely.
 
 ## Kernel lifetime and locking
 
@@ -79,7 +87,10 @@ to terminal policy.
 The common kernel pool allocates records per live binding and indexes them by
 process, descriptor table and provider. Individual providers retain their own
 admission policies. Network uses the
-[grouped socket policy](network-direct.md#lifetime-and-authority). An ungrouped
+[grouped socket policy](network-direct.md#lifetime-and-authority). Direct Unix
+streams have [per-connection windows](unix-direct.md#memory-and-lifetime) and
+retain compact, charged mappings to per-space sink pages after withdrawal.
+The remaining lifetime rules describe the service/provider adapters. An ungrouped
 binding uses three live 4-KiB pages, plus
 prepared inert backing for both peers.
 

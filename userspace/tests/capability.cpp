@@ -140,6 +140,14 @@ void sparse_descriptors() {
     if (!forked) {
         check(fcntl(high, F_GETFD) == 0 && fcntl(first + count - 1, F_GETFD) == FD_CLOEXEC,
               "inherit sparse and dense descriptors");
+        check(close_range(high, first, CLOSE_RANGE_CLOEXEC) == -1 && errno == EINVAL &&
+                  close_range(first, UINT32_MAX, -1) == -1 && errno == EINVAL &&
+                  !fcntl(high, F_GETFD),
+              "invalid bulk marking has no effect");
+        check(!close_range(first, high - 1, CLOSE_RANGE_CLOEXEC) && !fcntl(high, F_GETFD) &&
+                  !close_range(first, UINT32_MAX, CLOSE_RANGE_CLOEXEC) &&
+                  fcntl(high, F_GETFD) == FD_CLOEXEC && !fcntl(source, F_GETFD),
+              "mark sparse range without closing or changing low alias");
         check(!close_range(first, UINT32_MAX, 0) && fcntl(high, F_GETFD) == -1 &&
                   errno == EBADF && fcntl(source, F_GETFD) >= 0,
               "bulk close across sparse gaps preserves lower descriptors");

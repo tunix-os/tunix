@@ -3,8 +3,8 @@
 #include <tunix/sync.h>
 
 extern "C" {
-int __tunix_mwaitx(uint32_t*, uint32_t, uint32_t);
-int __tunix_umwait(uint32_t*, uint32_t, uint32_t);
+int __tunix_mwaitx(const void*, uint32_t, uint32_t);
+int __tunix_umwait(const void*, uint32_t, uint32_t);
 #if TUNIX_SELF_TESTS
 int __tunix_wait_probe_failure();
 extern char __tunix_wait_probe_end[], __tunix_wait_probe_return[];
@@ -103,6 +103,31 @@ void initialize_wait() {
         automatic_mode = TUNIX_SYNC_WAITPKG;
 }
 
+static inline bool hardware_wait(int mode, const void* word, uint32_t expected) {
+    if (mode == TUNIX_SYNC_MWAITX) {
+        COUNT(hardware_attempts);
+        __tunix_mwaitx(word, expected, ticks);
+    } else if (mode == TUNIX_SYNC_WAITPKG) {
+        COUNT(hardware_attempts);
+        __tunix_umwait(word, expected, ticks);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+void wait_publication(const uint64_t* position, uint64_t expected) {
+    if (cpus < 2)
+        return;
+    int mode = __atomic_load_n(&selected, __ATOMIC_RELAXED);
+    if (mode == TUNIX_SYNC_AUTO)
+        mode = automatic_mode;
+    // MONITORX/UMONITOR cover the aligned cursor. Recheck its high half in
+    // assembly after arming. Never spin or trust the peer to finish a copy.
+    hardware_wait(mode, reinterpret_cast<const unsigned char*>(position) + 4,
+                  uint32_t(expected >> 32));
+}
+
 void brief_wait(uint32_t* word, uint32_t expected, WaitKind kind) {
     int mode = __atomic_load_n(&selected, __ATOMIC_RELAXED);
     if (mode == TUNIX_SYNC_AUTO) {
@@ -118,13 +143,7 @@ void brief_wait(uint32_t* word, uint32_t expected, WaitKind kind) {
     // Fixed attempt count also bounds spinning when the TSC is not qualified.
     // No repeated RMW while another CPU owns the object.
     for (unsigned attempt = 0; attempt < 4 && load(word) == expected; ++attempt) {
-        if (mode == TUNIX_SYNC_MWAITX) {
-            COUNT(hardware_attempts);
-            __tunix_mwaitx(word, expected, ticks);
-        } else if (mode == TUNIX_SYNC_WAITPKG) {
-            COUNT(hardware_attempts);
-            __tunix_umwait(word, expected, ticks);
-        } else {
+        if (!hardware_wait(mode, word, expected)) {
             COUNT(pauses);
             asm volatile("pause" ::: "memory");
         }

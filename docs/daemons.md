@@ -7,6 +7,10 @@ in its own session. The supervisor inherits the default network context and
 runs ordinary processes under Unix credentials. Core service and driver authority
 still comes from Tunix's controlled launch and explicit capability delegation.
 
+The [D-Bus packages](desktop-bus.md#bus-lifetimes) enable two system jobs,
+`dbus` and `udisks2`. Each graphical login independently supervises its
+session bus. Stopping the system broker interrupts applications on that bus.
+
 ## Managing daemons
 
 `make demo` includes runit 2.3.1 and Cronie 1.7.2. The runit package ships

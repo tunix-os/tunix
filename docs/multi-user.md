@@ -73,6 +73,8 @@ group. Only root has a login shell by default.
 | 9–10 | Vacant for compatibility with earlier OpenSSH installations |
 | 11–13 | GPU drivers, device policy and the unprivileged graphical greeter |
 | 100–101 | `sshd` and `sshd-auth` when [OpenSSH](openssh.md) is installed |
+| 102 | `messagebus` for the [system bus](desktop-bus.md) |
+| 103 | `udisks` for the unprivileged device bridge |
 
 First boot creates the administrator's ordinary private group and adds the
 account to the system group `admin`. A user named `admin` gets a private group

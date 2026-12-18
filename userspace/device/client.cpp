@@ -60,6 +60,14 @@ void tunix_device_list_free(tunix_device_list* list) {
     }
 }
 
+int tunix_device_lookup(uint64_t id, tunix_device_record* record) {
+    tunix_device_control r{};
+    r.operation = TU_DEVM_LOOKUP;
+    r.sequence = id;
+    r.data = uintptr_t(record);
+    return request(r);
+}
+
 int tunix_device_from_fd(int fd, tunix_device_record* record) {
     tunix_device_control r{};
     r.operation = TU_DEVM_FROM_FD;

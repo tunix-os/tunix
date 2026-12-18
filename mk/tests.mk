@@ -3155,6 +3155,24 @@ test-unix-sockets test-unix-sockets-uefi: busybox-root-images sdk
 	  --disk "$(BUILD_DIR)/busybox-root/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
 	  --output "$(BUILD_DIR)/busybox-root/unix-socket-results"
 
+.PHONY: test-dbus test-dbus-uefi test-dbus-tools benchmark-dbus dbus-benchmark-run
+test: test-dbus-tools
+test-dbus-tools:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tests/dbus_tools_test.py
+
+benchmark-dbus: test-dbus-tools
+	+$(MAKE) dbus-benchmark-run LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0
+
+dbus-benchmark-run: override DBUS_TEST_PORTS := dbus-probe
+DBUS_TEST_PORTS := dbus-probe dbus-qt-probe dbus-user-session libglib2.0-0t64 udisks2 libudev1
+test-dbus test-dbus-uefi dbus-benchmark-run: busybox-root-images sdk
+	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(PYTHON) tools/ports.py stage $(TPKG_SELECTION_FLAGS) \
+	  $(foreach port,$(DBUS_TEST_PORTS),--port "$(port)") --build-dir "$(BUILD_DIR)/dbus" --sdk "$(SDK_DIR)"
+	$(PYTHON) tests/dbus_elf_test.py "$(BUILD_DIR)/dbus/ports-root" $(if $(filter dbus-benchmark-run,$@),--transport-only)
+	$(PYTHON) tools/dbus_fixture.py --build-dir "$(BUILD_DIR)" --vendor "$(IOMMU_TEST_VENDOR)" \
+	  $(if $(filter dbus-benchmark-run,$@),--benchmark --vcpu-pins "$(SERVICE_BENCH_VCPU_CPUS)" --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)" $(if $(filter 1,$(DBUS_REVERSE)),--reverse) $(if $(filter 1,$(DBUS_SWEEP)),--sweep)) \
+	  --packages "$(BUILD_DIR)/dbus/ports-root" --transport "$(ROOT_TRANSPORT)" $(if $(filter %-uefi,$@),--uefi)
+
 .PHONY: test-usb-storage-uefi
 test-usb-storage-uefi: check-qemu
 	+$(MAKE) disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/usb-storage" \
@@ -3534,10 +3552,15 @@ test-tvvt-hotplug:
 test-tvvt-guard:
 	+$(MAKE) test-tvvt-native TVVT_NATIVE_LOGIN=demo TVVT_GUARD_TEST=1 LTO_DEFAULT=1
 
+.PHONY: test-dbus-desktop
+test-dbus-desktop:
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell TVVT_BUS=1 \
+	  TVVT_NATIVE_EXTRA_PORTS="dbus-desktop-probe $(TVVT_NATIVE_EXTRA_PORTS)"
+
 test-tvvt-native: tvvt-native-images
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture \
 	  --wayland-login $(if $(filter 1,$(TVVT_CAPTURE_TEST)),--tvvt-capture) $(if $(filter 1,$(TVVT_GUARD_TEST)),--tvvt-guard) $(if $(filter 1,$(TVVT_EXTENDED)),--tvvt-extended) $(if $(filter 1,$(TVVT_HOTPLUG)),--tvvt-hotplug) --tvvt-native "$(TVVT_NATIVE_RENDERER)" --tvvt-native-panel "$(TVVT_NATIVE_PANEL)" \
-	  $(if $(filter 1,$(TVVT_TEST_APPS)),--tvvt-apps) \
+	  $(if $(filter 1,$(TVVT_TEST_APPS)),--tvvt-apps) $(if $(filter 1,$(TVVT_BUS)),--tvvt-bus) \
 	  $(foreach load,$(TVVT_W9_LOADS),--tvvt-w9-load "$(load)") $(if $(filter 1,$(TVVT_W9_TRACE)),--tvvt-w9-trace) \
 	  $(if $(filter 1,$(TVVT_FORCE_COMPOSE)),--tvvt-force-compose) \
 	  $(if $(filter-out 0,$(TVVT_W9_ANIMATION)),--tvvt-w9-animation "$(TVVT_W9_ANIMATION)") \

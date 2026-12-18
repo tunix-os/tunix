@@ -37,12 +37,12 @@ covers control closure and indexes only, never service waits, VM operations or
 copyout. `F_SETFL` holds authority through description flag publication; releasing
 it between withdrawal and publication would allow a stale-flag reenrollment.
 
-The libc cache takes no locks and owns no destructible runtime object: it stores
-addresses whose reservations survive until VM teardown. The per-adapter cache
-rows prevent torn adapter/pointer pairing during signal reentry. Setting a probe
-bit before enrollment prevents recursive enrollment through an interrupted call.
-Request arbitration remains try-only in the adapter. Kernel mapping closure is
-authoritative even when callers bypass libc mutation/fork wrappers.
+The [libc cache](service-dispatch.md) stores protected addresses whose
+reservations survive until VM teardown. Packing the local adapter index and
+address together prevents a torn pair during signal reentry. A probe claims
+its slot before enrollment, so an interrupted call cannot recursively enroll.
+Request arbitration remains try-only. Kernel mapping closure is authoritative
+even when callers bypass libc mutation and fork wrappers.
 
 ## Protocol reconciliation in the first slice
 

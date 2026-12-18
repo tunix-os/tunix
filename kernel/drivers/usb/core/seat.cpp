@@ -25,7 +25,7 @@ constinit Seat seat;
 constinit thread::Mutex gate;
 uint64_t published_generation = 1;
 uint64_t published_controller, published_consumer, published_input;
-uint64_t published_grant, active_capture;
+uint64_t published_grant, active_login;
 int32_t published_session;
 uint64_t watched_controller;
 bool watching_boot_vt;
@@ -63,7 +63,7 @@ void publish() {
 // Revoke both ends explicitly even if fork or descriptor duplication kept
 // references. A subsequent reader always receives a distinct transport.
 void reset(Route next) {
-    __atomic_store_n(&active_capture, uint64_t(0), __ATOMIC_RELEASE);
+    __atomic_store_n(&active_login, uint64_t(0), __ATOMIC_RELEASE);
     __atomic_store_n(&published_grant, uint64_t(0), __ATOMIC_RELEASE);
     if (seat.read) {
         ipc::revoke_private_transport(*seat.read);
@@ -88,13 +88,13 @@ bool protected_login() {
     return __atomic_load_n(&published_lock, __ATOMIC_ACQUIRE);
 }
 
-uint64_t capture_epoch(const user::Process& caller) {
-    const auto epoch = __atomic_load_n(&active_capture, __ATOMIC_ACQUIRE);
+uint64_t active_login_epoch(const user::Process& caller) {
+    const auto epoch = __atomic_load_n(&active_login, __ATOMIC_ACQUIRE);
     if (!epoch || __atomic_load_n(&published_session, __ATOMIC_ACQUIRE) != caller.pid ||
         __atomic_load_n(&published_consumer, __ATOMIC_ACQUIRE) != caller.incarnation ||
         protected_login())
         return 0;
-    return epoch == __atomic_load_n(&active_capture, __ATOMIC_ACQUIRE) ? epoch : 0;
+    return epoch == __atomic_load_n(&active_login, __ATOMIC_ACQUIRE) ? epoch : 0;
 }
 
 long guard_control(user::Process& caller, unsigned op, uintptr_t request) {
@@ -232,7 +232,7 @@ long prepare(user::Process& controller, user::Process& compositor, bool session_
 static vfs::File* detach_login_locked() {
     auto* channel = login.channel;
     login = {};
-    __atomic_store_n(&active_capture, uint64_t(0), __ATOMIC_RELEASE);
+    __atomic_store_n(&active_login, uint64_t(0), __ATOMIC_RELEASE);
     __atomic_store_n(&published_session, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&watched_controller, uint64_t(0), __ATOMIC_RELEASE);
     return channel;
@@ -336,7 +336,7 @@ long activate(user::Process& controller, user::Process& compositor) {
     ++seat.generation;
     publish();
     if (login.channel && login.consumer == compositor.incarnation && !locked.serial)
-        __atomic_store_n(&active_capture, seat.display_grant, __ATOMIC_RELEASE);
+        __atomic_store_n(&active_login, seat.display_grant, __ATOMIC_RELEASE);
     return 0;
 }
 

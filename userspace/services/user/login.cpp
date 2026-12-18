@@ -132,6 +132,25 @@ bool terminal_owner(const tunix_user_reply& reply) {
     return !fchown(0, reply.uid, reply.gid) && !fchmod(0, 0600);
 }
 
+// /run is system-owned. Never follow a link or change the owner of an
+// existing entry. Unavailable optional storage must not prevent login.
+void media_directory(const tunix_user_reply& account) {
+    if (!mkdir("/run/media", 0755)) {
+        if (chmod("/run/media", 0755))
+            return;
+    } else if (errno != EEXIST) {
+        return;
+    }
+    struct stat parent;
+    if (lstat("/run/media", &parent) || !S_ISDIR(parent.st_mode) || parent.st_uid ||
+        (parent.st_mode & 022))
+        return;
+    char name[sizeof("/run/media/") + 10];
+    snprintf(name, sizeof(name), "/run/media/%u", account.uid);
+    if (!mkdir(name, 0700) && chown(name, account.uid, account.gid))
+        rmdir(name);
+}
+
 [[noreturn]] void shell(const tunix_user_reply& account, int groups_descriptor) {
     size_t groups_bytes = 0;
     const uint32_t* groups = account.groups;
@@ -168,6 +187,8 @@ bool terminal_owner(const tunix_user_reply& reply) {
     }
     if (close_range(storage ? 7 : 6, UINT32_MAX, 0))
         _exit(1);
+    if (storage)
+        media_directory(account);
     // Check every credential step, including saved IDs; no shell may run after
     // a partially successful drop. Existing kernel W^X/CET/exec policy applies.
     if (tunix_device_rights_limit(0) || setgroups(account.group_count, groups) ||

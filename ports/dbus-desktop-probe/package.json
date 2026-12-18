@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "name": "dbus-desktop-probe",
+  "package_version": "1",
+  "source": {"kind": "local", "path": "tests/ports/dbus/desktop"},
+  "host_tools": ["make", "pkg-config"],
+  "build_system": "make",
+  "build_dependencies": ["libglib2.0-dev", "libudev-dev"],
+  "runtime_dependencies": ["libglib2.0-0t64", "dbus-user-session", "libudev1", "udisks2"],
+  "install_files": [
+    {"from": "dbus-media-probe", "to": "usr/bin/dbus-media-probe", "mode": "755"},
+    {"from": "dbus-desktop-probe", "to": "usr/bin/dbus-desktop-probe", "mode": "755"}
+  ]
+}

@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "desktop.hpp"
+#include "media.hpp"
 #include "appearance.h"
 #include "shell.h"
 #include "workspace.h"
 
+#include <QtConcurrent/QtConcurrentRun>
 #include <QtCore/QSet>
+#include <QtCore/QTimer>
+#include <QtDBus/QDBusConnection>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QScreen>
 #include <wayland-client.h>
@@ -86,13 +90,15 @@ struct Desktop::Connection {
         if (!version)
             return;
         if (!shell && !strcmp(name, tvvt_shell_v1_interface.name)) {
-            shell =
-                static_cast<Shell*>(wl_registry_bind(registry, id, &tvvt_shell_v1_interface, 1));
+            shell = static_cast<Shell*>(
+                wl_registry_bind(registry, id, &tvvt_shell_v1_interface, std::min(version, 2u)));
             if (!shell)
                 return;
             shellGlobal = id;
             tvvt_shell_v1_add_listener(shell, &shellEvents, this);
             tvvt_shell_v1_enumerate(shell);
+            if (version >= 2)
+                model.media_ = std::make_unique<Media>(model);
             emit model.panelChanged();
         } else if (!manager && !strcmp(name, ext_workspace_manager_v1_interface.name)) {
             manager = static_cast<Manager*>(
@@ -115,6 +121,8 @@ struct Desktop::Connection {
     void dropShell() {
         if (!shell)
             return;
+        model.media_.reset();
+        emit model.volumesChanged();
         tvvt_shell_v1_destroy(shell);
         shell = nullptr;
         shellGlobal = 0;
@@ -217,6 +225,10 @@ struct Desktop::Connection {
                 emit c.model.actionFinished(c.pending.takeFirst(), error);
         },
         [](void*, Shell* shell) { tvvt_shell_v1_enumerate(shell); },
+        [](void* data, Shell*, uint32_t cookie, int error) {
+            if (auto& media = self(data).model.media_)
+                media->complete(cookie, error);
+        },
     };
 
     static constexpr ext_workspace_group_handle_v1_listener groupEvents = {
@@ -268,10 +280,72 @@ struct Desktop::Connection {
     };
 };
 
-Desktop::Desktop(QObject* parent)
-    : QAbstractListModel(parent), connection_(new Connection(*this)) {}
+Desktop::Desktop(QObject* parent) : QAbstractListModel(parent), connection_(new Connection(*this)) {
+    if (qEnvironmentVariableIsEmpty("DBUS_SESSION_BUS_ADDRESS"))
+        return;
 
-Desktop::~Desktop() = default;
+    // Quickshell owns its exported objects on Qt's process-wide connection.
+    // Let the compositor supervise a fresh panel after a broker replacement.
+    // Restarting the panel leaves applications and the compositor untouched.
+    auto session = QDBusConnection::sessionBus();
+    if (session.isConnected())
+        session.connect({}, "/org/freedesktop/DBus/Local", "org.freedesktop.DBus.Local",
+                        "Disconnected", this, SLOT(sessionBusLost()));
+    // Also cover a panel launched while the session bus is already down.
+    if (!session.isConnected())
+        sessionBusLost();
+}
+
+void Desktop::sessionBusLost() {
+    if (sessionRetryMs_ || QDBusConnection::sessionBus().isConnected())
+        return;
+    retrySessionBus();
+}
+
+void Desktop::retrySessionBus() {
+    // Qt caches the default bus even after a failed first connection. Probe
+    // with a disposable connection instead. Leave the rest of the panel up
+    // and keep authentication off its GUI thread during an extended outage.
+    sessionRetryMs_ = sessionRetryMs_ ? std::min(30000, 2 * sessionRetryMs_) : 250;
+    QTimer::singleShot(sessionRetryMs_, this, [this] {
+        auto probe = QtConcurrent::run([] {
+            const auto name = QStringLiteral("tvvt-session-probe");
+            auto connection = QDBusConnection::connectToBus(QDBusConnection::SessionBus, name);
+            const bool ready = connection.isConnected();
+            QDBusConnection::disconnectFromBus(name);
+            return ready;
+        });
+        probe.then(this, [this](bool ready) {
+            if (ready)
+                QCoreApplication::quit(); // The supervisor recreates all service objects together.
+            else
+                retrySessionBus();
+        });
+    });
+}
+
+Desktop::~Desktop() {
+    media_.reset();
+}
+
+QVariantList Desktop::volumes() const {
+    return media_ ? media_->volumes() : QVariantList{};
+}
+
+void Desktop::requestVolume(const QString& path, const QString& operation) {
+    if (media_)
+        media_->request(path, operation);
+}
+
+void Desktop::confirmMedia(quint32 cookie, quint64 id, const QString& operation,
+                           quint64 attachment) {
+    tvvt_shell_v1_media(connection_->shell, cookie, QByteArray::number(id).constData(),
+                        operation.toUtf8().constData(), QByteArray::number(attachment).constData());
+}
+
+void Desktop::cancelMedia(quint32 cookie) {
+    tvvt_shell_v1_cancel_media(connection_->shell, cookie);
+}
 
 bool Desktop::panel() const {
     return connection_->shell;

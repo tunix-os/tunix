@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="tvvt_shell_v1">
-  <interface name="tvvt_shell_v1" version="1">
+  <interface name="tvvt_shell_v1" version="2">
     <description summary="TVVT private desktop shell">
       Only the compositor-launched shell can bind this interface. Ordinary
       clients use xdg-shell, activation and data-device protocols. A shell
@@ -55,11 +55,33 @@
     </event>
     <event name="done"/>
     <event name="result">
-      <description summary="one reply per modifying request in request order"/>
+      <description summary="one reply per v1 modifying request in request order"/>
       <arg name="error" type="int" summary="zero or native errno"/>
     </event>
     <event name="changed">
       <description summary="request a fresh snapshot if needed"/>
+    </event>
+    <request name="media" since="2">
+      <description summary="ask for native approval on the active physical seat">
+        Partition and attachment are decimal, boot-local 64-bit identities.
+        Operation is ro, rw or unmount. Attachment must be zero for mounts.
+        Only the compositor draws and approves a request. It returns one
+        asynchronous media_result identified by the nonzero shell cookie.
+      </description>
+      <arg name="cookie" type="uint"/>
+      <arg name="partition" type="string"/>
+      <arg name="operation" type="string"/>
+      <arg name="attachment" type="string"/>
+    </request>
+    <request name="cancel_media" since="2">
+      <description summary="dismiss an outstanding prompt">
+        Cannot roll back a committed or already submitted operation.
+      </description>
+      <arg name="cookie" type="uint"/>
+    </request>
+    <event name="media_result" since="2">
+      <arg name="cookie" type="uint"/>
+      <arg name="error" type="int" summary="zero or native errno"/>
     </event>
   </interface>
   <interface name="tvvt_action_manager_v1" version="1">

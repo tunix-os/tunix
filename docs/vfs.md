@@ -229,10 +229,17 @@ process limit preserves already-open descriptors. Changes to `fs.nr_open`
 govern subsequent hard-limit requests. The `fd_set` ABI still covers 1,024
 numbers. Use `poll` or persistent readiness to monitor higher numbers.
 
-`close_range(first, last, 0)` closes live descriptors in an inclusive range
-and skips vacant ranges. An upper bound of `UINT32_MAX` closes through the end
-of the table. Concurrent reuse is possible between individual closes in a
-shared table. Init and login use the call in their single-task launch children.
+Both modes of `close_range(first, last, flags)` walk occupied slots in the
+inclusive range. `UINT32_MAX` reaches the end of the table, including any
+existing FDs above a lowered soft limit. No other flags are accepted.
+
+| Flags | Effect | Example |
+| --- | --- | --- |
+| `0` | Close live FDs. Retirement can sleep between closes. | Init and login children keep only selected endpoints. |
+| `CLOSE_RANGE_CLOEXEC` | Mark each FD for close on exec. Existing bindings and watches stay live until then. | D-Bus launchers mark inherited FDs and exempt the address pipe. |
+
+A shared descriptor table can change between batches. Launchers needing a
+consistent private result should use a separate table in the child.
 
 `test-userspace` exercises 4,096 dense aliases alongside a sparse descriptor at
 1,048,575. It checks lowest-slot reuse, high-numbered polling and readiness

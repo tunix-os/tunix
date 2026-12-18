@@ -258,6 +258,14 @@ void driver_choice(uint64_t record, char (&choice)[64]) {
 
 long manage(user::Process& p, tunix_device_control& r) {
     switch (r.operation) {
+    case TU_DEVM_LOOKUP: {
+        if (!r.sequence || r.count || r.reload)
+            return -TU_EINVAL;
+        tunix_device_record record;
+        if (!lookup(r.sequence, record))
+            return -TU_ENODEV;
+        return user::copy_to(*p.space, r.data, &record, sizeof(record)) ? 0 : -TU_EFAULT;
+    }
     case TU_DEVM_FROM_FD:
         return r.sequence || r.count || r.reload ? -TU_EINVAL : from_fd(p, r.fd, r.data);
     case TU_DEVM_SETTINGS:

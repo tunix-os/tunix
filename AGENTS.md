@@ -17,9 +17,9 @@ Makefiles determine current behavior.
   include order). Separate preparation, publication, rollback and retirement.
   Explain invariants, ownership, ordering and hardware constants. Document
   public APIs with Doxygen, including units, caller context and failures.
-- Run checks appropriate to the change and `git diff --check`. Report what
-  actually ran, limitations and untested paths. Commit or push only on request.
-  Inspect staged status and run `git diff --cached --check` before committing.
+- Run relevant checks and `git diff --check`. Report tests and gaps.
+  Commit or push only on request. Before committing inspect staged status
+  and run `git diff --cached --check`.
 - Keep upstream attribution, licenses, source pins and provenance. Maintain
   `busybox/` on `tunix_1_36` and `qemu/` on `tunix_dev_patches` (11.1.2).
   Test and publish fork commits before advancing gitlinks. Never reset forks
@@ -42,9 +42,9 @@ Measure the cost of extra copies, kernel transitions, locking and flushes.
 - **Scale with demand.** Before adding a ceiling, read the
   [capacity audit](docs/capacity-audit.md) and check Linux's equivalent,
   accounting and exhaustion behavior. Prefer discovered sizes, owner-local
-  demand allocation and charged budgets. Separate fairness quanta from
-  capacity. Carry growth through IDs, ABI, observers and retirement. Test
-  pressure, failure and reclamation. A local array does not define a protocol.
+  demand allocation and charged budgets. Separate fairness from capacity.
+  Carry growth through IDs, ABI, observers and retirement. Test pressure,
+  failure and reclamation. A local array does not define a protocol.
 - **Preserve the hybrid split.** Processes, VM, VFS, filesystems, page cache
   and block I/O stay in kernelspace. Kernel checks establish authority.
   Prefer direct shared-memory exchanges for steady-state service traffic.
@@ -128,8 +128,7 @@ backend. Emulator results cannot qualify physical hardware.
 
 ## Task index
 
-Guide paths below are relative to `docs/`. See the [guide index](docs/index.md)
-for related topics and additional tests.
+See [guides](docs/index.md). Guide paths are relative to `docs/`.
 
 ### Kernel and runtime
 
@@ -221,6 +220,8 @@ for related topics and additional tests.
   `test-tvvt-capture` and `test-tvvt-upgrade TVVT_UPGRADE_FROM=DIR`.
   Cover both IOMMUs, Pixman and EGL. Use `benchmark-tvvt-wc` to measure
   key delivery, visible updates and frame pacing separately.
+- **D-Bus** — `unix-direct.md`, `desktop-bus.md`, `dbus-validation.md`.
+  Run `test-dbus[-uefi]`, `test-dbus-desktop` and `benchmark-dbus`.
 - **Qt and Quickshell** — `qt6.md`, `tvvt-shell.md`. Run `test-qt6` and
   `test-quickshell` with `QT6_RENDERER=pixman` and `egl`. Use
   `test-tvvt-native TVVT_NATIVE_PANEL=quickshell` and `benchmark-tvvt-shell`

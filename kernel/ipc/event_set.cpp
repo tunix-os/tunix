@@ -255,11 +255,16 @@ unsigned collect(EventSet& set, tunix_ready_event* output, Claim* claims, unsign
                 break;
             dequeue(set, *watch);
         }
+        // Drop ready_lock before taking the source lock. The peer either
+        // observes this arm after publishing, or we observe its publication.
+        watch->source->interest(watch->link, watch->event.events);
         const unsigned ready = vfs::ready(*watch->file) & (watch->event.events | TU_POLLERR | TU_POLLHUP);
         if (ready) {
             auto& claim = claims[written];
             claim.version = 0;
             const unsigned delivery = watch->event.events & (TUNIX_EVENT_ONESHOT | TUNIX_EVENT_EDGE);
+            if (delivery != TUNIX_EVENT_EDGE)
+                watch->source->interest(watch->link, 0);
             if (delivery & TUNIX_EVENT_ONESHOT) {
                 LockedIrq guard(set.ready_lock);
                 dequeue(set, *watch); // The source may have queued a new hint.
@@ -392,6 +397,7 @@ long event_set_control(int fd, unsigned operation, int source, uintptr_t address
         watch->event = event;
         watch->version = set->next_version++;
         watch->link.callback = notify;
+        watch->link.interest = 0; // ADD queues the initial readiness check.
         watch->link.context = watch;
         set->watches.insert(watch->set_node, unsigned(source), watch);
         set->domain->by_descriptor.insert(watch->descriptor_node, index_key(unsigned(source), set), watch);

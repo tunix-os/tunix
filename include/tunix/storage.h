@@ -35,7 +35,12 @@ enum tunix_storage_operation {
         7, ///< PROBE-only, immutable table-byte FD; no content or commit rights.
     TU_STORAGE_NARROW_UUID = 8, ///< Derive a full partition data grant by filesystem UUID.
     TU_STORAGE_NARROW_LABEL = 9, ///< Same grant by filesystem label.
-    TU_STORAGE_NARROW_PARTUUID = 10 ///< Same grant by GPT or MBR partition identifier.
+    TU_STORAGE_NARROW_PARTUUID = 10, ///< Same grant by GPT or MBR partition identifier.
+    /** Signed storage broker only. Derive a one-use mount ticket for the
+     * exact accepted foreground peer. handle is its requester proof, device
+     * the removable partition ID, flags READ or READ|WRITE. For removal,
+     * pass zero flags and the expected mount attachment identity in first. */
+    TU_STORAGE_AUTHORIZE_MEDIA = 11
 };
 
 /** Fixed v1 input. Unused scalars are zero; handle=-1 for OPEN. IDs match the

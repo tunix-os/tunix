@@ -549,7 +549,7 @@ def run(args):
                 original_hashes.append(hashlib.file_digest(stream, 'sha256').hexdigest())
         qmp, qtest = work / 'qmp', work / 'qtest'
         benchmark = any((args.app_bench, args.fsbench, args.httpget_profile, args.https_benchmark,
-                         args.openssh_raw_port, args.unix_socket_benchmark, args.scheduler_probe,
+                         args.openssh_raw_port, args.unix_socket_benchmark, args.dbus_benchmark, args.scheduler_probe,
                          args.sdk_benchmark, args.utilities_benchmark, args.pipe_benchmark,
                          args.native_product == 'cmake-matrix'))
         wait = native_wait_profile()
@@ -658,7 +658,7 @@ def run(args):
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus={port},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
         if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                 args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
-                args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.app_bench or args.wayland_latency):
+                args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.dbus_benchmark or args.app_bench or args.wayland_latency):
             command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
         network = contextlib.nullcontext((None, None))
         if args.dhcp_peer:
@@ -691,7 +691,7 @@ def run(args):
                 affinity = None
                 if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                         args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
-                        args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.app_bench or measure_wayland):
+                        args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.dbus_benchmark or args.app_bench or measure_wayland):
                     from qemu_affinity import (pin_vcpus, pin_helpers, host_topology, validate_pins,
                                                verify_affinity)
                     pins, helpers = args.vcpu_pins, args.helper_cpus
@@ -742,7 +742,7 @@ def run(args):
                             def measure(x, y, **case):
                                 measure_tunix(args, process, affinity, work, qmp, qtest, x=x, y=y, **case)
                         login = NativeDesktopFixture(qmp, serial, args.uefi, work, args.tvvt_native,
-                                                     args.tvvt_native_panel, measure, apps=args.tvvt_apps,
+                                                     args.tvvt_native_panel, measure, apps=args.tvvt_apps, bus=args.tvvt_bus,
                                                      panel_profile=args.tvvt_panel_profile,
                                                      interactive_samples=args.tvvt_interactive_samples,
                                                      workers=args.build_cpus, loads=args.tvvt_w9_load,
@@ -1067,7 +1067,7 @@ def run(args):
                                     affinity['measurement_end'] = verify_affinity(process, affinity)
                                     (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
                             if args.shell and args.shell_kind == "busybox":
-                                if not args.fsbench and not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.native_product and not args.rebuilt_ed and not args.htop and not args.sntp and not args.daemons and not args.unix_socket_probe and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools and not args.openssh:
+                                if not args.fsbench and not args.scheduler_probe and not login and not args.user_service and not peer and not args.sdk_pressure and not args.coreutils and not args.utilities and not args.utilities_benchmark and not args.terminal_tools and not args.bash_tools and not args.toolchain_probes and not args.native_build and not args.native_product and not args.rebuilt_ed and not args.htop and not args.sntp and not args.daemons and not args.dbus and not args.unix_socket_probe and not args.wave7_tools and not args.storage_tools and not args.tpkg_tools and not args.vim and not args.https_tools and not args.openssh:
                                     exercise_network_shell(qmp, serial, args.network_recovery)
                                 if args.unix_socket_probe:
                                     from httpget_fixture import guest_command
@@ -1088,6 +1088,18 @@ def run(args):
                                             if sample.startswith('unix sockets: bytes='):
                                                 print(sample)
                                     print(f'PASS: pathname Unix sockets in the {args.root_fs} guest')
+                                if args.dbus:
+                                    import dbus_fixture
+                                    if args.dbus_benchmark:
+                                        if 'clock: common source=validated-TSC' not in text:
+                                            raise RuntimeError('D-Bus timing requires a qualified common TSC')
+                                        pin_helpers(process, affinity)
+                                        affinity['measurement_start'] = verify_affinity(process, affinity)
+                                        dbus_fixture.measure(qmp, serial, args.output, args.dbus_sweep)
+                                        affinity['measurement_end'] = verify_affinity(process, affinity)
+                                        (args.output / (label + '.affinity.json')).write_text(json.dumps(affinity, indent=2))
+                                    else:
+                                        dbus_fixture.exercise(qmp, serial)
                                 if args.daemons:
                                     import daemon_fixture
                                     daemon_fixture.exercise(qmp, serial)
@@ -1527,6 +1539,7 @@ if __name__ == '__main__':
     parser.add_argument('--login-fixture', action='store_true')
     parser.add_argument('--wayland-greeter', action='store_true')
     parser.add_argument('--tvvt-apps', action='store_true')
+    parser.add_argument('--tvvt-bus', action='store_true')
     parser.add_argument('--wayland-login', action='store_true')
     parser.add_argument('--wayland-second-gpu', action='store_true')
     parser.add_argument('--wayland-disk-driver', action='store_true')
@@ -1633,6 +1646,9 @@ if __name__ == '__main__':
     parser.add_argument('--app-bench-workers', type=cpu_list, default=[1, 2])
     parser.add_argument('--app-bench-topology')
     parser.add_argument('--daemons', action='store_true')
+    parser.add_argument('--dbus', action='store_true')
+    parser.add_argument('--dbus-sweep', action='store_true')
+    parser.add_argument('--dbus-benchmark', action='store_true')
     parser.add_argument('--unix-socket-probe', type=Path)
     parser.add_argument('--unix-socket-benchmark', action='store_true')
     parser.add_argument('--httpget', action='store_true')
@@ -1795,6 +1811,8 @@ if __name__ == '__main__':
     if args.unix_socket_probe and not (args.profile == 'root' and args.shell and
                                        args.shell_kind == 'busybox' and not args.root_source):
         parser.error('--unix-socket-probe requires a generated BusyBox root')
+    if args.dbus_benchmark and (not args.dbus or len(args.vcpu_pins) != args.build_cpus):
+        parser.error('D-Bus timing requires a D-Bus guest and one pin per vCPU')
     if args.unix_socket_benchmark and not args.unix_socket_probe:
         parser.error('--unix-socket-benchmark requires --unix-socket-probe')
     if args.httpget_ipv6 and not args.httpget:

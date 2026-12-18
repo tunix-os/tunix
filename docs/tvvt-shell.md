@@ -55,6 +55,10 @@ decorations and terminal. Waybar's stylesheet setting affects Waybar only.
 | Workspace | Click to activate. Use the wheel to cycle on this output. |
 | Window | Click to minimize the active task or activate another. Right-click toggles maximize. Middle-click closes it. Scroll through crowded lists. |
 | CPU, memory, network or clock | Open the dashboard for usage, available space, live interfaces and addresses. Smaller displays move details into the dashboard. |
+| Tray icon | Click for the primary action, middle-click for the secondary action or right-click for a menu when supplied. |
+| Notifications | See recent messages in the bar. Open the dashboard for actions and dismissal. |
+| Media player | Use the dashboard for MPRIS play/pause, previous and next where the player supports them. |
+| USB filesystem | Use the dashboard to request read-only, writable or unmount. Confirm the compositor prompt with **Alt+Y** or cancel with **Escape**. |
 | Run, Terminal, Tile | Open the launcher, start a terminal or toggle stacking and binary tiling. |
 | Sharing | Open the compositor's [capture review](tvvt-session.md#capture-and-revocation). The panel receives no frame or capture grant. |
 | Lock screen | Choose Night, Light or Console for the trusted greeter. Lock requests go to the compositor. The shell never reads a password or unlocks the seat. |
@@ -64,6 +68,25 @@ Each connected output gets its own layer and task list. The compositor reserves
 the panel's space, lets fullscreen clients cover it and recovers the space if
 the panel exits. The Big Terminal stays attached to its monitor across workspace
 changes. **Super+Space** and **Super+L** remain compositor bindings.
+
+### Desktop services
+
+The [login bus](desktop-bus.md) supplies notifications, tray items and
+player controls. One panel process owns the models across every monitor.
+A replacement notification updates its existing entry. Persistent and
+critical notifications stay available after the temporary banner closes.
+
+A missing login bus leaves the panel, terminal and window controls usable.
+Qt caches its default connection, including a failed first attempt. While
+disconnected, the panel probes with a separate connection off the GUI thread.
+Retries back off from 250 ms to 30 s. Once the broker accepts connections,
+the compositor relaunches just the panel. Providers must publish their names
+again. The panel does no periodic bus checks while connected.
+
+The system bus supplies [removable volumes](desktop-bus.md#storage-objects-and-permissions).
+If its provider changes, the panel discards pending controls and reconciles
+a new snapshot. To unplug safely, close files and unmount each volume
+successfully. Approval is limited to the [active physical login](storage-capabilities.md#interactive-removable-media).
 
 ## Build a custom panel
 

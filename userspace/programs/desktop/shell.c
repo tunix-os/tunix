@@ -168,8 +168,23 @@ static void destroy(struct wl_client *client, struct wl_resource *resource) {
     wl_resource_destroy(resource);
 }
 
+static void media(struct wl_client *client, struct wl_resource *resource, uint32_t cookie,
+                  const char *id, const char *operation, const char *attachment) {
+    (void)client;
+    struct Shell *shell = wl_resource_get_user_data(resource);
+    request_media(shell->desktop, resource, cookie, id, operation, attachment);
+}
+
+static void cancel(struct wl_client *client, struct wl_resource *resource, uint32_t cookie) {
+    (void)client;
+    struct Shell *shell = wl_resource_get_user_data(resource);
+    if (cookie)
+        cancel_media(shell->desktop, resource, cookie);
+}
+
 static void release_shell(struct wl_resource *resource) {
     struct Shell *shell = wl_resource_get_user_data(resource);
+    cancel_media(shell->desktop, resource, 0);
     wl_list_remove(&shell->link);
     free(shell);
 }
@@ -182,6 +197,8 @@ void bind_shell(struct wl_client *client, void *data, uint32_t version, uint32_t
         .detach = detach,
         .retire = retire,
         .action = action,
+        .media = media,
+        .cancel_media = cancel,
     };
     struct Desktop *desktop = data;
     if (desktop->panel_child.connection != client) {

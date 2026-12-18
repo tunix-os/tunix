@@ -1,0 +1,9 @@
+prefix=/usr
+includedir=${prefix}/include
+libdir=${prefix}/lib
+
+Name: libudev
+Description: Tunix device inventory and pollable hotplug compatibility API
+Version: 1.0
+Libs: -L${libdir} -ludev
+Cflags: -I${includedir}

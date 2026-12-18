@@ -142,12 +142,8 @@ long from_fd(user::Process& p, int fd, uintptr_t output) {
     if (auto error = vfs::get(*p.files, fd, TU_RIGHT_READ | TU_RIGHT_STAT, file))
         return error;
     tunix_device_record record{};
-    if (file->operations == &endpoint) {
-        LockedIrq guard(lock);
-        const auto* item = catalog.find(file->node->device);
-        if (item && !(item->record.flags & TU_DEV_F_REMOVING))
-            record = item->record;
-    }
+    if (file->operations == &endpoint)
+        lookup(file->node->device, record);
     vfs::put(file);
     if (!record.id)
         return -TU_ENODEV;

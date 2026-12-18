@@ -36,6 +36,7 @@
     "libwayland-dev",
     "wayland-protocols",
     "mesa-dev",
+    "libdbus-1-dev",
     "libexpat1-dev",
     "libbz2-dev"
   ],
@@ -58,7 +59,8 @@
     "-DQT_BUILD_TOOLS_WHEN_CROSSCOMPILING=OFF",
     "-DQT_QPA_DEFAULT_PLATFORM=wayland",
     "-DQT_QMAKE_TARGET_MKSPEC=tunix-g++",
-    "-DFEATURE_dbus=OFF",
+    "-DFEATURE_dbus=ON",
+    "-DFEATURE_dbus_linked=ON",
     "-DFEATURE_sql=OFF",
     "-DFEATURE_printsupport=OFF",
     "-DFEATURE_icu=OFF",
@@ -127,6 +129,15 @@
   ],
   "package_name": "libqt6core6t64",
   "subpackages": {
+    "libqt6dbus6": {
+      "globs": [
+        "usr/lib/libQt6DBus.so.*"
+      ],
+      "runtime_dependencies": [
+        "libqt6core6t64=6.11.3",
+        "libdbus-1-3"
+      ]
+    },
     "libqt6concurrent6": {
       "globs": [
         "usr/lib/libQt6Concurrent.so.*"
@@ -157,6 +168,7 @@
       ],
       "runtime_dependencies": [
         "libqt6core6t64=6.11.3",
+        "libqt6dbus6=6.11.3",
         "libgles2",
         "libegl-mesa0",
         "libfontconfig1",
@@ -237,6 +249,7 @@
         "usr/plugins/platforms/libqminimal.so",
         "usr/plugins/platforms/libqoffscreen.so",
         "usr/plugins/platforminputcontexts",
+        "usr/plugins/platformthemes",
         "usr/plugins/imageformats",
         "usr/plugins/generic"
       ],
@@ -264,6 +277,7 @@
       "runtime_dependencies": [
         "libqt6core6t64=6.11.3",
         "libqt6concurrent6=6.11.3",
+        "libqt6dbus6=6.11.3",
         "libqt6test6=6.11.3",
         "libqt6xml6=6.11.3",
         "libqt6gui6=6.11.3",
@@ -287,6 +301,7 @@
         "libwayland-dev",
         "wayland-protocols",
         "mesa-dev",
+        "libdbus-1-dev",
         "libexpat1-dev",
         "libbz2-dev"
       ]

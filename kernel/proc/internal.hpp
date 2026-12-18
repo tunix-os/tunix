@@ -129,6 +129,15 @@ struct Thread {
     Thread* wait_previous = nullptr;
     WaitQueue* wait_queue = nullptr;
 #if TUNIX_SCHED_WAKE_PROFILE
+    tunix_ipc_stats ipc_profile{};
+
+    // Only the executing thread or its owning scheduler can increment.
+    // Observers may sample from another CPU. Avoid locked RMWs in a trace.
+    void record(tunix_ipc_counter index, uint64_t count = 1) {
+        auto& word = ipc_profile.value[index];
+        __atomic_store_n(&word, __atomic_load_n(&word, __ATOMIC_RELAXED) + count, __ATOMIC_RELAXED);
+    }
+
     uint64_t profile_pending = 0, profile_wake = 0, profile_dispatch = 0;
 #endif
 #if TUNIX_KEY_LATENCY_PROFILE

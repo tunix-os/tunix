@@ -4,6 +4,7 @@
 
 namespace tunix::devices {
 constexpr const char* kinds[]{"", "pci", "usb", "input", "disk", "partition", "policy"};
+constexpr const char* filesystems[]{"", "ext2", "ext4", "fat32"};
 constexpr const char* transports[]{"unknown", "ahci", "nvme", "usb"};
 static_assert(sizeof(kinds) / sizeof(*kinds) == TU_DEV_KIND_END);
 static_assert(sizeof(transports) / sizeof(*transports) == TU_DISK_USB + 1);

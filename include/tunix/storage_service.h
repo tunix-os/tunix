@@ -23,7 +23,11 @@ enum {
     TU_STORAGE_BROKER_LAYOUT_READ = 4,
     TU_STORAGE_BROKER_UUID_DATA = 5, ///< Full partition by TU_STORAGE_NARROW_UUID.
     TU_STORAGE_BROKER_LABEL_DATA = 6, ///< Full partition by TU_STORAGE_NARROW_LABEL.
-    TU_STORAGE_BROKER_PARTUUID_DATA = 7 ///< Full partition by TU_STORAGE_NARROW_PARTUUID.
+    TU_STORAGE_BROKER_PARTUUID_DATA = 7, ///< Full partition by TU_STORAGE_NARROW_PARTUUID.
+    /** One use by the authenticated foreground compositor. device is a
+     * TU_DEV_PARTITION ID. access selects READ or READ|WRITE. Unmount uses
+     * access=0 and the exact attachment ID in first. No password or raw IO. */
+    TU_STORAGE_BROKER_MEDIA = 8
 };
 
 /** Init-only launch/restart. user_scope is the supervised account directory;

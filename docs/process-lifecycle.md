@@ -77,7 +77,9 @@ Native same-process clone also accepts `TU_CLONE_SCHED` with a
 On thread exit, clear-child-TID publishes zero with an aligned atomic release store only after
 the task has retired, kernel thread storage is reaped, and its shadow mapping is
 released; it then wakes futex joiners. The completion word must remain writable
-and mapped until zero is observed with acquire ordering.
+and mapped until zero is observed with acquire ordering. A joiner can run before
+the reaper returns from the futex wake. [Context changes](mount-namespaces.md#authority-and-process-entry)
+wait for that cleanup to finish before replacing the process view.
 
 TID pointers must be
 four-byte aligned. An invalid/unmapped completion word cannot provide notification.

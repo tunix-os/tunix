@@ -60,7 +60,7 @@ extern "C" void tunix_terminal_direct_statistics(struct tunix_terminal_direct_st
 
 namespace tunix::dispatch {
 const Adapter terminal_adapter{
-    Stream::enroll,
+    Wire::interface, Stream::activate,
     [](void* p) { return Stream::opened(static_cast<tunix_service_control_page*>(p)); },
     Stream::read, Stream::write};
 }

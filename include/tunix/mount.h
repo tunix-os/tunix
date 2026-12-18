@@ -30,7 +30,12 @@ enum {
     TU_MOUNT_SYNCFS = 10, ///< Flush one filesystem. Handle is an ordinary FD with TU_RIGHT_SYNC.
     /** Signed init only. Open a disposable checker view of the candidate root.
      * Submit this FD as BOOT_FSTAB.handle after journal-only recovery. */
-    TU_MOUNT_BOOT_PREVIEW_FD = 11
+    TU_MOUNT_BOOT_PREVIEW_FD = 11,
+    /** Consume a TU_STORAGE_BROKER_MEDIA ticket from the same unlocked
+     * physical compositor. Only handle is supplied. The kernel derives the
+     * source, type, restrictions and path under `/run/media/UID/PARTITION_ID`.
+     * A successful return is zero. Never replay on an uncertain outcome. */
+    TU_MOUNT_MEDIA = 12
 };
 
 enum {

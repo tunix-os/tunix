@@ -13,7 +13,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
               'waybar': ('/usr/bin/waybar', (31, 38, 48)),
               'quickshell': ('/usr/bin/tvvt-shell', (19, 22, 34))}
 
-    def __init__(self, qmp, serial, uefi, work, renderer, panel, measure, *, apps=False, panel_profile=None,
+    def __init__(self, qmp, serial, uefi, work, renderer, panel, measure, *, apps=False, bus=False, panel_profile=None,
                  interactive_samples=0, workers=0, loads=(), w9_trace=False,
                  tuning=(), results=None, animation=0, key_latency=False, key_flush=False,
                  game=None, game_delay=False, geany=None, doom=None, profile_trace=False,
@@ -60,6 +60,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.delay_followers = extended and not sync_present
         self.replay_error = None
         self.apps = apps
+        self.bus = bus
+        self.bus_timings = {}
         self.htop_cycles = 0
         self.capture_path = serial.with_suffix('.desktop-failed.ppm')
         self.latency = {}
@@ -631,6 +633,107 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.expect((104, 220, 236), **rule)
         return rule
 
+    def check_bus_actions(self, *, loaded):
+        # All three providers run in an ordinary desktop application. Confirm
+        # remote method delivery via terminal pixels, not a panel-side hook.
+        # Keep disjoint from the earlier USB markers (150..160), which
+        # can still be visible in terminal scrollback.
+        base = 200 if loaded else 100
+        scenario = 'cpu+disk' if loaded else 'idle'
+
+        def click(x, y, action, marker):
+            self.move_to(x, y)
+            offset = self.serial.stat().st_size
+            start = time.monotonic()
+            self.button('left')
+            capture = time.monotonic()
+            end = self.expect((18, 201, base + marker), minimum=200)
+            clicks = re.findall(rb'Pointer button .*? released .*?dispatch_ns=(\d+)',
+                                self.serial.read_bytes()[offset:])
+            if len(clicks) != 1 or not int(clicks[0]):
+                raise RuntimeError(f'invalid desktop dispatch samples for {action}: {clicks}')
+            self.bus_timings.setdefault(scenario, {})[action] = dict(
+                released=int(clicks[0]), host_press_to_marker_ms=(end - start) * 1000,
+                host_capture_ms=(end - capture) * 1000)
+            # Includes QMP input, compositor, bus routing, the terminal and
+            # screendump polling. A functional upper bound, not an IPC timer.
+            print(f'Desktop D-Bus {scenario} {action} press to marker {(end-start)*1e3:.1f} ms')
+
+        self.keyboard.type_text('TUNIX_DBUS_TIMING=1 dbus-desktop-probe' +
+                                (' --load' if loaded else '') + ' 3>>~/.bus-events\n')
+        self.expect((18, 201, base), minimum=200)
+        icon = (25, 207, 133)
+        self.expect(icon, rows=(0, 40), minimum=90)
+        width, height, pixels = self.frame()
+        start = pixels.find(bytes(icon) * 8, width * 14 * 3, width * 24 * 3)
+        if start < 0 or start % 3:
+            raise RuntimeError('SNI icon not found in the panel')
+        click(start // 3 % width + 5, 20, 'tray', 1)
+        self.open_dashboard()
+        self.expect(icon, rows=(150, height), minimum=90)
+        _, _, pixels = self.frame()
+        subprocess.run(['convert', 'ppm:-', str(self.serial.with_suffix('.applets.png'))],
+                       input=f'P6\n{width} {height}\n255\n'.encode() + pixels, check=True)
+        click(width - 193, 330, 'MPRIS', 2)
+        click(width - 317, 241, 'notification', 4)
+        self.expect((18, 201, base + 16), minimum=200)
+        self.expect(icon, rows=(0, 40), minimum=40, visible=False)
+        self.keyboard.key('esc')
+        self.expect(self.panels[self.panel][1], rows=(60, 700), minimum=16000, visible=False)
+
+    def collect_bus_times(self, text):
+        # The shell dumps this private result file after the desktop exits.
+        # Compare only same-guest monotonic timestamps. The host separately
+        # measures how long it took the fixture to observe the changed frame.
+        for base, scenario in ((100, 'idle'), (200, 'cpu+disk')):
+            found = re.findall(rf'^bus-arrived {base} (\d+) (\d+) (\d+)$', text, re.MULTILINE)
+            if len(found) != 1:
+                raise RuntimeError(f'missing timing record for {scenario}: {found}')
+            for action, when in zip(('tray', 'MPRIS', 'notification'), found[0]):
+                sample = self.bus_timings[scenario][action]
+                elapsed = int(when) - sample['released']
+                if elapsed <= 0:
+                    raise RuntimeError(f'inconsistent {scenario} {action} timestamps')
+                sample['dispatch_to_app_ns'] = elapsed
+                print(f'Desktop D-Bus {scenario} {action} release dispatch to app '
+                      f'{elapsed / 1000:.1f} us, host capture {sample["host_capture_ms"]:.1f} ms')
+
+    def check_desktop_bus(self):
+        self.check_bus_actions(loaded=False)
+        # A broker crash must not terminate the desktop or the user's PTY.
+        # Its supervisor reopens the same address. Quickshell releases the
+        # dead Qt connection on exit and a fresh panel claims the names.
+        launches = self.serial.read_bytes().count(b'Desktop panel launched pid=')
+        self.keyboard.type_text('sv kill "$XDG_RUNTIME_DIR/dbus-session"\n')
+        deadline = time.monotonic() + 10
+        while self.serial.read_bytes().count(b'Desktop panel launched pid=') == launches:
+            if time.monotonic() >= deadline:
+                raise RuntimeError('panel did not reconnect to the replacement session bus')
+            time.sleep(.05)
+        self.expect(self.panels[self.panel][1], panel=True)
+        self.keyboard.type_text('dbus-send --session --print-reply --dest=org.freedesktop.Notifications '
+                                '/org/freedesktop/Notifications org.freedesktop.Notifications.GetCapabilities '
+                                "&& printf '\\033[48;2;18;201;132m                    \\033[0m\\n'\n")
+        self.expect((18, 201, 132), minimum=200)
+        # Keep the broker down longer than the compositor's panel restart
+        # delay. The login and normal panel controls must remain usable.
+        launches = self.serial.read_bytes().count(b'Desktop panel launched pid=')
+        self.keyboard.type_text('sv -w 3 stop "$XDG_RUNTIME_DIR/dbus-session" && sleep 3 && '
+                                "printf '\\033[48;2;64;169;131m                    \\033[0m\\n'\n")
+        self.expect((64, 169, 131), timeout=10, minimum=200)
+        self.expect(self.panels[self.panel][1], panel=True)
+        if self.serial.read_bytes().count(b'Desktop panel launched pid=') != launches:
+            raise RuntimeError('panel restarted while the session bus was unavailable')
+        self.keyboard.type_text('sv up "$XDG_RUNTIME_DIR/dbus-session"\n')
+        self.keyboard.type_text('for i in 1 2 3 4 5 6 7 8; do dbus-send --session --print-reply '
+                                '--dest=org.freedesktop.Notifications /org/freedesktop/Notifications '
+                                'org.freedesktop.Notifications.GetCapabilities >/dev/null 2>&1 && '
+                                "{ printf '\\033[48;2;41;198;178m                    \\033[0m\\n'; break; }"
+                                '; sleep 1; done\n')
+        self.expect((41, 198, 178), timeout=12, minimum=200)
+        self.check_bus_actions(loaded=True)
+        print('PASS: TVVT notification replacement, action, MPRIS, tray, provider exit and bus restart under load')
+
     def check_quickshell(self):
         def record(name):
             width, height, pixels = self.frame()
@@ -906,6 +1009,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             desktop = '' if self.panel in ('waybar', 'quickshell') else ' --desktop'
             panel = ' --panel ' + self.panels['gtk'][0] if self.panel == 'gtk' else ''
             delay = 'TUNIX_TEST_SLOW_FOLLOWERS=1 ' if self.delay_followers else ''
+            if self.bus:
+                delay += 'TUNIX_W9_TRACE=1 '
             if self.hotplug and self.panel != 'quickshell':
                 delay += f'TVVT_LOCK_STYLE={self.lock_style} '
             if self.panel == 'quickshell':
@@ -926,6 +1031,10 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 self.expect_clock()
             if self.panel == 'quickshell':
                 self.check_quickshell()
+                if self.bus:
+                    from media_fixture import check_media
+                    check_media(self)
+                    self.check_desktop_bus()
             if self.extended:
                 self.check_extension()
                 self.check_terminal_focus()
@@ -1005,6 +1114,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             self.after = len(text)
             gpu = ' --gpu' if self.renderer == 'egl' else ''
             self.keyboard.type_text(
+                ('cat ~/.bus-events; rm ~/.bus-events; ' if self.bus else '') +
                 ('cat ~/.config/tunix-desktop/appearance.conf; '
                  'echo login-panel:$(cat ~/.config/tvvt-wc/panel); '
                  'echo appearance-shell:$(cat ~/.appearance-shell); '
@@ -1013,6 +1123,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 f'{sync}TUNIX_DESKTOP_DEBUG=1 startwayland --desktop --no-terminal{gpu}; echo desktop-exit:$?\n')
             self.stage += 1
         elif self.stage == 8 and 'Tunix native desktop ready' in observed:
+            if self.bus:
+                self.collect_bus_times(observed)
             if self.appearance:
                 grid = re.search(r'^appearance-grid:(\d+ \d+):(\d+ \d+)$', observed, re.MULTILINE)
                 reduced = self.extended and self.renderer == 'pixman'
@@ -1304,7 +1416,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                     scaled_rotated_panel=self.panel == 'quickshell',
                     popup_keyboard_recovered=self.panel == 'quickshell',
                     recovered_preferences=self.panel == 'quickshell',
-                    taskbar_observed_ms=self.latency, idle_presents_per_second=self.idle_presents,
+                    bus_timings=self.bus_timings, taskbar_observed_ms=self.latency,
+                    idle_presents_per_second=self.idle_presents,
                     static_presents_per_second=self.static_presents, launcher_without_panel=True,
                     htop_alt_screen_cycles=self.htop_cycles, compositor_crash_recovered=True,
                     appearance_live_panel=self.appearance)

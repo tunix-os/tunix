@@ -240,6 +240,7 @@ public:
  * FD table sharing this description from reenrolling with stale flags.
  */
 class DescriptionChange {
+    vfs::File* local_ = nullptr;
     Pool* pool_ = nullptr;
     FlagMirror** mirrors_ = nullptr;
 

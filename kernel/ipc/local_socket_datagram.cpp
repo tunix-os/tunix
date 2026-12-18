@@ -248,48 +248,33 @@ struct Message {
 
 long deliver_message(void* context, Packet& packet, size_t count, bool credentials) {
     auto& msg = *static_cast<Message*>(context);
-    constexpr size_t cred_size = sizeof(tunix_cmsghdr) + sizeof(tunix_ucred);
-    constexpr size_t cred_space = (cred_size + 7) & ~size_t(7);
-    const size_t capacity = msg.header.controllen;
-    const bool include_cred = credentials && capacity >= cred_size;
-    const size_t offset = include_cred ? cred_space : 0;
-    const size_t room = capacity >= offset + sizeof(tunix_cmsghdr)
-                            ? (capacity - offset - sizeof(tunix_cmsghdr)) / sizeof(int) : 0;
-    const unsigned offered = packet.rights ? packet.rights->count : 0;
-    const unsigned wanted = room < offered ? unsigned(room) : offered;
+    ipc::ReceivedControl control(msg.header.controllen, credentials ? &packet.sender : nullptr,
+                                 packet.rights);
     struct Output {
         Message& msg;
         Packet& packet;
         size_t count;
-        unsigned offered;
-        bool credentials, include_cred;
-    } output{msg, packet, count, offered, credentials, include_cred};
+        const ipc::ReceivedControl& control;
+    } output{msg, packet, count, control};
+
     return vfs::install_received(
-        *caller().files, packet.rights ? packet.rights->descriptors() : nullptr, wanted, msg.flags & TU_MSG_CMSG_CLOEXEC,
+        *caller().files, packet.rights ? packet.rights->descriptors() : nullptr, control.wanted,
+        msg.flags & TU_MSG_CMSG_CLOEXEC,
         [](void* context, const int* fds, unsigned count) {
             auto& out = *static_cast<Output*>(context);
             auto& message = out.msg;
             auto& packet = out.packet;
             auto header = message.header;
             header.flags = out.count < packet.bytes ? TU_MSG_TRUNC : 0;
-            if (count < out.offered || (out.credentials && !out.include_cred))
-                header.flags |= TU_MSG_CTRUNC;
-            header.controllen = 0;
-            auto& space = *caller().space;
-            if (out.include_cred &&
-                !ipc::copy_socket_control(space, header, message.header.controllen,
-                                          TU_SCM_CREDENTIALS, &packet.sender, sizeof(packet.sender)))
-                return false;
-            if (count &&
-                !ipc::copy_socket_control(space, header, message.header.controllen,
-                                          TU_SCM_RIGHTS, fds, count * sizeof(int)))
+            if (!out.control.copy(*caller().space, header, fds, count))
                 return false;
             if (header.name && !copy_address(packet.source, header.name, header.namelen))
                 return false;
             header.namelen = header.name ? packet.source.length : 0;
             return message.copy(0, packet.payload(), out.count, true) &&
                    user::copy_to(*caller().space, message.address, &header, sizeof(header));
-        }, &output);
+        },
+        &output);
 }
 }
 

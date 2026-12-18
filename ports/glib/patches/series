@@ -1,3 +1,4 @@
 0001-use-native-address-resolution.patch
 0002-native-unix-interfaces.patch
 0003-eager-module-binding.patch
+0004-unix-credentials.patch

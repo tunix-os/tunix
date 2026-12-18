@@ -14,8 +14,9 @@ tracks exact admitted VT sessions across provider replacement. Controlled scopes
 and listeners have role-specific discovery budgets. See the [account
 guide](multi-user.md) and [service identity](service-identity.md).
 
-The built SDK's descriptor cache now occupies 24,960 bytes of TLS extent across
-all three built-ins, down from 33,280. Stdio releases its registry before
+After Unix streams joined the built-ins, one descriptor cache replaced the
+per-adapter rows. See [the current measurements](dbus-validation.md).
+Stdio releases its registry before
 waiting on streams. Account status and roster reads copy no database and open
 no setup file. Filesystem publication holds a writer gate while readers can
 observe the previous complete revision. See [libc streams](libc-portability.md)

@@ -258,6 +258,7 @@ struct Desktop {
     bool allow_stream, review_next;
     struct Shortcuts *bindings;
     struct Prompt *prompt;
+    struct Media *media;
     struct wl_list actions;
     struct wlr_xdg_shell *xdg;
     struct wlr_layer_shell_v1 *layer_shell;
@@ -347,6 +348,13 @@ enum LabelFit { CLIP_LABEL, REQUIRE_FULL_LABEL };
 
 bool label_buffer(struct Desktop *desktop, struct wlr_scene_buffer *node, const char *text,
                   uint32_t color, int width, int height, enum LabelFit fit);
+
+// media.c. Intent and cancellation are shell-resource scoped. Only a
+// compositor-owned, presented prompt can authorize the one-shot operation.
+void request_media(struct Desktop *, struct wl_resource *, uint32_t cookie, const char *partition,
+                   const char *operation, const char *attachment);
+void cancel_media(struct Desktop *, struct wl_resource *, uint32_t cookie);
+void stop_media(struct Desktop *);
 
 // shortcuts.c, prompt.c
 int check_shortcuts(const char *file);

@@ -1,6 +1,7 @@
 #pragma once
 #include "service_dispatch.hpp"
 #include <sys/socket.h>
+#include <poll.h>
 
 namespace tunix::dispatch {
 /** Try the built-in socket transport. Fallback is permitted only before publication
@@ -9,5 +10,10 @@ namespace tunix::dispatch {
 Result socket_message(int fd, msghdr* message, unsigned flags, bool sending,
                       socklen_t* address_length = nullptr, bool descriptor_io = false);
 extern const Adapter socket_adapter;
-void* socket_binding(int fd);
+extern const Adapter local_adapter;
+Binding binding(int fd);
+Binding cached_binding(int fd);
+/// Check a single cached stream. Blocking and exceptional states stay mediated.
+Result local_poll(pollfd* descriptor, bool immediate);
+Result local_message(void* binding, msghdr* message, unsigned flags, bool sending);
 }

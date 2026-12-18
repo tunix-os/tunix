@@ -84,7 +84,7 @@ long issue(user::Process& caller, int socket, Grant& grant) {
 
 long capture_control(user::Process& caller, int descriptor, uintptr_t request, bool deliver) {
     Grant expected{};
-    expected.seat = usb::seat::capture_epoch(caller);
+    expected.seat = usb::seat::active_login_epoch(caller);
     if (!expected.seat)
         return -TU_EPERM;
     expected.owner = caller.incarnation;
@@ -111,7 +111,7 @@ long capture_control(user::Process& caller, int descriptor, uintptr_t request, b
         if (grant.owner == expected.owner && grant.image == expected.image &&
             grant.login == expected.login && grant.seat == expected.seat &&
             same(grant.source, src) && current(grant) &&
-            grant.seat == usb::seat::capture_epoch(caller) &&
+            grant.seat == usb::seat::active_login_epoch(caller) &&
             ((src.flags & TU_CAPTURE_STREAM) ||
              !__atomic_exchange_n(&grant.consumed, true, __ATOMIC_ACQ_REL)))
             result = 0;

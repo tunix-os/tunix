@@ -222,6 +222,17 @@ allocates inside the catalog lock. The manager coalesces bursts with a
 snapshot, prepares a complete replacement and retries if the tree changed
 before publication.
 
+## Interfaces for ported applications
+
+| Consumer | Interface | Data source |
+| --- | --- | --- |
+| A port expecting libudev | [Enumeration, lookups and a monitor FD](desktop-bus.md#libudev-subset) | The same native snapshot and event journal |
+| A system bus client | [ObjectManager and storage interfaces](desktop-bus.md#storage-objects-and-permissions) | The unprivileged device bridge |
+| A desktop requesting a mount | [Interactive removable media](storage-capabilities.md#interactive-removable-media) | Signed storage policy and a one-use mount ticket |
+
+These interfaces preserve lifetime IDs. A successful lookup or a bus name
+cannot grant raw device access.
+
 ## Validation
 
 | Target | Coverage |

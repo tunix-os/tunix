@@ -16,7 +16,7 @@ using Stream = tunix::dispatch::StreamAdapter<Wire>;
 
 namespace tunix::dispatch {
 const Adapter stream_adapter{
-    Stream::enroll,
+    Wire::interface, Stream::activate,
     [](void* p) { return Stream::opened(static_cast<tunix_service_control_page*>(p)); },
     Stream::read, Stream::write};
 }

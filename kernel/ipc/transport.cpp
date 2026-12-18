@@ -1,3 +1,4 @@
+#include "unix_lanes.hpp"
 #include <kernel/user_iovecs.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/ipc.hpp>
@@ -114,8 +115,12 @@ struct PeerCursor {
 struct Payload {
     PeerCursor cursor;
     unsigned count = 0;
+    direct::Slice prefix{};
+    tunix_ucred sender{}; ///< Only queued kernel payloads can carry a sender.
 
     bool copy(vfs::Transfer& transfer) const {
+        if (prefix.extents)
+            return prefix.copy(transfer, count);
         auto at = cursor;
         for (unsigned done = 0; done < count;) {
             const auto room = at.available();
@@ -312,19 +317,34 @@ struct Queue {
     bool reader_busy = false, resizing = false;
     unsigned head = 0, used = 0;
     bool reader_closed = false, writer_closed = false;
+    bool passcred = false;
+    // Credentials are run-length encoded. Keep the current run after a
+    // partial read, independently of one-shot attached descriptor rights.
+    tunix_ucred first_sender{}, last_sender{};
     SocketMemoryBudget* accounting = nullptr;
     PeerChunk *first = nullptr, *last = nullptr;
     unsigned first_offset = 0, peer_limit = 0;
 
     PipeBacking* pipe = nullptr;
+    direct::Lane* lane = nullptr;
+
+    bool has_bytes() const {
+        return used || (lane && lane->available());
+    }
+
+    void stop_direct() {
+        if (lane)
+            lane->shutdown();
+    }
     SocketRights* control_head = nullptr;
     SocketRights** control_tail = &control_head;
 
     unsigned capacity() const { return pipe ? pipe->capacity() : peer_limit; }
 
     unsigned room() const {
-        const auto occupied = used + (pipe ? head % pipe_page : 0);
-        return resizing || occupied >= capacity() ? 0 : capacity() - occupied;
+        const size_t occupied =
+            size_t(used) + (pipe ? head % pipe_page : 0) + (lane ? lane->available() : 0);
+        return resizing || occupied >= capacity() ? 0 : unsigned(capacity() - occupied);
     }
 
     void consume_pipe(unsigned count, RetiredFrames& retired) {
@@ -364,8 +384,10 @@ struct Queue {
     SocketRights* take_control(unsigned bytes) {
         auto* first = control_head;
         auto** end = &first;
-        while (*end && distance((*end)->position) < bytes)
+        while (*end && distance((*end)->position) < bytes) {
+            first_sender = (*end)->sender;
             end = &(*end)->next;
+        }
         control_head = *end;
         if (!control_head)
             control_tail = &control_head;
@@ -472,6 +494,7 @@ struct Pipe : Transport {
 
 struct Duplex : Transport {
     Queue queues[2];
+    direct::Pair* direct_pair{};
 };
 
 struct NamedPipe : Transport {
@@ -532,11 +555,13 @@ void close_endpoint(Endpoint& endpoint) {
     // independently, including while discarded descriptor references retire.
     if (endpoint.output) {
         LockedIrq guard(endpoint.output->lock);
+        endpoint.output->stop_direct();
         endpoint.output->writer_closed = true;
     }
     if (endpoint.input) {
         {
             LockedIrq guard(endpoint.input->lock);
+            endpoint.input->stop_direct();
             endpoint.input->reader_closed = true;
         }
         discard_closed(*endpoint.input);
@@ -553,6 +578,10 @@ void put_transport(Transport& transport) {
             transport.accounting->uncharge(transport.allocation);
         if (transport.kind == TransportKind::pipe)
             static_cast<Pipe&>(transport).backing.release();
+        else if (transport.kind == TransportKind::stream) {
+            if (auto* link = static_cast<Duplex&>(transport).direct_pair)
+                link->destroy();
+        }
         memory::deallocate(&transport);
     }
 }
@@ -615,9 +644,16 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
         bool eof, short_buffer = false;
         {
             LockedIrq guard(queue.lock);
-            eof = queue.reader_closed ||
-                  (!queue.used && queue.writer_closed && transport.kind != TransportKind::datagram);
-            if (queue.used && !queue.reader_closed) {
+            // The direct prefix is always before the first mediated record.
+            // Short reads here keep SCM_RIGHTS attached to its original byte.
+            const unsigned pending = bytes && queue.lane && !queue.reader_closed
+                                         ? queue.lane->reserve(payload.prefix)
+                                         : 0;
+            eof = queue.reader_closed || (!pending && !queue.used && queue.writer_closed &&
+                                          transport.kind != TransportKind::datagram);
+            if (pending) {
+                payload.count = count = consumed = unsigned(bytes < pending ? bytes : pending);
+            } else if (queue.used && !queue.reader_closed) {
                 start = queue.head;
                 origin = queue.cursor();
                 if (byte_stream(transport)) {
@@ -629,11 +665,15 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
                     // position in the byte stream. Plain read drops control.
                     auto* control = queue.control_head;
                     if (delivery && control && queue.distance(control->position) < count) {
-                        attached = control;
-                        if (control->next) {
-                            const auto next = queue.distance(control->next->position);
-                            if (next < count)
-                                count = next;
+                        if (queue.passcred && control->position != queue.head) {
+                            count = queue.distance(control->position);
+                        } else {
+                            attached = control;
+                            if (control->next) {
+                                const auto next = queue.distance(control->next->position);
+                                if (next < count)
+                                    count = next;
+                            }
                         }
                     }
                     consumed = count;
@@ -651,6 +691,8 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
                         payload.cursor.advance(sizeof(length));
                     }
                 }
+                if (delivery && queue.passcred)
+                    payload.sender = attached ? attached->sender : queue.first_sender;
             }
         }
         if (consumed) {
@@ -668,7 +710,10 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
             SocketRights* retired = nullptr;
             RetiredFrames retired_frames;
             PeerChunk* retired_chunks = nullptr;
-            if (copied && !(flags & TU_MSG_PEEK)) {
+            if (payload.prefix.extents) {
+                LockedIrq guard(queue.lock);
+                queue.lane->commit(payload.prefix, copied && !(flags & TU_MSG_PEEK) ? count : 0);
+            } else if (copied && !(flags & TU_MSG_PEEK)) {
                 if (!queue.pipe)
                     origin.advance(consumed);
                 LockedIrq guard(queue.lock);
@@ -678,6 +723,8 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
                     queue.consume_pipe(consumed, retired_frames);
                 else
                     retired_chunks = queue.consume_peer(consumed, origin);
+                if (queue.lane)
+                    queue.lane->resume();
             }
             {
                 LockedIrq guard(queue.lock);
@@ -720,13 +767,14 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
             return 0;
         if (nonblocking(file, flags))
             return -TU_EAGAIN;
+        direct::Interest armed(queue.lane ? &queue.lane->destination->readers : nullptr);
         user::InterruptWait registration(queue.readable);
         const auto result = queue.readable.wait(
             [](void* pointer) {
                 auto& endpoint = *static_cast<Endpoint*>(pointer);
                 auto& queue = *endpoint.input;
                 LockedIrq guard(queue.lock);
-                return queue.used || queue.reader_closed ||
+                return queue.has_bytes() || queue.reader_closed ||
                        (queue.writer_closed && endpoint.transport->kind != TransportKind::datagram);
             },
             &endpoint, UINT64_MAX, true);
@@ -750,6 +798,8 @@ long wait_writable(Queue& queue, unsigned needed, unsigned record_overhead = 0) 
         Queue& queue;
         unsigned needed, overhead;
     } query{queue, needed, record_overhead};
+
+    direct::Interest armed(queue.lane ? &queue.lane->source->writers : nullptr);
     user::InterruptWait registration(queue.writable);
     const auto result = queue.writable.wait(
         [](void* pointer) {
@@ -764,12 +814,73 @@ long wait_writable(Queue& queue, unsigned needed, unsigned record_overhead = 0) 
     return result == thread::WaitResult::interrupted ? -TU_EINTR : -TU_EINVAL;
 }
 
+int allocate_control(unsigned descriptors, SocketRights*& result) {
+    static_assert(alignof(SocketRights) >= alignof(vfs::Descriptor));
+    const auto allocation = sizeof(SocketRights) + descriptors * sizeof(vfs::Descriptor);
+    if (!local_socket_accounting.charge(allocation))
+        return -TU_ENOBUFS;
+    auto* storage = memory::allocate(allocation, alignof(SocketRights));
+    if (!storage) {
+        local_socket_accounting.uncharge(allocation);
+        return -TU_ENOMEM;
+    }
+    result = new (storage) SocketRights{.capacity = descriptors};
+    return 0;
+}
+
+// Stamp a syscall once, even when admitted in chunks. No allocation for the
+// first writer, for a run of the same identity, or for an existing SCM_RIGHTS
+// record. Recheck under the queue lock after every allocation or wait.
+struct OutgoingControl {
+    SocketRights** submitted;
+    SocketRights* spare{};
+    tunix_ucred identity{};
+
+    ~OutgoingControl() {
+        release_socket_rights(spare);
+    }
+
+    int prepare() {
+        if (!identity.pid) {
+            auto& process = *user::current_task()->process;
+            const auto credentials = user::credentials(process);
+            identity = {int32_t(process.pid), credentials.user.real, credentials.group.real};
+            return 0;
+        }
+        return allocate_control(0, spare);
+    }
+
+    bool attach(Queue& queue) {
+        const bool rights = submitted && *submitted;
+        if (!queue.passcred && !queue.last_sender.pid && !rights)
+            return true;
+        if (queue.passcred && !identity.pid)
+            return false;
+        const auto sender = queue.passcred ? identity : tunix_ucred{};
+        const auto& last = queue.last_sender;
+        const bool change = queue.used && (sender.pid != last.pid || sender.uid != last.uid ||
+                                           sender.gid != last.gid);
+        if (rights || change) {
+            auto& record = rights ? *submitted : spare;
+            if (!record)
+                return false;
+            record->sender = sender;
+            queue.append_control(record);
+        }
+        if (!queue.used)
+            queue.first_sender = sender;
+        queue.last_sender = sender;
+        return true;
+    }
+};
+
 long write_large_record(vfs::File& file, Endpoint& endpoint, vfs::Transfer& transfer, size_t bytes,
                         unsigned flags, SocketRights** control) {
     auto& transport = *endpoint.transport;
     auto& queue = *endpoint.output;
     const unsigned overhead = transport.kind == TransportKind::channel ? record_header_bytes : 32;
     PreparedRecord record{*queue.accounting};
+    OutgoingControl ancillary{control};
     for (;;) {
         PeerChunk* idle = nullptr;
         bool accepted = false, room = false, output_closed, broken;
@@ -781,9 +892,7 @@ long write_large_record(vfs::File& file, Endpoint& endpoint, vfs::Transfer& tran
                 if (bytes > queue.capacity() - overhead)
                     return -TU_EMSGSIZE;
                 room = queue.room() >= bytes + record_header_bytes;
-                if (room && record.first) {
-                    if (control && *control)
-                        queue.append_control(*control);
+                if (room && record.first && ancillary.attach(queue)) {
                     idle = queue.append_record(record, unsigned(bytes) + record_header_bytes);
                     accepted = true;
                 }
@@ -801,6 +910,9 @@ long write_large_record(vfs::File& file, Endpoint& endpoint, vfs::Transfer& tran
             if (nonblocking(file, flags))
                 return -TU_EAGAIN;
             if (auto error = wait_writable(queue, unsigned(bytes) + record_header_bytes, overhead))
+                return error;
+        } else if (record.first) {
+            if (auto error = ancillary.prepare())
                 return error;
         } else if (auto error = record.stage(transfer, uint32_t(bytes))) {
             return error;
@@ -823,6 +935,7 @@ long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned
     uint8_t staging[copy_chunk];
     PreparedFrames frames;
     PeerSpare spare{queue.accounting};
+    OutgoingControl ancillary{control};
     size_t done = 0;
     bool first = true;
     while (first || done < bytes) {
@@ -834,13 +947,15 @@ long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned
         unsigned sent = 0;
         bool accepted = false;
         for (;;) {
-            bool broken, write_closed;
+            bool broken, write_closed, need_control = false;
             unsigned needed_chunks = 0, needed_frames = 0;
             {
                 LockedIrq guard(queue.lock);
                 write_closed = queue.writer_closed;
                 broken = queue.reader_closed || write_closed;
                 if (!broken) {
+                    if (queue.lane)
+                        queue.lane->seal();
                     const auto room = queue.room();
                     const bool record = !byte_stream(transport);
                     const unsigned header = record ? sizeof(uint32_t) : 0;
@@ -862,9 +977,10 @@ long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned
                             if (need > spare.count) {
                                 needed_chunks = need;
                                 sent = 0;
+                            } else if (!ancillary.attach(queue)) {
+                                need_control = true;
+                                sent = 0;
                             } else {
-                                if (control && *control)
-                                    queue.append_control(*control);
                                 if (record)
                                     queue.append(&count, header, spare);
                                 queue.append(staging, sent, spare);
@@ -872,6 +988,8 @@ long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned
                             }
                         }
                     }
+                    if (queue.lane)
+                        queue.lane->resume(); // Failed admission leaves no barrier behind.
                 }
             }
             if (broken) {
@@ -880,6 +998,11 @@ long write_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned
             }
             if (sent || accepted)
                 break;
+            if (need_control) {
+                if (auto error = ancillary.prepare())
+                    return done ? long(done) : error;
+                continue;
+            }
             if (needed_chunks) {
                 if (auto error = spare.prepare(needed_chunks))
                     return done ? long(done) : error;
@@ -913,7 +1036,7 @@ unsigned ready(vfs::File& file) {
     unsigned result = 0;
     if (endpoint.input) {
         LockedIrq guard(endpoint.input->lock);
-        if (endpoint.input->used || endpoint.input->reader_closed)
+        if (endpoint.input->has_bytes() || endpoint.input->reader_closed)
             result |= TU_POLLIN;
         if (endpoint.input->writer_closed && endpoint.transport->kind != TransportKind::datagram &&
             (file.operations != &fifo_operations ||
@@ -987,22 +1110,19 @@ bool message_copy(Message& message, size_t offset, void* data, size_t count, boo
 long deliver_message(vfs::Transfer& transfer, const Payload& payload, SocketRights* attached,
                      bool truncated) {
     auto& message = *static_cast<Message*>(transfer.context);
-    const auto capacity = message.header.controllen;
-    const size_t room = capacity >= sizeof(tunix_cmsghdr)
-                            ? (capacity - sizeof(tunix_cmsghdr)) / sizeof(int) : 0;
-    const unsigned offered = attached ? attached->count : 0;
-    const unsigned wanted = room < offered ? unsigned(room) : offered;
+    ReceivedControl control(message.header.controllen,
+                            payload.sender.pid ? &payload.sender : nullptr, attached);
 
     struct Output {
         Message& message;
         vfs::Transfer& transfer;
         const Payload& payload;
-        unsigned offered;
+        const ReceivedControl& control;
         bool truncated;
-    } output{message, transfer, payload, offered, truncated};
+    } output{message, transfer, payload, control, truncated};
 
     const auto result = vfs::install_received(
-        *message.process->files, attached ? attached->descriptors() : nullptr, wanted,
+        *message.process->files, attached ? attached->descriptors() : nullptr, control.wanted,
         message.flags & TU_MSG_CMSG_CLOEXEC,
         [](void* pointer, const int* descriptors, unsigned count) {
             auto& output = *static_cast<Output*>(pointer);
@@ -1011,12 +1131,8 @@ long deliver_message(vfs::Transfer& transfer, const Payload& payload, SocketRigh
                 return false;
             auto header = message.header;
             header.namelen = 0;
-            header.flags = (output.truncated ? TU_MSG_TRUNC : 0) |
-                           (count < output.offered ? TU_MSG_CTRUNC : 0);
-            header.controllen = 0;
-            if (count && !copy_socket_control(*message.process->space, header,
-                                              message.header.controllen, TU_SCM_RIGHTS,
-                                              descriptors, count * sizeof(int)))
+            header.flags = output.truncated ? TU_MSG_TRUNC : 0;
+            if (!output.control.copy(*message.process->space, header, descriptors, count))
                 return false;
             return user::copy_to(*message.process->space, message.address, &header, sizeof(header));
         },
@@ -1430,6 +1546,39 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
     return -TU_ENOMEM;
 }
 
+direct::Pair* direct::prepare(vfs::File& file, uint32_t uid) {
+    auto& endpoint = *static_cast<Endpoint*>(file.context);
+    if (endpoint.transport->kind != TransportKind::stream)
+        return nullptr;
+    auto& transport = static_cast<Duplex&>(*endpoint.transport);
+    auto* link = direct::Pair::create(uid, transport.events);
+    if (!link)
+        return nullptr;
+    // Neither endpoint is visible yet. Both directions keep their original
+    // queue locks, readiness source, wait queues and socket buffer limits.
+    transport.direct_pair = link;
+    for (unsigned i = 0; i < 2; ++i) {
+        auto& queue = transport.queues[i];
+        auto& lane = link->lanes[i];
+        lane.lock = &queue.lock;
+        lane.readable = &queue.readable;
+        lane.writable = &queue.writable;
+        lane.used = &queue.used;
+        lane.limit = &queue.peer_limit;
+        lane.source->limit = queue.peer_limit;
+        queue.lane = &lane;
+    }
+    return link;
+}
+
+direct::Pair* direct::pair(vfs::File& file, unsigned& side) {
+    auto& endpoint = *static_cast<Endpoint*>(file.context);
+    if (endpoint.transport->kind != TransportKind::stream)
+        return nullptr;
+    side = unsigned(&endpoint != endpoint.transport->endpoints);
+    return static_cast<Duplex&>(*endpoint.transport).direct_pair;
+}
+
 vfs::File*& transport_pending_link(vfs::File& file) {
     return static_cast<Endpoint*>(file.context)->pending_next;
 }
@@ -1450,7 +1599,8 @@ void set_login_peer(vfs::File& file, const tunix_login_peer& peer) {
     static_cast<Endpoint*>(file.context)->login_peer = peer;
 }
 
-bool snapshot_service_peer(const vfs::File& file, tunix_login_peer& login, tunix_service_peer& service) {
+bool snapshot_service_peer(const vfs::File& file, tunix_login_peer& login,
+                           tunix_service_peer& service, uint64_t& seat) {
     if (file.operations != &service_operations)
         return false;
     const auto& endpoint = *static_cast<const Endpoint*>(file.context);
@@ -1458,6 +1608,7 @@ bool snapshot_service_peer(const vfs::File& file, tunix_login_peer& login, tunix
     // pin supplies lifetime; no queue lock or process lookup is needed.
     login = endpoint.login_peer;
     service = endpoint.service_peer;
+    seat = endpoint.display_grant;
     return true;
 }
 
@@ -1510,11 +1661,13 @@ void shutdown_socket(vfs::File& file, int how, bool drain) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
     if (how != 0) {
         LockedIrq guard(endpoint.output->lock);
+        endpoint.output->stop_direct();
         endpoint.output->writer_closed = true;
     }
     if (how != 1) {
         {
             LockedIrq guard(endpoint.input->lock);
+            endpoint.input->stop_direct();
             endpoint.input->reader_closed = true;
         }
         if (drain)
@@ -1587,11 +1740,31 @@ unsigned transport_send_buffer(vfs::File& file) {
     return queue.peer_limit;
 }
 
+void set_transport_passcred(vfs::File& file, bool enabled) {
+    auto& queue = *static_cast<Endpoint*>(file.context)->input;
+    LockedIrq guard(queue.lock);
+    queue.passcred = enabled;
+    if (auto* lane = queue.lane) {
+        // Bytes accepted before the transition remain ahead of every
+        // stamped record and are never labelled with a guessed identity.
+        lane->credentials = enabled;
+        if (enabled)
+            lane->seal();
+        else
+            lane->resume();
+    }
+}
+
 void set_transport_send_buffer(vfs::File& file, unsigned bytes, bool unpublished) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
     {
         LockedIrq guard(endpoint.output->lock);
         endpoint.output->peer_limit = bytes;
+        if (auto* lane = endpoint.output->lane) {
+            lane->seal();
+            __atomic_store_n(&lane->source->limit, bytes, __ATOMIC_RELEASE);
+            lane->resume();
+        }
     }
     if (!unpublished)
         changed(*endpoint.transport, *endpoint.output);
@@ -1721,8 +1894,8 @@ void release_socket_rights(SocketRights* rights) {
     }
 }
 
-bool copy_socket_control(user::Space& space, tunix_msghdr& message, size_t capacity,
-                         int type, const void* data, size_t bytes) {
+static bool copy_socket_control(user::Space& space, tunix_msghdr& message, size_t capacity,
+                                int type, const void* data, size_t bytes) {
     const tunix_cmsghdr header{sizeof(tunix_cmsghdr) + bytes, TU_SOL_SOCKET, type};
     const auto offset = message.controllen;
     if (offset > capacity || header.length > capacity - offset ||
@@ -1755,6 +1928,31 @@ bool copy_socket_control(user::Space& space, tunix_msghdr& message, size_t capac
     }
     message.controllen += length;
     return true;
+}
+
+ReceivedControl::ReceivedControl(size_t bytes, const tunix_ucred* source,
+                                 const SocketRights* rights)
+    : sender(source), capacity(bytes), offered(rights ? rights->count : 0) {
+    constexpr size_t cred_size = sizeof(tunix_cmsghdr) + sizeof(tunix_ucred);
+    constexpr size_t aligned = (cred_size + 7) & ~size_t(7);
+    include_sender = sender && bytes >= cred_size;
+    const size_t offset = include_sender ? aligned : 0;
+    const size_t room = bytes >= offset + sizeof(tunix_cmsghdr)
+                            ? (bytes - offset - sizeof(tunix_cmsghdr)) / sizeof(int)
+                            : 0;
+    wanted = room < offered ? unsigned(room) : offered;
+}
+
+bool ReceivedControl::copy(user::Space& space, tunix_msghdr& header, const int* fds,
+                           unsigned count) const {
+    if (count < offered || (sender && !include_sender))
+        header.flags |= TU_MSG_CTRUNC;
+    header.controllen = 0;
+    if (include_sender &&
+        !copy_socket_control(space, header, capacity, TU_SCM_CREDENTIALS, sender, sizeof(*sender)))
+        return false;
+    return !count ||
+           copy_socket_control(space, header, capacity, TU_SCM_RIGHTS, fds, count * sizeof(int));
 }
 
 long collect_socket_rights(user::Process& process, uintptr_t address, size_t bytes,
@@ -1818,16 +2016,9 @@ long collect_socket_rights(user::Process& process, uintptr_t address, size_t byt
     if (!descriptors)
         return 0;
 
-    static_assert(alignof(SocketRights) >= alignof(vfs::Descriptor));
-    const auto allocation = sizeof(SocketRights) + descriptors * sizeof(vfs::Descriptor);
-    if (!local_socket_accounting.charge(allocation))
-        return -TU_ENOBUFS;
-    auto* storage = memory::allocate(allocation, alignof(SocketRights));
-    if (!storage) {
-        local_socket_accounting.uncharge(allocation);
-        return -TU_ENOMEM;
-    }
-    auto* rights = new (storage) SocketRights{.capacity = descriptors};
+    SocketRights* rights;
+    if (auto error = allocate_control(descriptors, rights))
+        return error;
     if (const auto error = visit([&](const uint8_t* input, unsigned count) -> int {
             for (unsigned i = 0; i < count; ++i) {
                 int fd;

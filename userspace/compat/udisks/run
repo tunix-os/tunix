@@ -1,0 +1,3 @@
+#!/bin/sh
+# Open the system bus only after dropping to the locked udisks identity.
+exec /usr/libexec/udisks2/udisksd

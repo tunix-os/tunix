@@ -186,7 +186,10 @@ int execve(const char*, char* const[], char* const[]);
 ssize_t write(int, const void*, size_t);
 ssize_t read(int, void*, size_t);
 int close(int);
-/// Close an inclusive descriptor range, skipping unused slots. Flags must be zero.
+#define CLOSE_RANGE_CLOEXEC TU_CLOSE_RANGE_CLOEXEC
+/// Close an inclusive descriptor range, skipping unused slots.
+/// CLOSE_RANGE_CLOEXEC marks the range without closing it. No other flags
+/// are supported. Reversed bounds or unknown flags fail with EINVAL.
 int close_range(unsigned first, unsigned last, int flags);
 int pipe(int[2]);
 int pipe2(int[2], int);

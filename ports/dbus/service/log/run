@@ -1,0 +1,3 @@
+#!/bin/sh
+mkdir -p /var/log/dbus || exit 1
+exec /usr/bin/svlogd -tt /var/log/dbus

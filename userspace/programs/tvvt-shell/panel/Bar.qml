@@ -7,6 +7,7 @@ import Tunix.System
 PanelWindow {
     id: bar
     required property var modelData
+    required property var services
     screen: modelData
     anchors { left: true; right: true; top: !Style.bottom; bottom: Style.bottom }
     implicitHeight: Style.height
@@ -20,6 +21,7 @@ PanelWindow {
     readonly property bool slim: width < 580
     readonly property int inset: Style.compact ? 6 : 10
     readonly property bool centered: wide && !Style.light && !Style.compact
+        && controls.x - inset >= (width + time.width) / 2
     // Read the scene graph that actually attached to this window. A request
     // for EGL is insufficient evidence after a provider or panel restart.
     readonly property string backend: {
@@ -94,7 +96,7 @@ PanelWindow {
             rightMargin: bar.inset
             verticalCenter: parent.verticalCenter
         }
-        visible: width >= 84 && !Style.notice
+        visible: width >= 84 && !Style.notice && !bar.services.latest
     }
 
     Label {
@@ -102,6 +104,16 @@ PanelWindow {
         text: Style.notice
         color: Style.alert
         anchors { left: tasks.left; right: tasks.right; verticalCenter: parent.verticalCenter }
+    }
+
+    Button {
+        visible: width > 72 && !Style.notice && !!bar.services.latest
+        anchors { left: tasks.left; right: tasks.right; verticalCenter: parent.verticalCenter }
+        label: bar.services.latest ? bar.services.latest.appName + "    " + bar.services.latest.summary : ""
+        align: Qt.AlignLeft
+        glyph: Style.highlight
+        icon: "bell"
+        onClicked: bar.toggle()
     }
 
     Button {
@@ -121,6 +133,17 @@ PanelWindow {
         id: controls
         anchors { right: parent.right; rightMargin: bar.inset; verticalCenter: parent.verticalCenter }
         spacing: Style.gap
+        Tray {
+            panel: bar
+            room: bar.wide ? Math.floor(bar.width * 0.1) : 0
+        }
+        Button {
+            visible: !bar.slim && bar.services.notifications.length > 0
+            icon: "bell"
+            glyph: Style.highlight
+            label: bar.services.notifications.length.toString()
+            onClicked: bar.toggle()
+        }
         Button {
             visible: bar.wide
             icon: "cpu"

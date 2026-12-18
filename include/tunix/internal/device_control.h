@@ -12,7 +12,8 @@ enum {
     TU_DEVM_SETTLE,
     TU_DEVM_APPLY,
     TU_DEVM_SCAN,
-    TU_DEVM_FAILED
+    TU_DEVM_FAILED,
+    TU_DEVM_LOOKUP
 };
 
 /* Ready with the last known decisions, denying new automatic selections.

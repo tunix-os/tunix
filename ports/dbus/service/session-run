@@ -1,0 +1,9 @@
+#!/bin/sh
+# One public Wayland socket per login. Activated programs must never
+# inherit a compositor-private connection or supervisor control files.
+# The broker marks inherited descriptors close-on-exec. Do not leave
+# activated programs with stale numbers that a new file can reuse.
+unset WAYLAND_SOCKET TUNIX_COMPAT_FD TUNIX_ETHERNET_FD TUNIX_GREETER_FD
+unset TUNIX_LOGIN_NOTIFY_FD TUNIX_STORAGE_FD TUNIX_USER_FD
+exec /usr/bin/dbus-daemon --session --nofork --nopidfile --nosyslog \
+    --address="$DBUS_SESSION_BUS_ADDRESS"

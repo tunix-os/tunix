@@ -81,6 +81,8 @@ void details(const tunix_device_record& r) {
     if (r.sector_bytes)
         printf("layout=%lu first=%lu writable=%s\n", r.revision, r.first,
                r.flags & TU_DEV_F_WRITABLE ? "yes" : "no");
+    if (r.filesystem && r.filesystem <= TU_DEV_FS_FAT32)
+        printf("filesystem=%s\n", filesystems[r.filesystem]);
     if (*r.uuid)
         printf("UUID=%s\n", r.uuid);
     if (*r.partuuid)

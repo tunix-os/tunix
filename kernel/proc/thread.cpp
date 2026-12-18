@@ -1,4 +1,7 @@
 #include "internal.hpp"
+#if TUNIX_SCHED_WAKE_PROFILE
+#include <tunix/service.h>
+#endif
 #include "workload.hpp"
 #if TUNIX_SCHED_WORKLOAD_GROUPS
 #include <kernel/fair_hierarchy.hpp>
@@ -1790,6 +1793,9 @@ void park_current() {
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS
     ++s.current->parks;
 #endif
+#if TUNIX_SCHED_WAKE_PROFILE
+    s.current->record(TU_IPC_PARKS);
+#endif
     x86_switch_context(&s.current->machine, &s.idle);
 }
 
@@ -1915,6 +1921,7 @@ bool run_one() {
         const auto unsafe_return = interactive::take_unsafe_return();
 #endif
         if (t->profile_pending) {
+            t->record(TU_IPC_WAKES);
             t->profile_wake = t->profile_pending;
             t->profile_dispatch = clock::now();
 #if TUNIX_KEY_LATENCY_PROFILE
@@ -2126,6 +2133,45 @@ void on_timer(uint64_t now) {
         preempt::request();
     }
 }
+
+#if TUNIX_SCHED_WAKE_PROFILE
+void profile_syscall(Thread& t, uint64_t number, uint64_t operation, long result) {
+    t.record(TU_IPC_ENTRIES);
+    switch (number) {
+    case TU_READ:
+    case TU_WRITE:
+    case TU_READV:
+    case TU_WRITEV:
+    case TU_SENDTO:
+    case TU_SENDMSG:
+    case TU_RECVMSG:
+    case TU_RECVFROM:
+        t.record(TU_IPC_IO);
+        if (result > 0)
+            t.record(TU_IPC_BYTES, uint64_t(result));
+        break;
+    case TU_POLL:
+    case TU_PPOLL:
+    case TU_SELECT:
+    case TU_PSELECT:
+    case TU_EVENT_WAIT:
+    case TU_EVENT_SET_WAIT:
+        t.record(TU_IPC_WAITS);
+        break;
+    case TU_SERVICE_CONTROL:
+        if (operation == TU_SERVICE_BINDING)
+            t.record(TU_IPC_BINDINGS);
+        break;
+    }
+}
+
+tunix_ipc_stats ipc_statistics(const Thread& t) {
+    tunix_ipc_stats stats;
+    for (unsigned i = 0; i < TU_IPC_COUNTERS; ++i)
+        stats.value[i] = __atomic_load_n(&t.ipc_profile.value[i], __ATOMIC_RELAXED);
+    return stats;
+}
+#endif
 
 bool execution_statistics(tunix_thread_stats& out) {
 #if TUNIX_SELF_TESTS || TUNIX_PERF_TESTS

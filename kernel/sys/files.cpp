@@ -6,6 +6,7 @@
 #include <kernel/heap.hpp>
 #include <kernel/xattr.hpp>
 #include <tunix/file_attributes.h>
+#include <tunix/file_range.h>
 #include <tunix/fiemap.h>
 #include <kernel/record_locks.hpp>
 #include <kernel/whole_file_lock.hpp>
@@ -579,9 +580,12 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     if (operation == TU_CLOSE)
         return vfs::close(files, int(a));
     if (operation == TU_CLOSE_RANGE) {
-        if (a > UINT32_MAX || b > UINT32_MAX || a > b || c)
+        if (a > UINT32_MAX || b > UINT32_MAX || a > b || (c && c != TU_CLOSE_RANGE_CLOEXEC))
             return -TU_EINVAL;
-        vfs::close_range(files, unsigned(a), unsigned(b));
+        if (c)
+            vfs::cloexec_range(files, unsigned(a), unsigned(b));
+        else
+            vfs::close_range(files, unsigned(a), unsigned(b));
         return 0;
     }
     if (operation == TU_DUP)

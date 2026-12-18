@@ -166,13 +166,17 @@ extern "C" void mount_namespace_tests() {
     __atomic_store_n(&stop, 1u, __ATOMIC_RELEASE);
     check(!pthread_join(thread, nullptr), "join sibling");
     check(!setns(home, 0) && identity() == original, "retire hidden reaper and enter");
-    ready = stop = 0;
-    check(!pthread_create(&thread, nullptr, sibling, nullptr), "restart helper lazily");
-    __atomic_store_n(&stop, 1u, __ATOMIC_RELEASE);
-    check(!pthread_join(thread, nullptr), "restarted helper join");
-    check(!unshare(CLONE_NEWNS) && identity() != original, "unshare wrapper");
+    // Cross the join boundary repeatedly. A parent may observe the cleared
+    // TID before the other CPU returns from waking it.
+    for (unsigned round = 0; round < 32; ++round) {
+        ready = stop = 0;
+        check(!pthread_create(&thread, nullptr, sibling, nullptr), "restart helper lazily");
+        __atomic_store_n(&stop, 1u, __ATOMIC_RELEASE);
+        check(!pthread_join(thread, nullptr), "restarted helper join");
+        check(!unshare(CLONE_NEWNS) && identity() != original, "unshare wrapper");
+        check(!setns(home, CLONE_NEWNS) && identity() == original, "restore after join");
+    }
     check(unshare(CLONE_FS) == -1 && errno == EINVAL, "no silent thread-local emulation");
-    check(!setns(home, CLONE_NEWNS), "restore namespace");
     child = fork();
     check(child >= 0, "confined child");
     if (!child) {

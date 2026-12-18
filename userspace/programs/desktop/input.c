@@ -579,12 +579,16 @@ static void pointer_button(struct wl_listener *listener, void *data) {
             focus_panel_at(desktop, node);
         }
     }
+    // For guest-local latency joins, timestamp the actual forwarding point.
+    // The VNC/host clock and the compositor's relative log clock differ.
+    const uint64_t dispatch = desktop->probe.rows && !consumed ? probe_clock() : 0;
     if (!consumed)
         wlr_seat_pointer_notify_button(desktop->input.seat, event->time_msec, event->button,
                                        event->state);
-    wlr_log(WLR_DEBUG, "Pointer button %u %s (client=%d compositor=%d)", event->button,
-            event->state == WL_POINTER_BUTTON_STATE_PRESSED ? "pressed" : "released",
-            desktop->input.seat->pointer_state.focused_client != NULL, consumed);
+    wlr_log(WLR_DEBUG, "Pointer button %u %s (client=%d compositor=%d) dispatch_ns=%llu",
+            event->button, event->state == WL_POINTER_BUTTON_STATE_PRESSED ? "pressed" : "released",
+            desktop->input.seat->pointer_state.focused_client != NULL, consumed,
+            (unsigned long long)dispatch);
     if (event->state == WL_POINTER_BUTTON_STATE_RELEASED &&
         desktop->input.grab_button == event->button) {
         finish_grab(desktop);

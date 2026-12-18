@@ -74,6 +74,9 @@ struct Space {
     unsigned process_owners = 1; ///< Includes unpublished process creation reservations.
     size_t service_reservations = 0; ///< Includes inert addresses retained until VM teardown.
     size_t service_bytes = 0; ///< Charge for prepared and retained inert pages, as bytes.
+    size_t stream_history = 0;  ///< Retired stream VMA and leaf metadata, before page rounding.
+    uint64_t stream_sink[2]{};  ///< Immutable zero and private discard frames for retired streams.
+    size_t stream_aliases[2]{}; ///< Retired leaves per sink, under the VM topology lock.
     unsigned live_service_mappings = 0; ///< Topology lock; excludes inert retired rings.
     uintptr_t hint = 0x10000000;
     size_t page_count = 0; ///< Resident leaf references, including inactive PROT_NONE.
@@ -81,7 +84,13 @@ struct Space {
     size_t mmio_pages = 0; ///< Topology-exclusive; excludes DMA RAM and terminal RAM.
 
     size_t resident_pages() const {
-        return __atomic_load_n(&page_count, __ATOMIC_RELAXED) - mmio_pages;
+        auto resident = __atomic_load_n(&page_count, __ATOMIC_RELAXED) - mmio_pages;
+        // Each mapped sink contributes one frame, independent of how many
+        // retired stream addresses still point into it.
+        for (auto aliases : stream_aliases)
+            if (aliases)
+                resident -= aliases - 1;
+        return resident;
     }
 
     x86::CpuBitmap active_cpus;
@@ -131,6 +140,13 @@ uintptr_t reserve_service_mapping(Space&, uint64_t physical, size_t bytes, void*
 uintptr_t reserve_service_pages(Space&, const uint64_t* frames, size_t count, void* owner);
 /// System-wide retained service reservation charge, in pages.
 size_t service_mapping_pages();
+/// Prepay this space's isolated stream retirement frames before exposing a VA.
+bool prepare_stream_close(Space&);
+/// As for reserve_service_pages, with shared discard frames at fork/retirement.
+uintptr_t reserve_stream_pages(Space&, const uint64_t* frames, size_t count, void* owner);
+/// Retire one binding's unique stream bases under a single topology lease
+/// and shootdown. An invalid owner or base fails before mutation. No allocation.
+bool close_stream_mappings(Space&, const uintptr_t* bases, size_t count, void* owner);
 bool activate_service_mapping(Space&, uintptr_t address, void* owner, unsigned permissions);
 /**
  * Swap live backing for adapter-prepared inert backing without creating a fault
@@ -218,6 +234,13 @@ long jit_control(Space&, unsigned operation, uintptr_t address, size_t bytes, ui
 bool main_stack_extent(Space&, uintptr_t& base, size_t& bytes);
 
 long map_anonymous_checked(Space& space, uintptr_t hint, size_t bytes, unsigned permissions);
+struct SharedCharge;
+/// Reserve pinned RAM against the real UID and system wired-memory budgets.
+/// Thread context. Returns null on pressure. Release the same count only
+/// after the final alias and translation have been retired.
+SharedCharge* reserve_wired_pages(uint32_t uid, size_t pages);
+void release_wired_pages(SharedCharge&, size_t pages);
+
 struct SharedObject;
 /** Native transport defaults to resident backing. Ordinary POSIX/SysV objects
  * explicitly opt into paging; mapping flags alone do not establish eligibility. */

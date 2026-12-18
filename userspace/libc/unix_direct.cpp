@@ -1,0 +1,256 @@
+#include "socket_direct.hpp"
+#include "wait_internal.hpp"
+#include <tunix/checked_copy.h>
+#include <tunix/internal/unix_direct.hpp>
+#include <tunix/service_io.h>
+#include <errno.h>
+
+namespace tunix::dispatch {
+namespace {
+namespace wire = tunix::local;
+
+auto& view(void* control) {
+    return *static_cast<const wire::View*>(control);
+}
+
+void control(unsigned op, uint64_t id, unsigned bytes = 0) {
+    tunix_service_binding request{
+        1, sizeof(tunix_service_binding), TU_INTERFACE_UNIX, 0, -1, 0, id, 0, bytes, 0};
+    tunix_service_binding_control(op, &request);
+}
+
+// All pointers come from this caller or its read-only view. A concurrent
+// withdraw can replace VAs by inert pages, never point them into a new link.
+struct Vectors {
+    iovec local[16];
+    unsigned index = 0;
+    size_t within = 0;
+
+    bool move(uintptr_t address, unsigned count, bool send) {
+        while (count) {
+            auto& v = local[index];
+            const size_t left = v.iov_len - within;
+            const unsigned bytes = left < count ? unsigned(left) : count;
+            if (bytes) {
+                if (UINTPTR_MAX - within < uintptr_t(v.iov_base))
+                    return false;
+                auto* user = reinterpret_cast<void*>(uintptr_t(v.iov_base) + within);
+                auto* shared = reinterpret_cast<void*>(address);
+                if (tunix_copy_checked(send ? shared : user, send ? user : shared, bytes))
+                    return false;
+                count -= bytes;
+                address += bytes;
+                within += bytes;
+            }
+            if (within == v.iov_len) {
+                ++index;
+                within = 0;
+            }
+        }
+        return true;
+    }
+};
+
+// Only bridge an in-flight publication on an empty lane. Idle streams
+// immediately enter the ordinary arm-and-recheck path. A remote process can
+// leave BUSY set indefinitely, so there is exactly one bounded attempt.
+inline uint64_t incoming(const wire::Cursor& cursor, uint64_t head,
+                         const wire::Interest* end = nullptr) {
+    auto tail = wire::load(cursor.position);
+    if ((tail & wire::busy) && !(tail & wire::stop) && !wire::distance(head, tail) &&
+        (!end || !wire::load(end->nonblocking))) {
+        sync::wait_publication(&cursor.position, tail);
+        tail = wire::load(cursor.position);
+    }
+    return tail;
+}
+
+void grow(const wire::View& v, wire::Cursor& cursor, const wire::Cursor& peer, uint32_t limit,
+          uint64_t id, size_t bytes) {
+    const auto capacity = wire::load(v.transmit.capacity);
+    if (capacity >= limit)
+        return;
+    const auto count = bytes < limit ? unsigned(bytes) : limit;
+    const auto pending = wire::load(cursor.demand);
+    const auto used = wire::distance(wire::load(peer.position), wire::load(cursor.position));
+    if (used) {
+        if (used <= capacity && count > capacity - used) {
+            const auto target = used + count < limit ? unsigned(used + count) : limit;
+            if (pending < target)
+                __atomic_store_n(&cursor.demand, target, __ATOMIC_RELAXED);
+        }
+        return;
+    }
+    if (pending > capacity || count > capacity) {
+        __atomic_store_n(&cursor.demand, 0u, __ATOMIC_RELAXED);
+        control(TU_BINDING_TRANSMIT_WINDOW, id, pending > count ? pending : count);
+    }
+}
+
+Result scalar(void* binding, void* data, size_t bytes, bool sending) {
+    iovec vector{data, bytes};
+    msghdr message{};
+    message.msg_iov = &vector;
+    message.msg_iovlen = 1;
+    return local_message(binding, &message, 0, sending);
+}
+} // namespace
+
+const Adapter local_adapter{
+    TU_INTERFACE_UNIX, nullptr, [](void* p) { return wire::load(view(p).open) != 0; },
+    [](void* p, void* data, size_t bytes) { return scalar(p, data, bytes, false); },
+    [](void* p, const void* data, size_t bytes) {
+        return scalar(p, const_cast<void*>(data), bytes, true);
+    }};
+
+Result local_poll(pollfd* descriptor, bool immediate) {
+    pollfd p;
+    if (tunix_copy_checked(&p, descriptor, sizeof(p)))
+        return Result::completed(-EFAULT);
+    const auto cached = cached_binding(p.fd);
+    if (cached.adapter != &local_adapter)
+        return {};
+    const auto& v = view(cached.control);
+    if (!wire::load(v.active) || !wire::load(v.can_poll))
+        return {};
+    const auto side = wire::load(v.side);
+    auto* local = reinterpret_cast<const wire::Progress*>(wire::load(v.local));
+    auto* remote = reinterpret_cast<const wire::Progress*>(wire::load(v.remote));
+    auto* signal = reinterpret_cast<const wire::Signals*>(wire::load(v.signals));
+    if (!local || !remote || !signal)
+        return {};
+
+    const auto head = wire::load(local->consumed.position);
+    const auto in = wire::distance(head, !immediate && p.events == POLLIN
+                                             ? incoming(remote->produced, head)
+                                             : wire::load(remote->produced.position));
+    const auto out =
+        wire::distance(wire::load(remote->consumed.position), wire::load(local->produced.position));
+    // A seal can imply a mediated tail, a half-close or an error. Recheck
+    // after observing the cursors. Only an entirely direct state is final.
+    if (in > wire::load(v.receive.capacity) || out > wire::load(v.transmit.capacity) ||
+        wire::load(signal->end[side].sealed) || wire::load(signal->end[1 - side].sealed) ||
+        !wire::load(v.active))
+        return {};
+    p.revents = 0;
+    if (in)
+        p.revents |= p.events & POLLIN;
+    if (out < wire::load(signal->end[side].limit))
+        p.revents |= p.events & POLLOUT;
+    if (!immediate && !p.revents)
+        return {}; // The kernel arms a waiter and checks again before sleeping.
+    if (tunix_copy_checked(descriptor, &p, sizeof(p)))
+        return Result::completed(-EFAULT);
+    return Result::completed(p.revents != 0);
+}
+
+Result local_message(void* binding, msghdr* header, unsigned flags, bool sending) {
+    const auto& v = view(binding);
+    if (!wire::load(v.active) ||
+        (flags & ~(MSG_DONTWAIT | (sending ? MSG_NOSIGNAL : MSG_PEEK | MSG_CMSG_CLOEXEC))))
+        return {};
+
+    msghdr h;
+    if (tunix_copy_checked(&h, header, sizeof(h)))
+        return Result::completed(-EFAULT);
+    Vectors vectors;
+    // Longer vectors and ancillary sends take the kernel's full scatter/gather
+    // path. Receiving with control space is common even without an fd.
+    if (!h.msg_iovlen || h.msg_iovlen > sizeof(vectors.local) / sizeof(iovec) ||
+        (sending && (h.msg_name || h.msg_namelen)) ||
+        (h.msg_controllen && (sending || !wire::load(v.can_transfer))))
+        return {};
+    if (tunix_copy_checked(vectors.local, h.msg_iov, h.msg_iovlen * sizeof(iovec)))
+        return Result::completed(-EFAULT);
+    size_t bytes = 0;
+    for (unsigned i = 0; i < h.msg_iovlen; ++i) {
+        if (vectors.local[i].iov_len > INT64_MAX - bytes)
+            return {};
+        bytes += vectors.local[i].iov_len;
+    }
+    if (!bytes)
+        return {};
+
+    const auto id = wire::load(v.identity);
+    const auto side = wire::load(v.side);
+    auto* local = reinterpret_cast<wire::Progress*>(wire::load(v.local));
+    auto* remote = reinterpret_cast<const wire::Progress*>(wire::load(v.remote));
+    auto* signal = reinterpret_cast<const wire::Signals*>(wire::load(v.signals));
+    if (!local || !remote || !signal || !wire::load(v.open))
+        return {};
+    auto& mine = sending ? local->produced : local->consumed;
+    const auto& peer = sending ? remote->consumed : remote->produced;
+    const auto& producer = signal->end[sending ? side : 1 - side];
+    const auto& other = signal->end[1 - side];
+    const auto& window = sending ? v.transmit : v.receive;
+    if (wire::load(producer.sealed))
+        return {};
+    if (sending)
+        grow(v, mine, peer, wire::load(producer.limit), id, bytes);
+
+    // A contended cursor goes through the normal syscall. In particular
+    // a signal handler must never spin on its interrupted thread.
+    uint64_t start;
+    if (!mine.acquire(start))
+        return {};
+    const auto position = sending || (flags & MSG_DONTWAIT)
+                              ? wire::load(peer.position)
+                              : incoming(peer, start, &signal->end[side]);
+    const auto capacity = wire::load(window.capacity);
+    const auto used = sending ? wire::distance(position, start) : wire::distance(start, position);
+    const auto limit = wire::load(producer.limit);
+    const auto bound = capacity < limit ? capacity : limit;
+    const auto room = sending ? (bound > used ? bound - used : 0) : used;
+    if (used > capacity || wire::load(producer.sealed) || !wire::load(v.active)) {
+        mine.cancel();
+        return {};
+    }
+    if (!room) {
+        // A full direct window may leave room in the logical socket. In
+        // that case the kernel can append a mediated tail or grow the queue.
+        // An empty, unsealed read needs no syscall in a nonblocking loop.
+        const bool would_block =
+            (!sending || used >= limit) &&
+            ((flags & MSG_DONTWAIT) || wire::load(signal->end[side].nonblocking));
+        mine.cancel();
+        return would_block ? Result::completed(-EAGAIN) : Result{};
+    }
+    const auto count = unsigned(bytes < room ? bytes : room);
+    const auto move = [&](unsigned i, size_t offset, unsigned, unsigned n) {
+        const auto base = wire::load(window.address[i]);
+        return base && vectors.move(base + offset, n, sending);
+    };
+    bool copied = wire::visit(start, count, capacity, move);
+    if (copied && !sending) {
+        auto out = h;
+        out.msg_flags = 0;
+        out.msg_namelen = 0;
+        out.msg_controllen = 0;
+        copied = !tunix_copy_checked(header, &out, sizeof(out));
+    }
+    if (!copied) {
+        mine.cancel();
+        return Result::completed(-EFAULT);
+    }
+    const bool peek = flags & MSG_PEEK;
+    if (!mine.publish(start, peek ? 0 : count)) {
+        // No change to the stream. Restore the caller's control capacity
+        // before retrying through the kernel after a competing raw read.
+        if (!sending && tunix_copy_checked(header, &h, sizeof(h)))
+            return Result::completed(-EFAULT);
+        return {};
+    }
+    __atomic_add_fetch(&mine.calls, 1, __ATOMIC_RELAXED);
+    if (!peek) {
+        __atomic_add_fetch(&mine.bytes, count, __ATOMIC_RELAXED);
+        // Publication precedes looking for a sleeper. Its subscription
+        // precedes the final predicate check. Never retry published bytes.
+        if (wire::load(sending ? other.poll_read : other.poll_write) ||
+            wire::load(sending ? other.readers : other.writers)) {
+            __atomic_add_fetch(&mine.kicks, 1, __ATOMIC_RELAXED);
+            control(TU_BINDING_KICK, id);
+        }
+    }
+    return Result::completed(count);
+}
+} // namespace tunix::dispatch

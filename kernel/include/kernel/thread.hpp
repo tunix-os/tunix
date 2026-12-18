@@ -3,6 +3,9 @@
 #include <kernel/process.hpp>
 #include <kernel/object_index.hpp>
 #include <tunix/abi.h>
+#if TUNIX_SCHED_WAKE_PROFILE
+#include <tunix/ipc_stats.h>
+#endif
 
 namespace kernel::x86 { class CpuBitmap; }
 
@@ -159,6 +162,10 @@ bool realtime_affinity_self_test();
 uint64_t slice_deadline(); // Timer-core hooks; owner CPU, IF clear.
 void on_timer(uint64_t now);
 uint64_t preemptions();
+#if TUNIX_SCHED_WAKE_PROFILE
+void profile_syscall(Thread&, uint64_t number, uint64_t operation, long result);
+tunix_ipc_stats ipc_statistics(const Thread&); // Requires a retained task.
+#endif
 bool execution_statistics(tunix_thread_stats&); // Current thread only; diagnostic builds.
 uint64_t clamp_time(uint64_t candidate);        // Owner CPU, IF clear; no shared atomic.
 bool extended_state_self_test(bool migrate = false);

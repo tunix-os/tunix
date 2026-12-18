@@ -36,7 +36,7 @@ USER_FLAGS += $(if $(filter 1,$(USER_LIBC_PIC)),-fPIC -ftls-model=initial-exec)
 # Bootstrap and runtime ISA dispatch retain machine-code boundaries.
 $(addprefix $(BUILD_DIR)/userspace/,libc/early.o libc/memory.o libc/memory_bootstrap.o ldso/main.o): private USER_FLAGS += -fno-lto
 USER_COMMON := $(addprefix $(BUILD_DIR)/userspace/libc/,config.o inet.o netdb.o random.o spawn.o glob.o path_extra.o memory.o string_extra.o early.o) \
-  $(BUILD_DIR)/userspace/libc/service_adapters.o $(BUILD_DIR)/userspace/libc/service_dispatch.o $(BUILD_DIR)/userspace/libc/stream_direct.o $(BUILD_DIR)/userspace/libc/socket_direct.o $(BUILD_DIR)/userspace/libc/loader.o $(BUILD_DIR)/userspace/libc/usage.o $(BUILD_DIR)/userspace/libc/terminal_direct.o $(BUILD_DIR)/userspace/libc/checked_copy.o $(BUILD_DIR)/userspace/libc/fast_clock.o $(BUILD_DIR)/userspace/libc/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o \
+  $(BUILD_DIR)/userspace/libc/service_adapters.o $(BUILD_DIR)/userspace/libc/service_dispatch.o $(BUILD_DIR)/userspace/libc/stream_direct.o $(BUILD_DIR)/userspace/libc/socket_direct.o $(BUILD_DIR)/userspace/libc/unix_direct.o $(BUILD_DIR)/userspace/libc/loader.o $(BUILD_DIR)/userspace/libc/usage.o $(BUILD_DIR)/userspace/libc/terminal_direct.o $(BUILD_DIR)/userspace/libc/checked_copy.o $(BUILD_DIR)/userspace/libc/fast_clock.o $(BUILD_DIR)/userspace/libc/entry.o $(BUILD_DIR)/userspace/libc/syscalls.o \
   $(BUILD_DIR)/userspace/libc/directory.o $(BUILD_DIR)/userspace/libc/thread.o \
   $(BUILD_DIR)/userspace/libc/sync.o $(BUILD_DIR)/userspace/libc/wait.o \
   $(BUILD_DIR)/userspace/libc/wait_x86.o $(BUILD_DIR)/userspace/libc/ring.o $(BUILD_DIR)/userspace/libc/named_semaphore.o

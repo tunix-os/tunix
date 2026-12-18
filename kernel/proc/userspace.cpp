@@ -609,6 +609,7 @@ void discard_task(Task& task) {
     thread::cancel(*task.thread);
     destroy_task_storage(&task);
     __atomic_sub_fetch(&p.task_count, 1u, __ATOMIC_RELEASE);
+    p.events.wake_all();
     put(p);
 }
 
@@ -1412,6 +1413,22 @@ long initial_stack(Space& space, x86::InterruptFrame& frame, const Arguments& ar
     return 0;
 }
 
+// Exec requests sibling exit first. Namespace entry instead proves that
+// no sibling remains linked. Both must release tasks_lock before waiting.
+bool finish_sibling_retirement(Task& caller) {
+    const auto result = caller.process->events.wait(
+        [](void* pointer) {
+            const auto& task = *static_cast<Task*>(pointer);
+            return __atomic_load_n(&task.process->task_count, __ATOMIC_ACQUIRE) == 1 ||
+                   __atomic_load_n(&task.terminate, __ATOMIC_ACQUIRE) ||
+                   __atomic_load_n(&task.process->dying, __ATOMIC_ACQUIRE);
+        },
+        &caller);
+    return result == thread::WaitResult::ready &&
+           !__atomic_load_n(&caller.terminate, __ATOMIC_ACQUIRE) &&
+           !__atomic_load_n(&caller.process->dying, __ATOMIC_ACQUIRE);
+}
+
 void reap_task(Task& task) {
     auto& p = *task.process;
     const auto completion_queue = task.reaper_queue;
@@ -1731,6 +1748,25 @@ long workload::enter_workload_app(Process& process) {
     return 0;
 }
 
+long require_context_owner(Process& process) {
+    if (__atomic_load_n(&process.task_count, __ATOMIC_ACQUIRE) == 1)
+        return 0;
+
+    auto& caller = *current_task();
+    {
+        LockedIrq tasks(process.tasks_lock);
+        // A raw clone or another application thread can live indefinitely.
+        // Never wait for one to cooperate with a process-wide switch.
+        if (process.tasks != &caller || caller.next)
+            return -TU_EBUSY;
+    }
+
+    // pthread_join can observe clear_tid before the reaper has finished its
+    // futex wake. At this point only the caller could create another task.
+    // Wait for the last use of the old context without guessing a retry count.
+    return finish_sibling_retirement(caller) ? 0 : -TU_EINTR;
+}
+
 // Preparation owns the new context; the image gate excludes clone/exec and
 // the actual task count includes off-stack retirement and libc helper threads.
 long enter_fs_context(FsContext& replacement) {
@@ -1742,14 +1778,14 @@ long enter_fs_context(FsContext& replacement) {
             return -TU_EINTR;
         if (capability_mode(process) || service_role(process) != service_image::Role::none)
             return -TU_EPERM;
+        if (auto error = require_context_owner(process))
+            return error;
         vfs::NamespaceRead topology(replacement.mounts);
         const auto& table = vfs::namespace_topology_locked(*replacement.mounts);
         if (!table.contains(replacement.root.view()) || !table.contains(replacement.cwd.view()) ||
             !table.root().same_location(replacement.root))
             return -TU_EXDEV;
         LockedIrq tasks(process.tasks_lock);
-        if (__atomic_load_n(&process.task_count, __ATOMIC_ACQUIRE) != 1)
-            return -TU_EBUSY;
         if (process.dying || current_task()->terminate)
             return -TU_EINTR;
         replacement.creation_mask = creation_mask(process);
@@ -2365,16 +2401,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
             }
     }
     wake_interruptible(p);
-    p.events.wait(
-        [](void* pointer) {
-            auto& task = *static_cast<Task*>(pointer);
-            return __atomic_load_n(&task.process->task_count, __ATOMIC_ACQUIRE) == 1 ||
-                   __atomic_load_n(&task.terminate, __ATOMIC_ACQUIRE) ||
-                   __atomic_load_n(&task.process->dying, __ATOMIC_ACQUIRE);
-        },
-        &task);
-    if (__atomic_load_n(&task.terminate, __ATOMIC_ACQUIRE) ||
-        __atomic_load_n(&p.dying, __ATOMIC_ACQUIRE)) {
+    if (!finish_sibling_retirement(task)) {
         if (replacement_files)
             release_files(replacement_files);
         release_space(*space);

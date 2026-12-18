@@ -144,6 +144,15 @@ void unbind(uint64_t record, bool failed) {
     wake();
 }
 
+bool lookup(uint64_t id, tunix_device_record& record) {
+    LockedIrq guard(lock);
+    const auto* entry = catalog.find(id);
+    if (!entry || (entry->record.flags & TU_DEV_F_REMOVING))
+        return false;
+    record = entry->record;
+    return true;
+}
+
 void disk_added(DiskEntry& entry, const block::Device& disk) {
     const auto& meta = disk.metadata;
     tunix_device_record value{};

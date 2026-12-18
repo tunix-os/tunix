@@ -819,7 +819,13 @@ int pselect(int count, fd_set* reads, fd_set* writes, fd_set* exceptions,
 }
 
 int poll(struct pollfd* descriptors, nfds_t count, int timeout) {
-    return call_cancel(TU_POLL, pointer(descriptors), count, timeout);
+    const auto number = cancel_number(TU_POLL);
+    if (number >= 0 && count == 1) {
+        const auto ready = tunix::dispatch::local_poll(descriptors, !timeout);
+        if (!ready.fallback())
+            return translate(ready.value);
+    }
+    return translate(invoke_cancel_number(number, pointer(descriptors), count, timeout));
 }
 
 int select(int count, fd_set* reads, fd_set* writes, fd_set* exceptions, struct timeval* time) {
@@ -932,7 +938,10 @@ int bind(int fd, const struct sockaddr* address, socklen_t size) {
 }
 
 int connect(int fd, const struct sockaddr* address, socklen_t size) {
-    return call_cancel(TU_CONNECT, fd, pointer(address), size);
+    const auto result = call_cancel(TU_CONNECT, fd, pointer(address), size);
+    if (!result)
+        __tunix_service_reset(fd);
+    return result;
 }
 
 int listen(int fd, int backlog) {
@@ -1047,7 +1056,7 @@ int close(int fd) {
 
 int close_range(unsigned first, unsigned last, int flags) {
     const auto result = call(TU_CLOSE_RANGE, first, last, unsigned(flags));
-    if (!result)
+    if (!result && !(flags & CLOSE_RANGE_CLOEXEC))
         __tunix_service_reset(-1);
     return int(result);
 }

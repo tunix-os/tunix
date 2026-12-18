@@ -6,6 +6,21 @@ absolute monotonic deadline. The descriptor count follows `RLIMIT_NOFILE`,
 as it does for `poll`. The combined wait uses existing futex and
 descriptor-lifetime machinery.
 
+## Many sockets and a few shared queues
+
+Use a [persistent event set](ipc.md#persistent-event-sets) for the socket
+population. Pass its one readable FD alongside the independently owned event
+words. The number of sockets then follows descriptor and registration budgets,
+independently of the size of the event vector.
+
+1. Register each socket once with the set.
+2. Pass the set FD with POLLIN and the shared predicates to
+   `tunix_wait_events_vector`.
+3. Process every changed word. When the FD signals readiness, drain
+   candidates with a nonblocking event-set wait. An empty batch is legal
+   if the underlying readiness changed before the recheck.
+4. Recheck queues before parking again. Use the original absolute deadline.
+
 ## Admission and lifetime
 
 Version 1 has a fixed 56-byte request. Set version=1, bytes=sizeof(request), and

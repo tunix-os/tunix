@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.tunix.BusProbe
+Exec=/usr/bin/dbus-probe serve

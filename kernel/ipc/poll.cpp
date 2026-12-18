@@ -8,12 +8,55 @@
 #include <new>
 
 namespace kernel::ipc {
+void PollSource::adjust_interest(unsigned before, unsigned after) {
+    if (readable_ == writable_)
+        return; // Undirected counters track subscription lifetime.
+    auto update = [=](uint32_t* counter, unsigned mask) {
+        if (counter && ((before ^ after) & mask)) {
+            if (after & mask)
+                __atomic_add_fetch(counter, 1u, __ATOMIC_SEQ_CST);
+            else
+                __atomic_sub_fetch(counter, 1u, __ATOMIC_RELEASE);
+        }
+    };
+    update(readable_, TU_POLLIN);
+    update(writable_, TU_POLLOUT);
+}
+
+void PollSource::waiter_counters(uint32_t* readable, uint32_t* writable) {
+    LockedIrq guard(lock_);
+    uint32_t count = 0;
+    for (auto* link = head_; link; link = link->next) {
+        ++count;
+        adjust_interest(link->interest, 0);
+    }
+    if (readable_ && readable_ == writable_)
+        __atomic_sub_fetch(readable_, count, __ATOMIC_RELEASE);
+    readable_ = readable;
+    writable_ = writable;
+    if (readable_ && readable_ == writable_)
+        __atomic_add_fetch(readable_, count, __ATOMIC_SEQ_CST);
+    else
+        for (auto* link = head_; link; link = link->next)
+            adjust_interest(0, link->interest);
+}
+
+void PollSource::interest(PollLink& link, unsigned events) {
+    LockedIrq guard(lock_);
+    if (link.source != this)
+        debug::panic("poll", "update on unregistered link");
+    adjust_interest(link.interest, events);
+    link.interest = events;
+}
+
 void PollSource::subscribe(PollLink& link) {
     LockedIrq guard(lock_);
     if (link.source)
         debug::panic("poll", "link registered twice");
-    if (shared_waiters_)
-        __atomic_add_fetch(shared_waiters_, 1u, __ATOMIC_SEQ_CST);
+    if (readable_ && readable_ == writable_)
+        __atomic_add_fetch(readable_, 1u, __ATOMIC_SEQ_CST);
+    else
+        adjust_interest(0, link.interest);
     link.source = this;
     link.previous = &head_;
     link.next = head_;
@@ -32,8 +75,10 @@ void PollSource::unsubscribe(PollLink& link) {
     link.previous = nullptr;
     link.next = nullptr;
     link.source = nullptr;
-    if (shared_waiters_)
-        __atomic_sub_fetch(shared_waiters_, 1u, __ATOMIC_RELEASE);
+    if (readable_ && readable_ == writable_)
+        __atomic_sub_fetch(readable_, 1u, __ATOMIC_RELEASE);
+    else
+        adjust_interest(link.interest, 0);
 }
 
 void PollSource::notify() {
@@ -41,10 +86,22 @@ void PollSource::notify() {
     for (auto* link = head_; link; link = link->next) {
         if (link->relay)
             link->relay->notify();
-        else if (link->callback)
+        else if (link->callback) {
+            // A queued persistent hint covers any further changes until
+            // collect() arms the subscription and samples actual readiness.
+            adjust_interest(link->interest, 0);
+            link->interest = 0;
             link->callback(link->context);
-        else
+        } else {
+            // A transient poller is going to recheck ALL its descriptors.
+            // Disarm this source before waking it, so a burst arriving
+            // before it runs does not pay one kernel entry per message.
+            if (readable_ != writable_) {
+                adjust_interest(link->interest, 0);
+                __atomic_store_n(&link->interest, 0u, __ATOMIC_RELEASE);
+            }
             link->waiter->notify();
+        }
     }
 }
 
@@ -168,6 +225,7 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
         if (entry.file->operations->source) {
             entry.source = entry.file->operations->source(*entry.file);
             entry.link.waiter = &event;
+            entry.link.interest = uint16_t(entry.descriptor.events);
             if (entry.source)
                 entry.source->subscribe(entry.link);
         }
@@ -176,10 +234,15 @@ long wait_descriptors(tunix_pollfd* descriptors, unsigned count, uint64_t deadli
     if (!result) {
         user::InterruptWait registration(event.queue);
         for (;;) {
-            (void)__atomic_exchange_n(&event.pending, false, __ATOMIC_ACQUIRE);
+            const bool retry = __atomic_exchange_n(&event.pending, false, __ATOMIC_ACQUIRE);
             result = 0;
             for (unsigned i = 0; i < count; ++i) {
                 auto& entry = entries[i];
+                // Re-arm before sampling. A racing notify either sets pending
+                // again, or its publication is visible to the readiness check.
+                if (retry && entry.source && entry.descriptor.events &&
+                    !__atomic_load_n(&entry.link.interest, __ATOMIC_ACQUIRE))
+                    entry.source->interest(entry.link, uint16_t(entry.descriptor.events));
                 if (entry.file)
                     entry.descriptor.revents = int16_t(
                         vfs::ready(*entry.file) & (unsigned(uint16_t(entry.descriptor.events)) |

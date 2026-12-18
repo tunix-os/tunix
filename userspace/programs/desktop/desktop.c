@@ -192,7 +192,7 @@ int main(int argc, char **argv) {
         goto done;
     }
     desktop.shell_api =
-        wl_global_create(desktop.display, &tvvt_shell_v1_interface, 1, &desktop, bind_shell);
+        wl_global_create(desktop.display, &tvvt_shell_v1_interface, 2, &desktop, bind_shell);
     if (!desktop.shell_api || !register_settings(&desktop) ||
         !wl_global_create(desktop.display, &tunix_appearance_v1_interface, 2, &desktop,
                           bind_appearance))
@@ -239,6 +239,7 @@ done:
     wlr_log(WLR_DEBUG, "Desktop disconnecting clients");
     close_overview(&desktop);
     cancel_prompt(&desktop);
+    stop_media(&desktop);
     stop_capture(&desktop);
     wl_display_destroy_clients(desktop.display);
     stop_idle(&desktop);

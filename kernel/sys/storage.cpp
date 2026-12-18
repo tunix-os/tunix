@@ -1,4 +1,7 @@
 #include "../proc/user_internal.hpp"
+#include "media.hpp"
+#include <kernel/usb/seat.hpp>
+#include <tunix/hardware_info.h>
 #include <kernel/storage_layout.hpp>
 #include <kernel/volume_selector.hpp>
 #include <kernel/storage_control.hpp>
@@ -77,6 +80,7 @@ long publish(void* context, const vfs::Operations& operations, uint64_t rights,
 struct RequesterProof {
     task_resource::Ticket charge;
     tunix_storage_requester value{};
+    uint64_t seat = 0, client_image = 0; ///< Private to the scoped media path.
 };
 
 void release_proof(vfs::File& file) {
@@ -102,6 +106,90 @@ const vfs::Operations proof_operations{.read = nullptr,
                                        .stat = proof_stat,
                                        .transferable = true,
                                        .mandatory_cloexec = true};
+
+struct MediaTicket {
+    task_resource::Ticket charge;
+    MediaAccess access;
+    bool used = false;
+};
+
+void release_media(vfs::File& file) {
+    destroy(static_cast<MediaTicket*>(file.context));
+}
+
+const vfs::Operations media_operations{.read = nullptr,
+                                       .write = nullptr,
+                                       .ioctl = nullptr,
+                                       .release = release_media,
+                                       .stat = proof_stat,
+                                       .transferable = true,
+                                       .mandatory_cloexec = true};
+
+// The service may narrow machine policy. It cannot invent a compositor, an
+// active seat or a writable partition. The ticket never pins either process.
+long issue_media(Process& broker, const tunix_storage_request& r, vfs::File& proof_fd) {
+    if (r.rights || r.partition || !r.device || r.sectors || r.slots[0] || r.slots[1] ||
+        (r.first ? r.flags != 0 : !(r.flags & TU_STORAGE_READ)))
+        return -TU_EINVAL;
+    if (proof_fd.operations != &proof_operations ||
+        active_service_role(broker) != service_image::Role::storage)
+        return -TU_EPERM;
+    const auto& proof = *static_cast<const RequesterProof*>(proof_fd.context);
+    const auto& peer = proof.value.requester;
+    if (!proof.seat || !peer.login.identity || peer.uid != peer.login.uid ||
+        peer.real_uid != peer.uid || proof.value.provider != broker.incarnation ||
+        proof.value.image != broker.image_epoch)
+        return -TU_EPERM;
+
+    MediaAccess access{};
+    access.id = r.device;
+    access.flags = r.flags;
+    access.attachment = r.first;
+    access.broker = broker.incarnation;
+    access.broker_pid = broker.pid;
+    access.broker_image = broker.image_epoch;
+    access.uid = peer.uid;
+    access.login = peer.login.identity;
+    access.process = peer.process;
+    access.image = proof.client_image;
+    access.seat = proof.seat;
+
+    auto* client = lookup(peer.pid);
+    if (!client)
+        return -TU_ESTALE;
+    {
+        Lock image(client->image_lock);
+        if (image.held && client->incarnation == access.process &&
+            client->image_epoch == access.image &&
+            !__atomic_load_n(&client->dying, __ATOMIC_ACQUIRE) &&
+            usb::seat::active_login_epoch(*client) == access.seat && client->filesystem) {
+            LockedIrq guard(client->filesystem->lock);
+            access.space = vfs::namespace_identity(*client->filesystem->mounts);
+        }
+    }
+    put(*client);
+    if (!access.space)
+        return -TU_ESTALE;
+    tunix_device_record part;
+    if (!devtree::lookup(access.id, part))
+        return -TU_ENODEV;
+    if (part.kind != TU_DEV_PARTITION || part.transport != TU_DISK_USB ||
+        !(part.flags & TU_DEV_F_READY) ||
+        (part.flags & (TU_DEV_F_BUSY | TU_DEV_F_FAULT | TU_DEV_F_REMOVING)))
+        return -TU_EPERM;
+    if ((r.flags & TU_STORAGE_WRITE) && !(part.flags & TU_DEV_F_WRITABLE))
+        return -TU_EROFS;
+
+    auto* ticket = make<MediaTicket>();
+    if (!ticket)
+        return -TU_ENOMEM;
+    if (!charge(ticket->charge, sizeof(*ticket))) {
+        destroy(ticket);
+        return -TU_ENOMEM;
+    }
+    ticket->access = access;
+    return publish(ticket, media_operations, TU_RIGHT_IOCTL | TU_RIGHT_STAT | TU_RIGHT_TRANSFER);
+}
 
 struct Handle {
     const block::Device* device = nullptr;
@@ -708,6 +796,44 @@ long commit(Edit& edit) {
 }
 }
 
+bool current_media_access(Process& caller, const MediaAccess& access) {
+    if (caller.incarnation != access.process || caller.image_epoch != access.image ||
+        __atomic_load_n(&caller.dying, __ATOMIC_ACQUIRE) || !access.seat ||
+        usb::seat::active_login_epoch(caller) != access.seat ||
+        vfs::namespace_identity(*caller.filesystem->mounts) != access.space)
+        return false;
+    {
+        LockedIrq authority(caller.authority_lock);
+        const auto& uid = caller.credentials.user;
+        if (caller.capability_mode || caller.login.identity != access.login ||
+            uid.real != access.uid || uid.effective != access.uid)
+            return false;
+    }
+    // A restarted storage provider may have a different policy. Old tickets
+    // must fail even when its replacement acquires the same PID and role.
+    auto* broker = lookup(access.broker_pid);
+    if (!broker)
+        return false;
+    const bool current =
+        broker->incarnation == access.broker &&
+        __atomic_load_n(&broker->image_epoch, __ATOMIC_ACQUIRE) == access.broker_image &&
+        !__atomic_load_n(&broker->dying, __ATOMIC_ACQUIRE) &&
+        active_service_role(*broker) == service_image::Role::storage;
+    put(*broker);
+    return current;
+}
+
+long claim_media(Process& process, vfs::File& file, MediaAccess& result) {
+    if (file.operations != &media_operations)
+        return -TU_EPERM;
+    auto& ticket = *static_cast<MediaTicket*>(file.context);
+    if (!current_media_access(process, ticket.access) ||
+        __atomic_exchange_n(&ticket.used, true, __ATOMIC_ACQ_REL))
+        return -TU_ESTALE;
+    result = ticket.access;
+    return 0;
+}
+
 long open_boot_preview(const block::Device& device, unsigned number) {
     auto* data = make<Data>();
     if (!data)
@@ -800,7 +926,7 @@ long storage_control(uintptr_t address) {
     if (!copy_from(*process.space, &request, address, sizeof(request)))
         return -TU_EFAULT;
     if (request.version != TUNIX_STORAGE_VERSION || request.size != sizeof(request) ||
-        request.operation > TU_STORAGE_NARROW_PARTUUID || request.reserved ||
+        request.operation > TU_STORAGE_AUTHORIZE_MEDIA || request.reserved ||
         request.rights & ~TU_STORAGE_RIGHTS ||
         request.flags & ~(TU_STORAGE_READ | TU_STORAGE_WRITE))
         return -TU_EINVAL;
@@ -814,6 +940,11 @@ long storage_control(uintptr_t address) {
         }
     } drop{pin};
 
+    if (request.operation == TU_STORAGE_AUTHORIZE_MEDIA) {
+        if (auto error = vfs::get(*process.files, request.handle, TU_RIGHT_IOCTL, pin))
+            return error;
+        return issue_media(process, request, *pin);
+    }
     if (request.operation == TU_STORAGE_REQUESTER_PROOF) {
         if (request.flags || request.rights || request.device || request.partition ||
             request.first || request.sectors || request.slots[0] || request.slots[1])
@@ -835,7 +966,8 @@ long storage_control(uintptr_t address) {
             return error;
         tunix_login_peer principal{};
         tunix_service_peer peer{};
-        if (!ipc::snapshot_service_peer(*pin, principal, peer) ||
+        uint64_t seat;
+        if (!ipc::snapshot_service_peer(*pin, principal, peer, seat) ||
             peer.provider != process.incarnation || !principal.process)
             return -TU_EPERM;
         auto* proof = make<RequesterProof>();
@@ -845,6 +977,8 @@ long storage_control(uintptr_t address) {
             destroy(proof);
             return -TU_ENOMEM;
         }
+        proof->seat = seat;
+        proof->client_image = peer.image;
         proof->value = {TUNIX_STORAGE_VERSION, sizeof(proof->value), process.incarnation,
                         process.image_epoch, principal};
         return publish(proof, proof_operations, TU_RIGHT_IOCTL | TU_RIGHT_STAT | TU_RIGHT_TRANSFER);

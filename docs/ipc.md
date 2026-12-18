@@ -439,7 +439,7 @@ Datagrams support connected and addressed sends. Stream and sequenced-packet
 `listen` and `accept4` use an ordered backlog, funded on demand under the same
 system memory budget. Failed accept copyout leaves the child queued. Connected
 stream and sequenced-packet sockets report an immutable `SO_PEERCRED` snapshot.
-Ext2 creates an ordinary socket inode subject to the caller's mount namespace,
+Ext2 and ext4 create an ordinary socket inode subject to the caller's mount namespace,
 umask and default ACL.
 Destination lookup checks directory search and write access to the inode.
 Capability mode blocks pathname lookup. Previously connected descriptors still
@@ -471,11 +471,18 @@ A blocking ring operation parks in the kernel only when it has to wait, and
 publication wakes an enrolled sleeper. Any peer retaining a writable mapping
 can change its contents after publication.
 
-Ordinary socket sends give the kernel ownership of the accepted bytes. Callers
-can immediately overwrite or unmap their source buffer. Connected reads copy
-reserved queue spans directly into the receiver's buffer. A future zero-copy
-ownership-transfer protocol must explicitly define when writable aliases are
-revoked and when the sender may reuse the backing.
+### Accelerating a pathname stream
+
+A listener can offer [direct Unix stream I/O](unix-direct.md) before calling
+`listen`. The [desktop buses](desktop-bus.md) use this with ordinary client
+binaries. Both paths let a caller immediately reuse the source buffer after
+a successful send.
+
+| Delivery | Ownership after send | Reading |
+| --- | --- | --- |
+| Mediated | Kernel-owned queue spans | Copy reserved spans to the receiver's buffer. |
+| Direct | Shared storage writable by the sender | Copy into private memory and validate there. |
+| Descriptor transfer | The kernel retains the accepted references | A fixed stream boundary orders descriptor delivery relative to any direct bytes. |
 
 `make test-unix-sockets` and `make test-unix-sockets-uefi` cover inode modes,
 permissions, failed-copyout retry, backpressure, credentials, half-close,

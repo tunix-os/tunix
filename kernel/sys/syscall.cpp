@@ -25,6 +25,7 @@
 #include <tunix/cap_profile.h>
 #include <tunix/jit.h>
 #include <tunix/stack.h>
+#include <tunix/ipc_stats.h>
 #include <tunix/mount_namespace.h>
 #include <kernel/device_tree.hpp>
 
@@ -702,10 +703,14 @@ long dispatch(x86::InterruptFrame& frame) {
             return -TU_EINVAL;
         return credential_syscall(TU_PRCTL, a, b, c);
     case TU_ARCH_PRCTL:
-        if (a == TU_ARCH_JUMP) {
+        // Operation numbers live in several public headers including assembly
+        // interfaces. Duplicate assignments must fail the build in every profile.
+        switch (a) {
+        case TU_ARCH_JUMP: {
             return jump_restore(frame, b, int(c));
         }
-        if (a == TU_ARCH_WAKE_STATS || a == TU_ARCH_LAST_WAKE) {
+        case TU_ARCH_WAKE_STATS:
+        case TU_ARCH_LAST_WAKE: {
             thread::RunStatistics sample{};
             auto* current = thread::current();
             if (!current || !thread::run_statistics(*current, sample))
@@ -725,19 +730,37 @@ long dispatch(x86::InterruptFrame& frame) {
                                          sample.clock_regressions};
             return copy_to(*p.space, b, &stats, sizeof(stats)) ? 0 : -TU_EFAULT;
         }
-        if (a == TU_ARCH_THREAD_STATS) {
+        case TU_ARCH_IPC_STATS: {
+#if TUNIX_SCHED_WAKE_PROFILE
+            if (c > INT32_MAX || d || e || frame.r9)
+                return -TU_EINVAL;
+            if (c && !may_administer_machine(p))
+                return -TU_EPERM;
+            auto* target = c ? lookup_task(int(c), int(c)) : &task;
+            if (!target)
+                return -TU_ESRCH;
+            const auto stats = thread::ipc_statistics(*target->thread);
+            if (c)
+                put_task(*target);
+            return copy_to(*p.space, b, &stats, sizeof(stats)) ? 0 : -TU_EFAULT;
+#else
+            return -TU_ENOTSUP;
+#endif
+        }
+        case TU_ARCH_THREAD_STATS: {
             tunix_thread_stats stats;
             if (!thread::execution_statistics(stats))
                 return -TU_ENOTSUP;
             return copy_to(*p.space, b, &stats, sizeof(stats)) ? 0 : -TU_EFAULT;
         }
-        if (a == TU_ARCH_FUTEX_STATS) {
+        case TU_ARCH_FUTEX_STATS: {
             tunix_futex_stats stats;
             if (!futex_statistics(stats))
                 return -TU_ENOTSUP;
             return copy_to(*p.space, b, &stats, sizeof(stats)) ? 0 : -TU_EFAULT;
         }
-        if (a == TU_ARCH_WAIT_CAPS || a == TU_ARCH_WAIT_INFO) {
+        case TU_ARCH_WAIT_CAPS:
+        case TU_ARCH_WAIT_INFO: {
             // CPU hotplug is unsupported. Publish the immutable common set so
             // later runtime dispatch cannot race migration onto a weaker CPU.
             uint64_t features = TU_WAIT_MWAITX | TU_WAIT_WAITPKG;
@@ -759,27 +782,31 @@ long dispatch(x86::InterruptFrame& frame) {
             }
             return copy_to(*p.space, b, &features, sizeof(features)) ? 0 : -TU_EFAULT;
         }
-        if (a == TU_ARCH_MAIN_STACK) {
+        case TU_ARCH_MAIN_STACK: {
             tunix_stack_extent stack;
             if (!main_stack_extent(*p.space, stack.base, stack.bytes))
                 return -TU_ENOENT;
             return copy_to(*p.space, b, &stack, sizeof(stack)) ? 0 : -TU_EFAULT;
         }
-        if (a == TU_ARCH_SHSTK_STATUS) {
+        case TU_ARCH_SHSTK_STATUS: {
             const uint64_t status = TU_SHSTK_ENABLED;
             return copy_to(*p.space, b, &status, sizeof(status)) ? 0 : -TU_EFAULT;
         }
-        if (a == 0x1001 || a == 0x1002) {
+        case 0x1001:
+        case 0x1002: {
             if (b > 0x00007fffffffffff && b < 0xffff800000000000ull)
                 return -TU_EINVAL;
             x86::wrmsr(a == 0x1002 ? 0xc0000100 : 0xc0000102, b);
             return 0;
         }
-        if (a == 0x1003 || a == 0x1004) {
+        case 0x1003:
+        case 0x1004: {
             const auto base = x86::rdmsr(a == 0x1003 ? 0xc0000100 : 0xc0000102);
             return copy_to(*p.space, b, &base, 8) ? 0 : -TU_EFAULT;
         }
-        return -TU_EINVAL;
+        default:
+            return -TU_EINVAL;
+        }
     case TU_IRQ_BIND:
     case TU_IRQ_WAIT:
     case TU_IRQ_ACK:
@@ -817,6 +844,9 @@ void syscall(x86::InterruptFrame& frame) {
     } else {
         frame.rax = uint64_t(dispatch(frame));
     }
+#if TUNIX_SCHED_WAKE_PROFILE
+    thread::profile_syscall(*task->thread, task->syscall_number, frame.rdi, long(frame.rax));
+#endif
     x86::disable_interrupts();
 }
 }

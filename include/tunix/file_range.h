@@ -1,5 +1,9 @@
 #pragma once
 
+/** Mark the live descriptors in a TU_CLOSE_RANGE interval for exec.
+ * Matches the Linux CLOSE_RANGE_CLOEXEC bit. No implicit unsharing. */
+#define TU_CLOSE_RANGE_CLOEXEC (1u << 2)
+
 /** Sparse-file origins for TU_LSEEK. Offsets are absolute bytes.
  * SEEK_HOLE includes the implicit hole at EOF. Both return ENXIO for
  * starting offsets outside [0, size). Errors preserve the file position. */

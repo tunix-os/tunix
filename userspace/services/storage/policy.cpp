@@ -35,6 +35,8 @@ int Policy::parse(const char* text, size_t bytes) {
             bit = 2;
         else if (equal - first == 12 && !memcmp(text + first, "admin_rights", 12))
             bit = 4;
+        else if (equal - first == 9 && !memcmp(text + first, "removable", 9))
+            bit = 8;
         else
             return EINVAL;
         if (seen & bit || equal + 1 >= last)
@@ -53,6 +55,10 @@ int Policy::parse(const char* text, size_t bytes) {
             if (!value)
                 return EINVAL;
             candidate.workers = value;
+        } else if (bit == 8) {
+            if (value > 2)
+                return EINVAL;
+            candidate.removable = value;
         } else {
             if (value & ~(TU_STORAGE_RIGHTS & ~TU_STORAGE_DELEGATE) ||
                 ((value & TU_STORAGE_LAYOUT_META) && !(value & TU_STORAGE_LAYOUT)))

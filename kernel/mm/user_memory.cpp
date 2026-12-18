@@ -44,13 +44,11 @@ struct SharedSpace {
     size_t regions;
 };
 
-namespace {
 struct SharedCharge {
     ObjectNode node;
     size_t objects = 0;
     size_t pages = 0;
 };
-}
 
 namespace {
 struct SharedPage {
@@ -145,6 +143,7 @@ struct Backing {
     memory::Cache device_cache = memory::Cache::write_back;
     bool device_ram = false; // Trusted provider declaration; cache type is not RAM evidence.
     bool service_retired = false;
+    bool stream_sink = false;           ///< Stream policy: retirement and fork use per-space sinks.
     uint64_t* service_closed = nullptr; // Prepared owned frames, until close commits.
 };
 
@@ -738,8 +737,42 @@ void coalesce(Space& space, uintptr_t begin, uintptr_t end) {
     }
 }
 
+// A dead stream needs no per-binding object. Join adjacent reservations
+// even when the leaf protections differ. A service region cannot be copied,
+// remapped, protected or populated through ordinary VM operations. Only the
+// immutable PTEs determine which of the two sink pages a stale pointer sees.
+size_t history_charge(const Space& space) {
+    return (space.stream_history + memory::page_size - 1) & ~(memory::page_size - 1);
+}
+
+void compact_stream(Space& space, Region& region) {
+    constexpr size_t metadata_bytes = sizeof(Region) + sizeof(Backing);
+    static_assert(metadata_bytes + sizeof(uint64_t) <= memory::page_size);
+    const size_t pages = (region.end - region.begin) / memory::page_size;
+    space.stream_history += metadata_bytes + pages * sizeof(uint64_t);
+    space.regions.remove(region.begin);
+    Region* adjacent[] = {space.regions.find(region.begin - 1), space.regions.find(region.end)};
+    for (auto* neighbor : adjacent) {
+        if (!neighbor || neighbor->kind != RegionKind::service ||
+            !neighbor->backing->service_retired || !neighbor->backing->stream_sink)
+            continue;
+        space.regions.remove(neighbor->begin);
+        if (neighbor->end == region.begin)
+            region.begin = neighbor->begin;
+        else
+            region.end = neighbor->end;
+        --space.service_reservations;
+        space.stream_history -= metadata_bytes;
+        release_region(neighbor);
+    }
+    region.permissions = read; // Any write permission remains local to a discard PTE.
+    region.backing->bytes = region.end - region.begin;
+    insert_region(space, region);
+}
+
 bool clone_regions(Space& child, const Space& parent, SharedObject*& retry, Backing*& file_retry,
                    uintptr_t inherited_shadow) {
+    size_t inherited = history_charge(parent);
     for (auto* region = parent.regions.lower_bound(bottom); region;
          region = parent.regions.lower_bound(region->end)) {
         if (region->kind == RegionKind::device) {
@@ -756,8 +789,14 @@ bool clone_regions(Space& child, const Space& parent, SharedObject*& retry, Back
                 return false;
             closed->kind = RegionKind::service;
             closed->backing->service_retired = true;
+            closed->backing->stream_sink = region->backing->stream_sink;
             insert_region(child, *closed);
             ++child.service_reservations;
+            if (closed->backing->stream_sink) {
+                if (!region->backing->service_retired)
+                    inherited += region->end - region->begin;
+                compact_stream(child, *closed);
+            }
             continue;
         }
         auto* storage = metadata(sizeof(Region));
@@ -790,6 +829,9 @@ bool clone_regions(Space& child, const Space& parent, SharedObject*& retry, Back
         retain_backing(*copy->backing);
         insert_region(child, *copy);
     }
+    // Fork prepaid the full parent charge. Only history and the two
+    // private sink frames survive in this child's stream mappings.
+    service_uncharge(child, inherited - history_charge(child));
     child.generation = parent.generation;
     return true;
 }
@@ -1995,6 +2037,16 @@ bool clone_table(Space& child, const Space& parent, uint64_t physical, unsigned 
             auto* destination = leaf(child, address, true);
             if (!destination)
                 return false;
+            if (original->backing->stream_sink) {
+                // Never copy the parent's writable discard bytes.
+                const auto sink = child.stream_sink[(entry & writable) != 0];
+                if (!sink)
+                    return false;
+                *destination = sink | present | user | nx | borrowed | (entry & writable);
+                ++child.page_count;
+                ++child.stream_aliases[(entry & writable) != 0];
+                continue;
+            }
             const auto closed = new_frame();
             if (!closed)
                 return false;
@@ -2421,7 +2473,13 @@ static Space* fork_space_attempt(Space& parent, uintptr_t inherited_shadow, Shar
         // Reverse-map records expose the child to snapshot readers before it
         // can run. Keep its topology closed until its tables are complete.
         Guard child_guard(*child, false, true);
-        ok = service_charge(*child, parent.service_bytes, true) &&
+        // Sink frames are already covered by the inherited charge. A fork
+        // pays for at most two, independent of retired connection history.
+        bool sinks = true;
+        for (unsigned i = 0; i < 2; ++i)
+            if (parent.stream_sink[i] && !(child->stream_sink[i] = new_table()))
+                sinks = false;
+        ok = sinks && service_charge(*child, parent.service_bytes, true) &&
              clone_regions(*child, parent, retry, file_retry, inherited_shadow) &&
              clone_table(*child, parent, parent.root, 39, 0, waiting);
         // This also completes partial write-protection when preparation fails.
@@ -2508,6 +2566,9 @@ void release_space(Space& space) {
         space.regions.remove(region->begin);
         release_region(region);
     }
+    for (auto frame : space.stream_sink)
+        if (frame)
+            memory::pages.release(frame);
     service_uncharge(space, space.service_bytes);
     while (auto* node = space.attachments.lower_bound(0))
         retire_attachment(space, *static_cast<AttachedShared*>(node->object));
@@ -2519,7 +2580,8 @@ void release_space(Space& space) {
 
 static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
                                   memory::Cache cache, void* owner, RegionKind kind,
-                                  bool resident_ram = true, const uint64_t* frames = nullptr) {
+                                  bool resident_ram = true, const uint64_t* frames = nullptr,
+                                  bool stream_sink = false) {
     if (!owner || !bytes || (bytes & 4095) ||
         (cache != memory::Cache::write_back && cache != memory::Cache::uncached))
         return 0;
@@ -2560,6 +2622,7 @@ static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
     region->backing->device_frames = frames;
     region->backing->device_cache = cache;
     region->backing->device_ram = resident_ram;
+    region->backing->stream_sink = stream_sink;
     insert_region(space, *region);
     if (service)
         ++space.service_reservations;
@@ -2748,6 +2811,72 @@ static bool prepare_closed_pages(Backing& backing) {
         }
     }
     backing.service_closed = frames;
+    return true;
+}
+
+bool prepare_stream_close(Space& space) {
+    Guard guard(space);
+    for (auto& frame : space.stream_sink) {
+        if (frame)
+            continue;
+        if (!service_charge(space, memory::page_size))
+            return false;
+        frame = new_table(); // Zero-filled ordinary RAM, owned by this address space.
+        if (!frame) {
+            service_uncharge(space, memory::page_size);
+            return false;
+        }
+    }
+    return true;
+}
+
+uintptr_t reserve_stream_pages(Space& space, const uint64_t* frames, size_t count, void* owner) {
+    if (!frames || count > SIZE_MAX / memory::page_size)
+        return 0;
+    return reserve_borrowed(space, 0, count * memory::page_size, memory::Cache::write_back, owner,
+                            RegionKind::service, true, frames, true);
+}
+
+bool close_stream_mappings(Space& space, const uintptr_t* bases, size_t count, void* owner) {
+    Guard guard(space);
+    if (!owner || !space.stream_sink[0] || !space.stream_sink[1])
+        return false;
+    for (size_t i = 0; i < count; ++i) {
+        const auto* region = space.regions.find(bases[i]);
+        if (!region || region->begin != bases[i] || region->kind != RegionKind::service ||
+            region->backing->device_owner != owner || !region->permissions ||
+            !region->backing->stream_sink || region->backing->service_retired)
+            return false;
+    }
+
+    size_t prepaid = history_charge(space);
+    for (size_t i = 0; i < count; ++i) {
+        auto* region = space.regions.find(bases[i]);
+        // The immutable control view must always read as closed. Never alias
+        // it to a writable discard frame, even for both ends in one process.
+        const bool writes = region->permissions & write;
+        const auto replacement =
+            space.stream_sink[writes] | present | borrowed | user | nx | (writes ? writable : 0);
+        for (auto cursor = region->begin; cursor < region->end; cursor += memory::page_size) {
+            auto* entry = leaf(space, cursor);
+            if (!entry || !(*entry & borrowed))
+                debug::panic("user-vm", "lost direct stream leaf");
+            __atomic_store_n(entry, replacement, __ATOMIC_RELEASE);
+        }
+        region->backing->device_owner = nullptr;
+        region->backing->device_frames = nullptr;
+        region->backing->device_physical = 0;
+        region->backing->service_retired = true;
+        --space.live_service_mappings;
+        space.stream_aliases[writes] += (region->end - region->begin) / memory::page_size;
+        prepaid += region->end - region->begin;
+        compact_stream(space, *region);
+    }
+    ++space.generation;
+    // A binding can cover several data extents, but none of its frames
+    // return to the allocator until this one invalidation is acknowledged.
+    smp::shootdown(nullptr, 0, true, &space.active_cpus);
+    service_uncharge(space, prepaid - history_charge(space));
     return true;
 }
 
@@ -3118,6 +3247,15 @@ void uncharge_shared(SharedCharge& charge, size_t pages) {
         memory::deallocate(&charge);
 }
 
+}
+
+SharedCharge* reserve_wired_pages(uint32_t uid, size_t pages) {
+    long error;
+    return pages ? charge_shared(uid, pages, error) : nullptr;
+}
+
+void release_wired_pages(SharedCharge& charge, size_t pages) {
+    uncharge_shared(charge, pages);
 }
 
 uint64_t wired_shared_usage(bool objects) {
@@ -5507,6 +5645,37 @@ bool service_mapping_self_test() {
          close_service_mapping(*space, scatter, &owner) &&
          !(root_mapping(space->root, scatter) & borrowed) &&
          !(root_mapping(space->root, scatter + 4096) & borrowed);
+
+    // Closing stream mappings must be allocation-free and preserve each
+    // leaf's protection even after compacting adjacent history. Four VAs
+    // represent just two resident frames, each private again on fork.
+    const auto before = space->resident_pages();
+    uintptr_t streams[2]{};
+    ok = ok && prepare_stream_close(*space);
+    for (unsigned i = 0; i < 2 && ok; ++i) {
+        streams[i] = reserve_stream_pages(*space, frames, 2, &owner);
+        ok = streams[i] &&
+             activate_service_mapping(*space, streams[i], &owner, i ? read | write : read);
+    }
+    frame_budget = metadata_budget = 0;
+    ok = ok && space->resident_pages() == before + 4 &&
+         close_stream_mappings(*space, streams, 2, &owner);
+    frame_budget = metadata_budget = SIZE_MAX;
+    ok = ok && !space->mmio_pages && space->resident_pages() == before + 2;
+    if (ok) {
+        table(space->stream_sink[1])[0] = UINT64_MAX;
+        auto* copy = fork_space(*space);
+        ok = copy && !copy->mmio_pages && copy->resident_pages() == before + 2;
+        for (unsigned i = 0; ok && i < 2; ++i) {
+            const auto sink = copy->stream_sink[i];
+            const auto pte = root_mapping(copy->root, streams[i]);
+            ok = sink && sink != space->stream_sink[i] && !table(sink)[0] &&
+                 (pte & address_mask) == sink && bool(pte & writable) == bool(i) &&
+                 copy->stream_aliases[i] == 2;
+        }
+        if (copy)
+            release_space(*copy);
+    }
 
     release_space(*space);
     release_frame(physical);

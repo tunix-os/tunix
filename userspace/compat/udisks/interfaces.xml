@@ -1,0 +1,81 @@
+<node>
+  <!-- This is the supported discovery and removable-media subset. Raw
+       descriptors and partition-table editing are separate native APIs. -->
+  <interface name="org.freedesktop.UDisks2.Manager">
+    <property name="Version" type="s" access="read"/>
+    <property name="SupportedFilesystems" type="as" access="read"/>
+    <method name="GetBlockDevices">
+      <arg direction="in" type="a{sv}" name="options"/>
+      <arg direction="out" type="ao" name="blocks"/>
+    </method>
+  </interface>
+  <interface name="org.freedesktop.UDisks2.Drive">
+    <property name="Id" type="s" access="read"/>
+    <property name="ConnectionBus" type="s" access="read"/>
+    <property name="Size" type="t" access="read"/>
+    <property name="Removable" type="b" access="read"/>
+    <property name="MediaAvailable" type="b" access="read"/>
+    <property name="CanPowerOff" type="b" access="read"/>
+    <property name="Ejectable" type="b" access="read"/>
+  </interface>
+  <interface name="org.freedesktop.UDisks2.Block">
+    <property name="Device" type="ay" access="read"/>
+    <property name="PreferredDevice" type="ay" access="read"/>
+    <property name="DeviceNumber" type="t" access="read"/>
+    <property name="Size" type="t" access="read"/>
+    <property name="ReadOnly" type="b" access="read"/>
+    <property name="Drive" type="o" access="read"/>
+    <property name="Id" type="s" access="read"/>
+    <property name="IdUsage" type="s" access="read"/>
+    <property name="IdType" type="s" access="read"/>
+    <property name="IdUUID" type="s" access="read"/>
+    <property name="HintSystem" type="b" access="read"/>
+    <property name="HintAuto" type="b" access="read"/>
+  </interface>
+  <interface name="org.freedesktop.UDisks2.Partition">
+    <property name="Number" type="u" access="read"/>
+    <property name="Size" type="t" access="read"/>
+    <property name="Offset" type="t" access="read"/>
+    <property name="Table" type="o" access="read"/>
+    <property name="UUID" type="s" access="read"/>
+  </interface>
+  <interface name="org.freedesktop.UDisks2.Filesystem">
+    <property name="MountPoints" type="aay" access="read"/>
+    <method name="Mount">
+      <arg direction="in" type="a{sv}" name="options"/>
+      <arg direction="out" type="s" name="path"/>
+    </method>
+    <method name="Unmount">
+      <arg direction="in" type="a{sv}" name="options"/>
+    </method>
+  </interface>
+  <interface name="org.tunix.Device1">
+    <annotation name="org.gtk.GDBus.C.Name" value="Device"/>
+    <property name="Identity" type="t" access="read"/>
+    <property name="Parent" type="t" access="read"/>
+    <property name="Kind" type="s" access="read"/>
+    <property name="Flags" type="u" access="read"/>
+    <property name="Driver" type="s" access="read"/>
+    <property name="Vendor" type="q" access="read"/>
+    <property name="Product" type="q" access="read"/>
+  </interface>
+  <!-- Agent registration routes requests only. Authority stays with the
+       kernel-confirmed active seat through storage-srv. -->
+  <interface name="org.tunix.Media1">
+    <annotation name="org.gtk.GDBus.C.Name" value="Media"/>
+    <method name="Register"/>
+    <method name="Complete">
+      <arg direction="in" type="t" name="serial"/>
+      <arg direction="in" type="u" name="error"/>
+    </method>
+    <signal name="Confirm">
+      <arg type="t" name="serial"/>
+      <arg type="t" name="partition"/>
+      <arg type="s" name="operation"/>
+      <arg type="t" name="attachment"/>
+    </signal>
+    <signal name="Cancel">
+      <arg type="t" name="serial"/>
+    </signal>
+  </interface>
+</node>

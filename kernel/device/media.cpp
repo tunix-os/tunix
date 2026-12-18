@@ -22,7 +22,7 @@ struct VolumeSet {
     size_t pending = 0;   ///< Index or entries.size if completely published.
     size_t remaining = 0; ///< Slots left during full retirement under the catalog lock.
 
-    void withdraw(unsigned number) {
+    Slot* find(unsigned number) {
         size_t lo = 0, hi = entries.size;
         while (lo < hi) {
             const auto mid = lo + (hi - lo) / 2;
@@ -31,14 +31,17 @@ struct VolumeSet {
             else
                 hi = mid;
         }
-        if (lo == entries.size)
-            return;
-        auto& slot = entries[lo];
-        if (slot.number != number || !slot.record.id)
-            return;
-        catalog.remove(slot);
-        slot.next = pending;
-        pending = lo;
+        if (lo == entries.size || entries[lo].number != number || !entries[lo].record.id)
+            return nullptr;
+        return &entries[lo];
+    }
+
+    void withdraw(unsigned number) {
+        if (auto* slot = find(number)) {
+            catalog.remove(*slot);
+            slot->next = pending;
+            pending = slot - entries.data;
+        }
     }
 };
 
@@ -86,8 +89,10 @@ long identify(void* context, const partition::Reader& reader, const partition::C
         // A bad filesystem superblock need not hide a valid partition.
         if (storage::filesystem_id(reader, range, labels))
             value.flags |= TU_DEV_F_FAULT;
-        else
+        else {
+            value.filesystem = labels.filesystem;
             __builtin_memcpy(value.uuid, labels.uuid, sizeof(value.uuid));
+        }
 
         if (probe.fresh) {
             auto& slot = probe.fresh->entries[i];
@@ -176,6 +181,21 @@ void invalidate(const block::Device& disk, Reason reason, unsigned partition = 0
 
 void disk_removed(const block::Device& disk) {
     invalidate(disk, Reason::unplug);
+}
+
+void mount_changed(const block::Device& disk, unsigned number) {
+    auto* entry = disk_entry(disk.index);
+    if (!entry)
+        return;
+    {
+        LockedIrq guard(lock);
+        auto* slot = entry->volumes ? entry->volumes->find(number) : nullptr;
+        if (!slot || (entry->record.flags & TU_DEV_F_REMOVING))
+            return;
+        // No mount path, login or namespace information crosses this boundary.
+        catalog.notify(*slot, TU_DEV_CHANGE);
+    }
+    wake();
 }
 
 void media_changed(const block::Device& disk) {

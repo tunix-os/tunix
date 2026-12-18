@@ -1,3 +1,5 @@
+#include "unix_lanes.hpp"
+#include <kernel/local_socket.hpp>
 #include <kernel/display_surface.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/service_bindings.hpp>
@@ -23,6 +25,28 @@ long control(unsigned operation, uintptr_t address) {
     if (operation > TU_BINDING_TRANSMIT_WINDOW || request.version != 1 || request.bytes != sizeof(request) ||
         request.flags || request.reserved || request.reserved2 || request.control)
         return -TU_EINVAL;
+    if (request.interface == TU_INTERFACE_FD) {
+        if (operation != TU_BINDING_ENROLL || request.descriptor < 0 || request.identity ||
+            request.sequence)
+            return -TU_EINVAL;
+        // This probe only selects a protocol. A concurrent replacement may
+        // change the answer. Enrollment always pins the current description
+        // again under its gate and performs the original admission checks.
+        vfs::File* file = nullptr;
+        if (auto error = vfs::get(*process.files, unsigned(request.descriptor), 0, file))
+            return error;
+        if (local_socket::matches(*file))
+            request.interface = TU_INTERFACE_UNIX;
+        else
+            for (auto* pool : pools)
+                if (pool->matches(*file)) {
+                    request.interface = pool->interface();
+                    break;
+                }
+        vfs::put(file);
+    }
+    if (request.interface == TU_INTERFACE_UNIX)
+        return ipc::direct::control(process, operation, request, address);
     Pool* selected = nullptr;
     for (auto* pool : pools)
         if (pool->interface() == request.interface)
@@ -62,6 +86,7 @@ long control(unsigned operation, uintptr_t address) {
 void retire_process(user::Process& process) {
     device::display_surface::retire_process(process);
     ipc::nic_queues_retire(process);
+    ipc::direct::retire(process);
     for (auto* pool : pools)
         pool->retire_process(process);
 }
@@ -72,12 +97,15 @@ FilesChange::FilesChange(vfs::Files& files) : files_(files) {
 }
 
 void FilesChange::retire(unsigned descriptor) {
-    if (descriptor < vfs::max_descriptors)
-        for (auto* pool : pools)
-            pool->retire_files(files_, int(descriptor));
+    if (descriptor >= vfs::max_descriptors)
+        return;
+    ipc::direct::retire(files_, int(descriptor));
+    for (auto* pool : pools)
+        pool->retire_files(files_, int(descriptor));
 }
 
 void FilesChange::retire_all() {
+    ipc::direct::retire(files_, -1);
     for (auto* pool : pools)
         pool->retire_files(files_, -1);
 }
@@ -94,6 +122,10 @@ FilesChange::~FilesChange() {
 }
 
 DescriptionChange::DescriptionChange(vfs::File& file) {
+    if (local_socket::matches(file)) {
+        local_ = &file;
+        return;
+    }
     for (auto* pool : pools) {
         if (!pool->matches(file))
             continue;
@@ -109,6 +141,8 @@ DescriptionChange::DescriptionChange(vfs::File& file) {
 }
 
 void DescriptionChange::published(unsigned flags) {
+    if (local_)
+        ipc::direct::publish_flags(*local_);
     for (auto* m = mirrors_ ? *mirrors_ : nullptr; m; m = m->next)
         __atomic_store_n(m->flags, flags, __ATOMIC_RELEASE);
 }

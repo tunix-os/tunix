@@ -1,4 +1,5 @@
 #include "local_socket_internal.hpp"
+#include "unix_lanes.hpp"
 
 #include <kernel/heap.hpp>
 #include <kernel/ipc.hpp>
@@ -71,6 +72,12 @@ Socket& of(vfs::File& file) {
 }
 
 void install_lane(Socket& socket, vfs::File*& file) {
+    unsigned side;
+    if (auto* link = ipc::direct::pair(*file, side)) {
+        socket.direct = true;
+        auto& interest = link->signals().end[side];
+        socket.events.waiter_counters(&interest.poll_read, &interest.poll_write);
+    }
     socket.relay.relay = &socket.events;
     file->operations->source(*file)->subscribe(socket.relay);
     socket.lane = file;
@@ -182,6 +189,8 @@ void release(vfs::File& file) {
     }
     if (auto* connection = socket->lane) {
         connection->operations->source(*connection)->unsubscribe(socket->relay);
+        if (socket->direct)
+            socket->events.waiter_counters(nullptr, nullptr);
         vfs::put(connection);
     }
     put(socket);
@@ -398,6 +407,8 @@ long make_socket(unsigned type, unsigned flags, const security::Credentials& cre
     result = new (storage) vfs::File{};
     socket->type = type;
     socket->send_bytes = tuning::get(tuning::socket_wmem_default);
+    if (socket->type == TU_SOCK_STREAM)
+        socket->receive_bytes = tuning::get(tuning::socket_rmem_default);
     socket->uid = credentials.user.effective;
     socket->gid = credentials.group.effective;
     result->operations = &operations;
@@ -444,16 +455,24 @@ long connect_stream(vfs::File& file, const Address& address) {
             if (outcome != thread::WaitResult::ready)
                 return outcome == thread::WaitResult::interrupted ? -TU_EINTR : -TU_EAGAIN;
         }
+        bool direct;
         {
             LockedIrq guard(listener.lock);
             if (listener.closed || !listener.backlog)
                 return -TU_ECONNREFUSED;
+            direct = listener.direct;
         }
         vfs::File* ends[2];
         const auto kind = socket.type == TU_SOCK_STREAM ? ipc::TransportKind::stream
                                                        : ipc::TransportKind::packet;
         if (auto error = ipc::create_transport(0, kind, ends, &ipc::local_socket_accounting))
             return error;
+        if (direct) {
+            // Enrollment is an optimization. A memory shortage must leave
+            // the already admitted connection usable through syscalls.
+            if (auto* link = ipc::direct::prepare(*ends[0], creds.user.real))
+                link->sides[0].owner = {caller().incarnation, caller().image_epoch};
+        }
         vfs::File* child = nullptr;
         auto result = make_socket(socket.type, 0, creds, child);
         if (!result) {
@@ -472,14 +491,18 @@ long connect_stream(vfs::File& file, const Address& address) {
             else {
                 auto& accepted = of(*child);
                 accepted.accepted = true;
+                accepted.passcred = listener.passcred;
                 accepted.connecting_image = __atomic_load_n(&caller().image_epoch, __ATOMIC_ACQUIRE);
                 accepted.uid = listener.listening_identity.uid;
                 accepted.gid = listener.listening_identity.gid;
                 accepted.address = listener.address;
                 accepted.peer_address = socket.address;
                 socket.peer_address = listener.address;
+                socket.direct = false; // Only the listener offers this protocol.
                 ipc::set_peer(*ends[0], listener.listening_identity);
                 ipc::set_peer(*ends[1], identity);
+                ipc::set_transport_passcred(*ends[0], socket.passcred);
+                ipc::set_transport_passcred(*ends[1], accepted.passcred);
                 ipc::set_transport_send_buffer(*ends[0], socket.send_bytes, true);
                 ipc::set_transport_send_buffer(*ends[1], accepted.send_bytes, true);
                 install_lane(socket, ends[0]);
@@ -650,6 +673,12 @@ long accept(int fd, uintptr_t address, uintptr_t length, unsigned flags) {
         uintptr_t address, length;
         long fd = -TU_EMFILE;
     } out{accepted, address, length};
+
+    // The accepted description remains private until installation. A retry
+    // after EMFILE may be completed by another process sharing this listener.
+    unsigned side;
+    if (auto* link = ipc::direct::pair(*accepted.lane, side))
+        link->sides[side].owner = {caller().incarnation, caller().image_epoch};
     claim.child->flags = TU_O_RDWR | (flags & TU_O_NONBLOCK);
     const vfs::Descriptor description{claim.child, TU_RIGHT_ALL};
     const long installed = vfs::install_received(
@@ -699,6 +728,19 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
     auto& space = *caller().space;
     int state;
     if (set) {
+        if (option == TU_SO_DIRECT_IO) {
+            if (socket.type != TU_SOCK_STREAM)
+                return -TU_ENOPROTOOPT;
+            if (length != sizeof(state))
+                return -TU_EINVAL;
+            if (!user::copy_from(space, &state, value, sizeof(state)))
+                return -TU_EFAULT;
+            LockedIrq guard(socket.lock);
+            if ((state != 0 && state != 1) || socket.lane || socket.backlog)
+                return -TU_EINVAL;
+            socket.direct = state;
+            return 0;
+        }
         if (option == TU_SO_SNDBUF) {
             if (length < sizeof(state))
                 return -TU_EINVAL;
@@ -716,8 +758,18 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
                 ipc::set_transport_send_buffer(*connection, bytes);
             return 0;
         }
-        if (socket.type != TU_SOCK_DGRAM ||
-            (option != TU_SO_PASSCRED && option != TU_SO_RCVBUF))
+        if (option == TU_SO_RCVBUF && socket.type == TU_SOCK_STREAM) {
+            // Linux unix(7): SO_RCVBUF is a local advisory value for
+            // streams. The sender's SO_SNDBUF governs actual backpressure.
+            if (length < sizeof(state))
+                return -TU_EINVAL;
+            if (!user::copy_from(space, &state, value, sizeof(state)))
+                return -TU_EFAULT;
+            LockedIrq guard(socket.lock);
+            socket.receive_bytes = ipc::socket_receive_buffer(state);
+            return 0;
+        }
+        if (option != TU_SO_PASSCRED && !(socket.type == TU_SOCK_DGRAM && option == TU_SO_RCVBUF))
             return -TU_ENOPROTOOPT;
         if (length != sizeof(state))
             return -TU_EINVAL;
@@ -727,14 +779,32 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
             return -TU_EINVAL;
         {
             LockedIrq guard(socket.lock);
-            if (option == TU_SO_PASSCRED)
+            if (option == TU_SO_PASSCRED) {
                 socket.passcred = state != 0;
-            else
+                if (socket.lane)
+                    ipc::set_transport_passcred(*socket.lane, socket.passcred);
+            } else
                 socket.receive_bytes = unsigned(state);
         }
         if (option == TU_SO_RCVBUF)
             notify_writers(socket);
         return 0;
+    }
+    if (option == TU_SO_STREAM_INFO && socket.type == TU_SOCK_STREAM) {
+        auto* connection = lane(socket);
+        if (!connection)
+            return -TU_ENOTCONN;
+        tunix_unix_stream_info info{};
+        ipc::direct::inspect(*connection, info);
+        uint32_t bytes;
+        if (!user::copy_from(space, &bytes, length, sizeof(bytes)))
+            return -TU_EFAULT;
+        if (bytes > sizeof(info))
+            bytes = sizeof(info);
+        return (!bytes || user::copy_to(space, value, &info, bytes)) &&
+                       user::copy_to(space, length, &bytes, sizeof(bytes))
+                   ? 0
+                   : -TU_EFAULT;
     }
     if (option == TU_SO_PEERCRED && socket.type != TU_SOCK_DGRAM) {
         auto* connection = lane(socket);
@@ -752,17 +822,24 @@ long option(int fd, int level, int option, uintptr_t value, uintptr_t length, bo
     {
         LockedIrq guard(socket.lock);
         switch (option) {
+        case TU_SO_DIRECT_IO:
+            if (socket.type != TU_SOCK_STREAM)
+                return -TU_ENOPROTOOPT;
+            state = socket.direct;
+            break;
         case TU_SO_SNDBUF:
             state = socket.lane ? ipc::transport_send_buffer(*socket.lane) : socket.send_bytes;
             break;
         case TU_SO_RCVBUF:
-            if (socket.type != TU_SOCK_DGRAM)
+            if (socket.type != TU_SOCK_DGRAM && socket.type != TU_SOCK_STREAM)
                 return -TU_ENOPROTOOPT;
             state = int(socket.receive_bytes);
             break;
         case TU_SO_PASSCRED: state = socket.passcred; break;
         case TU_SO_TYPE: state = int(socket.type); break;
-        case TU_SO_ACCEPTCONN: state = socket.accepting; break;
+        case TU_SO_ACCEPTCONN:
+            state = socket.backlog != 0;
+            break;
         case TU_SO_ERROR: state = 0; break;
         default: return -TU_ENOPROTOOPT;
         }

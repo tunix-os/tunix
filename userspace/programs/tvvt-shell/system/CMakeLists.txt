@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.22)
 project(tunix_system LANGUAGES CXX C)
 set(CMAKE_CXX_STANDARD 20)
-find_package(Qt6 6.11 REQUIRED COMPONENTS Gui Qml Concurrent)
+find_package(Qt6 6.11 REQUIRED COMPONENTS Gui Qml Concurrent DBus)
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
 qt_standard_project_setup(REQUIRES 6.6)
 
@@ -29,9 +29,9 @@ qt_add_qml_module(TunixSystem
     SHARED URI Tunix.System VERSION 1.0
     PLUGIN_TARGET TunixSystem
     OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Tunix/System"
-    SOURCES desktop.cpp desktop.hpp telemetry.cpp telemetry.hpp
+    SOURCES desktop.cpp desktop.hpp media.cpp media.hpp telemetry.cpp telemetry.hpp
             shell.h shell.c workspace.h workspace.c appearance.h appearance.c)
-target_link_libraries(TunixSystem PRIVATE Qt6::Qml Qt6::Gui Qt6::Concurrent wayland-client)
+target_link_libraries(TunixSystem PRIVATE Qt6::Qml Qt6::Gui Qt6::Concurrent Qt6::DBus wayland-client)
 target_include_directories(TunixSystem PRIVATE ${CMAKE_CURRENT_BINARY_DIR} ${CMAKE_CURRENT_SOURCE_DIR})
 install(TARGETS TunixSystem LIBRARY DESTINATION qml/Tunix/System)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/Tunix/System/qmldir"

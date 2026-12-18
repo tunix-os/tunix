@@ -7,6 +7,9 @@ enum class WaitKind { event, lock };
 enum class Cancellation { disabled, deferred };
 // Qualified hardware waits for events; WAITPKG lock acquisition prefers PAUSE.
 void brief_wait(uint32_t*, uint32_t, WaitKind = WaitKind::event);
+// Wait once for a concurrent 64-bit publication. The high half must
+// change when the owner releases the word. The caller rechecks all 64 bits.
+void wait_publication(const uint64_t* position, uint64_t expected);
 int park(uint32_t*, uint32_t, const timespec* = nullptr, bool shared = false,
          clockid_t clock = CLOCK_MONOTONIC, Cancellation = Cancellation::disabled);
 int park64(uint64_t*, uint64_t, const timespec* = nullptr, bool shared = true,

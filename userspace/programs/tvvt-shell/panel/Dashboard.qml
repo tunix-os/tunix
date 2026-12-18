@@ -103,6 +103,59 @@ PopupWindow {
                     }
                 }
 
+                Repeater {
+                    model: Desktop.volumes
+                    Rectangle {
+                        id: drive
+                        required property var modelData
+                        width: parent.width
+                        height: volume.implicitHeight + 20
+                        radius: Style.radius
+                        color: Style.raised
+                        function request(operation) {
+                            flyout.visible = false;
+                            Desktop.requestVolume(modelData.path, operation);
+                        }
+                        Column {
+                            id: volume
+                            width: parent.width - 20
+                            x: 10
+                            y: 10
+                            spacing: 6
+                            Label {
+                                width: parent.width
+                                color: Style.highlight
+                                text: "USB    " + drive.modelData.name + "    " + drive.modelData.format
+                                      + "    " + Style.bytes(drive.modelData.size)
+                            }
+                            Label {
+                                width: parent.width
+                                visible: !!text
+                                text: drive.modelData.mount
+                                color: Style.muted
+                            }
+                            Row {
+                                width: parent.width
+                                spacing: 8
+                                Button {
+                                    label: drive.modelData.mount ? "Unmount" : "Mount read-only"
+                                    active: true
+                                    onClicked: drive.request(drive.modelData.mount ? "unmount" : "ro")
+                                }
+                                Button {
+                                    label: "Read/write"
+                                    visible: !drive.modelData.mount && drive.modelData.writable
+                                    onClicked: drive.request("rw")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Applets {
+                    width: parent.width
+                    panel: flyout.panel
+                }
                 Section { text: "SYSTEM" }
                 Meter {
                     width: parent.width

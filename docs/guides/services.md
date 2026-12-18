@@ -13,6 +13,8 @@ Authority, transport protocols and lifecycle rules for isolated services. For a 
 ## IPC, dispatch and dependent services
 
 - @subpage md_docs_2ipc "IPC architecture and contracts"
+- @subpage unix_direct "Direct Unix stream I/O"
+- @subpage desktop_bus "D-Bus and desktop services"
 - @subpage md_docs_2ipc-sizing "POSIX and System V IPC resource limits"
 - @subpage md_docs_2service-dispatch "Service-backed libc I/O"
 - @subpage md_docs_2checked-copy "Recoverable userspace copies"

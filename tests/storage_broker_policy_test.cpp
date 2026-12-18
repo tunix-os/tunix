@@ -40,11 +40,29 @@ int main() {
         assert(policy.parse(invalid, strlen(invalid)) == EINVAL);
         assert(policy.workers == 4 && policy.admin_rights == 6); // Failed parse publishes nothing.
     }
+    for (const char* valid : {"removable=0", "removable=1", "removable=2"})
+        assert(!policy.parse(valid, strlen(valid)) &&
+               policy.removable == unsigned(valid[10] - '0'));
+    for (const char* invalid : {"removable=3", "removable=1\nremovable=0", "removable="})
+        assert(policy.parse(invalid, strlen(invalid)) == EINVAL && policy.removable == 2);
     tunix_storage_service_request request{};
     request.version = TUNIX_STORAGE_SERVICE_VERSION;
     request.size = sizeof(request);
     request.sequence = 1;
     request.operation = TU_STORAGE_BROKER_OPEN;
+    request.kind = TU_STORAGE_BROKER_MEDIA;
+    request.device = 33;
+    assert(!valid(request, 1, 0));
+    request.first = 55;
+    assert(valid(request, 1, 0));
+    request.access = TU_STORAGE_READ;
+    assert(!valid(request, 1, 0));
+    request.first = 0;
+    assert(valid(request, 1, 0));
+    request.access |= TU_STORAGE_WRITE;
+    assert(valid(request, 1, 0) && !valid(request, 1, 1));
+    request.access = TU_STORAGE_WRITE;
+    assert(!valid(request, 1, 0));
     request.kind = TU_STORAGE_BROKER_DATA;
     request.device = 1;
     request.access = TU_STORAGE_READ;

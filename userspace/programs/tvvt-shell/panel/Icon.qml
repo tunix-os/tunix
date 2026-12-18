@@ -29,6 +29,11 @@ Shape {
                 case "terminal": return "M3 4H21V20H3ZM7 9L10 12L7 15M13 15H17";
                 case "window": return "M3 5H21V19H3ZM3 9H21";
                 case "work": return "M3 5H21V19H3ZM11 5V19M11 12H21";
+                case "bell": return "M4 17H20L18 14V10A6 6 0 0 0 6 10V14ZM10 20Q12 22 14 20M12 2V4";
+                case "play": return "M6 4L19 12L6 20Z";
+                case "pause": return "M8 5V19M16 5V19";
+                case "next": return "M5 5L16 12L5 19ZM19 5V19";
+                case "previous": return "M19 5L8 12L19 19ZM5 5V19";
                 case "time": return "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12M12 7V12L16 14";
                 case "cpu": return "M5 5H19V19H5ZM9 9H15V15H9ZM9 2V5M15 2V5M9 19V22M15 19V22M2 9H5M2 15H5M19 9H22M19 15H22";
                 case "memory": return "M2 6H22V16H2ZM5 16V19M9 16V19M15 16V19M19 16V19M6 10V12M10 10V12M14 10V12M18 10V12";

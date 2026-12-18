@@ -11,6 +11,9 @@ namespace service::storage {
 struct Policy {
     unsigned workers = 2; ///< Scheduler-managed control workers, subject to thread admission.
     uint32_t root_rights = TU_STORAGE_RIGHTS & ~TU_STORAGE_DELEGATE;
+    /// 0 disables new removable mounts, 1 permits read-only, 2 also writable.
+    /// Clean detachment of an existing scoped mount remains available.
+    unsigned removable = 2;
     uint32_t admin_rights = TU_STORAGE_RIGHTS & ~TU_STORAGE_DELEGATE;
     /** Transactional strict parsing; errors leave this object unchanged. */
     int parse(const char*, size_t);

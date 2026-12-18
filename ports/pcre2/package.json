@@ -45,6 +45,7 @@
       ]
     },
     "libpcre2-posix3": {
+      "runtime_dependencies": ["libpcre2-8-0"],
       "globs": [
         "usr/lib/libpcre2-posix.so.3*"
       ]

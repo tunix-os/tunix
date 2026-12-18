@@ -55,12 +55,15 @@ extern SocketMemoryBudget local_socket_accounting;
 inline constexpr unsigned socket_max_rights = 253;
 
 /** Owning descriptor list, allocated to the exact submitted count. A copied
- * byte queue also uses next and position to attach it to its first byte. */
+ * byte queue also uses next and position to attach it to its first byte.
+ * Zero descriptors can mark a credential change between two queued writes.
+ * Only the kernel supplies the sender, never a caller's control payload. */
 struct SocketRights {
     SocketRights* next = nullptr;
     unsigned position = 0;
     unsigned count = 0;
     unsigned capacity;
+    tunix_ucred sender{};
 
     vfs::Descriptor* descriptors() {
         return reinterpret_cast<vfs::Descriptor*>(this + 1);
@@ -73,9 +76,18 @@ struct SocketRights {
 /// Drops owners outside transport locks, including chains retired by close.
 void release_socket_rights(SocketRights*);
 
-/// Copy one output cmsg and its optional padding into the caller's control buffer.
-bool copy_socket_control(user::Space&, tunix_msghdr&, size_t capacity,
-                         int type, const void* data, size_t bytes);
+/** Size descriptor reservations before installing anything. A credential
+ * record takes precedence over rights. The payload and control are reserved
+ * across checked copyout so EFAULT leaves both available for a retry. */
+struct ReceivedControl {
+    const tunix_ucred* sender;
+    size_t capacity;
+    unsigned offered, wanted;
+    bool include_sender;
+
+    ReceivedControl(size_t capacity, const tunix_ucred*, const SocketRights*);
+    bool copy(user::Space&, tunix_msghdr&, const int* fds, unsigned installed) const;
+};
 
 /** Returns two owning endpoint references. The caller publishes or drops both.
  * A supplied budget funds the pair and its payload for the pair's lifetime. */
@@ -88,6 +100,9 @@ unsigned socket_send_buffer(int requested);
 unsigned socket_receive_buffer(int requested);
 unsigned transport_send_buffer(vfs::File&);
 void set_transport_send_buffer(vfs::File&, unsigned bytes, bool unpublished = false);
+/// Serialize an incoming SO_PASSCRED transition with the next accepted byte.
+/// Caller owns the pathname socket lock. No allocation or sleeping.
+void set_transport_passcred(vfs::File&, bool enabled);
 void set_peer(vfs::File& unpublished, const tunix_ucred& peer);
 /// Borrow the immutable peer snapshot while owning the transport file.
 const tunix_ucred& transport_peer(const vfs::File&);
@@ -121,15 +136,20 @@ void bind_service_transport(vfs::File& unpublished);
 void revoke_private_transport(vfs::File&);
 long create_service_scope(user::Process& publisher, vfs::File*& publication,
                           vfs::File*& connection);
-// Trusted launch only: snapshot an original supervisor's NIC scope for one
-// unpublished network recipient. No authority to publish, restart or redelegate.
-bool snapshot_service_peer(const vfs::File&, tunix_login_peer&, tunix_service_peer&);
+/** Read the immutable login, provider and seat observations on a pinned
+ * service endpoint. Returns false for other files. Recheck the seat epoch
+ * and process incarnation before an operation that requires a live grant.
+ */
+bool snapshot_service_peer(const vfs::File&, tunix_login_peer&, tunix_service_peer&,
+                           uint64_t& seat);
 /** Discovery for one signed unlock supervisor, pinned to the current account publisher. */
 long create_unlock_delegation(user::Process&, vfs::File*& result);
 long create_gpu_delegation(user::Process&, int source, vfs::File*& result);
 long create_display_policy_delegation(user::Process&, int source, vfs::File*& result);
 long create_compositor_delegation(user::Process&, int source, vfs::File*& result);
 long create_user_delegation(user::Process&, int source, vfs::File*& result);
+/// Trusted launch only. Copy the original supervisor's NIC scope to one
+/// unpublished recipient without publication, restart or delegation rights.
 long create_nic_delegation(user::Process& recipient, int source, vfs::File*& result,
                            service_instance::DeviceIdentity& device);
 // Caller image lock serializes replacements by the exact original supervisor.

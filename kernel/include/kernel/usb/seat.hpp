@@ -15,7 +15,7 @@ long prepare(user::Process& controller, user::Process& compositor, bool session_
 /** The physical login guard outlives both the compositor and the supervisor. */
 bool protected_login();
 /** Return zero unless the caller is the active, unlocked physical login compositor. */
-uint64_t capture_epoch(const user::Process&);
+uint64_t active_login_epoch(const user::Process&);
 long guard_control(user::Process&, unsigned operation, uintptr_t request);
 /** Cold path after a credential, VT or job-control change. */
 void revalidate_login(int32_t changed_process = 0);
