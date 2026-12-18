@@ -131,7 +131,8 @@ inline bool options(char* value, unsigned& flags, unsigned& specified, bool& aut
             required = false;
         else if (equal(at, "fail"))
             required = true;
-        else if (!equal(at, "defaults"))
+        // Reads never update atime. Explicit timestamp changes remain available.
+        else if (!equal(at, "defaults") && !equal(at, "noatime"))
             valid = journal_option(at, set, clear);
         *end = saved;
         if (!valid || (saved && !end[1]))

@@ -49,14 +49,18 @@ def debugfs_path(value):
     return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
+def default_root_options(filesystem):
+    return 'rw,noatime,data=writeback' if filesystem == 'ext4' else 'rw'
+
+
 def validate_root_options(filesystem, root_options):
     """Validate the bootable subset of tunix/fstab.hpp before publishing an image."""
     if filesystem not in FILESYSTEM_FEATURES:
         raise ValueError('unsupported root filesystem')
-    mode, fast = 'ordered', False
+    mode, fast = None, False
     for option in root_options.split(','):
         if option in ('defaults', 'auto', 'fail', 'ro', 'rw', 'dev', 'nodev', 'suid',
-                      'nosuid', 'exec'):
+                      'nosuid', 'exec', 'noatime'):
             continue
         if filesystem == 'ext4':
             if option in ('data=ordered', 'data=writeback', 'data=journal'):
@@ -71,6 +75,7 @@ def validate_root_options(filesystem, root_options):
         raise ValueError(f'invalid {filesystem} root option {option!r}')
     if fast and mode == 'journal':
         raise ValueError('fast_commit conflicts with data=journal')
+    return mode
 
 
 def initial_accounts(tree, root_shell):
@@ -100,7 +105,7 @@ def initial_accounts(tree, root_shell):
 
 
 def stage_tree(programs, tree, shell="busybox", include_bash=False, network="isolated", packages=None, login="firstboot", package_seed=None, *, root_uuid,
-               filesystem=DEFAULT_FILESYSTEM, root_options="rw", root_pass=1):
+               filesystem=DEFAULT_FILESYSTEM, root_options=None, root_pass=1):
     """Populate a fresh OS tree from the shared recovery inventory."""
     if login not in LOGIN_POLICIES:
         raise ValueError("unsupported root login policy")
@@ -201,6 +206,8 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     (tree / 'etc/services').write_text('ssh 22/tcp\nhttp 80/tcp\nhttps 443/tcp\ndomain 53/tcp\ndomain 53/udp\n')
     for path in ('etc/network/resolver.conf', 'etc/profile', 'etc/hosts', 'etc/services'):
         (tree / path).chmod(0o644)
+    if root_options is None:
+        root_options = default_root_options(filesystem)
     validate_root_options(filesystem, root_options)
     if root_pass not in (0, 1):
         raise ValueError('invalid root pass number')
@@ -321,7 +328,7 @@ def finalize_volume(raw, tree, inventory, work):
 
 
 def create(path, programs, shell="keytest", replace=False, include_bash=False, size_mb=None, network="isolated", packages=None, login="firstboot", package_seed=None, fixture_files=(), demo_sshd=False, partition_only=False, system_packages=None, tvvt_panel=None, tvvt_gpu=False, *,
-           filesystem=DEFAULT_FILESYSTEM, root_options="rw", root_pass=1, workload_mb=0):
+           filesystem=DEFAULT_FILESYSTEM, root_options=None, root_pass=1, workload_mb=0):
     """Caller holds the image lock; replacement publishes only after verification."""
     if size_mb is not None:
         if size_mb < 128:
@@ -382,6 +389,12 @@ def create(path, programs, shell="keytest", replace=False, include_bash=False, s
             out.truncate(size)
         command('mke2fs','-q','-F','-t',filesystem,'-b','4096','-I','256','-m','0',
                 '-O',FILESYSTEM_FEATURES[filesystem],'-U',str(root_uuid),'-d',str(tree),str(raw))
+        # Keep explicit root policy in the superblock for mounts outside Tunix.
+        options = default_root_options(filesystem) if root_options is None else root_options
+        mode = validate_root_options(filesystem, options)
+        if mode:
+            policy = 'journal_data' if mode == 'journal' else 'journal_data_' + mode
+            command('tune2fs', '-o', policy, str(raw))
         finalize_volume(raw, tree, inventory, tmp)
         result = raw
         if not partition_only:
@@ -658,7 +671,7 @@ def main():
     parser.add_argument('--include-bash', action='store_true')
     parser.add_argument('--size-mb', type=int, help='explicit volume size; otherwise fit the staged tree')
     parser.add_argument('--filesystem', choices=FILESYSTEM_FEATURES, default=DEFAULT_FILESYSTEM)
-    parser.add_argument('--root-options', default='rw', help='mount options in the new fstab')
+    parser.add_argument('--root-options', default=None, help='mount options in the new fstab')
     parser.add_argument('--network', choices=('isolated', 'user', 'user-dhcp'), default='isolated')
     parser.add_argument('--tvvt-panel', choices=('waybar', 'quickshell', 'none'))
     parser.add_argument('--tvvt-gpu', action='store_true')
@@ -667,6 +680,7 @@ def main():
     parser.add_argument('--package-seed', type=Path, help='export registration data for a matching root')
     parser.add_argument('--system-packages', type=Path, help='export native tools, drivers and metapackage archives')
     parser.add_argument('--packages', type=Path, help='merge an assembled ports payload into a fresh image')
+    parser.add_argument('--tvvt-config', type=Path, help='install a system terminal configuration')
     parser.add_argument('--demo-sshd', action='store_true', help='provision SSH for a disposable demo VM')
     args=parser.parse_args()
     args.image.parent.mkdir(parents=True,exist_ok=True)
@@ -676,6 +690,7 @@ def main():
             if args.programs is None: parser.error('--programs required')
             create(args.image, args.programs, args.shell, replace=args.action == 'reset',
                    include_bash=args.include_bash, size_mb=args.size_mb, network=args.network, packages=args.packages, login=args.login, package_seed=args.package_seed, demo_sshd=args.demo_sshd,
+                   fixture_files=[(args.tvvt_config, "etc/tvvt.conf", 0o644)] if args.tvvt_config else (),
                    system_packages=args.system_packages, tvvt_panel=args.tvvt_panel,
                    tvvt_gpu=args.tvvt_gpu, filesystem=args.filesystem, root_options=args.root_options)
         elif args.action == 'update-tools':

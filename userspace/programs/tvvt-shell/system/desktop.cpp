@@ -196,6 +196,7 @@ struct Desktop::Connection {
                 model.accent_ = accent;
                 emit model.accentChanged();
             }
+            emit model.appearanceReloaded();
         },
     };
 

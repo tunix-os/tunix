@@ -46,12 +46,12 @@ static inline void tvvt_defaults(struct tvvt_config* config) {
     strcpy(config->font, "/usr/share/fonts/truetype/firacode/FiraCode-Regular.ttf");
     strcpy(config->fallback, "/usr/share/fonts/opentype/unifont/unifont.otf");
     strcpy(config->emoji, "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf");
-    config->pixels = 13;
+    config->pixels = 16;
     config->cursor = TU_CURSOR_UNDERLINE;
     config->blink = true;
-    config->bold = true;
+    config->bold = false;
     config->bold_bright = true;
-    config->antialias = TVVT_AA_GRAY;
+    config->antialias = TVVT_AA_RGB;
     config->history_bytes = 8 * 1024 * 1024;
 }
 

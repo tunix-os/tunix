@@ -615,7 +615,7 @@ Use sustained shares and worker progress alongside the key latency tails.
 
 The matrix consumes prebuilt images. Assemble both EEVDF variants with
 `tvvt-native-images`, `TVVT_NATIVE_RENDERER=egl`,
-`TVVT_NATIVE_PANEL=waybar`, `TVVT_NATIVE_LATENCY=1`,
+`TVVT_NATIVE_PANEL=quickshell`, `TVVT_NATIVE_LATENCY=1`,
 `TVVT_KEY_PATTERN=paced`, `TVVT_NATIVE_LOGIN=demo`,
 `TVVT_NATIVE_ROOT_SIZE_MB=2048`, `LTO_DEFAULT=1` and
 `TVVT_NATIVE_EXTRA_PORTS='geany-benchmark chocolate-doom glmark2'`.

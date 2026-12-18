@@ -30,6 +30,7 @@ static void reload_appearance(void *data) {
     desktop->appearance_reload = NULL;
     const struct appearance_themes previous = desktop->appearance;
     desktop->appearance = appearance_get_themes();
+    reload_lock_style(desktop);
     if (previous.big_terminal != desktop->appearance.big_terminal) {
         struct Output *output;
         wl_list_for_each(output, &desktop->outputs, link)
@@ -77,7 +78,8 @@ static void reload_appearance(void *data) {
         if (client == desktop->panel_child.connection &&
             desktop->appearance.panel != previous.panel)
             send_panel_theme(desktop, resource);
-        if (style_changed)
+        // Panel layout and greeter preferences can change without an accent change.
+        if (style_changed || client == desktop->panel_child.connection)
             send_desktop_style(desktop, resource);
     }
 }

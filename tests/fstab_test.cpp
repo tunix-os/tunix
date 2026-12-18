@@ -15,7 +15,7 @@ int main() {
     assert(table.rows[0].pass == 1 && table.rows[0].specified == (TU_MOUNT_RO | TU_MOUNT_NOSUID));
     char journal[] = "disk0p1 / ext4 data=ordered,commit=1,fast_commit 0 1\n"
                      "disk0p2 /data ext4 nofast_commit,data=journal,commit=0 0 2\n"
-                     "disk0p3 /work ext4 data=writeback,rw,fast_commit 0 0";
+                     "disk0p3 /work ext4 noatime,data=writeback,rw,fast_commit 0 0";
     assert(tunix::fstab::parse(journal, table) && table.count == 3);
     assert(table.rows[0].flags ==
            (TU_MOUNT_DATA_ORDERED | TU_MOUNT_FAST_COMMIT | (1u << TU_MOUNT_COMMIT_SHIFT)));

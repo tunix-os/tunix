@@ -215,21 +215,7 @@ PopupWindow {
                     }
                 }
 
-                Section { text: "PANEL" }
-                Group {
-                    Repeater {
-                        model: Style.names
-                        Choice {
-                            required property string modelData
-                            label: modelData[0].toUpperCase() + modelData.slice(1)
-                            solid: Style.name === modelData
-                            onClicked: {
-                                Style.choose(modelData);
-                                flyout.dismiss();
-                            }
-                        }
-                    }
-                }
+                Section { text: "DESKTOP" }
                 Group {
                     Button {
                         width: (parent.width - 6) / 2
@@ -249,17 +235,6 @@ PopupWindow {
                 }
 
                 Section { text: "LOCK SCREEN" }
-                Group {
-                    Repeater {
-                        model: ["night", "light", "console"]
-                        Choice {
-                            required property string modelData
-                            label: modelData[0].toUpperCase() + modelData.slice(1)
-                            active: Style.greeterStyle === modelData
-                            onClicked: Style.greeter(modelData)
-                        }
-                    }
-                }
                 Group {
                     Button {
                         width: (parent.width - 6) / 2

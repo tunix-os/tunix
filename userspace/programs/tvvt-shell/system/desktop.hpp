@@ -7,6 +7,7 @@
 #include <QtQml/qqmlregistration.h>
 #include <tunix/appearance_style.h>
 #include <memory>
+#include "theme.hpp"
 
 namespace tunix::shell {
 
@@ -74,7 +75,11 @@ public:
     /// Request activation only for a live handle advertising that capability.
     Q_INVOKABLE bool activate(const QString& workspaceId);
 
+    /// Resolve a shell layout to its Qt palette without polling account files.
+    Q_INVOKABLE QVariantMap themeColors(const QString& name) const { return shellColors(name); }
+
 signals:
+    void appearanceReloaded();
     void panelChanged();
     void volumesChanged();
     void mediaMessage(const QString& message);

@@ -423,6 +423,7 @@ void stop_idle(struct Desktop *desktop);
 void refresh_idle(struct Desktop *desktop);
 bool idle_activity(struct Desktop *desktop);
 bool private_lock(const struct Desktop *desktop, const struct wl_global *global);
+void reload_lock_style(struct Desktop *desktop);
 int set_lock_style(struct Desktop *desktop, const char *style);
 int protect_login(struct Desktop *desktop);
 int idle_power(struct Desktop *desktop, const char *mode);

@@ -215,7 +215,7 @@ See [guides](docs/index.md). Guide paths are relative to `docs/`.
   `tvvt-session.md` and `tvvt-validation.md`. Keep panel control private and
   capture grants revocable. `display-srv` guards the seat during lock.
   The trusted greeter authenticates through `user-srv`.
-  Run `test-tvvt-desktop` and `test-tvvt-native TVVT_NATIVE_PANEL=waybar`.
+  Run `test-tvvt-desktop` and `test-tvvt-native`.
   For affected paths run `test-tvvt-hotplug`, `test-tvvt-guard TVVT_EXTENDED=1`,
   `test-tvvt-capture` and `test-tvvt-upgrade TVVT_UPGRADE_FROM=DIR`.
   Cover both IOMMUs, Pixman and EGL. Use `benchmark-tvvt-wc` to measure
@@ -224,8 +224,8 @@ See [guides](docs/index.md). Guide paths are relative to `docs/`.
   Run `test-dbus[-uefi]`, `test-dbus-desktop` and `benchmark-dbus`.
 - **Qt and Quickshell** — `qt6.md`, `tvvt-shell.md`. Run `test-qt6` and
   `test-quickshell` with `QT6_RENDERER=pixman` and `egl`. Use
-  `test-tvvt-native TVVT_NATIVE_PANEL=quickshell` and `benchmark-tvvt-shell`
-  for the default panel. Waybar is optional. Preserve the interpreter
+  `test-tvvt-native` and `benchmark-tvvt-shell`
+  for the official desktop. Test Waybar only on request. Preserve the interpreter
   when one-way JIT publication is unavailable.
 - **Ports and SDK** — `ports/`, `tools/`, `userspace/tools/tpkg/`, `ports.md`,
   `tpkg.md`, `native-toolchain.md`, `libc-portability.md`. Never run target

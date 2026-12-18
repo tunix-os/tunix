@@ -285,7 +285,7 @@ void flags(unsigned value) {
            value & TU_MOUNT_NODEV ? "nodev" : "dev");
     if (value & TU_MOUNT_DATA_MASK) {
         const auto mode = value & TU_MOUNT_DATA_MASK;
-        printf(",data=%s,%s,commit=%u",
+        printf(",noatime,data=%s,%s,commit=%u",
                mode == TU_MOUNT_DATA_JOURNAL     ? "journal"
                : mode == TU_MOUNT_DATA_WRITEBACK ? "writeback"
                                                  : "ordered",

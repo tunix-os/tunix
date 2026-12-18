@@ -24,7 +24,8 @@ def check_fstab_uuid(volume, filesystem='ext2'):
         root.seek(1024 + 104)
         volume_uuid = uuid.UUID(bytes=root.read(16))
     fstab = module.command('debugfs', '-R', 'cat /etc/fstab', str(volume)).stdout.decode()
-    assert any(row.split() == [f'tunix:{volume_uuid}', '/', filesystem, 'rw', '0', '1'] for row in fstab.splitlines())
+    options = 'rw,noatime,data=writeback' if filesystem == 'ext4' else 'rw'
+    assert any(row.split() == [f'tunix:{volume_uuid}', '/', filesystem, options, '0', '1'] for row in fstab.splitlines())
 
 
 with tempfile.TemporaryDirectory() as name:
@@ -299,6 +300,7 @@ with tempfile.TemporaryDirectory() as name:
     volume.write_bytes(old[module.FIRST:])
     check_fstab_uuid(volume, 'ext4')
     header = module.command('dumpe2fs', '-h', str(volume)).stdout
+    assert b'journal_data_writeback' in header
     for feature in (b'has_journal', b'extent', b'metadata_csum', b'orphan_file', b'fast_commit'):
         assert feature in header
     login = module.command('debugfs', '-R', 'cat /etc/login.conf', str(volume)).stdout

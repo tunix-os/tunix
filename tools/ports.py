@@ -1043,7 +1043,10 @@ class Ports:
                     cxx_args.append('-DCMAKE_' + language + '_COMPILER=' + compiler)
             if recipe.get('qt_host_tools'):
                 import qt_host
-                prefix = qt_host.prepare(self.build, request.selection['qt_generators'],
+                # Generators run on this host and are independent of the target
+                # SDK. Share the pinned, locked prefix across build profiles.
+                host_root = self.cache.directory / 'host-tools' if self.cache else self.build
+                prefix = qt_host.prepare(host_root, request.selection['qt_generators'],
                                          recipe['qt_host_tools'], ninja_jobs)
                 cxx_args.extend(['-DQT_HOST_PATH=' + str(prefix),
                                  '-DPKG_CONFIG_EXECUTABLE=' + str(view / 'bin' / environment['PKG_CONFIG'])])

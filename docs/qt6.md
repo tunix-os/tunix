@@ -31,8 +31,11 @@ make -j32 ports-plan PORT=tvvt-shell BUILD_DIR=build TPKG_BINARY_ONLY=1
 ```
 
 `tools/qt_host.py` builds matching generators only on a source build. It uses
-the pinned release archives, a separate host prefix under `BUILD_DIR/qt-host`
-and the scanner correction in `ports/qt6-base/host`. Target patches live
+the pinned release archives and the scanner correction in `ports/qt6-base/host`.
+Profiles using the same local tpkg cache share generators under
+`host-tools/qt-host/` in that cache. Keep this cache local to a compatible
+build host. The generator lock and module fingerprints allow a panel rebuild
+to reuse tools prepared by a desktop test. Target patches live
 under each recipe's `patches/` directory. The scanner handles nullable Wayland
 proxies at the wrapper boundary. The target needs no interposed libwayland
 functions.

@@ -39,7 +39,7 @@ def tunix_command(args, policy, cpus, output):
     settings = STOCK | POLICIES[policy]
     cmd = [sys.executable, 'tools/ahci_test.py', '--profile', 'root', '--shell',
            '--shell-kind', 'busybox', '--one-disk', '--login-fixture', '--wayland-login',
-           '--tvvt-native', 'egl', '--tvvt-native-panel', 'waybar', '--tvvt-native-latency',
+           '--tvvt-native', 'egl', '--tvvt-native-panel', 'quickshell', '--tvvt-native-latency',
            '--uefi', '--vendor', args.vendor, '--vcpu-pins', cpus, '--helper-cpus', args.helpers,
            '--root-source', str(image / 'root.img'),
            '--disk', str(image / 'images/tvvt-native.img'), '--executables', str(args.executables),

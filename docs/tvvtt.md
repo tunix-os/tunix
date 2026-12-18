@@ -65,12 +65,12 @@ A line beginning with `#` is a comment.
 | --- | --- |
 | `font`, `fallback` | Absolute FreeType font paths. Defaults are the packaged Fira Code and GNU Unifont faces. |
 | `emoji_font` | Absolute path to a color bitmap font. Defaults to the packaged Noto Color Emoji face. An empty value disables color emoji. |
-| `pixels` | 13. The default face gives 8×16 cells. |
+| `pixels` | 16 pixels. |
 | `foreground`, `background` | `#aaaaaa` and `#000000`. |
 | `color0` through `color255` | The xterm palette in ANSI index order. Each override takes `#rrggbb`. |
-| `bold` | `1` enables bold glyphs for SGR 1. |
+| `bold` | `0` by default. Set `1` to draw bold glyphs for SGR 1. |
 | `bold_bright` | `1` uses bright palette entries for bold text in the first eight ANSI colors. This works independently of glyph weight and takes effect on existing text and scrollback when applied. Explicit bright colors and RGB colors keep their original values. |
-| `antialias` | `gray` is the default. Use `mono` for hard edges, or `rgb` / `bgr` for a matching horizontal LCD subpixel order. Applying this setting preserves the grid size and scrollback. Color emoji keep their own bitmap rendering. |
+| `antialias` | `rgb` is the default. Choose `bgr` for reversed subpixels, `gray` for grayscale or `mono` for hard edges. Applying this setting preserves the grid size and scrollback. Color emoji keep their own bitmap rendering. |
 | `cursor`, `blink` | `underline` and `1`. Other shapes are `block` and `bar`. |
 | `history_bytes` | 8 MiB. History grows with use and evicts the oldest rows at this budget. |
 | `greeter_foreground`, `greeter_background` | `#ffffff` and `#000000`. Only the system file defines these values. |

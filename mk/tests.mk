@@ -3357,7 +3357,7 @@ TVVT_TEST_APPS ?= 0
 test-wayland-greeter: WAYLAND_LOGIN_POLICY=graphical
 test-wayland-greeter: test-wayland-login
 test-wayland-login: check-qemu test-display-handoff
-	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/wayland-login" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland-login/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=768 ROOT_LOGIN_POLICY=$(WAYLAND_LOGIN_POLICY) ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 PORTS="wayland-scene-test $(if $(filter 1,$(TVVT_TEST_APPS)),vim htop)"
+	+GNU_PRODUCTS="$(abspath $(GNU_CROSS_DIR)/products)" $(MAKE) disk root-reset BUILD_DIR="$(BUILD_DIR)/wayland-login" ROOT_IMAGE="$(abspath $(BUILD_DIR)/wayland-login/root.img)" ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=768 ROOT_LOGIN_POLICY=$(WAYLAND_LOGIN_POLICY) ROOT_TVVT_CONFIG=tests/tvvt-desktop/grid.conf ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 USB_BOOT=1 PORTS="wayland-scene-test $(if $(filter 1,$(TVVT_TEST_APPS)),vim htop)"
 ifeq ($(DISPLAY_DISK_ONLY_TEST),1)
 	$(PYTHON) -c 'import subprocess, sys; table = subprocess.check_output(["nm", "--defined-only", sys.argv[1]]); assert b" tunix_gpu_start\n" not in table, "unexpected embedded GPU driver"' "$(BUILD_DIR)/wayland-login/kernel/tunix.elf"
 endif
@@ -3382,7 +3382,7 @@ test-tvvt-upgrade: check-qemu
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --sdk-smoke --native-product tvvt-upgrade --uefi --vendor "$(IOMMU_TEST_VENDOR)" --root-source "$(BUILD_DIR)/wlroots/upgrade.img" --disk "$(BUILD_DIR)/wlroots/images/tunix-uefi.img" --executables "$(BUILD_DIR)/wlroots/userspace" --output "$(BUILD_DIR)/wlroots/upgrade-results"
 
 TVVT_NATIVE_RENDERER ?= pixman
-TVVT_NATIVE_PANEL ?= none
+TVVT_NATIVE_PANEL ?= quickshell
 TVVT_NATIVE_LATENCY ?= 0
 TVVT_PANEL_PROFILE ?= 0
 TVVT_INTERACTIVE_SAMPLES ?= 0
@@ -3452,7 +3452,7 @@ benchmark-tvvt-wc: test-tvvt-tools
 	  TVVT_NATIVE_RENDERER=pixman TVVT_INTERACTIVE_SAMPLES=160
 	+$(MAKE) test-tvvt-native LTO_DEFAULT=1 TVVT_NATIVE_DIR="$(WC_BUILD_DIR)/pixman" \
 	  TVVT_NATIVE_RESULTS="$(WC_RESULTS)-pixman" TVVT_NATIVE_RENDERER=pixman \
-	  TVVT_NATIVE_PANEL=waybar TVVT_TEST_APPS=1
+	  TVVT_NATIVE_PANEL=quickshell TVVT_TEST_APPS=1
 	+$(MAKE) benchmark-wayland-keys TVVT_NATIVE_DIR="$(WC_BUILD_DIR)/keys" \
 	  TVVT_NATIVE_RESULTS="$(WC_RESULTS)-keys" TVVT_W9_LOADS="idle cpu" \
 	  TVVT_INTERACTIVE_SAMPLES=512
@@ -3504,7 +3504,7 @@ benchmark-wayland-w9:
 	  TVVT_NATIVE_RESULTS="$(if $(filter file,$(origin TVVT_NATIVE_RESULTS)),$(BUILD_DIR)/wayland-w9/results,$(TVVT_NATIVE_RESULTS))"
 
 benchmark-tvvt-interactive:
-	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=$(if $(filter quickshell,$(TVVT_NATIVE_PANEL)),quickshell,waybar) \
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=$(if $(filter waybar,$(TVVT_NATIVE_PANEL)),waybar,quickshell) \
 	  TVVT_NATIVE_LATENCY=1 TVVT_INTERACTIVE_SAMPLES=$(if $(filter-out 0,$(TVVT_INTERACTIVE_SAMPLES)),$(TVVT_INTERACTIVE_SAMPLES),300) \
 	  TVVT_NATIVE_RESULTS="$(if $(filter file,$(origin TVVT_NATIVE_RESULTS)),$(TVVT_NATIVE_DIR)/$(TVVT_NATIVE_RENDERER)-interactive-results,$(TVVT_NATIVE_RESULTS))" LTO_DEFAULT=1
 
@@ -3579,7 +3579,7 @@ test-tvvt-hotplug:
 
 .PHONY: test-tvvt-guard
 test-tvvt-guard:
-	+$(MAKE) test-tvvt-native TVVT_NATIVE_LOGIN=demo TVVT_GUARD_TEST=1 LTO_DEFAULT=1
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=none TVVT_NATIVE_LOGIN=demo TVVT_GUARD_TEST=1 LTO_DEFAULT=1
 
 .PHONY: test-dbus-desktop
 test-dbus-desktop:

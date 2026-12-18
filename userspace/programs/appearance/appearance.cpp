@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include <QtWidgets/QtWidgets>
+#include "tvvt_config.h"
+#include "theme.hpp"
+
+extern "C" bool notify_session(struct wl_display*, bool);
+extern "C" bool usable_font(const char*, unsigned, int, int);
+
+namespace {
+bool notify(bool review = false) {
+    auto* api = qApp->nativeInterface<QNativeInterface::QWaylandApplication>();
+    return api && notify_session(api->display(), review);
+}
+
+// A failed write must leave the last readable configuration intact.
+bool publish(const QString& path, const QByteArray& data) {
+    QSaveFile file(path);
+    return QDir().mkpath(QFileInfo(path).absolutePath()) && file.open(QIODevice::WriteOnly) &&
+           file.setPermissions(QFile::ReadOwner | QFile::WriteOwner) &&
+           file.write(data) == data.size() && file.commit();
+}
+
+class Color : public QPushButton {
+public:
+    QColor value;
+
+    Color() {
+        connect(this, &QPushButton::clicked, this, [this] {
+            auto picked = QColorDialog::getColor(value, this, "Choose color",
+                                                 QColorDialog::DontUseNativeDialog);
+            if (picked.isValid())
+                set(picked);
+        });
+    }
+
+    void set(QColor color) {
+        value = color;
+        setText(color.name());
+        QPixmap swatch(32, 16);
+        swatch.fill(color);
+        setIcon(swatch);
+        setIconSize(swatch.size());
+        if (changed)
+            changed();
+    }
+
+    std::function<void()> changed;
+};
+
+class Settings : public QWidget {
+    QTabWidget tabs;
+    QComboBox layoutChoice, lock, login, waybar, decoration, frame, aa, cursor;
+    QCheckBox big{"Big &terminal"}, shadows{"Window sha&dows"}, motion{"Reduce &motion"},
+        bold{"Draw &bold glyphs"}, bright{"Show bold text &in bright colors"},
+        blink{"Blink cursor"};
+    Color accent, fg, bg;
+    QLineEdit fontPath, hex;
+    QSpinBox pixels, history;
+    QLabel status, preview;
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
+    const QString panelPath = base + "/tvvt-wc/panel";
+    QSettings shell{base + "/tvvt-shell/settings.ini", QSettings::IniFormat};
+    QString savedPanel;
+    size_t historyBytes = 0;
+    uint32_t brightColor = 0;
+    static constexpr size_t MiB = 1 << 20;
+
+    QFormLayout* page(QString name) {
+        auto* content = new QWidget;
+        auto* form = new QFormLayout(content);
+        form->setContentsMargins(22, 18, 22, 18);
+        form->setVerticalSpacing(10);
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        auto* scroll = new QScrollArea;
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidget(content);
+        tabs.addTab(scroll, name);
+        return form;
+    }
+
+    static void choice(QFormLayout* form, QString label, QComboBox& box, QStringList ids,
+                       QStringList titles = {}) {
+        for (int i = 0; i < ids.size(); ++i) {
+            auto text = titles.value(i, ids[i]);
+            text[0] = text[0].toUpper();
+            box.addItem(text, ids[i]);
+        }
+        form->addRow(label, &box);
+    }
+
+    void updateTheme() {
+        const auto name = layoutChoice.currentData().toString();
+        const auto colors = shellColors(name);
+        auto color = [&](const char* key) { return colors.value(key).value<QColor>(); };
+        auto palette = QApplication::style()->standardPalette();
+        for (auto role :
+             {QPalette::WindowText, QPalette::Text, QPalette::ButtonText, QPalette::ToolTipText}) {
+            palette.setColor(role, color("ink"));
+            palette.setColor(QPalette::Disabled, role, color("muted"));
+        }
+        palette.setColor(QPalette::Window, color("canvas"));
+        for (auto role : {QPalette::Base, QPalette::Button, QPalette::ToolTipBase})
+            palette.setColor(role, color("raised"));
+        palette.setColor(QPalette::AlternateBase, color("canvas"));
+        palette.setColor(QPalette::Mid, color("line"));
+        palette.setColor(QPalette::PlaceholderText, color("muted"));
+        palette.setColor(QPalette::Highlight, accent.value);
+        palette.setColor(QPalette::Accent, accent.value);
+        palette.setColor(QPalette::HighlightedText,
+                         QColor::fromRgb(appearance_accent_ink(accent.value.rgb())));
+        QApplication::setPalette(palette);
+        const auto contrast = palette.highlightedText().color().name();
+        setStyleSheet(
+            QString(
+                "QTabWidget::pane {border: 1px solid %1;} "
+                "QTabBar::tab {background: %2; padding: 8px 18px; border-bottom: 2px solid %1;} "
+                "QTabBar::tab:selected {background: %3; border-bottom-color: %4;} "
+                "QPushButton, QLineEdit, QSpinBox, QComboBox {min-height: 26px;} "
+                "QPushButton:default {background: %4; color: %5; border: none; border-radius: 4px;} "
+                "QPushButton:default:pressed {background: %3; color: %6;}")
+                .arg(color("line").name(), color("canvas").name(), color("raised").name(),
+                     accent.value.name(), contrast, color("ink").name()));
+        QFont ui(name == "vector" ? "Fira Code" : "Inter Variable");
+        ui.setPixelSize(14);
+        QApplication::setFont(ui);
+    }
+
+    void updatePreview() {
+        QFont font("Fira Code");
+        font.setPixelSize(qMin(32, pixels.value()));
+        preview.setFont(font);
+        preview.setStyleSheet(QString("padding: 12px; background: %1; color: %2")
+                                  .arg(bg.value.name(), fg.value.name()));
+        preview.setText(
+            QString("tunix ~ $ <span style='color:%1;font-weight:%2'>Hello, world!</span>")
+                .arg(bright.isChecked() ? QColor::fromRgb(brightColor).name() : fg.value.name(),
+                     bold.isChecked() ? "bold" : "normal"));
+    }
+
+    void load(bool defaults) {
+        tvvt_config t{};
+        if (defaults)
+            tvvt_defaults(&t);
+        else
+            tvvt_load(&t);
+        auto a = defaults ? appearance_defaults() : appearance_get_themes();
+        auto select = [](QComboBox& box, QString id) {
+            box.setCurrentIndex(qMax(0, box.findData(id)));
+        };
+        select(layoutChoice, defaults ? "vector" : shell.value("layout", "vector").toString());
+        select(lock, defaults ? "night" : shell.value("greeter", "night").toString());
+        select(login, defaults ? "default" : savedPanel);
+        waybar.setCurrentIndex(a.panel);
+        decoration.setCurrentIndex(a.frame);
+        frame.setCurrentIndex(a.style);
+        big.setChecked(a.big_terminal);
+        shadows.setChecked(a.shadows);
+        motion.setChecked(a.reduced_motion);
+        accent.set(QColor::fromRgb(a.accent));
+        hex.setText(accent.value.name());
+        aa.setCurrentIndex(t.antialias);
+        cursor.setCurrentIndex(t.cursor);
+        blink.setChecked(t.blink);
+        fontPath.setText(QString::fromUtf8(t.font));
+        pixels.setValue(t.pixels);
+        brightColor = t.colors[15];
+        fg.set(QColor::fromRgb(t.colors[7]));
+        bg.set(QColor::fromRgb(t.colors[0]));
+        bold.setChecked(t.bold);
+        bright.setChecked(t.bold_bright);
+        history.setValue(qMin(size_t(INT_MAX), t.history_bytes / MiB));
+        historyBytes = t.history_bytes;
+        updatePreview();
+    }
+
+    void apply() {
+        if (hex.text().toLower() != accent.value.name()) {
+            status.setText("Enter a color in #RRGGBB form.");
+            return;
+        }
+        const auto path = fontPath.text().toUtf8();
+        auto area = screen()->availableSize();
+        if (path.contains('\0') ||
+            !usable_font(path.constData(), pixels.value(), area.width(), area.height())) {
+            tabs.setCurrentIndex(1);
+            fontPath.setFocus();
+            status.setText("Choose a readable font at a supported size.");
+            return;
+        }
+        char file[PATH_MAX];
+        if (!appearance_path(file, sizeof(file))) {
+            status.setText("Cannot locate configuration.");
+            return;
+        }
+        // Round-trip keys owned by newer clients and user palette overrides.
+        using Values = QMap<QByteArray, QByteArray>;
+        Values values;
+        appearance_read(
+            file, "",
+            [](void* data, const char* k, const char* v) {
+                static_cast<Values*>(data)->insert(k, v);
+            },
+            &values);
+        auto id = [](QComboBox& box) { return box.currentData().toByteArray(); };
+        values["waybar"] = id(waybar);
+        values["decorations"] = id(decoration);
+        values["frame_style"] = id(frame);
+        values["accent"] = accent.value.name().toLatin1();
+        values["shadows"] = shadows.isChecked() ? "on" : "off";
+        values["reduced_motion"] = motion.isChecked() ? "on" : "off";
+        values["big_terminal"] = big.isChecked() ? "on" : "off";
+        values["terminal.font"] = path;
+        values["terminal.pixels"] = QByteArray::number(pixels.value());
+        values["terminal.history_bytes"] = QByteArray::number(qulonglong(historyBytes));
+        values["terminal.antialias"] = id(aa);
+        values["terminal.cursor"] = id(cursor);
+        values["terminal.bold"] = bold.isChecked() ? "1" : "0";
+        values["terminal.bold_bright"] = bright.isChecked() ? "1" : "0";
+        values["terminal.blink"] = blink.isChecked() ? "1" : "0";
+        values.remove("terminal.color0");
+        values.remove("terminal.color7");
+        values["terminal.background"] = bg.value.name().toLatin1();
+        values["terminal.foreground"] = fg.value.name().toLatin1();
+        QByteArray text;
+        for (auto i = values.cbegin(); i != values.cend(); ++i)
+            text += i.key() + "=" + i.value() + "\n";
+        if (!publish(QString::fromUtf8(file), text)) {
+            status.setText("Cannot save appearance.");
+            return;
+        }
+        shell.setValue("layout", layoutChoice.currentData());
+        shell.setValue("greeter", lock.currentData());
+        shell.sync();
+        const auto panel = login.currentData().toString();
+        bool ok = true;
+        if (panel != savedPanel) {
+            ok = panel == "default" ? (!QFile::exists(panelPath) || QFile::remove(panelPath))
+                                    : publish(panelPath, panel.toUtf8() + "\n");
+            if (ok)
+                savedPanel = panel;
+        }
+        bool active = notify();
+        status.setText(!ok                                    ? "Could not save login panel."
+                       : shell.status() != QSettings::NoError ? "Could not save shell settings."
+                       : active ? "Saved. Panel selection applies at login."
+                                : "Saved for the next login.");
+    }
+
+public:
+    Settings() {
+        setWindowTitle("Appearance");
+        QFile panel(panelPath);
+        savedPanel = panel.open(QIODevice::ReadOnly) ? QString::fromUtf8(panel.readLine()).trimmed()
+                                                     : "default";
+        auto* main = new QVBoxLayout(this);
+        main->setContentsMargins(16, 16, 16, 16);
+        main->setSpacing(14);
+        main->addWidget(&tabs);
+        auto* desktop = page("Desktop");
+        choice(desktop, "Shell t&heme", layoutChoice, {"vector", "orbit", "bloom"});
+        choice(desktop, "Loc&k screen", lock, {"night", "light", "console"});
+        auto* colors = new QHBoxLayout;
+        colors->addWidget(&hex);
+        colors->addWidget(&accent);
+        auto* accentLabel = new QLabel("A&ccent color");
+        accentLabel->setBuddy(&hex);
+        desktop->addRow(accentLabel, colors);
+        hex.setMaxLength(7);
+        connect(&hex, &QLineEdit::textEdited, this, [this](const QString& value) {
+            uint32_t rgb;
+            if (appearance_rgb(value.toLatin1().constData(), &rgb))
+                accent.set(QColor::fromRgb(rgb));
+        });
+        choice(desktop, "&Frame style", frame, {"classic", "trace", "vector"});
+        QStringList themes = {"default", "midnight", "light", "forest"};
+        choice(desktop, "Window &palette", decoration, themes);
+        choice(desktop, "&Waybar colors", waybar, themes);
+        QStringList panels = {"default"};
+        for (auto name : {"quickshell", "waybar"})
+            if (QFileInfo(QString("/usr/bin/") + name).isExecutable())
+                panels << name;
+        panels << "none";
+        choice(desktop, "Panel at &login", login, panels);
+
+        desktop->addRow(&shadows);
+        desktop->addRow(&motion);
+        auto* terminal = page("Big Terminal");
+        auto* fonts = new QHBoxLayout;
+        fonts->addWidget(&fontPath);
+        auto* browse = new QPushButton("Browse…");
+        fonts->addWidget(browse);
+        connect(browse, &QPushButton::clicked, this, [this] {
+            auto path = QFileDialog::getOpenFileName(this, "Choose terminal font", fontPath.text(),
+                                                     "Fonts (*.ttf *.otf *.ttc)", nullptr,
+                                                     QFileDialog::DontUseNativeDialog);
+            if (!path.isEmpty())
+                fontPath.setText(path);
+        });
+        terminal->addRow("Font file", fonts);
+        pixels.setRange(4, USHRT_MAX);
+        terminal->addRow("Font &size (px)", &pixels);
+        terminal->addRow("Foreground", &fg);
+        terminal->addRow("Background", &bg);
+        choice(terminal, "Antialiasin&g", aa, {"gray", "mono", "rgb", "bgr"},
+               {"Grayscale", "Off", "Subpixel RGB", "Subpixel BGR"});
+        choice(terminal, "Cursor", cursor, {"underline", "block", "bar"});
+        history.setRange(0, INT_MAX);
+        terminal->addRow("Sc&rollback (MiB)", &history);
+        terminal->addRow(&big);
+        terminal->addRow(&bold);
+        terminal->addRow(&bright);
+        terminal->addRow(&blink);
+        terminal->addRow(&preview);
+        auto* sharing = page("Sharing");
+        auto* review = new QPushButton("Re&view screen sharing");
+        sharing->addRow(new QLabel("Review or revoke active captures in the compositor."));
+        sharing->addRow(review);
+        connect(review, &QPushButton::clicked, this, [this] {
+            if (!notify(true))
+                status.setText("Sharing review unavailable.");
+        });
+        auto* actions = new QHBoxLayout;
+        main->addLayout(actions);
+        auto* reset = new QPushButton("Defaults");
+        auto* save = new QPushButton("&Apply");
+        save->setDefault(true);
+        save->setMinimumWidth(100);
+        reset->setMinimumWidth(100);
+        status.setWordWrap(true);
+        actions->addWidget(reset);
+        actions->addWidget(&status, 1);
+        actions->addWidget(save);
+        connect(reset, &QPushButton::clicked, this, [this] {
+            load(true);
+            status.setText("Apply to restore defaults.");
+        });
+        connect(save, &QPushButton::clicked, this, &Settings::apply);
+        connect(&history, &QSpinBox::valueChanged, this,
+                [this](int n) { historyBytes = size_t(n) * MiB; });
+        load(false);
+        accent.changed = [this] {
+            hex.setText(accent.value.name());
+            updateTheme();
+        };
+        fg.changed = bg.changed = [this] { updatePreview(); };
+        connect(&layoutChoice, &QComboBox::currentIndexChanged, this, &Settings::updateTheme);
+        connect(&pixels, &QSpinBox::valueChanged, this, &Settings::updatePreview);
+        for (auto* box : {&bold, &bright})
+            connect(box, &QCheckBox::toggled, this, &Settings::updatePreview);
+        new QShortcut(QKeySequence::Close, this, [this] { close(); });
+        for (int step : {-1, 1})
+            new QShortcut(QKeySequence(step < 0 ? "Ctrl+PgUp" : "Ctrl+PgDown"), this, [this, step] {
+                tabs.setCurrentIndex((tabs.currentIndex() + step + tabs.count()) % tabs.count());
+            });
+        updateTheme();
+        setMaximumSize(780, 730);
+        resize(QSize(660, 650).boundedTo(screen()->availableSize()));
+    }
+};
+}
+
+int main(int argc, char** argv) {
+    QApplication app(argc, argv);
+    QApplication::setStyle("Fusion");
+    QApplication::setDesktopFileName("tunix-appearance");
+    Settings window;
+    window.show();
+    return app.exec();
+}

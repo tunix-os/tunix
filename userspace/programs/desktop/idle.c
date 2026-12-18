@@ -289,11 +289,30 @@ static uint64_t duration(const char *name) {
     return *end || seconds > UINT64_MAX / 1000000000 ? 0 : seconds * 1000000000;
 }
 
+// Only the three ASCII layout IDs are meaningful here. In particular an
+// account preference cannot supply a greeter executable or an unlock action.
+static void read_greeter(void *data, const char *key, const char *value) {
+    if (!strcmp(key, "greeter"))
+        set_lock_style(data, value);
+}
+
+void reload_lock_style(struct Desktop *desktop) {
+    desktop->idle.lock_layout = TU_LOCK_NIGHT;
+    const char *style = getenv("TVVT_LOCK_STYLE");
+    if (style && !set_lock_style(desktop, style))
+        return;
+    // Use the existing Qt settings file even on desktops without a panel.
+    const char *config = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+    char path[PATH_MAX];
+    int n = config && *config == '/' ? snprintf(path, sizeof(path), "%s/tvvt-shell/settings.ini", config)
+        : home && *home == '/' ? snprintf(path, sizeof(path), "%s/.config/tvvt-shell/settings.ini", home) : -1;
+    if (n > 0 && (size_t)n < sizeof(path))
+        appearance_read(path, "", read_greeter, desktop);
+}
+
 bool start_idle(struct Desktop *desktop) {
     struct Idle *idle = &desktop->idle;
-    const char *style = getenv("TVVT_LOCK_STYLE");
-    if (style && set_lock_style(desktop, style))
-        wlr_log(WLR_ERROR, "Invalid lock style, using the console prompt");
+    reload_lock_style(desktop);
     idle->notifier = wlr_idle_notifier_v1_create(desktop->display);
     idle->inhibit = wlr_idle_inhibit_v1_create(desktop->display);
     if (!idle->notifier || !idle->inhibit)

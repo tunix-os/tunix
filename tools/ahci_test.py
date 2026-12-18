@@ -1594,7 +1594,7 @@ if __name__ == '__main__':
                         help='measure PS/2 driver entry to Wayland callback without redraws')
     parser.add_argument('--key-seed', type=int, default=1)
     parser.add_argument('--root-fs', choices=root_image.FILESYSTEM_FEATURES)
-    parser.add_argument('--root-options', default='rw')
+    parser.add_argument('--root-options', default=None)
     parser.add_argument('--root-pass', type=int, choices=(0, 1), default=1)
     parser.add_argument('--root-count', type=int, default=1)
     parser.add_argument('--profile', choices=['normal', 'io-error', 'timeout', 'iommu-fault', 'requester-fault', 'flush-error', 'group-denied', 'partitions', 'fat32', 'fat32-write', 'ext2', 'exec', 'ext2-write', 'root', 'root-recovery'], default='normal')

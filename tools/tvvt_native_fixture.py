@@ -453,26 +453,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             move(dx, dy)
             x, y = x - dx, y - dy
 
-    def choose_accent(self, rgb):
-        self.keyboard.key('alt-c')
-        swatch = bytes(rgb) * 12
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline:
-            width, height, pixels = self.frame()
-            # The stock GTK palette contains this solid swatch. Click the
-            # middle of a run of pixels so borders and hover states do not matter.
-            at = pixels.find(swatch, width * 100 * 3)
-            if at >= 0 and at % 3 == 0:
-                self.move_to(at // 3 % width + 6, at // 3 // width + 5)
-                self.button('left')
-                self.button('left')
-                return
-            time.sleep(.03)
-        self.capture_path.write_bytes(f'P6\n{width} {height}\n255\n'.encode() + pixels)
-        raise RuntimeError('GTK accent picker did not show its color swatch')
-
     def check_appearance(self):
-        background = (241, 244, 248)
+        background = (19, 22, 34) if self.panel == "quickshell" else (16, 25, 30)
         midnight = (36, 32, 55)
         default = self.panels[self.panel][1]
         accent = (192, 97, 203)
@@ -490,13 +472,24 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         before = self.serial.read_bytes().count(b'Desktop panel launched pid=')
         if self.panel == 'quickshell':
             width, _ = self.open_dashboard()
-            self.move_to(width - 264, 460)
+            self.move_to(width - 264, 417)
         else:
             self.move_to(51, 16)
         self.button('left')
-        self.expect(background, timeout=15)
-        self.expect((16, 25, 34), minimum=1000, rows=(100, 400))
-        # The third GTK page opens the compositor's protected review prompt.
+        # The dashboard shares these colors. Check the center of the screen
+        # so it cannot satisfy the application-ready predicate during dismissal.
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            width, height, data = self.frame()
+            center = width // 2
+            if sum(data[3 * (y * width + center - 80):3 * (y * width + center + 80)].count(
+                    bytes(background)) for y in range(height // 2, height // 2 + 100)) > 4000:
+                break
+            time.sleep(.05)
+        else:
+            raise RuntimeError("Qt Appearance did not open")
+        time.sleep(.25)
+        # The third Qt page opens the compositor's protected review prompt.
         # Its accent rule must cover three quarters of the output even when
         # there are no shares. Escape restores keyboard focus to Appearance.
         self.keyboard.key('ctrl-pgup')
@@ -505,7 +498,23 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.keyboard.key('esc')
         self.expect((104, 220, 236), visible=False, minimum=3200, rows=(240, 260))
         self.keyboard.key('ctrl-pgdn')
-        self.choose_accent(accent)
+        if self.panel == 'quickshell':
+            # Switch only shell settings. The compositor accent stays unchanged.
+            self.keyboard.key('alt-h')
+            self.keyboard.key('home')
+            self.keyboard.key('alt-k')
+            self.keyboard.key('down')
+            self.keyboard.key('alt-a')
+            self.expect((16, 25, 30), panel=True)
+            self.keyboard.key('alt-h')
+            self.keyboard.key('down')
+        self.keyboard.key('alt-k')
+        self.keyboard.key('home' if self.hotplug else 'end')
+        if self.hotplug and self.lock_style == 'light':
+            self.keyboard.key('down')
+        self.keyboard.key('alt-c')
+        self.keyboard.key('ctrl-a')
+        self.keyboard.type_text('#c061cb')
         # Exercise the software renderer with both optional effects disabled.
         if self.extended and self.renderer == 'pixman':
             self.keyboard.key('alt-d')
@@ -521,8 +530,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.keyboard.key('alt-a')
         self.expect(midnight if self.panel == 'waybar' else default, panel=True)
         self.expect(accent, minimum=128, panel=True)
-        self.expect((35, 41, 65), minimum=1000, rows=(100, 400))
-        self.expect(accent, minimum=128, rows=(800, 1030))
+        self.expect(background, rows=(150, 750), minimum=12000)
+        self.expect(accent, minimum=128, rows=(120, 980))
         self.keyboard.key('alt-w')
         self.keyboard.key('up')
         self.keyboard.key('alt-p')
@@ -531,11 +540,11 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.keyboard.key('ctrl-pgdn')
         self.keyboard.key('alt-s')
         self.keyboard.key('ctrl-a')
-        self.keyboard.type_text('16')
+        self.keyboard.type_text('13')
         self.keyboard.key('alt-b')
         self.keyboard.key('alt-i')
         self.keyboard.key('alt-g')
-        self.keyboard.key('down')
+        self.keyboard.key('up')
         self.keyboard.key('alt-r')
         self.keyboard.key('ctrl-a')
         self.keyboard.type_text('2')
@@ -544,13 +553,15 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         # The switch hides the desktop terminal without closing its PTY.
         self.expect((62, 32, 76))
         self.keyboard.key('alt-t')
+        time.sleep(.18)  # Qt activates checkboxes after the mnemonic animation.
         self.keyboard.key('alt-a')
         self.expect((62, 32, 76), visible=False)
         self.keyboard.key('alt-t')
+        time.sleep(.18)  # Qt activates checkboxes after the mnemonic animation.
         self.keyboard.key('alt-a')
         self.expect((62, 32, 76))
         self.keyboard.key('ctrl-w')
-        self.expect(background, visible=False)
+        self.expect(background, visible=False, rows=(150, 750), minimum=12000)
         self.expect((62, 32, 76))
         self.expect((224, 225, 255), minimum=24)
         self.expect((170, 0, 0), minimum=128)
@@ -625,7 +636,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         # Both actions require exclusive input. A request sent before unmapping
         # the grabbed popup fails with EBUSY. Check the prompt's accent rule.
         width, height = self.open_dashboard()
-        right, y = {'run': (307, 126), 'sharing': (108, 456)}[control]
+        right, y = {'run': (307, 126), 'sharing': (108, 414)}[control]
         self.move_to(width - right, y)
         self.button('left')
         top = (height - 92) // 4
@@ -768,9 +779,6 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             raise RuntimeError('a monitor scale or rotation change restarted the panel')
         self.open_dashboard()
         record('controls')
-        if self.hotplug:
-            self.move_to(width - (302 if self.lock_style == 'night' else 192), 526)
-            self.button('left')
         self.move_to(width - 36, 81)
         self.button('left')
         self.expect(self.panels[self.panel][1], rows=(60, 700), minimum=16000, visible=False)
@@ -900,7 +908,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             self.after = len(text)
             gpu = ' --gpu' if self.renderer == 'egl' else ''
             self.keyboard.type_text(
-                f'TVVT_SHELL_CHECK=1 TVVT_BLANK_SECONDS=1 TUNIX_DESKTOP_DEBUG=1 '
+                f'TVVT_SHELL_CHECK=1 TVVT_LOCK_STYLE=console TVVT_BLANK_SECONDS=1 TUNIX_DESKTOP_DEBUG=1 '
                 f'startwayland --desktop{gpu} --no-terminal --panel /usr/bin/tvvt-desktop-probe; '
                 'echo shell-policy:$?\n')
             self.stage = 51
@@ -936,7 +944,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             self.after = len(text)
             gpu = ' --gpu' if self.renderer == 'egl' else ''
             self.keyboard.type_text(
-                f'tvvt-desktop-probe --crash-guard {target} & TVVT_BLANK_SECONDS=1 TVVT_LOCK_SECONDS=2 '
+                f'tvvt-desktop-probe --crash-guard {target} & TVVT_LOCK_STYLE=console TVVT_BLANK_SECONDS=1 TVVT_LOCK_SECONDS=2 '
                 f'TUNIX_DESKTOP_DEBUG=1 startwayland --desktop{gpu}; echo protected-exit:$?\n')
             self.stage = 6
         elif self.stage == 6 and 'All seat scanouts retired for idle' in observed:
@@ -1011,8 +1019,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             delay = 'TUNIX_TEST_SLOW_FOLLOWERS=1 ' if self.delay_followers else ''
             if self.bus:
                 delay += 'TUNIX_W9_TRACE=1 '
-            if self.hotplug and self.panel != 'quickshell':
-                delay += f'TVVT_LOCK_STYLE={self.lock_style} '
+            if self.panel not in ('quickshell', 'waybar'):
+                delay += 'TVVT_LOCK_STYLE=console '
             if self.panel == 'quickshell':
                 self.keyboard.type_text(
                     'mkdir -p ~/.config/tvvt-wc; '
@@ -1026,6 +1034,11 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             self.expect((0, 0, 0))
             time.sleep(.35)
             if self.panel in self.panels:
+                # Check the fresh account before selecting the 40 px Orbit
+                # geometry used by the scaling and pointer checks below.
+                if self.panel == 'quickshell':
+                    self.expect((16, 25, 30), panel=True, timeout=15)
+                    self.keyboard.type_text('tvvt-shell --style orbit\n')
                 self.expect(self.panels[self.panel][1], panel=True, timeout=15)
             if self.panel == 'waybar':
                 self.expect_clock()
@@ -1087,7 +1100,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 bar_pid = re.findall(rb'Desktop panel launched pid=(\d+)', self.serial.read_bytes())[-1]
                 kill = 'kill -KILL ' + bar_pid.decode() + '\n'
                 if self.panel == 'quickshell':
-                    # A non-default selection must survive loss of the panel
+                    # A live selection must survive loss of the panel
                     # process while its popup holds the keyboard grab.
                     self.keyboard.type_text('tvvt-shell --style vector\n')
                     color = (16, 25, 30)
@@ -1131,7 +1144,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 for value in ('shadows=off' if reduced else 'shadows=on',
                               'reduced_motion=on' if reduced else 'reduced_motion=off',
                               'big_terminal=on', 'waybar=default', 'decorations=light', 'frame_style=vector', 'accent=#c061cb',
-                              'terminal.antialias=mono', 'terminal.pixels=16', 'terminal.bold=0', 'terminal.bold_bright=0',
+                              'terminal.antialias=mono', 'terminal.pixels=13', 'terminal.bold=1', 'terminal.bold_bright=0',
                               'terminal.history_bytes=2097152', 'terminal.background=#3e204c',
                               'terminal.foreground=#e0e1ff', 'appearance-shell:alive', 'login-panel:none'):
                     if value not in observed.splitlines():
@@ -1289,12 +1302,12 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             desktop = '' if self.panel == 'quickshell' else ' --desktop'
             self.keyboard.type_text(
                 'mkdir -p ~/.config/tvvt-wc; echo Super+F9 = rotate 90 > ~/.config/tvvt-wc/shortcuts.conf; '
-                f'TUNIX_DESKTOP_DEBUG=1 startwayland{desktop}{gpu}; echo capture-exit:$?\n')
+                f'TVVT_LOCK_STYLE=console TUNIX_DESKTOP_DEBUG=1 startwayland{desktop}{gpu}; echo capture-exit:$?\n')
             self.stage = 6
         elif self.stage == 6 and 'Tunix native desktop ready' in observed:
             self.check_extension()
             if self.panel == 'quickshell':
-                self.expect(self.panels[self.panel][1], panel=True, timeout=15)
+                self.expect((16, 25, 30), panel=True, timeout=15)
             time.sleep(.25)
             self.keyboard.key('print')
             time.sleep(.65)

@@ -15,9 +15,8 @@ QtObject {
         location: StandardPaths.writableLocation(StandardPaths.GenericConfigLocation)
                   + "/tvvt-shell/settings.ini"
     }
-    property string layout: preferences.value("layout", "orbit")
-    property string greeterStyle: preferences.value("greeter", "")
-    readonly property string name: names.includes(layout) ? layout : names[0]
+    property string layout: preferences.value("layout", "vector")
+    readonly property string name: names.includes(layout) ? layout : "vector"
     readonly property bool light: name === "bloom"
     readonly property bool compact: name === "vector"
     readonly property bool bottom: light
@@ -27,11 +26,12 @@ QtObject {
     readonly property int padding: compact ? 6 : 10
     readonly property int gap: compact ? 3 : 6
     readonly property string family: compact ? "Fira Code" : "Inter Variable"
-    readonly property color canvas: light ? "#edf0fc" : compact ? "#10191e" : "#131622"
-    readonly property color raised: light ? "#ffffff" : compact ? "#1c292f" : "#22273a"
-    readonly property color muted: light ? "#525974" : compact ? "#9cb6ba" : "#aeb6d1"
-    readonly property color ink: light ? "#192039" : compact ? "#ddf4ef" : "#eff1ff"
-    readonly property color line: light ? "#ccd2e7" : compact ? "#33444b" : "#363c55"
+    readonly property var colors: Desktop.themeColors(name)
+    readonly property color canvas: colors.canvas
+    readonly property color raised: colors.raised
+    readonly property color muted: colors.muted
+    readonly property color ink: colors.ink
+    readonly property color line: colors.line
     readonly property color pressed: Qt.tint(raised, alpha(accent, 0.24))
     readonly property color hover: Qt.tint(raised, alpha(accent, 0.14))
     readonly property color accent: Desktop.accent
@@ -40,7 +40,7 @@ QtObject {
     // on dark ones. Preserve its exact value on filled buttons.
     readonly property color highlight: (light ? accent.hslLightness > 0.47 : accent.hslLightness < 0.55)
             ? Qt.tint(accent, alpha(ink, 0.56)) : accent
-    readonly property color alert: light ? "#b32947" : "#ff92a7"
+    readonly property color alert: colors.alert
     readonly property SystemClock clock: SystemClock { precision: SystemClock.Minutes }
     readonly property string time: Qt.formatTime(clock.date, "hh:mm")
     readonly property string day: Qt.formatDate(clock.date, "ddd, MMM d")
@@ -78,12 +78,9 @@ QtObject {
             message("Panel connection unavailable");
     }
 
-    function greeter(value) {
-        if (!["night", "light", "console"].includes(value)) return;
-        preferences.setValue("greeter", value);
+    function reload() {
         preferences.sync();
-        greeterStyle = value;
-        action("lock-style", value);
+        layout = preferences.value("layout", "vector");
     }
 
     function bytes(value) {

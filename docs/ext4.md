@@ -1,7 +1,11 @@
 # ext4
 
-New Tunix root images use ext4 with an internal journal. The default protects
-metadata and orders new file data before the metadata that exposes it. Use
+New ext4 roots use `rw,noatime,data=writeback` in fstab and
+`journal_data_writeback` in the superblock. Reads leave access times unchanged.
+The journal protects metadata, but after a crash a file may contain stale data.
+Use `ROOT_OPTIONS=rw,noatime,data=ordered` for data-before-metadata ordering.
+
+Use
 `fsync` for data that must survive a crash. After creating or renaming a file,
 sync the containing directory too.
 
@@ -44,7 +48,7 @@ Use the disk tools on an **unmounted** partition.
 | --- | --- |
 | `mkfs.ext4` or `mkfs -t ext4` | Create a filesystem. **Destroys existing data.** The packaged configuration enables fast commits. Use `-O ^fast_commit` to omit them. |
 | `dumpe2fs -h`, `tune2fs -l` | Inspect features, state, UUID and defaults. |
-| `tune2fs -o journal_data_ordered` | Set the on-disk data policy. Explicit mount options take precedence. |
+| `tune2fs -o journal_data_writeback` | Set the on-disk data policy. Explicit mount options take precedence. |
 | `fsck.ext4 -p`, `e2fsck -p` | Replay the journal and perform automatic safe repairs. Investigate uncorrected errors offline. |
 | `e2fsck -fn` | Audit a clean, unmounted volume without writing. This cannot apply pending journal records. |
 | `resize2fs` | Change filesystem size offline within the available partition. This does not resize the partition itself. |
@@ -61,8 +65,8 @@ superblock defaults, including the supported journal settings in
 
 | Option | What reaches durable storage |
 | --- | --- |
-| `data=ordered` | Write dependent file data before committing its metadata. Default on new Tunix images. |
-| `data=writeback` | A background metadata commit may precede the data. After a crash file contents can be stale. Explicit synchronization still drains data. |
+| `data=ordered` | Write dependent file data before committing its metadata. |
+| `data=writeback` | Default on new Tunix roots. A background metadata commit may precede the data. After a crash file contents can be stale. Explicit synchronization still drains data. |
 | `data=journal` | Include modified file blocks in JBD2 transactions. Home writes can follow a durable commit. This requires more log traffic. |
 | `fast_commit` | Require the on-disk fast-commit feature and an eligible data mode. Individual edits can still require a full commit. |
 | `nofast_commit` | Use full transactions only. Automatic with `data=journal`. An explicit conflicting request fails. |

@@ -22,7 +22,7 @@ def main():
     parser.add_argument('--size-mb', type=int, required=True, help='root size in MiB')
     parser.add_argument('--filesystem', choices=root_image.FILESYSTEM_FEATURES,
                         default=root_image.DEFAULT_FILESYSTEM)
-    parser.add_argument('--root-options', default='rw')
+    parser.add_argument('--root-options', default=None)
     parser.add_argument('--grub-dir', required=True)
     parser.add_argument('--gfxpayload', required=True)
     parser.add_argument('--login', choices=('firstboot', 'demo'), default='demo')

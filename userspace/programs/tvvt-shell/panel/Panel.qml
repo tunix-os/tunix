@@ -28,11 +28,7 @@ Scope {
     }
     Connections {
         target: Desktop
-        function onPanelChanged() {
-            const greeter = Style.greeterStyle;
-            if (Desktop.panel && ["night", "light", "console"].includes(greeter))
-                Style.action("lock-style", greeter);
-        }
+        function onAppearanceReloaded() { Style.reload(); }
         function onMediaMessage(message) { Style.message(message); }
         function onActionFinished(name, error) {
             if (error) Style.message(name + " unavailable (" + error + ")");

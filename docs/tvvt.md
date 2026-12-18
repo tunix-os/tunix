@@ -33,7 +33,7 @@ From a foreground text login, use one of these commands.
 
 | Command | Result |
 | --- | --- |
-| `startwayland` | Start the selected desktop. Fresh demo images default to Pixman and Quickshell's Orbit layout. |
+| `startwayland` | Start the selected desktop. Fresh demo images default to Pixman and Quickshell's Vector layout. |
 | `TVVT_PANEL=waybar startwayland` | Run Waybar for one login from the foreground VT. |
 | `startwayland --gpu` | Native EGL desktop on a compatible provider. For VirGL use `make -j32 demo QEMU_VIRGL=1 DEMO_LOGIN_POLICY=demo`. |
 | `startwayland --desktop` | Desktop without a panel |
@@ -65,7 +65,6 @@ the demo disk.
 
 ## Appearance
 
-Click the clock in Quickshell to choose **Orbit**, **Bloom** or **Vector**.
 Open **Appearance** from the dashboard, Waybar or the terminal
 (`tunix-appearance`). **Apply** saves the account's preferences and refreshes
 the current desktop. A change of panel takes effect on the next login.
@@ -74,7 +73,7 @@ through its existing PTY. Reducing the scrollback budget evicts the oldest rows.
 
 | Page | Controls |
 | --- | --- |
-| Desktop | Choose a panel for the next login. Change the Waybar and title-bar palettes, accent, frame, shadows and reduced motion in the current session. |
+| Desktop | Choose Vector, Orbit or Bloom, the lock screen and a panel for the next login. Change the Waybar and title-bar palettes, accent, frame, shadows and reduced motion in the current session. |
 | Terminal | Show or hide the Big Terminal. Set the font, pixel size, colors, bold style, antialiasing, cursor and blinking. The scrollback budget is in MiB. Zero disables scrollback. |
 | Sharing | Open **Review shares** to inspect and revoke capture grants. Only the compositor handles the decision. |
 
@@ -91,15 +90,18 @@ selection, focus and action controls. It updates open windows. GTK 3 applies
 the selected frame style to its own title bars. Other toolkits that draw
 their own title bars control their appearance.
 
-**Panel at next login** lists installed panels, no panel and the system
+**Panel at login** lists installed panels, no panel and the system
 default. This changes the same [account preference](tvvt-shell.md#try-it)
 as `tvvt-shell --select`. The running panel stays connected.
-Use the Quickshell dashboard for its own Orbit, Bloom and Vector layouts.
+The Qt settings window previews the selected shell palette and accent.
+Apply also updates the running Quickshell panel. Select **Night**, **Light**
+or **Console** for the next unlock prompt. The compositor reads this preference
+even when the panel is disabled.
 
 Other preferences are stored in `$XDG_CONFIG_HOME/tunix-desktop/appearance.conf` or
 `~/.config/tunix-desktop/appearance.conf`. Set `frame_style=classic`, `trace`,
 or `vector` and use `accent=#RRGGBB` for a custom accent. Terminal settings in
-that file use a `terminal.` prefix and override the corresponding [terminal settings](tvvtt.md#fonts-history-and-colors). **Restore Defaults**
+that file use a `terminal.` prefix and override the corresponding [terminal settings](tvvtt.md#fonts-history-and-colors). **Defaults**
 loads the shipped controls so you can review them before applying.
 
 Use `big_terminal=off` to keep a plain background, `shadows=off` to remove
@@ -123,7 +125,7 @@ clipboard protocols.
 | `network` | Address and interface information from the session's network context. Optionally specify an `interface` name. |
 | `user` | The current login name and a tooltip with uptime. |
 | `clock` | Local date and time. Hover for the calendar and scroll to change months. |
-| `custom/appearance` | Open the GTK settings app. |
+| `custom/appearance` | Open the Qt settings app. |
 
 CPU, memory and network sampling run off the GTK thread. The clock's numeric
 format uses the C locale while GTK and TVVT use the account's UTF-8 locale.

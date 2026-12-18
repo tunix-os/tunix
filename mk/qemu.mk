@@ -137,9 +137,11 @@ ROOT_NETWORK_PROFILE = $(if $(and $(filter user,$(QEMU_NETWORK)),$(filter 1,$(QE
 ROOT_DEMO_SSH ?= 0
 ROOT_SSH_OPTION = $(if $(filter 1,$(ROOT_DEMO_SSH)),--demo-sshd)
 ROOT_TVVT_OPTIONS = $(if $(ROOT_TVVT_PANEL),--tvvt-panel "$(ROOT_TVVT_PANEL)") $(if $(filter 1,$(ROOT_TVVT_GPU)),--tvvt-gpu)
+ROOT_TVVT_OPTIONS += $(if $(ROOT_TVVT_CONFIG),--tvvt-config "$(ROOT_TVVT_CONFIG)")
 ROOT_SIZE_MB ?= 16384
 ROOT_FS ?= ext4
-ROOT_OPTIONS ?= rw
+EXT4_ROOT_DEFAULTS := rw,noatime,data=writeback
+ROOT_OPTIONS ?= $(if $(filter ext4,$(ROOT_FS)),$(EXT4_ROOT_DEFAULTS),rw)
 ROOT_SYSTEM_PACKAGES ?=
 ROOT_SYSTEM_EXPORT = $(if $(strip $(ROOT_SYSTEM_PACKAGES)),--system-packages "$(ROOT_SYSTEM_PACKAGES)")
 .PHONY: root-image root-reset root-check root-repair

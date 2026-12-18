@@ -130,7 +130,9 @@ boot with `DEMO_LOGIN_POLICY=graphical` to create a regular administrator.
 Configure idle timeouts in seconds in the environment that starts the desktop.
 Unset timeouts leave manual control. For example, from a local text login run
 `TVVT_BLANK_SECONDS=300 TVVT_LOCK_SECONDS=600 TVVT_LOCK_STYLE=night startwayland`.
-Choose `console`, `night` or `light`. A panel can request a different style
+Choose `console`, `night` or `light`. Without this override, tvvt-wc uses the account’s
+**Appearance → Desktop → Lock screen** setting (Night by default), even without a
+panel. A panel can request a different style
 without seeing credentials. A visible application may inhibit idle actions.
 Manual lock takes precedence.
 
