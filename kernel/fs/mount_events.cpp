@@ -187,7 +187,7 @@ struct Plan {
         if (members) {
             for (unsigned i = 0; i < capacity; ++i) {
                 release(members[i].prepared);
-                release(members[i].retired);
+                release_publication(members[i].retired);
                 members[i].~Member();
             }
             memory::deallocate(members);
@@ -613,7 +613,7 @@ void namespace_retire_backing(Mount& backing) {
         auto* removed = retired;
         retired = removed->retirement_next;
         removed->retirement_next = nullptr;
-        release(removed);
+        release_publication(removed);
     }
 }
 }

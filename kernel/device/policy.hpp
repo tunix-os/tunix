@@ -33,5 +33,9 @@ private:
     Image* image_;
 };
 
+/// Diff consecutive immutable publications. The publisher pins both images
+/// and serializes swaps, but does not hold the device tree spinlock here.
+void notify_names(const Image* previous, const Image& published);
+
 long from_fd(user::Process&, int fd, uintptr_t output);
 }

@@ -2,6 +2,7 @@
   "version": 1,
   "name": "glib",
   "package_version": "2.86.4",
+  "package_revision": 2,
   "source": {
     "kind": "archive",
     "url": "https://download.gnome.org/sources/glib/2.86/glib-2.86.4.tar.xz",
@@ -38,6 +39,7 @@
     "-Dtests=false",
     "-Dbsymbolic_functions=false",
     "-Dlibmount=disabled",
+    "-Dfile_monitor_backend=inotify",
     "-Dxattr=false",
     "-Dman-pages=disabled"
   ],

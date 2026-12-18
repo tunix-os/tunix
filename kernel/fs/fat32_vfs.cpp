@@ -1,3 +1,4 @@
+#include <kernel/fsnotify.hpp>
 #include <kernel/file_pages.hpp>
 #include <kernel/block_observation.hpp>
 #include <kernel/metadata_cache.hpp>
@@ -587,7 +588,7 @@ void uncache(State& s, vfs::Dentry& d, vfs::Path& retired, vfs::Node*& orphan) {
     vfs::unlink_name(s, reinterpret_cast<Dentry&>(d));
     --s.entry_count;
     s.names.remove(d);
-    d.linked = false;
+    __atomic_store_n(&d.linked, false, __ATOMIC_RELEASE);
     retired = vfs::Path::adopt(&d);
     auto& node = cached(*d.node);
     if (!node.disk.linked) {
@@ -831,9 +832,7 @@ long rename(vfs::Dentry& source, vfs::Dentry& destination, const char* name,
     {
         Lock index(s.mutex);
         s.names.remove(source);
-        source.parent = &destination;
-        for (unsigned i = 0; (source.mutable_name[i] = node.name[i]); ++i) {
-        }
+        vfs::fsnotify::move_name(source, destination, node.name);
         s.names.insert(source);
     }
     vfs::release(previous);

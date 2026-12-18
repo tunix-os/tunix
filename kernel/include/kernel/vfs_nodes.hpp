@@ -12,6 +12,7 @@ class Mutex;
 namespace kernel::file_pages { struct Source; }
 namespace kernel::local_socket { struct Socket; }
 namespace kernel::vfs {
+namespace fsnotify { struct Mark; }
 struct Directory;
 struct Filesystem;
 struct Operations;
@@ -56,6 +57,10 @@ struct Mount {
     MountAncestry* ancestry = nullptr; ///< Lazily published before the first scoped view.
     unsigned retained_views = 0; ///< Atomic: published, detached and prepared attachment objects.
     void (*view_retired)() = nullptr; ///< Optional nonblocking reclamation hint; no borrowed arguments.
+    fsnotify::Mark* notification_head = nullptr; ///< Weak backing list for final unmount.
+    uint64_t notification_epoch = 0; ///< Advances on final withdrawal, before republication.
+    uint32_t child_interest = 0; ///< Atomic union of directory interest in ordinary file I/O.
+    uint64_t child_counts[6]{}; ///< Counts by ABI bit ACCESS through OPEN, across all UIDs.
     unsigned published_views = 0, published_roots = 0; ///< Ancestry-protected observation counts.
     unsigned filesystem_options = 0; ///< Effective backend policy, shared by every view.
     void (*publication_changed)(Mount&) = nullptr; ///< Nonblocking observation only; no IO/allocation.
@@ -119,6 +124,7 @@ struct MountView {
     ObjectNode identity_index, cover_index, inode_index, backing_index; ///< Topology-owned.
     MountView *published_previous = nullptr, *published_next = nullptr; ///< Topology order.
     unsigned published_children = 0; ///< Checked under the topology lease.
+    fsnotify::Mark* retired_marks = nullptr; ///< Last view takes the backing list in O(1).
     MountView* retirement_next = nullptr; ///< Private batch link after publication is withdrawn.
     uint64_t propagation = 0; ///< Active group token, ancestry writer protected; cleared on detach.
     bool published_once = false; ///< Ancestry writer protected; never republish a retired view.
@@ -147,6 +153,9 @@ struct Node {
     Directory* children = nullptr;
     uint64_t links = 0; ///< Dynamic count, or explicit immutable alias count; zero uses bootstrap defaults.
     void* fifo_state = nullptr;  ///< Active named pipe; protected by the inode metadata mutex.
+    fsnotify::Mark* marks = nullptr; ///< Protected by the inode notification stripe.
+    uint32_t notify_mask = 0; ///< Atomic interest summary. Zero permits inode cache pruning.
+    bool transient_identity = false; ///< Synthesized per lookup, so no stable inode to watch.
     RecordChannel* record_channel = nullptr; ///< Live contention channel, under the record-lock gate.
     RecordRange* record_head = nullptr; ///< Advisory ranges, protected by the record-lock gate.
     WholeFileLocks* whole_file_locks = nullptr; ///< Inode-local flock ownership and wait state.

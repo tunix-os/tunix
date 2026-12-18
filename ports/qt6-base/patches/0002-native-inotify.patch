@@ -1,0 +1,18 @@
+Use the sys/inotify.h API on Tunix. There is no Linux syscall fallback.
+
+--- a/src/corelib/io/qfilesystemwatcher.cpp
++++ b/src/corelib/io/qfilesystemwatcher.cpp
+@@ -14,3 +14,3 @@
+-#if (defined(Q_OS_LINUX) || defined(Q_OS_QNX)) && QT_CONFIG(inotify)
++#if (defined(Q_OS_LINUX) || defined(Q_OS_QNX) || defined(Q_OS_TUNIX)) && QT_CONFIG(inotify)
+ #define USE_INOTIFY
+ #endif
+--- a/src/corelib/io/qfilesystemwatcher_inotify.cpp
++++ b/src/corelib/io/qfilesystemwatcher_inotify.cpp
+@@ -18,4 +18,6 @@
+ #if defined(Q_OS_LINUX)
+ #include <sys/syscall.h>
++#endif
++#if defined(Q_OS_LINUX) || defined(Q_OS_TUNIX)
+ #include <sys/ioctl.h>
+ #include <unistd.h>

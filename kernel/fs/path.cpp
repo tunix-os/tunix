@@ -1,3 +1,4 @@
+#include <kernel/fsnotify.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/debug.hpp>
 
@@ -88,6 +89,10 @@ void release(Node* node) {
     if (!node->destroy)
         debug::panic("vfs", "bootstrap inode lost its owner");
     auto* mount = node->mount;
+#if !__STDC_HOSTED__
+    if (fsnotify::interested(*node, UINT32_MAX))
+        fsnotify::evict(*node);
+#endif
     node->destroy(node);
     release(mount);
 }

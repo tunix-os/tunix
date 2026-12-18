@@ -2,3 +2,4 @@
 0002-native-unix-interfaces.patch
 0003-eager-module-binding.patch
 0004-unix-credentials.patch
+0005-inotify-overflow.patch

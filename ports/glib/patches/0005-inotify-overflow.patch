@@ -1,0 +1,250 @@
+Keep GIO subscriptions independent when several names share one watch.
+Refresh the affected target after atomic saves, and all subscriptions
+after queue loss. A direct file subscription must not consume a change
+meant for a directory subscriber.
+
+--- a/gio/inotify/inotify-helper.c
++++ b/gio/inotify/inotify-helper.c
+@@ -160,4 +160,10 @@
+   gboolean interesting;
+   GFileMonitorEvent event_flags;
++
++  /* No names can be reconstructed after loss. Ask the subscriber to
++   * refresh the monitored object, including the directory itself. */
++  if (event->mask & IN_Q_OVERFLOW)
++    return g_file_monitor_source_handle_event (sub->user_data, G_FILE_MONITOR_EVENT_CHANGED,
++                                               sub->filename, NULL, NULL, event->timestamp);
+ 
+   event_flags = ih_mask_to_EventFlags (event->mask);
+--- a/gio/inotify/inotify-path.c
++++ b/gio/inotify/inotify-path.c
+@@ -221,18 +221,13 @@
+ }
+ 
+-static void
+-ip_watched_file_start (ip_watched_file_t *file)
+-{
+-  if (file->wd < 0)
+-    {
+-      gint err;
+-
+-      file->wd = _ik_watch (file->path,
+-                            IP_INOTIFY_FILE_MASK,
+-                            &err);
+-
+-      if (file->wd >= 0)
+-        ip_map_wd_file (file->wd, file);
+-    }
++/* A directory and a file subscription can share the same inode number.
++ * Never cancel a watch or replace its mask on behalf of just one alias. */
++static void
++ip_release_watch (const char *path,
++                  gint        wd)
++{
++  if (!g_hash_table_contains (wd_file_hash, GINT_TO_POINTER (wd)) &&
++      !g_hash_table_contains (wd_dir_hash, GINT_TO_POINTER (wd)))
++    _ik_ignore (path, wd);
+ }
+ 
+@@ -242,8 +237,22 @@
+   if (file->wd >= 0)
+     {
+-      _ik_ignore (file->path, file->wd);
+       ip_unmap_wd_file (file->wd, file);
++      ip_release_watch (file->path, file->wd);
+       file->wd = -1;
+     }
++}
++
++static void
++ip_refresh_file (ip_watched_file_t *file)
++{
++  gint wd = _ik_watch (file->path, IP_INOTIFY_FILE_MASK | IN_MASK_ADD, NULL);
++
++  if (wd == file->wd)
++    return;
++
++  ip_watched_file_stop (file);
++  file->wd = wd;
++  if (wd >= 0)
++    ip_map_wd_file (wd, file);
+ }
+ 
+@@ -265,5 +274,5 @@
+     {
+       IP_W ("Trying to add inotify watch ");
+-      wd = _ik_watch (sub->dirname, IP_INOTIFY_DIR_MASK|IN_ONLYDIR, &err);
++      wd = _ik_watch (sub->dirname, IP_INOTIFY_DIR_MASK | IN_ONLYDIR | IN_MASK_ADD, &err);
+       if (wd < 0)
+         {
+@@ -298,5 +307,6 @@
+ 
+       ip_watched_file_add_sub (file, sub);
+-      ip_watched_file_start (file);
++      if (file->wd < 0)
++        ip_refresh_file (file);
+     }
+ 
+@@ -387,6 +397,6 @@
+   if (dir->subs == NULL)
+     {
+-      _ik_ignore (dir->path, dir->wd);
+       ip_unmap_wd_dir (dir->wd, dir);
++      ip_release_watch (dir->path, dir->wd);
+       ip_unmap_path_dir (dir->path, dir);
+       ip_watched_dir_free (dir);
+@@ -439,4 +449,26 @@
+ }
+ 
++/* Refresh once per affected name, regardless of the subscriber count.
++ * A rename over an existing name need not produce a separate DELETE. */
++static void
++ip_refresh_name (ip_watched_dir_t *dir,
++                 ik_event_t       *event)
++{
++  ip_watched_file_t *file;
++
++  if (!event->name || !(event->mask & (IN_CREATE | IN_DELETE | IN_MOVE)) ||
++      g_hash_table_size (dir->files_hash) == 0)
++    return;
++
++  file = g_hash_table_lookup (dir->files_hash, event->name);
++  if (!file)
++    return;
++
++  if (event->mask & (IN_MOVED_FROM | IN_DELETE))
++    ip_watched_file_stop (file);
++  else
++    ip_refresh_file (file);
++}
++
+ static gboolean
+ ip_event_dispatch (GList      *dir_list, 
+@@ -456,4 +488,9 @@
+       ip_watched_dir_t *dir = l->data;
+       
++      ip_refresh_name (dir, event);
++      /* A same-directory move is dispatched only once, via MOVED_FROM. */
++      if (event->pair && event->pair->wd == event->wd)
++        ip_refresh_name (dir, event->pair);
++
+       for (subl = dir->subs; subl; subl = subl->next)
+ 	{
+@@ -477,39 +514,18 @@
+ 	    continue;
+ 	  
+-	  /* If we're also watching the file directly
+-	   * don't report events that will also be
+-	   * reported on the file itself.
+-	   */
+-	  if (sub->hardlinks)
+-	    {
+-	      event->mask &= ~IP_INOTIFY_FILE_MASK;
+-	      if (!event->mask)
+-		continue;
+-	    }
+-	  
+-	  /* FIXME: We might need to synthesize
+-	   * DELETE/UNMOUNT events when
+-	   * the filename doesn't match
+-	   */
+-	  
+-	  interesting |= event_callback (event, sub, FALSE);
+-
+-          if (sub->hardlinks)
++          /* Filter per subscriber. Mutating event->mask here would
++           * suppress events for other monitors of this directory. */
++          if (sub->hardlinks && (event->mask & IP_INOTIFY_FILE_MASK))
+             {
+-              ip_watched_file_t *file;
+-
+-              file = g_hash_table_lookup (dir->files_hash, sub->filename);
+-
+-              if (file != NULL)
+-                {
+-                  if (event->mask & (IN_MOVED_FROM | IN_DELETE))
+-                    ip_watched_file_stop (file);
+-
+-                  if (event->mask & (IN_MOVED_TO | IN_CREATE))
+-                    ip_watched_file_start (file);
+-                }
++              ip_watched_file_t *file = g_hash_table_lookup (dir->files_hash, sub->filename);
++              if (file && file->wd >= 0)
++                continue;
+             }
+-        }
+-    }
++          interesting |= event_callback (event, sub, FALSE);
++        }
++    }
++
++  if (event->name)
++    return interesting;
+ 
+   for (l = file_list; l; l = l->next)
+@@ -529,4 +545,45 @@
+ }
+ 
++/* Runs under inotify_lock. Revalidate names, including direct hard-link
++ * watches. Do not churn surviving descriptors: removing every watch creates
++ * another burst of IN_IGNORED records and can overflow the queue again. */
++static void
++ip_resync (ik_event_t *event)
++{
++  GList *dirs = g_hash_table_get_values (path_dir_hash);
++
++  for (GList *l = dirs; l; l = l->next)
++    {
++      ip_watched_dir_t *dir = l->data;
++      gint wd = _ik_watch (dir->path, IP_INOTIFY_DIR_MASK | IN_ONLYDIR | IN_MASK_ADD, NULL);
++      GHashTableIter iter;
++      gpointer value;
++
++      if (wd != dir->wd)
++        {
++          ip_unmap_wd_dir (dir->wd, dir);
++          ip_release_watch (dir->path, dir->wd);
++          if (wd >= 0)
++            {
++              dir->wd = wd;
++              ip_map_wd_dir (wd, dir);
++            }
++        }
++
++      if (wd >= 0)
++        {
++          g_hash_table_iter_init (&iter, dir->files_hash);
++          while (g_hash_table_iter_next (&iter, NULL, &value))
++            ip_refresh_file (value);
++        }
++      for (GList *sub = dir->subs; sub; sub = sub->next)
++        event_callback (event, sub->data, FALSE);
++      if (wd < 0)
++        ip_wd_delete (dir, NULL);
++    }
++
++  g_list_free (dirs);
++}
++
+ static gboolean
+ ip_event_callback (ik_event_t *event)
+@@ -536,8 +593,8 @@
+   GList *file_list = NULL;
+ 
+-  /* We can ignore the IGNORED events. Likewise, if the event queue overflowed,
+-   * there is not much we can do to recover. */
+   if (event->mask & (IN_IGNORED | IN_Q_OVERFLOW))
+     {
++      if (event->mask & IN_Q_OVERFLOW)
++        ip_resync (event);
+       _ik_event_free (event);
+       return TRUE;
+@@ -572,4 +629,8 @@
+       /* Unmap all directories attached to this wd */
+       ip_unmap_wd (event->wd);
++      /* MOVE_SELF leaves an inode watch behind even after the directory
++       * subscription has gone back to the missing-path list. */
++      if (event->mask & IN_MOVE_SELF)
++        ip_release_watch (NULL, event->wd);
+     }
+   

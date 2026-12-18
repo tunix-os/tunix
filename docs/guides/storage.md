@@ -11,6 +11,7 @@ backing.
 - @subpage md_docs_2mount-namespaces "Process mount namespaces"
 - @subpage storage_capabilities "Scoped storage authority"
 - @subpage md_docs_2userspace-io "Userspace file I/O and mount views"
+- @subpage filesystem_notifications "File and directory notifications"
 
 ## From a file to a block request
 

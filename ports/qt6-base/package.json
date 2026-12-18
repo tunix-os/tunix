@@ -2,6 +2,7 @@
   "version": 1,
   "name": "qt6-base",
   "package_version": "6.11.3",
+  "package_revision": 2,
   "source": {
     "kind": "archive",
     "url": "https://download.qt.io/official_releases/qt/6.11/6.11.3/submodules/qtbase-everywhere-src-6.11.3.tar.xz",
@@ -65,6 +66,7 @@
     "-DFEATURE_printsupport=OFF",
     "-DFEATURE_icu=OFF",
     "-DFEATURE_glib=OFF",
+    "-DFEATURE_inotify=ON",
     "-DFEATURE_xcb=OFF",
     "-DFEATURE_vulkan=OFF",
     "-DFEATURE_eglfs=OFF",

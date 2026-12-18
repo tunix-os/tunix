@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
@@ -145,6 +146,39 @@ void denial(int disk) {
 }
 
 void policy(tunix_device_list& list) {
+    // The native journal observes reload attempts. Inotify follows only
+    // visible devfs names of successfully published generations.
+    const auto aliases = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    const auto wd = inotify_add_watch(aliases, "/dev/by-name", IN_CREATE | IN_DELETE);
+    check(wd > 0, "devfs alias directory watch");
+    auto alias_events = [&](bool applying) {
+        // The fixture replaces system-disk with primary and redirects
+        // ethernet to a hidden, ambiguous name. root-volume stays visible.
+        unsigned seen = 0;
+        while (seen != 7) {
+            pollfd p{aliases, POLLIN, 0};
+            check(poll(&p, 1, 1000) == 1 && (p.revents & POLLIN), "devfs alias poll");
+            alignas(inotify_event) unsigned char bytes[sizeof(inotify_event) + 256];
+            const auto size = read(aliases, bytes, sizeof(bytes));
+            check(size > 0, "devfs alias read");
+            for (size_t at = 0; at < size_t(size);) {
+                auto* event = reinterpret_cast<inotify_event*>(bytes + at);
+                at += sizeof(*event);
+                check(at <= size_t(size) && event->wd == wd && event->len &&
+                          event->len <= size_t(size) - at,
+                      "devfs alias record");
+                unsigned bit = !strcmp(event->name, "primary")       ? 1
+                               : !strcmp(event->name, "system-disk") ? 2
+                               : !strcmp(event->name, "ethernet")    ? 4
+                                                                     : 0;
+                check(bit && !(seen & bit) &&
+                          event->mask == ((applying == (bit == 1)) ? IN_CREATE : IN_DELETE),
+                      "published alias change");
+                seen |= bit;
+                at += event->len;
+            }
+        }
+    };
     const auto watcher = tunix_device_watch(TU_DEV_MASK(TU_DEV_POLICY), O_NONBLOCK);
     const auto filtered = tunix_device_watch(TU_DEV_MASK(TU_DEV_PCI), O_NONBLOCK);
     check(watcher >= 0 && filtered >= 0 && fcntl(watcher, F_GETFD) & FD_CLOEXEC,
@@ -156,6 +190,7 @@ void policy(tunix_device_list& list) {
     check(read(watcher, &event, sizeof(event)) < 0 && errno == EAGAIN, "initial EAGAIN");
     rule("kind=disk transport=ahci alias=primary\nkind=pci alias=ambiguous\n");
     check(!tunix_device_reload(), "successful reload");
+    alias_events(true);
     struct stat info;
     check(!stat("/dev/by-name/primary", &info) && S_ISBLK(info.st_mode), "alias publication");
     check(lstat("/dev/by-name/ambiguous", &info) < 0 && errno == ENOENT, "ambiguous rule");
@@ -166,11 +201,15 @@ void policy(tunix_device_list& list) {
           "fault preserved event");
     rule("kind=disk alias=broken\nkind=pci run=true\n");
     check(tunix_device_reload() < 0 && errno == EINVAL, "invalid rule refusal");
+    pollfd names{aliases, POLLIN, 0};
+    check(poll(&names, 1, 0) == 0, "no devfs event for failed reload");
     check(!stat("/dev/by-name/primary", &info) && lstat("/dev/by-name/broken", &info) < 0 &&
               errno == ENOENT,
           "atomic rollback");
     rule("");
     check(!tunix_device_reload(), "restore policy");
+    alias_events(false);
+    close(aliases);
     check(lstat("/dev/by-name/primary", &info) < 0 && errno == ENOENT, "remove old alias");
     // Leave this reader stalled through real events. An unrelated PCI watcher
     // must see neither a reload nor overflow while the old cursor is lapped.

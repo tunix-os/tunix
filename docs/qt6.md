@@ -65,6 +65,7 @@ version constraints.
 | --- | --- |
 | Workers and deadlines | QThread uses native pthreads. Worker counts observe affinity. QMutex and QSemaphore use [adaptive waits](pthread-runtime.md) on aligned private words. Short waits use libc's qualified CPU policy, then park on a futex. Deadlines use `CLOCK_MONOTONIC`. |
 | Event delivery | Each Unix event dispatcher combines read, write and exception watches per descriptor in one epoll set, including the wake pipe. If subscription fails, the whole set falls back to poll. Nested dispatch that excludes socket notifiers waits on the pipe only. |
+| Files and directories | QFileSystemWatcher subscribes to [inotify](fsnotify.md) through QSocketNotifier. It tracks hard-link names independently and rechecks watched paths after queue loss. |
 | Child processes and plugins | QProcess uses COW fork, pipes and exec. QLibrary requests eager binding. Both startup and runtime loading use [checked SysV symbol lookup](runtime-loader.md#interpreter-search-and-symbol-publication). |
 | IPC | QLocalSocket and QLocalServer use pathname Unix sockets. The panel attaches to the compositor's private Wayland connection once. Applications inherit the public display name. |
 | Network | QHostInfo uses the libc resolver. TCP, UDP and OpenSSL use libc sockets backed by `network-srv`. QNetworkInterface reads attachment-qualified IPv4 and IPv6 snapshots through inspect-only descriptors. |

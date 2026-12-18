@@ -31,6 +31,9 @@ help:
 	  'make demo PORTS="bash"    Add selected packages to the fresh root' \
 	  'make live-usb         Build a standalone UEFI USB image with the demo userland' \
 	  'make test-sdk[-uefi]   Test SDK programs, shared libc and plugins in Tunix' \
+	  'make test-inotify[-uefi]   Check file notifications, inotify-tools, GIO and Qt' \
+	  'make test-inotify-linux    Run the common file notification suite on Linux' \
+	  'make benchmark-inotify[-linux]  Measure VFS overhead, queue drains and wake latency' \
 	  'make test-userland-tools[-uefi]  Test native archive/compression/text tools' \
 	  'make benchmark-userland        Time codecs/timers with verified VM placement' \
 	  'make benchmark-tvvt-interactive  Measure desktop keyboard-to-pixel latency under CPU load' \

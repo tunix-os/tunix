@@ -4,6 +4,10 @@
 namespace kernel::vfs {
 struct MountNamespace;
 
+/// Consume a publication pin returned by remove/drain outside the topology
+/// transaction. Drains any watches detached with the last published view.
+void release_publication(MountView*);
+
 // Attachment index for one namespace. This layer owns publication pins, not
 // filesystem contents. It deliberately has no allocator or backend callbacks.
 // MountNamespace supplies its local topology lock. NamespaceRead pins selected

@@ -292,6 +292,14 @@ Package ownership records mark this index as generated. Ordinary file/mode
 collisions remain errors; root-image staging copies the assembled index normally.
 Install `install-info` on the build host when selecting ports with Info manuals.
 
+### Filesystem monitoring
+
+The guest's [inotify](fsnotify.md) API ships in libc. The `inotify-tools`
+recipe packages `inotifywait`, `inotifywatch`, `libinotifytools0` and
+`libinotifytools0-dev` from the C++ 4.25.9.0 release. The tools read limits
+through Tunix sysctls. Qt Core and GIO use libc directly. Run
+`make -j32 test-inotify` for a native test of all three consumers.
+
 ### Mesa development packages
 
 Mesa 26.3.1 builds with host Meson, Ninja 1.13 or newer, Bison, Flex, and

@@ -1,6 +1,8 @@
 #pragma once
 #include <tunix.h>
+#include <tunix/ioctl.h>
 
+#define FIONREAD TU_FIONREAD
 #define TIOCSCTTY TU_TIOCSCTTY
 #define TIOCGPGRP TU_TIOCGPGRP
 #define TIOCSPGRP TU_TIOCSPGRP

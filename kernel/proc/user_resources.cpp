@@ -15,6 +15,7 @@ struct UserAccount {
     uint64_t queued_signals = 0;
     uint64_t message_queue_bytes = 0;
     uint64_t pipe_pages = 0;
+    unsigned inotify_instances = 0, inotify_watches = 0;
     task_resource::Ticket charge;
 };
 
@@ -297,6 +298,49 @@ void release_signal(UserAccount* account) {
         --account->queued_signals;
     }
     put_account(account);
+}
+
+long reserve_inotify(uint32_t uid, UserAccount*& owner) {
+    auto* account = get_account(uid);
+    if (!account)
+        return -TU_ENOMEM;
+    {
+        LockedIrq lock(account->lock);
+        if (account->inotify_instances < tuning::get(tuning::inotify_max_instances)) {
+            ++account->inotify_instances;
+            owner = account;
+            tuning::notification_metric(tuning::inotify_instances);
+            return 0;
+        }
+    }
+    put_account(account);
+    return -TU_EMFILE;
+}
+
+void release_inotify(UserAccount& account) {
+    {
+        LockedIrq lock(account.lock);
+        if (!account.inotify_instances--)
+            debug::panic("inotify", "instance charge underflow");
+    }
+    tuning::notification_metric(tuning::inotify_instances, -1);
+    put_account(&account);
+}
+
+bool reserve_watch(UserAccount& account) {
+    LockedIrq lock(account.lock);
+    if (account.inotify_watches >= tuning::get(tuning::inotify_max_watches))
+        return false;
+    ++account.inotify_watches;
+    tuning::notification_metric(tuning::inotify_watches);
+    return true;
+}
+
+void release_watch(UserAccount& account) {
+    LockedIrq lock(account.lock);
+    if (!account.inotify_watches--)
+        debug::panic("inotify", "watch charge underflow");
+    tuning::notification_metric(tuning::inotify_watches, -1);
 }
 
 long reserve_message_queue(Process& process, size_t bytes, UserAccount*& reservation) {

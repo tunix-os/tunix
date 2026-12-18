@@ -17,6 +17,11 @@ supervisors and their private connection directories.
 | Partition parser | Validated extents and layout revision, filesystem and partition identifiers | Names are hints. Recheck current layout and obtain a [storage grant](storage-capabilities.md) for data. |
 | VFS | Device nodes and relative links in the existing devfs mount | Directory reachability follows the caller's mount namespace. Static console, PTY and descriptor aliases keep their own lifetimes. |
 
+Watch a devfs directory with [inotify](fsnotify.md) to refresh a list of
+visible names after policy publication. Use the device journal for hardware
+lifetimes and driver decisions. A name can disappear and later identify a
+different device.
+
 Use the [hardware queries](hardware-observation.md) for subsystem-specific
 details. Their generation counters belong to distinct registries. Joining those
 counters alone cannot close the race between enumeration and subscribing for

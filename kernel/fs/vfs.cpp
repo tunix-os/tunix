@@ -13,6 +13,7 @@ extern "C" const unsigned char tunix_observeso_start[], tunix_observeso_end[];
 #include <kernel/block_observation.hpp>
 #include <kernel/service_bindings.hpp>
 #include <kernel/vfs.hpp>
+#include <kernel/fsnotify.hpp>
 #include <kernel/vfs_nodes.hpp>
 #include <kernel/vfs_namespace.hpp>
 #include <kernel/vfs_mutation.hpp>
@@ -354,6 +355,7 @@ constexpr uint64_t fd_inode(unsigned slot) {
 void initialize_fd_name(SlotName& alias, unsigned slot) {
     format_fd_name(slot, alias.name);
     alias.node = {&dev_mount, fd_inode(slot), TU_S_IFCHR | 0666, slot, nullptr, 0, &directory_ops};
+    alias.node.transient_identity = true; // Slot names are process-relative and reusable.
     alias.entry = {alias.name, &dentries[fd_directory], &alias.node};
 }
 
@@ -648,6 +650,14 @@ long install(Files& files, File* file, bool cloexec, uint64_t rights = TU_RIGHT_
 }
 }
 
+static constexpr unsigned device_slot(devtree::Directory dir) {
+    return dir == devtree::Directory::root ? 2 : device_directories + unsigned(dir) - 1;
+}
+
+Node& device_directory_node(devtree::Directory dir) {
+    return nodes[device_slot(dir)];
+}
+
 bool initialize() {
     if (initialized)
         return false;
@@ -686,9 +696,8 @@ bool initialize() {
     directory_node(fd_directory, "fd", 2, dev_mount, 11000);
     using Dir = devtree::Directory;
     auto device_dir = [&](Dir dir, const char* name, Dir parent = Dir::root) {
-        const unsigned slot = device_directories + unsigned(dir) - 1;
-        const unsigned parent_slot = parent == Dir::root ? 2 : device_directories + unsigned(parent) - 1;
-        directory_node(slot, name, parent_slot, dev_mount, 11100 + unsigned(dir));
+        directory_node(device_slot(dir), name, device_slot(parent), dev_mount,
+                       11100 + unsigned(dir));
     };
     device_dir(Dir::pci, "pci");
     device_dir(Dir::usb, "usb");
@@ -1130,13 +1139,22 @@ long path(const Path& node, char* output, size_t capacity, MountNamespace* space
 
 long image(const Path& base, const char* name, Image& output,
            const security::Credentials* credentials, bool secure, MountNamespace* space) {
-    NamespaceRead topology(space, base);
     Path entry;
-    const auto error = resolve_locked(base, name, entry, credentials, false, true, nullptr, nullptr,
-                                      secure, space);
-    if (error)
-        return error;
-    return executable_image(entry, output, credentials);
+    {
+        NamespaceRead topology(space, base);
+        if (auto error = resolve_locked(base, name, entry, credentials, false, true, nullptr,
+                                        nullptr, secure, space))
+            return error;
+        if (auto error = executable_image(entry, output, credentials))
+            return error;
+    }
+    // An executable or interpreter lookup reads through a transient pathname
+    // lease. The VM keeps an immutable image, possibly shared across execs.
+    // Later faults and eviction of that image are not new file operations.
+    fsnotify::location(entry, TU_IN_OPEN);
+    fsnotify::location(entry, TU_IN_ACCESS);
+    fsnotify::location(entry, TU_IN_CLOSE_NOWRITE);
+    return 0;
 }
 
 // Resolve every component in the supervisor's own namespace using the secure
@@ -1182,7 +1200,10 @@ long executable_image(const File& file, Image& output,
         return -TU_ENOTSUP; // This descriptor reads a snapshot, not the current inode bytes.
     if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_WRONLY)
         return -TU_EBADF;
-    return executable_image(file.entry, output, credentials);
+    const auto error = executable_image(file.entry, output, credentials);
+    if (!error)
+        fsnotify::location(file.entry, TU_IN_ACCESS);
+    return error;
 }
 
 void stat(const Node& node, tunix_stat& output) {
@@ -1291,6 +1312,9 @@ void put(File* file) {
     if (__atomic_sub_fetch(&file->references, 1u, __ATOMIC_ACQ_REL)) {
         return;
     }
+    if (file->notify_close)
+        fsnotify::location(file->entry, (file->flags & TU_O_ACCMODE) == TU_O_RDONLY
+                                         ? TU_IN_CLOSE_NOWRITE : TU_IN_CLOSE_WRITE);
     if (file->operations->release)
         file->operations->release(*file);
     file->~File();
@@ -1616,7 +1640,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     const security::Credentials trusted{};
     const auto& authority = credentials ? *credentials : trusted;
     int alias = -1;
-    bool retry_creation = false;
+    bool retry_creation = false, truncated = false;
     auto prepare = [&](bool allow_create) -> long {
         Path node, parent;
         char leaf[TU_NAME_MAX + 1];
@@ -1687,6 +1711,7 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
             FileSizeLimit limit;
             if (auto error = truncate(*file, 0, limit))
                 return error;
+            truncated = true;
         }
         if (flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE)) {
             auto* owned = make<Image>();
@@ -1737,6 +1762,14 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     const auto fd = reservation.slots()[0];
     const uint64_t rights = exec_only ? TU_RIGHT_EXEC | TU_RIGHT_STAT | TU_RIGHT_TRANSFER :
                                       TU_RIGHT_ALL;
+    // This is a fresh description and an exclusively reserved slot. Publish
+    // OPEN before another thread can use it, after every fallible open step.
+    if (!error) {
+        file->notify_close = true;
+        fsnotify::location(file->entry, TU_IN_OPEN);
+        if (truncated)
+            fsnotify::location(file->entry, TU_IN_MODIFY);
+    }
     Descriptor description{file, rights, bool(flags & TU_O_CLOEXEC)};
     if (!error && !commit_descriptors(files, reservation, &description))
         error = -TU_EIO;
@@ -1991,7 +2024,11 @@ long read(File& file, Transfer& transfer, size_t bytes) {
         return -TU_EINVAL;
     if (!bytes)
         return 0;
-    return file.operations->read ? file.operations->read(file, transfer, bytes) : -TU_EINVAL;
+    const auto result =
+        file.operations->read ? file.operations->read(file, transfer, bytes) : -TU_EINVAL;
+    if (result > 0)
+        fsnotify::location(file.entry, TU_IN_ACCESS);
+    return result;
 }
 
 long write(File& file, Transfer& transfer, size_t bytes) {
@@ -2004,7 +2041,11 @@ long write(File& file, Transfer& transfer, size_t bytes) {
         return -TU_EINVAL;
     if (!bytes && !file.operations->write_empty)
         return 0;
-    return file.operations->write ? file.operations->write(file, transfer, bytes) : -TU_EROFS;
+    const auto result =
+        file.operations->write ? file.operations->write(file, transfer, bytes) : -TU_EROFS;
+    if (result > 0)
+        fsnotify::location(file.entry, TU_IN_MODIFY);
+    return result;
 }
 
 long ioctl(File& file, uint64_t command, Transfer& transfer, uint64_t value) {
@@ -2104,7 +2145,7 @@ long seek(File& file, int64_t offset, int origin) {
     return valid ? position : -TU_EINVAL;
 }
 
-long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space) {
+static long read_entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space) {
     if (!file.node || !directory(*file.node))
         return -TU_ENOTDIR;
     if (bytes < sizeof(tunix_dirent))
@@ -2173,5 +2214,12 @@ long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space
     }
     position_end(file, position);
     return long(done);
+}
+
+long entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space) {
+    const auto result = read_entries(file, transfer, bytes, space);
+    if (result >= 0)
+        fsnotify::location(file.entry, TU_IN_ACCESS);
+    return result;
 }
 }

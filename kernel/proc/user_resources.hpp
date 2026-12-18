@@ -63,6 +63,11 @@ void retire_cpu_limit(Process&);
 uint64_t file_size_limit(const Process&);
 UserAccount* admit_signal(Process& receiver);
 void release_signal(UserAccount*);
+/// A live instance retains the creator's UID ledger across fork, exec and credential changes.
+long reserve_inotify(uint32_t uid, UserAccount*& owner);
+void release_inotify(UserAccount&);
+bool reserve_watch(UserAccount&);
+void release_watch(UserAccount&);
 long reserve_message_queue(Process&, size_t bytes, UserAccount*&);
 void release_message_queue(UserAccount&, size_t bytes);
 long reserve_pipe_pages(uint32_t uid, bool privileged, unsigned& pages, UserAccount*&);

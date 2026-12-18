@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "name": "inotify-probe",
+  "package_version": "1",
+  "source": {
+    "kind": "local",
+    "path": "tests/inotify"
+  },
+  "build_system": "cmake-ninja",
+  "qt_host_tools": "qt6-base",
+  "cxx": true,
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "pkg-config"
+  ],
+  "build_dependencies": [
+    "qt6-base-dev=6.11.3",
+    "libglib2.0-dev=2.86.4",
+    "libinotifytools0-dev"
+  ],
+  "runtime_dependencies": [
+    "libqt6core6t64=6.11.3",
+    "libglib2.0-0t64=2.86.4",
+    "inotify-tools",
+    "libinotifytools0"
+  ],
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_C_FLAGS=-D_GNU_SOURCE",
+    "-DCMAKE_SKIP_RPATH=ON"
+  ],
+  "install_files": [
+    {
+      "from": "inotify-bench",
+      "to": "usr/bin/inotify-bench",
+      "mode": "755"
+    },
+    {
+      "from": "inotify-probe",
+      "to": "usr/bin/inotify-probe",
+      "mode": "755"
+    },
+    {
+      "from": "inotify-toolkit",
+      "to": "usr/bin/inotify-toolkit",
+      "mode": "755"
+    }
+  ]
+}

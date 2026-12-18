@@ -6,6 +6,7 @@ DEMO_PORTS := coreutils zlib1g-dev bzip2 libbz2-dev xz-utils liblzma-dev gzip ta
 DEMO_PORTS += tzdata openssh tunix-compositor tunix-desktop waybar tvvt-shell tunix-appearance libpng-dev libfreetype-dev
 DEMO_PORTS += autoconf automake bison libbison-dev flex libfl-dev libtool libltdl-dev m4 patch perl pkgconf texinfo
 DEMO_PORTS += libgmp-dev libarchive-dev libsolv-dev libmpc-dev libmpfr-dev sqlite3 libsqlite3-dev zstd libcrypt-dev
+DEMO_PORTS += inotify-tools libinotifytools0-dev
 DEMO_PORTS += chocolate-doom dbus dbus-user-session libdbus-1-dev udisks2 libudev-dev
 # Repackage saved guest-built tools when the demo uses a different LTO profile.
 export GNU_NATIVE_BUILD ?= $(abspath build)

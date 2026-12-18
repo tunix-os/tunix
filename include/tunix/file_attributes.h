@@ -1,5 +1,9 @@
 #pragma once
 
+/** Truncate a regular file by pathname. Arguments are a NUL-terminated
+ * pathname and the new length in bytes. No descriptor is installed. */
+#define TU_TRUNCATE 76
+
 /** Linux x86-64 ioctl numbers. These commands exchange a single uint32_t
  * even though their historical encoding includes sizeof(long). GET requires
  * IOCTL and STAT. SET requires IOCTL and METADATA plus inode ownership. */

@@ -2,6 +2,7 @@
 #include <kernel/storage_profile.hpp>
 #endif
 #include <kernel/vfs_mutation.hpp>
+#include <kernel/fsnotify.hpp>
 #include <kernel/file_extents.hpp>
 
 namespace kernel::vfs {
@@ -99,8 +100,12 @@ long create_node_locked(const Path& parent, const char* name, uint32_t mode, uns
         return -TU_ENOTSUP;
     const auto error = parent->node->mount->filesystem->mutations->create(
         *parent, name, mode, credentials.user.effective, gid, mask, target, out);
-    if (!error && parent.view())
-        out = parent.within(out.get());
+    if (!error) {
+        if (parent.view())
+            out = parent.within(out.get());
+        fsnotify::child(*parent->node, out->name,
+                        TU_IN_CREATE | (directory(*out) ? TU_IN_ISDIR : 0));
+    }
     return error;
 }
 
@@ -144,7 +149,20 @@ long remove_at(const Path& base, const char* name, bool directory,
     if (auto error = removable(p, victim, credentials))
         return error;
     auto operation = p->node->mount->filesystem->mutations->remove;
-    return operation ? operation(*p, *victim, directory) : -TU_ENOTSUP;
+    if (!operation)
+        return -TU_ENOTSUP;
+    if (auto error = operation(*p, *victim, directory))
+        return error;
+    if (!directory)
+        fsnotify::inode(*victim->node, TU_IN_ATTRIB);
+    // Preserve the canonical directory spelling even for folded FAT lookups.
+    if (fsnotify::interested(*p->node, TU_IN_DELETE)) {
+        for (unsigned i = 0; (leaf[i] = victim->name[i]); ++i) {
+        }
+        victim.reset(); // Final unlink can publish DELETE_SELF before the parent event.
+        fsnotify::child(*p->node, leaf, TU_IN_DELETE | (directory ? TU_IN_ISDIR : 0));
+    }
+    return 0;
 }
 
 long link_at(const Path& base, const char* name, const Path& new_base, const char* new_name,
@@ -179,7 +197,13 @@ long link_at(const Path& base, const char* name, const Path& new_base, const cha
         ((status.st_mode & 06000) || !permitted(*source->node, credentials, 6)))
         return -TU_EPERM;
     const auto operation = p->node->mount->filesystem->mutations->link;
-    return operation ? operation(*p, leaf, *source->node, made) : -TU_ENOTSUP;
+    if (!operation)
+        return -TU_ENOTSUP;
+    if (auto error = operation(*p, leaf, *source->node, made))
+        return error;
+    fsnotify::inode(*source->node, TU_IN_ATTRIB);
+    fsnotify::child(*p->node, made->name, TU_IN_CREATE);
+    return 0;
 }
 
 long rename_at(const Path& base, const char* name, const Path& new_base, const char* new_name,
@@ -213,11 +237,27 @@ long rename_at(const Path& base, const char* name, const Path& new_base, const c
         if (auto error = removable(to, victim, credentials))
             return error;
     auto operation = from->node->mount->filesystem->mutations->rename;
-    return operation ? operation(*source, *to, new_leaf, victim.get()) : -TU_ENOTSUP;
+    if (!operation)
+        return -TU_ENOTSUP;
+    // The backend edits the retained dentry in place. Save its old alias before
+    // commit and distinguish no-op hard-link renames from case-only moves.
+    for (unsigned i = 0; (old_leaf[i] = source->name[i]); ++i) {
+    }
+    if (auto error = operation(*source, *to, new_leaf, victim.get()))
+        return error;
+    if (victim && victim->node == source->node) {
+        size_t i = 0;
+        while (old_leaf[i] && old_leaf[i] == source->name[i])
+            ++i;
+        if (old_leaf[i] == source->name[i])
+            return 0;
+    }
+    fsnotify::moved(*from->node, old_leaf, *to->node, *source, victim.get());
+    return 0;
 }
 
-long attributes_node(Node& node, const Attributes& value,
-                     const security::Credentials& credentials) {
+long attributes_node(Node& node, const Attributes& value, const security::Credentials& credentials,
+                     const Path& alias) {
     if (node.mount->read_only || !node.mount->filesystem->mutations)
         return -TU_EROFS;
     tunix_stat status;
@@ -238,7 +278,21 @@ long attributes_node(Node& node, const Attributes& value,
             requested.mode &= ~02000u;
     }
     const auto operation = node.mount->filesystem->mutations->attributes;
-    return operation ? operation(node, requested) : -TU_ENOTSUP;
+    if (!operation)
+        return -TU_ENOTSUP;
+    if (auto error = operation(node, requested))
+        return error;
+    // Linux reports an isolated atime or mtime change as access or modify.
+    uint32_t event = TU_IN_ATTRIB;
+    if (value.fields & Attributes::atime_omit)
+        event = TU_IN_MODIFY;
+    if (value.fields & Attributes::mtime_omit)
+        event = TU_IN_ACCESS;
+    if (alias && alias->node == &node)
+        fsnotify::location(alias, event);
+    else
+        fsnotify::inode(node, event);
+    return 0;
 }
 
 long attributes_at(const Path& base, const char* name, const Attributes& value,
@@ -251,7 +305,42 @@ long attributes_at(const Path& base, const char* name, const Attributes& value,
         return error;
     if (mount_restrictions(node) & mount_readonly)
         return -TU_EROFS;
-    return attributes_node(*node->node, value, credentials);
+    return attributes_node(*node->node, value, credentials, node);
+}
+
+long truncate_path(const Path& base, const char* name, uint64_t size,
+                   const security::Credentials& credentials, MountNamespace* space,
+                   FileSizeLimit& limit) {
+    // Keep lookup, permission checks and writer admission together as in
+    // open(2). The private description then pins both the path and writer
+    // lease while truncation runs without holding namespace locks.
+    File file;
+    {
+        NamespaceRead topology(space, base);
+        if (auto error = resolve_locked(base, name, file.entry, &credentials, false, true, nullptr,
+                                        nullptr, false, space))
+            return error;
+        file.node = file.entry->node;
+        if (directory(*file.node))
+            return -TU_EISDIR;
+        if ((file.node->mode & TU_S_IFMT) != TU_S_IFREG)
+            return -TU_EINVAL; // In particular, never wait for a FIFO reader.
+        file.operations = file.node->operations;
+        if ((mount_restrictions(file.entry) & mount_readonly) || !file.operations->truncate)
+            return -TU_EROFS;
+        if (!permitted(*file.node, credentials, 2))
+            return -TU_EACCES;
+        file.flags = TU_O_WRONLY;
+        if (file.operations->open)
+            if (auto error = file.operations->open(file, file.flags))
+                return error;
+    }
+    const auto error = truncate(file, size, limit);
+    if (file.operations->release)
+        file.operations->release(file);
+    if (!error)
+        fsnotify::location(file.entry, TU_IN_MODIFY);
+    return error;
 }
 
 long truncate(File& file, uint64_t size, FileSizeLimit& limit) {
@@ -263,7 +352,12 @@ long truncate(File& file, uint64_t size, FileSizeLimit& limit) {
         return -TU_EINVAL;
     if (mount_restrictions(file.entry) & mount_readonly)
         return -TU_EROFS;
-    return file.operations->truncate ? file.operations->truncate(file, size, limit) : -TU_EROFS;
+    const auto error =
+        file.operations->truncate ? file.operations->truncate(file, size, limit) : -TU_EROFS;
+    // Open with O_TRUNC emits its own ordered OPEN, MODIFY pair.
+    if (!error && file.notify_close)
+        fsnotify::location(file.entry, TU_IN_MODIFY);
+    return error;
 }
 
 long allocate(File& file, int64_t offset, int64_t length, FileSizeLimit& limit, unsigned mode) {
@@ -288,8 +382,12 @@ long allocate(File& file, int64_t offset, int64_t length, FileSizeLimit& limit, 
         return -TU_ENODEV;
     if (mount_restrictions(file.entry) & mount_readonly)
         return -TU_EROFS;
-    return file.operations->allocate ? file.operations->allocate(file, offset, length, limit, mode)
-                                     : -TU_ENOTSUP;
+    const auto error = file.operations->allocate
+                           ? file.operations->allocate(file, offset, length, limit, mode)
+                           : -TU_ENOTSUP;
+    if (!error)
+        fsnotify::location(file.entry, TU_IN_MODIFY);
+    return error;
 }
 
 // Linux fs/ioctl.c limits the user array to UINT_MAX bytes. Keep the
@@ -376,7 +474,10 @@ long positioned(File& file, Transfer& transfer, size_t size, uint64_t offset, bo
     if (!size)
         return 0;
     auto operation = writing ? file.operations->write_at : file.operations->read_at;
-    return operation ? operation(file, transfer, size, offset) : -TU_ENOTSUP;
+    const auto result = operation ? operation(file, transfer, size, offset) : -TU_ENOTSUP;
+    if (result > 0)
+        fsnotify::location(file.entry, writing ? TU_IN_MODIFY : TU_IN_ACCESS);
+    return result;
 }
 
 long append_positioned(File& file, Transfer& transfer, size_t size) {
@@ -389,6 +490,9 @@ long append_positioned(File& file, Transfer& transfer, size_t size) {
     if (!size)
         return 0;
     auto operation = file.operations->append_at_end;
-    return operation ? operation(file, transfer, size) : -TU_ENOTSUP;
+    const auto result = operation ? operation(file, transfer, size) : -TU_ENOTSUP;
+    if (result > 0)
+        fsnotify::location(file.entry, TU_IN_MODIFY);
+    return result;
 }
 }

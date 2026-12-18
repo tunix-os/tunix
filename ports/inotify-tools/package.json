@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "name": "inotify-tools",
+  "package_version": "4.25.9.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://deb.debian.org/debian/pool/main/i/inotify-tools/inotify-tools_4.25.9.0.orig.tar.gz",
+    "sha256": "d33a4fd24c72c2d08893f129d724adf725b93dae96c359e4f4e9f32573cc853b"
+  },
+  "host_tools": ["make", "patch", "sed"],
+  "build_system": "make",
+  "cxx": true,
+  "cflags": ["-O2"],
+  "build_dependencies": ["libm-dev"],
+  "install_files": [
+    {"from": "inotifywait", "to": "usr/bin/inotifywait", "mode": "755"},
+    {"from": "inotifywatch", "to": "usr/bin/inotifywatch", "mode": "755"},
+    {"from": "inotifywait.1", "to": "usr/share/man/man1/inotifywait.1"},
+    {"from": "inotifywatch.1", "to": "usr/share/man/man1/inotifywatch.1"},
+    {"from": "libinotifytools.so.0", "to": "usr/lib/libinotifytools.so.0", "mode": "755"},
+    {"from": "libinotifytools/src/inotifytools/inotify.h", "to": "usr/include/inotifytools/inotify.h"},
+    {"from": "libinotifytools/src/inotifytools/inotifytools.h", "to": "usr/include/inotifytools/inotifytools.h"},
+    {"from": "COPYING", "to": "usr/share/licenses/inotify-tools/COPYING"},
+    {"from": "COPYING", "to": "usr/share/licenses/libinotifytools0/COPYING"}
+  ],
+  "install_commands": [
+    ["ln", "-s", "libinotifytools.so.0", "{destdir}/usr/lib/libinotifytools.so"]
+  ],
+  "runtime_dependencies": ["libinotifytools0=4.25.9.0", "libstdc++6"],
+  "subpackages": {
+    "libinotifytools0": {
+      "paths": ["usr/lib/libinotifytools.so.0", "usr/share/licenses/libinotifytools0"],
+      "runtime_dependencies": ["libstdc++6"]
+    },
+    "libinotifytools0-dev": {
+      "paths": ["usr/include", "usr/lib/libinotifytools.so"],
+      "runtime_dependencies": ["libinotifytools0=4.25.9.0"]
+    }
+  }
+}

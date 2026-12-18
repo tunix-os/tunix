@@ -15,7 +15,13 @@ long rename_at(const Path&, const char*, const Path&, const char*, const securit
                bool confined, MountNamespace* space = nullptr);
 long attributes_at(const Path&, const char*, const Attributes&, const security::Credentials&,
                    bool confined, bool follow, MountNamespace* space = nullptr);
-long attributes_node(Node&, const Attributes&, const security::Credentials&);
+/// Change the actual inode. A controlling-terminal alias can name another
+/// inode, so use the path for parent notification only when it matches.
+long attributes_node(Node&, const Attributes&, const security::Credentials&, const Path& alias);
+/// Set a regular file's length in bytes in thread context. Caller has
+/// ambient lookup authority. Preserve writer exclusion and file-size limits.
+long truncate_path(const Path&, const char*, uint64_t, const security::Credentials&,
+                   MountNamespace*, FileSizeLimit&);
 long truncate(File&, uint64_t, FileSizeLimit&);
 long allocate(File&, int64_t offset, int64_t length, FileSizeLimit&, unsigned mode = 0);
 long sync(File&, SyncIntent = SyncIntent::full);

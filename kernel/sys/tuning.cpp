@@ -12,6 +12,7 @@
 #include <kernel/debug.hpp>
 #include <kernel/memory.hpp>
 #include <kernel/vfs.hpp>
+#include <kernel/inotify.hpp>
 #include <kernel/ipc_queue_limits.hpp>
 #include <kernel/network_socket.hpp>
 #include <tunix/abi.h>
@@ -179,6 +180,14 @@ Setting settings[] = {
     {"user.max_mnt_namespaces", "namespaces", 0, INT32_MAX, UINT64_MAX, UINT64_MAX},
     {"fs.mount-max", "mounts", 1, INT32_MAX, 100000, 100000},
     {"kern.sched.wake_defer_ns", "ns", 0, 50000, 0, 0, bool(TUNIX_SCHED_EEVDF)},
+    {"fs.inotify.max_user_instances", "instances", 0, INT32_MAX, 128, 128},
+    {"fs.inotify.max_user_watches", "watches", 0, INT32_MAX, 8192, 8192},
+    {"fs.inotify.max_queued_events", "events", 0, INT32_MAX, 16384, 16384},
+    {"fs.inotify.instances", "instances", 0, UINT64_MAX, 0, 0, false},
+    {"fs.inotify.watches", "watches", 0, UINT64_MAX, 0, 0, false},
+    {"fs.inotify.queue_bytes", "bytes", 0, UINT64_MAX, 0, 0, false},
+    {"fs.inotify.overflows", "episodes", 0, UINT64_MAX, 0, 0, false},
+    {"fs.inotify.coalesced", "events", 0, UINT64_MAX, 0, 0, false},
 };
 static_assert(sizeof(settings) / sizeof(settings[0]) == count);
 unsigned ext2_publishers = 0;
@@ -273,9 +282,18 @@ void memory_defaults(uint64_t bytes, unsigned cpu_count) {
     auto& scratch = settings[scratch_pages];
     scratch.maximum = settings[scratch_backing].maximum = memory::pages.managed_pages();
     scratch.initial = scratch.value = scratch.maximum / 64;
+    auto& watches = settings[inotify_max_watches];
+    watches.initial = watches.value =
+        vfs::inotify::watch_default(memory::pages.managed_pages() * memory::page_size);
     vm::compressed::configure(bytes);
     ++generation;
     gate.unlock();
+}
+
+void notification_metric(Key key, int delta) {
+    if (key < inotify_instances || key > inotify_coalesced)
+        debug::panic("inotify", "invalid metric");
+    __atomic_add_fetch(&settings[key].value, delta, __ATOMIC_RELAXED);
 }
 
 void domain_wait(uint64_t ns) {

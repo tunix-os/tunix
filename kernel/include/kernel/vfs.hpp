@@ -207,6 +207,7 @@ struct File {
     unsigned references = 1;
     uint64_t slots = 0; ///< Descriptor and admitted-transfer owners; bit 63 closes admission.
     bool close_notified = false;
+    bool notify_close = false; ///< Pair a published OPEN with one final CLOSE.
     bool flock_participating = false; ///< Atomic sticky last-slot notification request.
     bool flock_attached = false; ///< Retains inode lock state until the final slot closes.
     /// Set before publication for append-only write descriptions. VMA

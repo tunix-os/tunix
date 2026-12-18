@@ -208,7 +208,7 @@ void release_views(MountView* retired) {
         auto* view = retired;
         retired = view->retirement_next;
         view->retirement_next = nullptr;
-        release(view);
+        release_publication(view);
     }
 }
 

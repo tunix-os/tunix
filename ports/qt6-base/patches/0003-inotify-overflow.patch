@@ -1,0 +1,166 @@
+Use the identity of every watched path after lost events or link changes.
+One inotify watch can back multiple Qt subscriptions. Snapshot the names
+before emitting signals so handlers may remove paths or destroy the watcher.
+
+--- a/src/corelib/io/qfilesystemwatcher_inotify.cpp
++++ b/src/corelib/io/qfilesystemwatcher_inotify.cpp
+@@ -12,4 +12,5 @@
+ #include <qfile.h>
+ #include <qfileinfo.h>
++#include <qpointer.h>
+ #include <qscopeguard.h>
+ #include <qsocketnotifier.h>
+@@ -259,4 +260,5 @@
+                                        | IN_CREATE
+                                        | IN_DELETE
++                                       | IN_MOVE_SELF
+                                        | IN_DELETE_SELF
+                                        )
+@@ -306,12 +308,9 @@
+         auto path_range = idToPath.equal_range(id);
+         auto path_it = std::find(path_range.first, path_range.second, path);
+-        if (path_it == idToPath.end())
++        if (path_it == path_range.second)
+             continue;
+ 
+-        const ssize_t num_elements = std::distance(path_range.first, path_range.second);
+         idToPath.erase(path_it);
+-
+-        // If there was only one path associated to the given id we should remove the watch
+-        if (num_elements == 1) {
++        if (!idToPath.contains(id)) {
+             int wd = id < 0 ? -id : id;
+             inotify_rm_watch(inotifyFd, wd);
+@@ -340,6 +339,32 @@
+     QVarLengthArray<char, 4096> buffer(buffSize);
+     buffSize = int(read(inotifyFd, buffer.data(), buffSize));
++    if (buffSize <= 0)
++        return;
+     char *at = buffer.data();
+     char * const end = at + buffSize;
++
++    QPointer<QInotifyFileSystemWatcherEngine> guard(this);
++    auto notify = [&](const QString &path, int id, bool removed, bool verify) {
++        if (pathToID.value(path) != id)
++            return true; // Changed by a preceding signal handler.
++        if (!removed && verify) {
++            // A rename or link-count change can remove one name while
++            // other paths still refer to this wd. Never follow a replacement.
++            const int wd = inotify_add_watch(inotifyFd, QFile::encodeName(path),
++                                             IN_MASK_ADD | IN_ATTRIB);
++            removed = wd != qAbs(id);
++            if (removed && wd >= 0 && !idToPath.contains(wd) && !idToPath.contains(-wd))
++                inotify_rm_watch(inotifyFd, wd);
++        }
++        if (removed) {
++            QStringList files, directories;
++            removePaths({path}, &files, &directories);
++        }
++        if (id < 0)
++            emit directoryChanged(path, removed);
++        else
++            emit fileChanged(path, removed);
++        return !guard.isNull();
++    };
+ 
+     QHash<int, inotify_event *> eventForId;
+@@ -347,4 +372,15 @@
+         inotify_event *event = reinterpret_cast<inotify_event *>(at);
+ 
++        if (event->mask & IN_Q_OVERFLOW) {
++            // wd == -1 is a queue-wide loss, not the first directory id.
++            // Invalidate every path. A replacement inode must not silently
++            // inherit a watch, even when its predecessor's IGNORED was lost.
++            const auto previous = pathToID;
++            for (auto it = previous.cbegin(); it != previous.cend(); ++it) {
++                if (!notify(it.key(), it.value(), false, true))
++                    return;
++            }
++            return;
++        }
+         if (eventForId.contains(event->wd))
+             eventForId[event->wd]->mask |= event->mask;
+@@ -360,60 +396,21 @@
+         ++it;
+ 
+-        // qDebug() << "inotify event, wd" << event.wd << "mask" << Qt::hex << event.mask;
+-
+-        int id = event.wd;
+-        QString path = getPathFromID(id);
+-        if (path.isEmpty()) {
+-            // perhaps a directory?
+-            id = -id;
+-            path = getPathFromID(id);
+-            if (path.isEmpty())
+-                continue;
+-        }
+-
+-        // qDebug() << "event for path" << path;
+-
+-        if ((event.mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT)) != 0) {
+-            pathToID.remove(path);
+-            idToPath.remove(id, getPathFromID(id));
+-            if (!idToPath.contains(id))
+-                inotify_rm_watch(inotifyFd, event.wd);
+-
+-            if (id < 0)
+-                emit directoryChanged(path, true);
+-            else
+-                emit fileChanged(path, true);
+-        } else {
+-            if (id < 0)
+-                emit directoryChanged(path, false);
+-            else
+-                emit fileChanged(path, false);
++        const int id = idToPath.contains(event.wd) ? event.wd : -event.wd;
++        const bool removed = event.mask & (IN_DELETE_SELF | IN_UNMOUNT | IN_IGNORED);
++        const bool verify = (event.mask & IN_MOVE_SELF) || (id > 0 && (event.mask & IN_ATTRIB));
++
++        // A hard link shares an inode watch. The common single-name
++        // snapshot needs no additional heap allocation.
++        QVarLengthArray<QString, 1> paths;
++        const auto range = std::as_const(idToPath).equal_range(id);
++        for (auto path = range.first; path != range.second; ++path)
++            paths.append(path.value());
++        for (const auto &path : std::as_const(paths)) {
++            if (!notify(path, id, removed, verify))
++                return;
+         }
+     }
+ }
+ 
+-template <typename Hash, typename Key>
+-typename Hash::const_iterator
+-find_last_in_equal_range(const Hash &c, const Key &key)
+-{
+-    // find c.equal_range(key).second - 1 without backwards iteration:
+-    auto i = c.find(key);
+-    const auto end = c.cend();
+-    if (i == end)
+-        return end;
+-    decltype(i) prev;
+-    do {
+-        prev = i;
+-        ++i;
+-    } while (i != end && i.key() == key);
+-    return prev;
+-}
+-
+-QString QInotifyFileSystemWatcherEngine::getPathFromID(int id) const
+-{
+-    auto i = find_last_in_equal_range(idToPath, id);
+-    return i == idToPath.cend() ? QString() : i.value() ;
+-}
+-
+ QT_END_NAMESPACE
+ 
+--- a/src/corelib/io/qfilesystemwatcher_inotify_p.h
++++ b/src/corelib/io/qfilesystemwatcher_inotify_p.h
+@@ -43,7 +43,4 @@
+ 
+ private:
+-    QString getPathFromID(int id) const;
+-
+-private:
+     QInotifyFileSystemWatcherEngine(int fd, QObject *parent);
+     int inotifyFd;

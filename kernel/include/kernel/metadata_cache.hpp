@@ -222,7 +222,10 @@ void prune_metadata(State& state, Linked linked, bool pressure = false) {
     for (size_t i = 0; i < candidates; ++i) {
         auto* item = state.inodes.next_candidate();
         auto& source = item->pages;
-        if (__atomic_load_n(&item->node.references, __ATOMIC_ACQUIRE) != 1 || !linked(*item) ||
+        // A mark pins cache identity, never an open reference. Test references
+        // first: the installer publishes interest before dropping its Path.
+        if (__atomic_load_n(&item->node.references, __ATOMIC_ACQUIRE) != 1 ||
+            __atomic_load_n(&item->node.notify_mask, __ATOMIC_ACQUIRE) || !linked(*item) ||
             source.pages || source.pending_io() || source.cache.mappings.count() ||
             __atomic_load_n(&source.cache.failure, __ATOMIC_ACQUIRE) ||
             __atomic_load_n(&source.cache.dirty_pages, __ATOMIC_ACQUIRE))

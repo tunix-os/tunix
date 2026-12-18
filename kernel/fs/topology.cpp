@@ -1,7 +1,17 @@
+#include <kernel/fsnotify.hpp>
 #include <kernel/vfs_topology.hpp>
 #include <kernel/debug.hpp>
 
 namespace kernel::vfs {
+void release_publication(MountView* view) {
+    if (!view)
+        return;
+#if !__STDC_HOSTED__
+    fsnotify::finish_unmount(*view->backing, view->retired_marks);
+#endif
+    release(view);
+}
+
 MountTopology::~MountTopology() {
     if (count_)
         debug::panic("vfs", "destroying published mount topology");
@@ -160,6 +170,11 @@ long MountTopology::remove(MountView& view, MountView*& retired, bool final_reti
     if (revision_ != UINT64_MAX)
         ++revision_;
     --view.backing->published_views;
+#if !__STDC_HOSTED__
+    // Cloned mount namespaces and bind-equivalent views share inode marks.
+    if (!view.backing->published_views)
+        fsnotify::begin_unmount(*view.backing, view.retired_marks);
+#endif
     view.backing->published_roots -= !view.covered;
     if (auto notify = view.backing->publication_changed)
         notify(*view.backing);

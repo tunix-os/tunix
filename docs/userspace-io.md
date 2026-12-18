@@ -11,6 +11,7 @@ directory enumeration paths.
 | Synchronize contents | `fsync`, `fdatasync` |
 | Edit the namespace | `mkdir`, `unlink`, `rmdir`, `rename`, `link`, `symlink`, `readlink` and the implemented `*at` variants |
 | Set permissions, owner or timestamps | `chmod`, `fchmod`, `chown`, `fchown`, `utimensat`, `futimens` |
+| Monitor files and directories | [inotify](fsnotify.md) through a pollable file descriptor, including confined registration relative to a directory |
 
 FAT32 lacks persistent POSIX ownership, mode bits and links. Operations it
 cannot represent return `ENOTSUP`.

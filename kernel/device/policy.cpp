@@ -10,6 +10,7 @@ uint64_t owner, processed;
 bool reload_waiter;
 long reload_result;
 constinit thread::WaitQueue completion;
+constinit thread::Mutex publication;
 
 void release(Image* image) {
     if (image && !__atomic_sub_fetch(&image->references, 1u, __ATOMIC_ACQ_REL)) {
@@ -41,21 +42,32 @@ long commit(user::Process& p, const tunix_device_control& r) {
     auto* image = new (storage) Image{};
     bool settled = true;
     long result = image->prepare(p, r, settled);
+    // Serialize just the swap and the resulting name events. Device
+    // snapshots, lookups, IRQ publication and private preparation stay
+    // independent of potentially slow notification fan-out.
+    if (!result && !publication.lock())
+        result = -TU_EINTR;
     if (!result) {
-        LockedIrq guard(lock);
-        if (owner != p.incarnation || __atomic_load_n(&p.dying, __ATOMIC_ACQUIRE))
-            result = -TU_ECONNRESET;
-        else if (!matches(r))
-            result = -TU_EAGAIN;
-        else {
-            auto* retired = current;
-            current = image;
-            image = retired;
-            if (settled)
-                processed = r.sequence;
-            if (r.reload)
-                finish_reload(0);
+        const auto* published = image;
+        {
+            LockedIrq guard(lock);
+            if (owner != p.incarnation || __atomic_load_n(&p.dying, __ATOMIC_ACQUIRE))
+                result = -TU_ECONNRESET;
+            else if (!matches(r))
+                result = -TU_EAGAIN;
+            else {
+                auto* retired = current;
+                current = image;
+                image = retired;
+                if (settled)
+                    processed = r.sequence;
+                if (r.reload)
+                    finish_reload(0);
+            }
         }
+        if (!result)
+            notify_names(image, *published);
+        publication.unlock();
     }
     release(image);
     if (!result) {

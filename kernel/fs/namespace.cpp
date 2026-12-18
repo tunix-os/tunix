@@ -1,3 +1,4 @@
+#include <kernel/fsnotify.hpp>
 #include <kernel/block_observation.hpp>
 #include <kernel/mount_namespace.hpp>
 #include <kernel/vfs_namespace.hpp>
@@ -266,6 +267,7 @@ void MountBinding::detach() {
 
 long MountBinding::detach_if(long (*prepare)(void*, unsigned), void* context) {
     Path retired;
+    fsnotify::Mark* marks = nullptr;
     {
         NamespaceWrite topology;
         if (prepare)
@@ -286,8 +288,11 @@ long MountBinding::detach_if(long (*prepare)(void*, unsigned), void* context) {
         mount.covered->mounted = nullptr;
         mount.attached = false;
         block::observation::mounted(mount.storage_observation, false);
+        if (!mount.published_views)
+            fsnotify::begin_unmount(mount, marks);
         retired.swap(root_);
     }
+    fsnotify::finish_unmount(*retired->node->mount, marks);
     return 0;
 }
 
@@ -396,6 +401,9 @@ long namespace_link(const Path& parent, const char* name, Node& node, Path* resu
         node.links += directory(node) ? 2 : 1;
         retain(entry->entry); // Directory membership owns the publication.
         insert(children, entry->entry);
+        if (!directory(node) && node.links > 1)
+            fsnotify::inode(node, TU_IN_ATTRIB);
+        fsnotify::child(*parent->node, name, TU_IN_CREATE | (directory(node) ? TU_IN_ISDIR : 0));
         if (result)
             *result = prepared;
     }
@@ -432,6 +440,10 @@ long namespace_unlink(const Path& parent, const char* name, bool remove_director
         if (remove_directory)
             links(*parent->node, -1);
         removed = Path::adopt(entry); // Release membership only after every lock unwinds.
+        if (!remove_directory)
+            fsnotify::inode(*entry->node, TU_IN_ATTRIB);
+        fsnotify::child(*parent->node, name,
+                        TU_IN_DELETE | (remove_directory ? TU_IN_ISDIR : 0));
     }
     return 0;
 }
@@ -494,14 +506,14 @@ long namespace_rename(const Path& source, const char* old_name, const Path& dest
         if (source.get() != destination.get()) {
             retain(*destination);
             old_parent = Path::adopt(entry->parent);
-            entry->parent = destination.get();
             if (directory(*entry)) {
                 links(*source->node, -1);
                 links(*destination->node, 1);
             }
         }
-        copy(entry->mutable_name, new_name);
+        fsnotify::move_name(*entry, *destination, new_name);
         insert(to, *entry);
+        fsnotify::moved(*source->node, old_name, *destination->node, *entry, target);
     }
     return 0;
 }

@@ -7,7 +7,8 @@ New images default to [ext4](ext4.md). [Ext2](ext2.md) roots and
 [FAT32](fat32.md) data mounts are also supported.
 
 See [writable filesystems](writable-filesystems.md) for mutation, admission
-and synchronization.
+and synchronization. [File notifications](fsnotify.md) describe how the VFS
+publishes committed changes and retires weak watches.
 
 ## Owning paths
 

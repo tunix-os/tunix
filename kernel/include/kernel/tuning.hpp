@@ -146,6 +146,14 @@ enum Key : unsigned {
     mount_namespace_uid_max,
     mount_max,
     scheduler_wake_defer,
+    inotify_max_instances,
+    inotify_max_watches,
+    inotify_max_queued,
+    inotify_instances,
+    inotify_watches,
+    inotify_queue_bytes,
+    inotify_overflows,
+    inotify_coalesced,
 
     count
 };
@@ -160,6 +168,8 @@ void ext4_commit(bool fast, uint64_t bytes);
 void ext4_checkpoint();
 /// Record a journaled filesystem entering its sticky error state.
 void ext4_abort();
+/// Live object/backing deltas or cumulative inotify observations.
+void notification_metric(Key, int delta = 1);
 void reclaimed_metadata();
 void domain_wait(uint64_t ns);
 void domain_reader(unsigned active);

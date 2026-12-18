@@ -3524,6 +3524,35 @@ tvvt-native-images: check-qemu
 	$(PYTHON) tools/make_uefi.py --kernel "$(TVVT_NATIVE_DIR)/kernel/tunix.elf" \
 	  --output "$(TVVT_NATIVE_DIR)/images/tvvt-native.img" --virtio-gpu
 
+# The same event trace runs against Linux and a disposable Tunix disk. The
+# guest also covers delegated paths, pressure, FAT32 unmount and both toolkits.
+INOTIFY_DIR ?= $(BUILD_DIR)/inotify/$(ROOT_FS)
+.PHONY: test-inotify-linux test-inotify test-inotify-uefi benchmark-inotify-linux benchmark-inotify
+test-inotify-linux: $(BUILD_DIR)/tests/inotify-linux
+	cd "$(BUILD_DIR)/tests" && ./inotify-linux
+
+benchmark-inotify-linux: $(BUILD_DIR)/tests/inotify-linux-bench
+	cd "$(BUILD_DIR)/tests" && ./inotify-linux-bench
+
+$(BUILD_DIR)/tests/inotify-linux: tests/inotify/probe.c
+$(BUILD_DIR)/tests/inotify-linux-bench: tests/inotify/bench.c
+$(BUILD_DIR)/tests/inotify-linux $(BUILD_DIR)/tests/inotify-linux-bench:
+	@mkdir -p "$(@D)"
+	$(HOST_CC) -D_GNU_SOURCE -std=gnu11 -O2 -pthread -Wall -Wextra -Werror "$<" -o "$@"
+
+test-inotify test-inotify-uefi benchmark-inotify: check-qemu
+	+GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(abspath $(GNU_CROSS_DIR)/products))" $(MAKE) disk disk-uefi root-reset \
+	  BUILD_DIR="$(INOTIFY_DIR)" ROOT_IMAGE="$(abspath $(INOTIFY_DIR)/root.img)" \
+	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=512 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 \
+	  BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 LTO_DEFAULT=1 PORTS=inotify-probe
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --sdk-smoke \
+	  --native-product inotify --vendor "$(IOMMU_TEST_VENDOR)" --memory-mib 8192 \
+	  $(if $(filter benchmark-inotify,$@),--sdk-benchmark --one-disk --vcpu-pins "$(SERVICE_BENCH_VCPU_CPUS)" --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)") \
+	  $(if $(filter %-uefi,$@),--uefi) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --root-source "$(INOTIFY_DIR)/root.img" --executables "$(INOTIFY_DIR)/userspace" \
+	  --disk "$(INOTIFY_DIR)/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
+	  --output "$(INOTIFY_DIR)/$@-$(IOMMU_TEST_VENDOR)"
+
 # Installed Qt applications run only in the guest, never as host probes.
 QT6_RENDERER ?= egl
 QT6_DIR ?= $(BUILD_DIR)/qt6/$(QT6_RENDERER)

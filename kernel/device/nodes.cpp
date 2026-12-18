@@ -1,6 +1,7 @@
 #include "policy.hpp"
 #include "../proc/user_internal.hpp"
 #include <kernel/device_nodes.hpp>
+#include <kernel/fsnotify.hpp>
 
 namespace kernel::devtree {
 namespace {
@@ -98,6 +99,7 @@ long lookup(Directory dir, vfs::Dentry& parent, const char* name, vfs::Path& res
               rule.uid,
               rule.gid};
     m.node.links = link ? 1 : 2;
+    m.node.transient_identity = true; // Use the generation-aware device journal for hotplug.
     m.entry = {m.name, &parent, &m.node};
     // The dentry owns the initial node reference. The final node release,
     // possibly later than the dentry, retires the allocation and link text.
@@ -135,6 +137,57 @@ long next(Directory dir, int64_t cursor, tunix_dirent& result) {
         return 1;
     }
     return 0;
+}
+
+void notify_names(const Image* previous, const Image& published) {
+    // The native hardware journal and directory observations are distinct.
+    // Only policy publication makes a new name visible. A failed reload or
+    // a collision which hides both aliases must never manufacture an entry.
+    constexpr unsigned changes = TU_IN_CREATE | TU_IN_DELETE | TU_IN_ATTRIB;
+    bool interested = false;
+    for (unsigned i = 0; i < unsigned(Directory::count); ++i)
+        interested |= vfs::fsnotify::interested(vfs::device_directory_node(Directory(i)), changes);
+    if (!interested)
+        return;
+
+    // Both name indices are sorted by (directory, component). A linear merge
+    // needs no temporary buffers and preserves delete-before-create on reuse.
+    auto visible = [](const Image* image, size_t& index) -> const Name* {
+        while (image && index < image->names.size) {
+            const auto& item = image->names[index++];
+            if (*item.row->name(item.dir))
+                return &item;
+        }
+        return nullptr;
+    };
+    auto send = [](const Name& item, uint32_t mask) {
+        vfs::fsnotify::child(vfs::device_directory_node(item.dir), item.text, mask);
+    };
+    size_t i = 0, j = 0;
+    auto* old = visible(previous, i);
+    auto* now = visible(&published, j);
+    while (old || now) {
+        const int order = !old ? 1 : !now ? -1 : old->compare(now->dir, now->text);
+        if (order < 0)
+            send(*old, TU_IN_DELETE);
+        else if (order > 0)
+            send(*now, TU_IN_CREATE);
+        else {
+            const auto& a = old->row->rule;
+            const auto& b = now->row->rule;
+            if (a.id != b.id) {
+                send(*old, TU_IN_DELETE);
+                send(*now, TU_IN_CREATE);
+            } else if (!link_number(now->dir) &&
+                       (a.mode != b.mode || a.uid != b.uid || a.gid != b.gid)) {
+                send(*now, TU_IN_ATTRIB);
+            }
+        }
+        if (order <= 0)
+            old = visible(previous, i);
+        if (order >= 0)
+            now = visible(&published, j);
+    }
 }
 
 long from_fd(user::Process& p, int fd, uintptr_t output) {

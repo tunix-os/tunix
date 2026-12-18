@@ -1,5 +1,7 @@
 #include "../proc/user_internal.hpp"
 #include <kernel/vfs.hpp>
+#include <kernel/fsnotify.hpp>
+#include <kernel/inotify.hpp>
 #include <kernel/memory.hpp>
 #include <kernel/user_iovecs.hpp>
 #include <kernel/user_buffer.hpp>
@@ -181,6 +183,51 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             return -TU_EPERM;
         return base_directory(process, fd, name, base, TU_RIGHT_LOOKUP | rights);
     };
+    if (operation == TU_TRUNCATE) {
+        if (int64_t(b) < 0)
+            return -TU_EINVAL;
+        char name[TU_PATH_MAX];
+        vfs::Path base;
+        if (auto error = at_base(TU_AT_FDCWD, a, name, base, TU_RIGHT_WRITE))
+            return error;
+        vfs::FileSizeLimit limit{file_size_limit(process)};
+        return finish(vfs::truncate_path(base, name, b, credentials(process), mounts, limit),
+                      limit);
+    }
+    if (operation == TU_INOTIFY_INIT || operation == TU_INOTIFY_INIT1) {
+        if (operation == TU_INOTIFY_INIT1 && a > UINT32_MAX)
+            return -TU_EINVAL;
+        return vfs::inotify::create(files, operation == TU_INOTIFY_INIT ? 0 : unsigned(a),
+                                    credentials(process).user.effective);
+    }
+    if (operation == TU_INOTIFY_ADD_WATCH || operation == TU_INOTIFY_ADD_WATCH_AT ||
+        operation == TU_INOTIFY_RM_WATCH) {
+        Pin pin{};
+        if (auto error = vfs::get(files, int(a), TU_RIGHT_IOCTL, pin.file))
+            return error;
+        if (operation == TU_INOTIFY_RM_WATCH)
+            return vfs::inotify::remove(*pin.file, int(b));
+        const bool at = operation == TU_INOTIFY_ADD_WATCH_AT;
+        const auto events = at ? d : c;
+        if (events > UINT32_MAX)
+            return -TU_EINVAL;
+        if (auto error = vfs::inotify::validate(*pin.file, uint32_t(events)))
+            return error;
+        char name[TU_PATH_MAX];
+        vfs::Path base, target;
+        if (auto error = at_base(at ? int(b) : TU_AT_FDCWD, at ? c : b, name, base,
+                                 TU_RIGHT_READDIR))
+            return error;
+        // Admission and registration form one read-side transaction. An
+        // unlink, replacement or final detach cannot slip between them.
+        const auto authority = credentials(process);
+        vfs::NamespaceRead topology(mounts, base);
+        if (auto error = vfs::resolve_locked(base, name, target, &authority, capability,
+                                             !(events & TU_IN_DONT_FOLLOW), nullptr, nullptr,
+                                             false, mounts))
+            return error;
+        return vfs::inotify::watch(*pin.file, target, uint32_t(events), authority);
+    }
     if (operation == TU_IOCTL &&
         (b == TU_FS_IOC_GETFLAGS || b == TU_FS_IOC_SETFLAGS || b == TU_FS_IOC_GETVERSION)) {
         const bool setting = b == TU_FS_IOC_SETFLAGS;
@@ -202,6 +249,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         if (auto error =
                 node.mount->filesystem->file_attributes(node, credentials(process), b, word))
             return error;
+        if (setting)
+            vfs::fsnotify::location(path, TU_IN_ATTRIB);
         if (!setting && !copy_to(*process.space, c, &word, sizeof(word)))
             return -TU_EFAULT;
         return 0;
@@ -277,6 +326,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         if (op == TU_XATTR_SET && e && !copy_from(*process.space, request.buffer, d, e))
             return -TU_EFAULT;
         const auto result = callback(inode, authority, request);
+        if (result >= 0 && request.changes())
+            vfs::fsnotify::location(node, TU_IN_ATTRIB);
         if (result <= 0 || !request.size || request.changes())
             return result;
         if (size_t(result) > request.size)
@@ -350,8 +401,10 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
                                                           authority.user.effective &&
                                                               !authority.member(status.st_gid)))
                 return error;
-            if (setting)
+            if (setting) {
+                vfs::fsnotify::location(node, TU_IN_ATTRIB);
                 return 0;
+            }
         }
         if (vector) {
             if (!d && !e)
@@ -481,7 +534,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             vfs::NamespaceWrite topology(mounts, timestamp_file.file->entry);
             if (vfs::mount_restrictions(timestamp_file.file->entry) & vfs::mount_readonly)
                 return -TU_EROFS;
-            return vfs::attributes_node(*timestamp_file.file->node, value, authority);
+            return vfs::attributes_node(*timestamp_file.file->node, value, authority,
+                                        timestamp_file.file->entry);
         }
         return vfs::attributes_at(base, name, value, authority, capability,
                                   !(flags & TU_AT_SYMLINK_NOFOLLOW), mounts);
@@ -738,7 +792,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         vfs::NamespaceWrite topology(mounts, pin.file->entry);
         if (vfs::mount_restrictions(pin.file->entry) & vfs::mount_readonly)
             return -TU_EROFS;
-        return vfs::attributes_node(*pin.file->node, value, authority);
+        return vfs::attributes_node(*pin.file->node, value, authority, pin.file->entry);
     }
     case TU_READ:
         return vfs::read(*pin.file, transfer, c);

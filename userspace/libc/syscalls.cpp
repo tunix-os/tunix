@@ -12,6 +12,8 @@
 #include <string.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/inotify.h>
+#include <tunix/file_attributes.h>
 #include <tunix/login.h>
 #include <tunix/sysctl.h>
 #include <tunix/nic_queue.h>
@@ -1183,6 +1185,28 @@ int posix_fallocate(int fd, off_t offset, off_t length) {
     return -int(tunix_syscall6(TU_FALLOCATE, fd, offset, length, 0, 0, 0));
 }
 
+static_assert(sizeof(inotify_event) == sizeof(tunix_inotify_event));
+
+int inotify_init(void) {
+    return call(TU_INOTIFY_INIT);
+}
+
+int inotify_init1(int flags) {
+    return call(TU_INOTIFY_INIT1, unsigned(flags));
+}
+
+int inotify_add_watch(int fd, const char* name, uint32_t mask) {
+    return call(TU_INOTIFY_ADD_WATCH, fd, pointer(name), mask);
+}
+
+int tunix_inotify_add_watch_at(int fd, int dirfd, const char* name, uint32_t mask) {
+    return call(TU_INOTIFY_ADD_WATCH_AT, fd, dirfd, pointer(name), mask);
+}
+
+int inotify_rm_watch(int fd, int wd) {
+    return call(TU_INOTIFY_RM_WATCH, fd, wd);
+}
+
 int mkfifoat(int fd, const char* name, mode_t mode) {
     return call(TU_MKFIFOAT, fd, pointer(name), mode);
 }
@@ -1284,13 +1308,7 @@ int creat(const char* name, mode_t mode) {
 }
 
 int truncate(const char* name, off_t size) {
-    const int fd = open(name, O_WRONLY);
-    if (fd < 0)
-        return -1;
-    const int result = ftruncate(fd, size), saved = errno;
-    close(fd);
-    errno = saved;
-    return result;
+    return call(TU_TRUNCATE, pointer(name), size);
 }
 
 int remove(const char* name) {
@@ -1355,7 +1373,8 @@ int ioctl(int fd, unsigned long command, ...) {
     va_list ap;
     va_start(ap, command);
     const uintptr_t argument = (command == TU_TCFLSH || command == TU_TIOCSCTTY ||
-                                command == TU_PTY_GRANT || command == TU_PTY_OPEN_PEER)
+                                command == TU_PTY_GRANT || command == TU_PTY_OPEN_PEER ||
+                                command == TU_INOTIFY_IOC_SETNEXTWD)
                                    ? uintptr_t(va_arg(ap, int))
                                    : pointer(va_arg(ap, void*));
     va_end(ap);

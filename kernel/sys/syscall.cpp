@@ -1,4 +1,6 @@
 #include <tunix/scheduling.h>
+#include <tunix/inotify.h>
+#include <tunix/file_attributes.h>
 #include <tunix/xattr.h>
 #include <tunix_build_version.h>
 #include <kernel/tuning.hpp>
@@ -570,6 +572,11 @@ long dispatch(x86::InterruptFrame& frame) {
         }
         return memory_lock(*p.space, a, b, c, limit);
     }
+    case TU_INOTIFY_INIT:
+    case TU_INOTIFY_INIT1:
+    case TU_INOTIFY_ADD_WATCH:
+    case TU_INOTIFY_ADD_WATCH_AT:
+    case TU_INOTIFY_RM_WATCH:
     case TU_XATTR:
     case TU_ACL_GET:
     case TU_ACL_SET:
@@ -577,6 +584,7 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_PWRITE:
     case TU_FSYNC:
     case TU_FDATASYNC:
+    case TU_TRUNCATE:
     case TU_FTRUNCATE:
     case TU_FALLOCATE:
     case TU_MKFIFOAT:

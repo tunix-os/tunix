@@ -13,3 +13,8 @@ constexpr int64_t dynamic_base = int64_t(1) << 32;
 long lookup(Directory, vfs::Dentry&, const char*, vfs::Path&, const vfs::Operations&);
 long next(Directory, int64_t cursor, tunix_dirent&);
 }
+
+namespace kernel::vfs {
+/// Permanent devfs directory for one published name class. Excludes Directory::count.
+Node& device_directory_node(tunix::devices::Directory);
+}

@@ -1,0 +1,312 @@
+Build the foreground inotify tools with the Tunix SDK. Use native sysctls for
+limits, and reject unsupported fanotify, syslog and daemon modes.
+
+--- /dev/null
++++ b/Makefile
+@@ -0,0 +1,19 @@
++# The release archive ships configure.ac but no generated configure script.
++# Build the inotify targets only with the ports SDK and its target C++ flags.
++lib := libinotifytools/src
++compile = $(CXX) $(CPPFLAGS) $(CFLAGS) -fPIC -std=c++17 -D_GNU_SOURCE \
++          -D_GLIBCXX_USE_C99_STDIO=1 -fno-exceptions -I$(lib)
++link = $(CXX) -shared-libgcc $(LDFLAGS)
++all: inotifywait inotifywatch inotifywait.1 inotifywatch.1
++
++%.o: %.cpp
++	$(compile) -c $< -o $@
++
++libinotifytools.so.0: $(lib)/inotifytools.o $(lib)/stats.o $(lib)/redblack.o
++	$(link) -shared -Wl,-soname,$@ -o $@ $^
++
++inotifywait inotifywatch: %: src/%.o src/common.o libinotifytools.so.0
++	$(link) -o $@ $^
++
++%.1: man/%.1.in
++	sed 's/@MAN_DATE@/2025-09/g; s/@MAN_PACKAGE_VERSION@/4.25.9.0/g' $< >$@
+--- /dev/null
++++ b/config.h
+@@ -0,0 +1 @@
++#define PACKAGE_VERSION "4.25.9.0"
+--- /dev/null
++++ b/libinotifytools/src/inotifytools/inotify.h
+@@ -0,0 +1,2 @@
++#pragma once
++#include <sys/inotify.h>
+--- a/libinotifytools/src/inotifytools.cpp
++++ b/libinotifytools/src/inotifytools.cpp
+@@ -29,4 +29,5 @@
+ #include <strings.h>
+ #include <sys/ioctl.h>
++#include <tunix/sysctl.h>
+ #include <sys/select.h>
+ #include <sys/stat.h>
+@@ -37,5 +38,5 @@
+ #include "inotifytools/inotify.h"
+ 
+-#ifdef __FreeBSD__
++#if defined(__FreeBSD__) || defined(__tunix__)
+ struct fanotify_event_fid;
+ 
+@@ -156,7 +157,7 @@
+ 
+ #define MAX_EVENTS 4096
+-#define INOTIFY_PROCDIR "/proc/sys/fs/inotify/"
++#define INOTIFY_PROCDIR "fs.inotify."
+ #define WATCHES_SIZE_PATH INOTIFY_PROCDIR "max_user_watches"
+-#define QUEUE_SIZE_PATH INOTIFY_PROCDIR "max_queued_watches"
++#define QUEUE_SIZE_PATH INOTIFY_PROCDIR "max_queued_events"
+ #define INSTANCES_PATH INOTIFY_PROCDIR "max_user_instances"
+ 
+@@ -255,21 +256,15 @@
+  * @internal
+  */
+-static int read_num_from_file(const char* filename, int* num) {
+-	FILE* file = fopen(filename, "r");
+-	if (!file) {
++static int read_limit(const char* name, int* num) {
++	tunix_sysctl_request req{};
++	req.version = TUNIX_SYSCTL_VERSION;
++	req.bytes = sizeof(req);
++	req.operation = TU_SYSCTL_READ;
++	snprintf(req.name, sizeof(req.name), "%s", name);
++	if (tunix_sysctl(&req) < 0) {
+ 		error = errno;
+ 		return 0;
+ 	}
+-
+-	if (EOF == fscanf(file, "%d", num)) {
+-		error = errno;
+-		const int fclose_ret = fclose(file);
+-		niceassert(!fclose_ret, 0);
+-		return 0;
+-	}
+-
+-	const int fclose_ret = fclose(file);
+-	niceassert(!fclose_ret, 0);
+-
++	*num = int(req.value);
+ 	return 1;
+ }
+@@ -358,4 +353,7 @@
+ 		inotify_fd =
+ 		    fanotify_init(FAN_REPORT_FID | FAN_REPORT_DFID_NAME, 0);
++#else
++		error = ENOTSUP;
++		return 0;
+ #endif
+ 	} else {
+@@ -2316,5 +2314,5 @@
+  *
+  * This setting can also be read or modified by accessing the file
+- * \a /proc/sys/fs/inotify/max_queued_events.
++ * \a fs.inotify.max_queued_events.
+  *
+  * @return the maximum number of events which will be queued in the kernel.
+@@ -2322,5 +2320,5 @@
+ int inotifytools_get_max_queued_events() {
+ 	int ret;
+-	if (!read_num_from_file(QUEUE_SIZE_PATH, &ret))
++	if (!read_limit(QUEUE_SIZE_PATH, &ret))
+ 		return -1;
+ 	return ret;
+@@ -2331,5 +2329,5 @@
+  *
+  * This setting can also be read or modified by accessing the file
+- * \a /proc/sys/fs/inotify/max_user_instances.
++ * \a fs.inotify.max_user_instances.
+  *
+  * @return the maximum number of inotify file descriptors a single user can
+@@ -2338,5 +2336,5 @@
+ int inotifytools_get_max_user_instances() {
+ 	int ret;
+-	if (!read_num_from_file(INSTANCES_PATH, &ret))
++	if (!read_limit(INSTANCES_PATH, &ret))
+ 		return -1;
+ 	return ret;
+@@ -2347,5 +2345,5 @@
+  *
+  * This setting can also be read or modified by accessing the file
+- * \a /proc/sys/fs/inotify/max_user_watches.
++ * \a fs.inotify.max_user_watches.
+  *
+  * @return the maximum number of inotify watches a single user can obtain per
+@@ -2354,5 +2352,5 @@
+ int inotifytools_get_max_user_watches() {
+ 	int ret;
+-	if (!read_num_from_file(WATCHES_SIZE_PATH, &ret))
++	if (!read_limit(WATCHES_SIZE_PATH, &ret))
+ 		return -1;
+ 	return ret;
+--- a/src/common.cpp
++++ b/src/common.cpp
+@@ -212,5 +212,5 @@
+ 		fprintf(stderr,
+ 			"Try increasing the value of "
+-			"/proc/sys/fs/%s/max_user_%s\n",
++			"fs.%s.max_user_%s\n",
+ 			backend, resource);
+ 	}
+--- a/src/inotifywait.cpp
++++ b/src/inotifywait.cpp
+@@ -20,5 +20,4 @@
+ #include <stdlib.h>
+ #include <string.h>
+-#include <syslog.h>
+ #include <unistd.h>
+ #include <libgen.h>
+@@ -156,9 +155,6 @@
+ 	va_list va;
+ 	va_start(va, fmt);
+-	if (syslog) {
+-		vsyslog(LOG_INFO, fmt, va);
+-	} else {
+-		vfprintf(stderr, fmt, va);
+-	}
++	(void)syslog;
++	vfprintf(stderr, fmt, va);
+ 	va_end(va);
+ }
+@@ -252,51 +248,10 @@
+ 	}
+ 
+-	// Daemonize - BSD double-fork approach
+-	if (dodaemon) {
+-		// Absolute path for outfile before entering the child.
+-		char* logfile = (char*)calloc(PATH_MAX + 1, sizeof(char));
+-		if (realpath(outfile, logfile) == NULL) {
+-			fprintf(stderr, "%s: %s\n", strerror(errno), outfile);
+-			free(logfile);
+-			return EXIT_FAILURE;
+-		}
+-
+-		if (daemon(0, 0)) {
+-			fprintf(stderr, "Failed to daemonize!\n");
+-			free(logfile);
+-			return EXIT_FAILURE;
+-		}
+-
+-		// Redirect stdin from /dev/null
+-		fd = open("/dev/null", O_RDONLY);
+-		if (fd != fileno(stdin)) {
+-			dup2(fd, fileno(stdin));
+-			close(fd);
+-		}
+-
+-		// Redirect stdout to a file
+-		fd = open(logfile, O_WRONLY | O_CREAT | O_APPEND, 0600);
+-		if (fd < 0) {
+-			fprintf(stderr, "Failed to open output file %s\n",
+-				logfile);
+-			free(logfile);
+-
+-			return EXIT_FAILURE;
+-		}
+-		free(logfile);
+-
+-		if (fd != fileno(stdout)) {
+-			dup2(fd, fileno(stdout));
+-			close(fd);
+-		}
+-
+-		// Redirect stderr to /dev/null
+-		fd = open("/dev/null", O_WRONLY);
+-		if (fd != fileno(stderr)) {
+-			dup2(fd, fileno(stderr));
+-			close(fd);
+-		}
+-
+-	} else if (outfile != NULL) {  // Redirect stdout to a file if specified
++	// Tunix services run in the foreground under their supervisor.
++	if (sysl || dodaemon) {
++		fprintf(stderr, "Use foreground mode and redirect stderr on Tunix.\n");
++		return EXIT_FAILURE;
++	}
++	if (outfile != NULL) {  // Redirect stdout to a file if specified
+ 		fd = open(outfile, O_WRONLY | O_CREAT | O_APPEND, 0600);
+ 		if (fd < 0) {
+@@ -310,9 +265,4 @@
+ 			close(fd);
+ 		}
+-	}
+-
+-	if (sysl) {
+-		openlog("inotifywait", LOG_CONS | LOG_PID | LOG_NDELAY,
+-			LOG_DAEMON);
+ 	}
+ 
+@@ -363,5 +313,5 @@
+ 				    sysl,
+ 				    "Please increase the amount of %s %s "
+-				    "allowed per user via `/proc/sys/fs/%s/"
++				    "allowed per user via `fs.%s."
+ 				    "max_user_%s'.\n",
+ 				    backend, resource, backend, resource);
+@@ -876,16 +826,8 @@
+ 	    tool_name);
+ 	printf(
+-	    "\t-d|--daemon   \tSame as --monitor, except run in the "
+-	    "background\n"
+-	    "\t              \tlogging events to a file specified by "
+-	    "--outfile.\n"
+-	    "\t              \tImplies --syslog.\n");
+-	printf(
+ 	    "\t-P|--no-dereference\n"
+ 	    "\t              \tDo not follow symlinks.\n");
+ 	printf("\t-r|--recursive\tWatch directories recursively.\n");
+ 	printf("\t-I|--inotify\tWatch with inotify.\n");
+-	printf("\t-F|--fanotify\tWatch with fanotify.\n");
+-	printf("\t-S|--filesystem\tWatch entire filesystem with fanotify.\n");
+ 	printf(
+ 	    "\t--fromfile <file>\n"
+@@ -895,5 +837,4 @@
+ 	    "\t-o|--outfile <file>\n"
+ 	    "\t              \tPrint events to <file> rather than stdout.\n");
+-	printf("\t-s|--syslog   \tSend errors to syslog rather than stderr.\n");
+ 	printf("\t-q|--quiet    \tPrint less (only print events).\n");
+ 	printf("\t-qq           \tPrint nothing (not even events).\n");
+--- a/src/inotifywatch.cpp
++++ b/src/inotifywatch.cpp
+@@ -198,5 +198,5 @@
+ 				fprintf(stderr,
+ 					"Please increase the amount of %s %s "
+-					"allowed per user via `/proc/sys/fs/%s/"
++					"allowed per user via `fs.%s."
+ 					"max_user_%s'.\n",
+ 					backend, resource, backend, resource);
+@@ -756,6 +756,4 @@
+ 	printf("\t-r|--recursive\tWatch directories recursively.\n");
+ 	printf("\t-I|--inotify\tWatch with inotify.\n");
+-	printf("\t-F|--fanotify\tWatch with fanotify.\n");
+-	printf("\t-S|--filesystem\tWatch entire filesystem with fanotify.\n");
+ 	printf(
+ 	    "\t-P|--no-dereference\n"
+--- a/man/inotifywait.1.in
++++ b/man/inotifywait.1.in
+@@ -29,4 +29,12 @@
+ <file> [ ... ]
+ 
++
++.SH TUNIX
++The Tunix port supports foreground operation with inotify.
++Fanotify, daemon mode and syslog are unavailable.
++Use a supervisor for background operation.
++Read queue and watch limits with
++.BR sysctl (8)
++under fs.inotify.
+ 
+ .SH DESCRIPTION
+--- a/man/inotifywatch.1.in
++++ b/man/inotifywatch.1.in
+@@ -29,4 +29,12 @@
+ <event> ]
+ <file> [ ... ]
++
++.SH TUNIX
++The Tunix port supports foreground operation with inotify.
++Fanotify, daemon mode and syslog are unavailable.
++Use a supervisor for background operation.
++Read queue and watch limits with
++.BR sysctl (8)
++under fs.inotify.
+ 
+ .SH DESCRIPTION

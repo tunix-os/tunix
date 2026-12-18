@@ -185,7 +185,13 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         commands = [('native-build', 'TUNIX-DG-END ')]
     if maintainer:
         commands = [('native-build', 'GNU native Autotools suite passed')]
-    if native_product == 'cache-scale':
+    if native_product == 'inotify' and benchmark:
+        commands = [('inotify-bench', 'inotify benchmark passed')]
+    elif native_product == 'inotify':
+        commands = [('inotify-probe', 'inotify VFS qualification passed'),
+                    ('inotify-toolkit', 'GIO and Qt native file monitors passed'),
+                    ('inotify-toolkit overflow', 'GIO and Qt overflow recovery passed')]
+    elif native_product == 'cache-scale':
         commands = [('cache-pressure', 'VM cache growth, pressure reclaim and regrowth passed')]
     elif native_product == 'mesa':
         commands = [('mesa-smoke', 'Mesa EGL qualification passed')]
@@ -228,7 +234,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
     failures = ("SDK failure", "SDK reclaim failure", "SDK compression failure",
                 "SDK pressure failure", "Coreutils failure", "Coreutils unexpected",
                 "Coreutils abnormal", "Wave3 failure", "Wave3 unexpected",
-                "Wave3 benchmark failure", "[panic]")
+                "Wave3 benchmark failure", "inotify failure", "[panic]")
     results = []
     for program, marker in commands:
         start = serial.stat().st_size
@@ -236,7 +242,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             key = {'/': 'slash', '-': 'minus', ' ': 'spc', '\n': 'ret'}.get(char, char)
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
-        long_native = native_product and native_product not in ('mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
+        long_native = native_product and native_product not in ('inotify', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
         deadline = time.monotonic() + (14400 if native_product == "cmake" else 3600 if long_native else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
         cursor = start
         transcript = bytearray()
@@ -268,7 +274,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             if marker in observed and has_shell_prompt(observed):
                 print('PASS: native SDK ' + program)
                 for line in observed.splitlines():
-                    if line.startswith(marker) or line.startswith(("Wave3 benchmark ", "SDK pipe ")):
+                    if line.startswith(marker) or line.startswith(("Wave3 benchmark ", "SDK pipe ", "inotify timing ")):
                         print(line)
                 results.append(observed)
                 break
@@ -454,7 +460,7 @@ def run(args):
     if args.wayland_latency or args.tvvt_native_latency:
         from wayland_latency import renderer_helpers
         args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
-    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa',
+    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'cache-scale', 'inotify', 'driver-sdk', 'mesa',
                                                'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
@@ -507,7 +513,9 @@ def run(args):
                                                    ext4_data=args.ext4_data))
             if args.profile in ('root', 'root-recovery'):
                 path.unlink()
-                if n == 2 and args.mount_fs:
+                if n == 1 and args.native_product == 'inotify':
+                    path.write_bytes(fat32_fixture.disk(work / 'watch-fat'))
+                elif n == 2 and args.mount_fs:
                     path.write_bytes(partition_fixture.wide_image())
                 elif n and args.storage_tools:
                     with path.open('wb') as disk:
@@ -1045,7 +1053,14 @@ def run(args):
                                                                   pressure=args.sdk_pressure, coreutils=args.coreutils,
                                                                   utilities=args.utilities,
                                                                   utilities_benchmark=args.utilities_benchmark, toolchain=args.toolchain_probes, native_build=args.native_build, native_product=args.native_product, dg_run=args.dg_run, maintainer=args.maintainer_tools, compiler_install=args.compiler_install, rebuilt_ed=args.rebuilt_ed)
-                                if args.sdk_benchmark:
+                                if args.sdk_benchmark and args.native_product == 'inotify':
+                                    timings = [line for line in observed.splitlines()
+                                               if line.startswith('inotify timing ')]
+                                    if not timings:
+                                        raise RuntimeError('inotify timings missing')
+                                    (args.output / (label + '.inotify.txt')).write_text(
+                                        '\n'.join(timings) + '\n')
+                                elif args.sdk_benchmark:
                                     match = re.search(r'SDK image startup: iterations=(\d+) mean_ns=(\d+)', observed)
                                     if not match:
                                         raise RuntimeError('SDK startup timing missing')
@@ -1275,6 +1290,14 @@ def run(args):
                                 assert result.stdout == b'alpha\ngamma\n', repr(result.stdout)
                         continue
                     if args.profile in ('ext2-write', 'root'):
+                        if n == 1 and args.native_product == 'inotify':
+                            raw = work / 'watch-fat.raw'
+                            with path.open('rb') as source, raw.open('wb') as dest:
+                                source.seek(fat32_fixture.FIRST * 512)
+                                shutil.copyfileobj(source, dest)
+                            subprocess.run(['fsck.fat', '-n', str(raw)], check=True)
+                            assert fat32_fixture.run('mtype', '-i', str(raw), '::HELLO.TXT') == fat32_fixture.HELLO
+                            continue
                         if n == 1 and args.storage_tools:
                             import storage_fixture
                             storage_fixture.verify(path, serial)
@@ -1609,7 +1632,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'inotify', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
     parser.add_argument('--wayland-output', action='store_true')
     parser.add_argument('--wayland-seat', action='store_true')
     parser.add_argument('--wayland-latency-trace', action='store_true')
