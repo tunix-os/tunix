@@ -145,6 +145,8 @@ int main(int argc, char **argv) {
     desktop.decorations = wlr_xdg_decoration_manager_v1_create(desktop.display);
     desktop.tasks = wlr_foreign_toplevel_manager_v1_create(desktop.display);
     desktop.appearance = appearance_get_themes();
+    if (*desktop.appearance.cursor_theme)
+        setenv("XCURSOR_THEME", desktop.appearance.cursor_theme, 1);
     desktop.legacy_frames = wlr_server_decoration_manager_create(desktop.display);
     load_decoration_theme(&desktop);
     desktop.layout = wlr_output_layout_create(desktop.display);

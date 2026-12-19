@@ -12,7 +12,7 @@ while the search window opens. Click outside or press **Escape** to dismiss it.
 | `@editor` or just `@` | Focus a matching window | |
 | `>htop` | Run the command in a new terminal | Run without a terminal |
 | `=1920/16` | Copy **120** to the clipboard | |
-| `theme`, `font`, `launcher`, `sharing` | Open that page in Appearance | |
+| `theme`, `font`, `launcher`, `shortcuts`, `sharing` | Open that page in TVVT Settings | |
 | `~/Documents/` or `/etc/fst` | Open a folder or its selected item with the default handler | Reveal it in [Files](file-manager.md) |
 | `workspace 2` | Switch workspace on the selected output | |
 | `lock` | Lock the session immediately | |
@@ -33,7 +33,7 @@ decimal and scientific notation, `+`, `-`, `*`, `/`, `%` and right-associative
 | Ctrl+L | Start browsing your home directory |
 | Ctrl+P or the pin icon | Pin or unpin the selected application |
 | Ctrl+R | Reload preferences and rescan |
-| Ctrl+, or the sliders icon | Open the Launcher page in Appearance |
+| Ctrl+, or the sliders icon | Open the Launcher page in TVVT Settings |
 
 Paths starting with `./` and `../` are relative to your home directory.
 Only the requested directory is scanned. Type a leading dot in the last
@@ -48,9 +48,9 @@ close ties. An exact name wins over an often-used fuzzy match.
 
 ## Preferences and history
 
-Use **Appearance → Launcher** to change providers or forget usage. Disabling
-a provider removes its results from search. You can always open Appearance
-directly with `tunix-appearance --page launcher`.
+Use **TVVT Settings → Launcher** to change providers or forget usage. Disabling
+a provider removes its results from search. You can always open TVVT Settings
+directly with `tvvt-settings --page launcher`.
 
 | XDG file | Contents |
 | --- | --- |

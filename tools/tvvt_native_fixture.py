@@ -495,23 +495,35 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         else:
             self.move_to(51, 16)
         self.button('left')
-        # The dashboard shares these colors. Check the center of the screen
-        # so it cannot satisfy the application-ready predicate during dismissal.
+        # Sample the navigation pane and form together. The dashboard
+        # sits at the right edge and cannot satisfy this central region.
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline:
             width, height, data = self.frame()
             center = width // 2
-            if sum(data[3 * (y * width + center - 80):3 * (y * width + center + 80)].count(
-                    bytes(background)) for y in range(height // 2, height // 2 + 100)) > 4000:
+            if sum(data[3 * (y * width + center - 350):3 * (y * width + center + 120)].count(
+                    bytes(background)) for y in range(height // 2, height // 2 + 100)) > 9500:
                 break
             time.sleep(.05)
         else:
-            raise RuntimeError("Qt Appearance did not open")
+            raise RuntimeError("TVVT Settings did not open")
         time.sleep(.25)
+        # Exercise real Qt key recording in both scopes. A desktop edit
+        # also has to pass the compositor's own --check-config validation.
+        for chord in ('alt-i','down','alt-o','down','ctrl-pgup','ctrl-pgup'):
+            self.keyboard.key(chord)
+            time.sleep(.12)
+        for query, binding in (('page up', 'ctrl-shift-u'), ('files', 'ctrl-alt-y')):
+            self.keyboard.key('ctrl-f')
+            self.keyboard.type_text(query)
+            for chord in ('alt-c', binding, 'ret'):
+                self.keyboard.key(chord)
+                time.sleep(.23)
+        self.keyboard.key('ctrl-pgdn')
+        time.sleep(.16)
         # The Sharing page opens the compositor's protected review prompt.
         # Its accent rule must cover three quarters of the output even when
-        # there are no shares. Escape restores keyboard focus to Appearance.
-        self.keyboard.key('ctrl-pgup')
+        # there are no shares. Escape restores keyboard focus to Settings.
         self.keyboard.key('alt-v')
         self.expect((104, 220, 236), minimum=3200, rows=(240, 260))
         self.keyboard.key('esc')
@@ -1175,7 +1187,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             gpu = ' --gpu' if self.renderer == 'egl' else ''
             self.keyboard.type_text(
                 ('cat ~/.bus-events; rm ~/.bus-events; ' if self.bus else '') +
-                ('cat ~/.config/tunix-desktop/appearance.conf; '
+                ('cat ~/.config/tunix-desktop/appearance.conf ~/.config/tvvt-wc/shortcuts.conf; '
+                 'grep ^iconTheme= ~/.config/tvvt-shell/settings.ini; '
                  'echo login-panel:$(cat ~/.config/tvvt-wc/panel); '
                  'echo appearance-shell:$(cat ~/.appearance-shell); '
                  'echo appearance-grid:$(cat ~/.appearance-before):$(cat ~/.appearance-after); '
@@ -1191,11 +1204,13 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 for value in ('shadows=off' if reduced else 'shadows=on',
                               'reduced_motion=on' if reduced else 'reduced_motion=off',
                               'big_terminal=on', 'waybar=default', 'decorations=light', 'frame_style=vector', 'accent=#c061cb',
+                              'terminal.key.page_up=Ctrl+Shift+u', 'Ctrl+Alt+y = files', 'Super+e = off',
+                              'iconTheme=Papirus', 'cursor_theme=Vimix-white-cursors',
                               'terminal.antialias=mono', 'terminal.pixels=13', 'terminal.bold=1', 'terminal.bold_bright=0',
                               'terminal.history_bytes=2097152', 'terminal.background=#3e204c',
                               'terminal.foreground=#e0e1ff', 'appearance-shell:alive', 'login-panel:none'):
                     if value not in observed.splitlines():
-                        raise RuntimeError(f'Appearance did not save {value}: {observed}')
+                        raise RuntimeError(f'TVVT Settings did not save {value}: {observed}')
                 if not grid or grid[1] == grid[2]:
                     raise RuntimeError(f'TVVT did not resize its running PTY: {observed}')
             pid = re.findall(r'Desktop compositor launched pid=(\d+)', observed)[-1]

@@ -96,7 +96,7 @@ network information without granting configuration rights.
 
 TVVT selects `QT_QPA_PLATFORMTHEME=tunix` for its Wayland session.
 Qt Widgets applications can inherit the shared palette, accent and font
-without linking to Appearance. Follow palette roles for live changes.
+without linking to TVVT Settings. Follow palette roles for live changes.
 Overriding them in a style sheet takes precedence.
 
 | Package | Application use |

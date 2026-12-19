@@ -9,6 +9,7 @@
 #include <qpa/qplatformtheme.h>
 #include <qpa/qplatformthemeplugin.h>
 #include <qpa/qwindowsysteminterface.h>
+#include <QIcon>
 #include "appearance_config.h"
 #include "widgettheme.hpp"
 
@@ -24,7 +25,7 @@ class TunixTheme final : public QObject, public QPlatformTheme {
     const bool icons_ = QResource::registerResource("/usr/share/tvvt/papirus.rcc");
     QPalette palette_;
     QFont ui_, fixed_;
-    QString layout_;
+    QString layout_, iconTheme_, cursorTheme_;
     QColor accent_;
     bool reduced_ = false;
     QFileSystemWatcher* watcher_ = nullptr;
@@ -35,9 +36,21 @@ class TunixTheme final : public QObject, public QPlatformTheme {
         QSettings panel(panel_, QSettings::IniFormat);
         const QString layout = panel.value("layout", "vector").toString();
         QColor accent = QColor::fromRgb(settings.accent);
-        if (layout_ == layout && accent_ == accent && reduced_ == bool(settings.reduced_motion))
+        QString icons = panel.value("iconTheme").toString();
+        if (icons.isEmpty())
+            icons = layout == "bloom" ? "Papirus" : "Papirus-Dark";
+        const QString cursor = *settings.cursor_theme
+                                   ? QString::fromUtf8(settings.cursor_theme)
+                                   : qEnvironmentVariable("XCURSOR_THEME", "Vimix-cursors");
+        if (iconTheme_ == icons && cursorTheme_ == cursor && layout_ == layout &&
+            accent_ == accent && reduced_ == bool(settings.reduced_motion))
             return;
 
+        const bool changedIcons = icons != iconTheme_;
+        iconTheme_ = icons;
+        cursorTheme_ = cursor;
+        if (watcher_ && changedIcons)
+            QIcon::setThemeName(icons);
         layout_ = layout;
         accent_ = accent;
         reduced_ = settings.reduced_motion;
@@ -115,7 +128,7 @@ public:
         case SystemIconThemeName:
             if (!icons_)
                 return QStringLiteral("Adwaita");
-            return layout_ == "bloom" ? QStringLiteral("Papirus") : QStringLiteral("Papirus-Dark");
+            return iconTheme_;
         case SystemIconFallbackThemeName:
             return QStringLiteral("hicolor");
         case IconThemeSearchPaths: {
@@ -132,7 +145,7 @@ public:
         case PreferFileIconFromTheme:
             return true;
         case MouseCursorTheme:
-            return qEnvironmentVariable("XCURSOR_THEME", "Vimix-cursors");
+            return cursorTheme_;
         case MouseCursorSize: {
             int size = qEnvironmentVariableIntValue("XCURSOR_SIZE");
             return QSize(size > 0 ? size : 24, size > 0 ? size : 24);

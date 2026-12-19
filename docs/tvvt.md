@@ -24,7 +24,7 @@ to log out. Run `shutdown` or `reboot` for [system power control](power.md).
 | File manager | `pcmanfm-qt` | `pcmanfm-qt` |
 | Scriptable chooser | `tvvt-menu` | `tvvt-menu` |
 | Minimalist panel | `waybar` | `waybar` |
-| Desktop preferences | `tunix-appearance` | `tunix-appearance` |
+| TVVT Settings | `tvvt-settings` | `tunix-appearance` |
 
 Existing scripts can still invoke `tunix-desktop`, `tvvt` and
 `tunix-compositor`. They resolve to `tvvt-wc`, `tvvtt` and `twc` respectively.
@@ -46,7 +46,8 @@ From a foreground text login, use one of these commands.
 Run `tvvt-wc` within a Wayland session for the nested Pixman backend.
 SDL 2 clients can use shared memory or, on native EGL, GLES through Mesa.
 The default pointer theme is [Vimix](https://github.com/vinceliuice/Vimix-cursors).
-`XCURSOR_THEME` and `XCURSOR_SIZE` override the defaults.
+`XCURSOR_THEME` and `XCURSOR_SIZE` override the defaults. An explicit
+**Mouse pointer** choice in TVVT Settings takes precedence over the environment.
 
 For a second virtual monitor, run
 `make -j32 demo QEMU_GPU_OUTPUTS=1920x1080,1280x800`. The comma-separated
@@ -68,16 +69,18 @@ the demo disk.
 
 ## Appearance
 
-Open **Appearance** from the dashboard, Waybar or the terminal
-(`tunix-appearance`). **Apply** saves the account's preferences and refreshes
+Open **TVVT Settings** from the dashboard, launcher or terminal
+(`tvvt-settings`). The old command `tunix-appearance` still works. **Apply** saves the account's preferences and refreshes
 the current desktop. A change of panel takes effect on the next login.
 A font size change resizes the terminal grid and notifies the foreground job
 through its existing PTY. Reducing the scrollback budget evicts the oldest rows.
 
 | Page | Controls |
 | --- | --- |
-| Desktop | Choose Vector, Orbit or Bloom, the lock screen and a panel for the next login. Change the Waybar and title-bar palettes, accent, frame, shadows and reduced motion in the current session. |
+| Appearance | Choose the icon and pointer sets. Choose Vector, Orbit or Bloom, the lock screen and a panel for the next login. Change the Waybar and title-bar palettes, accent, frame, shadows and reduced motion in the current session. |
 | Terminal | Show or hide the Big Terminal. Set the font, pixel size, colors, bold style, antialiasing, cursor and blinking. The scrollback budget is in MiB. Zero disables scrollback. |
+| Launcher | Enable [search providers](launcher.md), remember launches or clear history. |
+| Shortcuts | Change [desktop and terminal bindings](tvvt-controls.md#personal-bindings). |
 | Sharing | Open **Review shares** to inspect and revoke capture grants. Only the compositor handles the decision. |
 
 Use **Ctrl+Page Up** or **Ctrl+Page Down** to cycle through the pages.
@@ -87,6 +90,18 @@ Use **Ctrl+Page Up** or **Ctrl+Page Down** to cycle through the pages.
 | Trace | The default. A one-pixel outline, low-profile title bar, and square GTK controls. |
 | Vector | Two-pixel outlines, angled details on compositor-drawn titles, and compact GTK headers. |
 | Classic | The legacy TVVT frame geometry and GTK control spacing. |
+
+Settings discovers icon themes with an `index.theme` file and cursor
+themes containing `cursors/left_ptr` under `~/.icons` and the XDG data
+directories' `icons` subdirectories. Reopen Settings after installing a
+theme. **Follow shell** chooses Papirus for Bloom and Papirus Dark for
+the dark palettes.
+
+GTK 3 reads the same palette roles, font choice and pointer selection
+when the compositor publishes an update. Application and user CSS can
+override these roles. GTK uses Adwaita for icons when Qt selects its
+embedded Papirus resource. Select Adwaita for a common filesystem theme.
+Applications that supply their own cursor images may need a restart.
 
 The accent colors active window outlines, both panels, and GTK 3
 selection, focus and action controls. It updates open windows. GTK 3 applies
@@ -114,7 +129,7 @@ background at runtime hides existing terminals. Re-enable it to resume them.
 ## Waybar
 
 Waybar reads `/etc/xdg/waybar/config.jsonc` and `style.css` by default.
-Personal files under `~/.config/waybar` override those defaults. The Appearance
+Personal files under `~/.config/waybar` override those defaults. The TVVT Settings
 presets select only the stylesheet and retain Waybar's module layout and
 configuration. The panel shares the desktop's Wayland pointer, keyboard, and
 clipboard protocols.
@@ -135,8 +150,9 @@ format uses the C locale while GTK and TVVT use the account's UTF-8 locale.
 The appearance protocol sends a reload request to the current compositor.
 The terminal and panel receive their private updates through their existing
 connections. Version 2 also publishes frame style and accent to local Wayland
-clients that bind the protocol. GTK 3 applies these through its normal Wayland
-event loop. GTK application CSS and user CSS retain priority.
+clients that bind the protocol. The compositor repeats this event on
+each reload, even if only key bindings or theme assets changed. Windowed
+terminals and GTK 3 read the updated preferences on their Wayland loops.
 
 ## Window frame theme
 

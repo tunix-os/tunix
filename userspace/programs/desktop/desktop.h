@@ -464,6 +464,7 @@ void update_pointer(struct Desktop *desktop, uint32_t time);
 void request_selection(struct wl_listener *listener, void *data);
 void begin_grab(struct View *view, uint32_t edges);
 void end_grab(struct Desktop *desktop);
+bool refresh_cursor_theme(struct Desktop *desktop);
 bool start_input(struct Desktop *desktop, struct wlr_backend *backend,
                  struct wlr_output_layout *layout);
 void stop_input(struct Desktop *desktop);

@@ -661,18 +661,39 @@ static void request_shape(struct wl_listener *listener, void *data) {
         show_shape(desktop, wlr_cursor_shape_v1_name(event->shape));
 }
 
-bool start_input(struct Desktop *desktop, struct wlr_backend *backend,
-                 struct wlr_output_layout *layout) {
+static struct wlr_xcursor_manager *cursor_theme(struct Desktop *desktop) {
     const char *theme = getenv("XCURSOR_THEME");
     const char *size = getenv("XCURSOR_SIZE");
     char *end;
     unsigned long pixels = size ? strtoul(size, &end, 10) : 24;
     if (!pixels || pixels > INT_MAX || (size && *end))
         pixels = 24;
+    if (*desktop->appearance.cursor_theme)
+        theme = desktop->appearance.cursor_theme;
+    return wlr_xcursor_manager_create(theme && *theme ? theme : "Vimix-cursors", pixels);
+}
+
+bool refresh_cursor_theme(struct Desktop *desktop) {
+    struct wlr_xcursor_manager *next = cursor_theme(desktop);
+    if (!next || !wlr_xcursor_manager_load(next, 1)) {
+        if (next)
+            wlr_xcursor_manager_destroy(next);
+        return false;
+    }
+    struct wlr_xcursor_manager *prior = desktop->input.theme;
+    desktop->input.theme = next;
+    show_shape(desktop, "default");
+    if (*desktop->appearance.cursor_theme)
+        setenv("XCURSOR_THEME", desktop->appearance.cursor_theme, 1);
+    wlr_xcursor_manager_destroy(prior);
+    return true;
+}
+
+bool start_input(struct Desktop *desktop, struct wlr_backend *backend,
+                 struct wlr_output_layout *layout) {
     desktop->input.seat = wlr_seat_create(desktop->display, "seat0");
     desktop->input.cursor = wlr_cursor_create();
-    desktop->input.theme =
-        wlr_xcursor_manager_create(theme && *theme ? theme : "Vimix-cursors", pixels);
+    desktop->input.theme = cursor_theme(desktop);
     struct wlr_cursor_shape_manager_v1 *shapes =
         wlr_cursor_shape_manager_v1_create(desktop->display, 1);
     if (!desktop->input.seat || !desktop->input.cursor || !desktop->input.theme || !shapes ||

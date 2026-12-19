@@ -2,6 +2,7 @@
 #include <QtWidgets/QtWidgets>
 #include "tvvt_config.h"
 #include "widgettheme.hpp"
+#include "shortcuts.hpp"
 #include "launcher_preferences.hpp"
 
 extern "C" bool notify_session(struct wl_display*, bool);
@@ -49,7 +50,11 @@ public:
 };
 
 class Settings : public QWidget {
-    QTabWidget tabs;
+    QStackedWidget tabs;
+    QListWidget sidebar;
+    QLabel heading;
+    ShortcutEditor shortcuts;
+    QComboBox icons, pointer;
     QComboBox layoutChoice, lock, login, waybar, decoration, frame, aa, cursor;
     QCheckBox big{"Big &terminal"}, shadows{"Window sha&dows"}, motion{"Reduce &motion"},
         bold{"Draw &bold glyphs"}, bright{"Show bold text &in bright colors"},
@@ -79,7 +84,13 @@ class Settings : public QWidget {
         scroll->setWidgetResizable(true);
         scroll->setFrameShape(QFrame::NoFrame);
         scroll->setWidget(content);
-        tabs.addTab(scroll, name);
+        static const QStringList symbols{"preferences-desktop-theme", "utilities-terminal",
+                                         "system-search", "input-keyboard", "video-display"};
+        auto symbol = QIcon::fromTheme(symbols.at(tabs.count()),
+                                       style()->standardIcon(QStyle::SP_ComputerIcon));
+        auto* item = new QListWidgetItem(symbol, name, &sidebar);
+        item->setSizeHint(QSize(0, 46));
+        tabs.addWidget(scroll);
         return form;
     }
 
@@ -102,9 +113,12 @@ class Settings : public QWidget {
         const auto contrast = palette.highlightedText().color().name();
         setStyleSheet(
             QString(
-                "QTabWidget::pane {border: 1px solid %1;} "
-                "QTabBar::tab {background: %2; padding: 8px 18px; border-bottom: 2px solid %1;} "
-                "QTabBar::tab:selected {background: %3; border-bottom-color: %4;} "
+                "QListWidget#categories {background:%2; border: none; border-right: 1px solid %1; padding:6px;}"
+                "QListWidget#categories::item {padding:0 8px; border-left:3px solid transparent;}"
+                "QListWidget#categories::item:hover {background:%3;}"
+                "QListWidget#categories::item:selected {background:%3; color:%6; border-left-color:%4;}"
+                "QLabel#heading {font-weight:600; font-size:21px; padding:14px 20px; border-bottom:1px solid %1;}"
+                "QStackedWidget {border:none;}"
                 "QPushButton, QLineEdit, QSpinBox, QComboBox {min-height: 26px;} "
                 "QPushButton:default {background: %4; color: %5; border: none; border-radius: 4px;} "
                 "QPushButton:default:pressed {background: %3; color: %6;}")
@@ -133,7 +147,7 @@ class Settings : public QWidget {
             providers.insert(key, toggle);
             launcher->addRow(toggle, new QLabel(example));
         };
-        provider("applications", "Applications", "Files, Terminal, Appearance");
+        provider("applications", "Applications", "Files, Terminal, TVVT Settings");
         provider("windows", "Open windows", "@title");
         provider("commands", "Shell &commands", ">htop");
         provider("calculator", "Calculator", "=1920/16");
@@ -180,6 +194,9 @@ class Settings : public QWidget {
         };
         select(layoutChoice, defaults ? "vector" : shell.value("layout", "vector").toString());
         select(lock, defaults ? "night" : shell.value("greeter", "night").toString());
+        select(icons, defaults ? "" : shell.value("iconTheme").toString());
+        select(pointer, QString::fromUtf8(a.cursor_theme));
+        shortcuts.load(defaults);
         select(login, defaults ? "default" : savedPanel);
         tunix::search::Preferences prefs;
         if (!defaults)
@@ -240,6 +257,13 @@ class Settings : public QWidget {
             },
             &values);
         auto id = [](QComboBox& box) { return box.currentData().toByteArray(); };
+        if (!shortcuts.save(values)) {
+            tabs.setCurrentIndex(3);
+            status.setText(
+                "Cannot apply shortcuts. Check shortcuts.conf for conflicts or external edits.");
+            return;
+        }
+        values["cursor_theme"] = id(pointer);
         values["waybar"] = id(waybar);
         values["decorations"] = id(decoration);
         values["frame_style"] = id(frame);
@@ -268,6 +292,12 @@ class Settings : public QWidget {
         }
         shell.setValue("layout", layoutChoice.currentData());
         shell.setValue("greeter", lock.currentData());
+        shell.setValue("iconTheme", icons.currentData());
+        shell.setValue("cursorTheme", pointer.currentData());
+        // Export plain RGB roles for GTK without loading Qt in GTK processes.
+        const auto colors = shellColors(layoutChoice.currentData().toString());
+        for (auto it = colors.cbegin(); it != colors.cend(); ++it)
+            shell.setValue("Palette/" + it.key(), it.value().value<QColor>().name().mid(1));
         shell.sync();
         const bool savedLauncher = saveLauncher();
         const auto panel = login.currentData().toString();
@@ -292,15 +322,42 @@ public:
     }
 
     Settings() {
-        setWindowTitle("Appearance");
+        setWindowTitle("TVVT Settings");
         QFile panel(panelPath);
         savedPanel = panel.open(QIODevice::ReadOnly) ? QString::fromUtf8(panel.readLine()).trimmed()
                                                      : "default";
         auto* main = new QVBoxLayout(this);
         main->setContentsMargins(16, 16, 16, 16);
         main->setSpacing(14);
-        main->addWidget(&tabs);
-        auto* desktop = page("Desktop");
+        auto* body = new QHBoxLayout;
+        main->addLayout(body, 1);
+        sidebar.setObjectName("categories");
+        sidebar.setIconSize(QSize(24, 24));
+        sidebar.setFixedWidth(fontMetrics().horizontalAdvance("Big Terminal") + 90);
+        sidebar.setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        body->addWidget(&sidebar);
+        auto* detail = new QVBoxLayout;
+        detail->setSpacing(0);
+        body->addLayout(detail, 1);
+        heading.setObjectName("heading");
+        detail->addWidget(&heading);
+        detail->addWidget(&tabs, 1);
+        connect(&sidebar, &QListWidget::currentRowChanged, &tabs, &QStackedWidget::setCurrentIndex);
+        connect(&tabs, &QStackedWidget::currentChanged, this, [this](int index) {
+            if (index >= 0) {
+                sidebar.setCurrentRow(index);
+                heading.setText(sidebar.item(index)->text());
+            }
+        });
+        auto* desktop = page("Appearance");
+        auto section = [](QFormLayout* form, const QString& name) {
+            auto* label = new QLabel(name);
+            QFont title = label->font();
+            title.setBold(true);
+            label->setFont(title);
+            form->addRow(label);
+        };
+        section(desktop, "Colors and themes");
         choice(desktop, "Shell t&heme", layoutChoice, {"vector", "orbit", "bloom"});
         choice(desktop, "Loc&k screen", lock, {"night", "light", "console"});
         auto* colors = new QHBoxLayout;
@@ -315,9 +372,39 @@ public:
             if (appearance_rgb(value.toLatin1().constData(), &rgb))
                 accent.set(QColor::fromRgb(rgb));
         });
+        choice(desktop, "&Icon set", icons, {"", "Papirus", "Papirus-Dark", "Adwaita"},
+               {"Follow shell", "Papirus", "Papirus Dark", "Adwaita"});
+        choice(desktop, "M&ouse pointer", pointer, {"Vimix-cursors", "Vimix-white-cursors"},
+               {"Vimix Dark", "Vimix Light"});
+        // The mapped Papirus sets have no directory. Add installed icon
+        // trees and Xcursor themes without exposing hicolor as a style.
+        QStringList roots{QDir::homePath() + "/.icons"};
+        for (const auto& path :
+             QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
+            roots.append(path + "/icons");
+        for (const auto& root : roots) {
+            QDir dir(root);
+            for (const auto& id : dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) {
+                if (id == "hicolor" || id == "default" || id != id.trimmed() || id.contains('\n') ||
+                    id.contains('\r'))
+                    continue;
+                QDir theme(dir.filePath(id));
+                if (theme.exists("cursors/left_ptr") && pointer.findData(id) < 0)
+                    pointer.addItem(id, id);
+                if (icons.findData(id) < 0 && theme.exists("index.theme")) {
+                    QSettings index(theme.filePath("index.theme"), QSettings::IniFormat);
+                    if (index.contains("Icon Theme/Directories"))
+                        icons.addItem(id, id);
+                }
+            }
+        }
+        section(desktop, "Windows and effects");
         choice(desktop, "&Frame style", frame, {"classic", "trace", "vector"});
         QStringList themes = {"default", "midnight", "light", "forest"};
         choice(desktop, "Window &palette", decoration, themes);
+        desktop->addRow(&shadows);
+        desktop->addRow(&motion);
+        section(desktop, "Panel");
         choice(desktop, "&Waybar colors", waybar, themes);
         QStringList panels = {"default"};
         for (auto name : {"quickshell", "waybar"})
@@ -326,8 +413,6 @@ public:
         panels << "none";
         choice(desktop, "Panel at &login", login, panels);
 
-        desktop->addRow(&shadows);
-        desktop->addRow(&motion);
         auto* terminal = page("Big Terminal");
         auto* fonts = new QHBoxLayout;
         fonts->addWidget(&fontPath);
@@ -356,6 +441,8 @@ public:
         terminal->addRow(&blink);
         terminal->addRow(&preview);
         launcherPage();
+        auto* keys = page("Shortcuts");
+        keys->addRow(&shortcuts);
         auto* sharing = page("Sharing");
         auto* review = new QPushButton("Re&view screen sharing");
         sharing->addRow(new QLabel("Review or revoke active captures in the compositor."));
@@ -398,8 +485,7 @@ public:
                 tabs.setCurrentIndex((tabs.currentIndex() + step + tabs.count()) % tabs.count());
             });
         updateTheme();
-        setMaximumSize(780, 730);
-        resize(QSize(660, 650).boundedTo(screen()->availableSize()));
+        resize(QSize(970, 735).boundedTo(screen()->availableSize()));
     }
 };
 }
@@ -411,10 +497,11 @@ int main(int argc, char** argv) {
     Settings window;
     const auto args = app.arguments();
     if (args.size() != 1) {
-        const QStringList pages{"desktop", "terminal", "launcher", "sharing"};
+        const QStringList pages{"desktop", "terminal", "launcher", "shortcuts", "sharing"};
         const int page = pages.indexOf(args.value(2));
         if (args.size() != 3 || args[1] != "--page" || page < 0) {
-            fputs("usage: tunix-appearance [--page desktop|terminal|launcher|sharing]\n", stderr);
+            fputs("usage: tvvt-settings [--page desktop|terminal|launcher|shortcuts|sharing]\n",
+                  stderr);
             return 1;
         }
         window.selectPage(page);

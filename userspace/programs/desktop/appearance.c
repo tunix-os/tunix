@@ -31,6 +31,10 @@ static void reload_appearance(void *data) {
     const struct appearance_themes previous = desktop->appearance;
     desktop->appearance = appearance_get_themes();
     reload_lock_style(desktop);
+    load_shortcuts(desktop);
+    if (strcmp(previous.cursor_theme, desktop->appearance.cursor_theme) &&
+        !refresh_cursor_theme(desktop))
+        strcpy(desktop->appearance.cursor_theme, previous.cursor_theme);
     if (previous.big_terminal != desktop->appearance.big_terminal) {
         struct Output *output;
         wl_list_for_each(output, &desktop->outputs, link)
@@ -79,8 +83,7 @@ static void reload_appearance(void *data) {
             desktop->appearance.panel != previous.panel)
             send_panel_theme(desktop, resource);
         // Panel layout and greeter preferences can change without an accent change.
-        if (style_changed || client == desktop->panel_child.connection)
-            send_desktop_style(desktop, resource);
+        send_desktop_style(desktop, resource);
     }
 }
 

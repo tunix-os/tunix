@@ -120,8 +120,8 @@ void setup() {
     QSet<QString> names;
     for (const auto& app : apps->entries)
         names.insert(app.title);
-    check(names.contains("Scope Test") && names.contains("Files") && names.contains("Appearance") &&
-              !names.contains("Excluded"),
+    check(names.contains("Scope Test") && names.contains("Files") &&
+              names.contains("TVVT Settings") && !names.contains("Excluded"),
           "XDG precedence and visibility");
     check(QFile::remove(base + "/pipe.desktop"), "retire desktop FIFO");
     puts("LAUNCH PASS desktop metadata visibility nonblocking");

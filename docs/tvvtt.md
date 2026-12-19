@@ -17,13 +17,19 @@ so filenames with spaces or shell metacharacters stay intact.
 | Ctrl+Alt+F12 | Switch between the graphical session and its physical text VT. At the greeter, dismiss it for one text login. |
 | Ctrl+Alt+Backspace | End the graphical session. |
 | Wheel | Move by rows through scrollback when applications leave mouse tracking disabled. |
-| Pointer | The desktop uses the Vimix cursor theme. The dedicated `twc` session uses the up-left arrow (U+2196). |
-| Ctrl+Shift+Page Up / Page Down | Move one viewport through the primary screen’s scrollback. Plain Page Up and Page Down go to the foreground application. |
+| Pointer | The desktop defaults to the Vimix cursor theme. The dedicated `twc` session uses the up-left arrow (U+2196). |
+| Shift+Page Up / Page Down | Move one viewport through the primary screen’s scrollback. Plain Page Up and Page Down go to the foreground application. |
 | Left drag | Select text and publish it as the primary selection. |
 | Shift + left drag | Select text while an application has enabled mouse tracking. |
 | Middle click | Paste the primary selection. Use Shift to override a program’s mouse tracking. |
 | Ctrl+Shift+C | Copy the selected text to the regular clipboard. |
 | Ctrl+Shift+V | Paste text from the regular clipboard. |
+
+Use **TVVT Settings → Shortcuts** to change Page up, Page down, Copy and
+Paste. Both the Big Terminal and windowed terminals follow these bindings.
+A disabled binding passes through to the PTY. The keys in the account
+overlay are `terminal.key.page_up`, `terminal.key.page_down`, `terminal.key.copy`
+and `terminal.key.paste`. Use XKB chords or `off`.
 
 The two selections work between Wayland clients on the same seat. `tvvtt`
 streams text through nonblocking pipes, so a slow reader can leave another
@@ -80,7 +86,7 @@ A line beginning with `#` is a comment.
 | `history_bytes` | 8 MiB. History grows with use and evicts the oldest rows at this budget. |
 | `greeter_foreground`, `greeter_background` | `#ffffff` and `#000000`. Only the system file defines these values. |
 
-The [Appearance app](tvvt.md#appearance) applies per-account `terminal.` overrides
+The [TVVT Settings app](tvvt.md#appearance) applies per-account `terminal.` overrides
 last. Changing font size preserves the PTY and sends the foreground job its new size.
 
 Fira Code supplies cell dimensions. GNU Unifont supplies missing characters,

@@ -280,6 +280,11 @@ def launcher_interactions(d):
     capture(d, 'launcher-reveal')
     k.key('alt-ret')
     d.expect((51, 56, 74), minimum=85000)
+    # Initial properties paint can precede focus delivery and Qt's dialog loop.
+    # Verify the settled dialog, then send one Escape to that window.
+    time.sleep(.2)
+    d.expect((51, 56, 74), minimum=85000)
+    capture(d, 'launcher-properties')
     k.key('esc')
     # Wait for the modal to retire before closing the parent. During the
     # transition an empty frame alone does not prove either view has gone.

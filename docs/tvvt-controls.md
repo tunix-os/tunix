@@ -67,6 +67,14 @@ size exceeds the work area, the top left stays within reach.
 
 ## Personal bindings
 
+Open **TVVT Settings → Shortcuts** or run `tvvt-settings --page shortcuts`.
+Press **Ctrl+F** to filter by action or key and double-click a row.
+Press a combination or select **Manual entry** and type an unshifted
+XKB chord, for example `Super+Ctrl+e`. If the desktop
+already consumes that combination, enter it by name. Disable a conflicting
+binding first. **Apply** updates the running session. The emergency exit
+and physical VT switch stay reserved.
+
 `tvvt-wc --defaults` prints the shipped bindings. Override individual chords in
 `$XDG_CONFIG_HOME/tvvt-wc/shortcuts.conf` or `~/.config/tvvt-wc/shortcuts.conf`.
 Match the unshifted XKB key name with any of `Super`, `Alt`, `Shift` and `Ctrl`.
@@ -78,7 +86,7 @@ Super+g = snap 0,0,65,100
 Super+Shift+g = snap restore
 Super+p = pin-workspace
 Super+Shift+n = rename-workspace Projects
-Super+Ctrl+a = exec tunix-appearance
+Super+Ctrl+a = exec tvvt-settings
 Super+Ctrl+b = notify bookmarks
 Super+Ctrl+d = restore-defaults
 Super+Ctrl+v = monitor-layout column

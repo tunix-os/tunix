@@ -349,21 +349,23 @@ class BootGreeterFixture(GraphicalLoginFixture):
             rows = self.viewport[1] // 16
 
             def wait_row(row):
-                levels = (0, 95, 135, 175, 215, 255)
-                expected = bytes((levels[row // 36], levels[row // 6 % 6], levels[row % 6]))
+                expected = bytes((80 + (row >> 16), (row >> 8) & 255, row & 255))
                 wait_pixels(lambda _width, pixels: pixels[:3] == expected, f'scrollback row {row}')
 
-            wait_row(rows + 1)
+            last = 2 * rows + 1
+            wait_row(last)
             self.mouse(button='wheel-up', down=True)
             self.mouse(button='wheel-up', down=False)
-            wait_row(rows)
+            wait_row(last - 1)
             self.mouse(button='wheel-down', down=True)
             self.mouse(button='wheel-down', down=False)
-            wait_row(rows + 1)
-            self.keyboard.key('ctrl-shift-pgup')
-            wait_row(1)
-            self.keyboard.key('ctrl-shift-pgdn')
-            wait_row(rows + 1)
+            wait_row(last)
+            # Release and press Shift on each step. Modifier presses alone
+            # must not move the viewport back to the live prompt.
+            for chord, row in [('shift-pgup', rows + 1), ('shift-pgup', 1),
+                               ('shift-pgdn', rows + 1), ('shift-pgdn', last)]:
+                self.keyboard.key(chord)
+                wait_row(row)
             self.keyboard.key('ret')
 
     def exercise_apps(self):

@@ -2,6 +2,7 @@
   "version": 1,
   "name": "tunix-qt-theme",
   "package_version": "1.0",
+  "package_revision": 2,
   "source": {
     "kind": "local",
     "path": "userspace/programs/tunix-qt-theme",

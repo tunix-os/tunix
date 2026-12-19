@@ -75,18 +75,23 @@ struct appearance_themes {
     enum appearance_frame_style style;
     uint32_t accent;
     int big_terminal, shadows, reduced_motion;
+    char cursor_theme[NAME_MAX + 1]; // One icon directory component.
 };
 
 static inline struct appearance_themes appearance_defaults(void) {
     struct appearance_themes defaults = {
-        APPEARANCE_DEFAULT, APPEARANCE_DEFAULT, APPEARANCE_TRACE, TU_APPEARANCE_ACCENT, 1, 1, 0,
+        APPEARANCE_DEFAULT, APPEARANCE_DEFAULT, APPEARANCE_TRACE, TU_APPEARANCE_ACCENT, 1, 1, 0, "",
     };
     return defaults;
 }
 
 static inline void appearance_set_theme(void* state, const char* key, const char* value) {
     struct appearance_themes* themes = (struct appearance_themes*)state;
-    if (!strcmp(key, "big_terminal"))
+    if (!strcmp(key, "cursor_theme")) {
+        if (*value && !strchr(value, '/') && strcmp(value, ".") && strcmp(value, "..") &&
+            strlen(value) < sizeof(themes->cursor_theme))
+            strcpy(themes->cursor_theme, value);
+    } else if (!strcmp(key, "big_terminal"))
         themes->big_terminal = strcmp(value, "off") && strcmp(value, "0");
     else if (!strcmp(key, "shadows"))
         themes->shadows = strcmp(value, "off") && strcmp(value, "0");

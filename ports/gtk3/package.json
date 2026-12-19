@@ -1,6 +1,7 @@
 {
   "version": 1,
   "name": "gtk3",
+  "package_revision": 2,
   "package_version": "3.24.52",
   "source": {
     "kind": "archive",

@@ -53,15 +53,15 @@ static int echo_load(void) {
     return read_count > 0 ? 0 : 1;
 }
 
-/* Give every history row a distinct indexed background. One-screen offsets
+/* Give every history row a distinct true-color background. One-screen offsets
  * can then be checked on the real scanout without parsing terminal text. */
 static int scrollback(void) {
     struct winsize size;
-    if (ioctl(0, TIOCGWINSZ, &size) || !size.ws_row || size.ws_row > 107)
+    if (ioctl(0, TIOCGWINSZ, &size) || !size.ws_row)
         return 1;
     fputs("\033[?25l\033[H\033[2J", stdout);
-    for (unsigned row = 0; row < 2u * size.ws_row; ++row)
-        printf("\033[48;5;%um \033[0m\n", row + 16);
+    for (unsigned row = 0; row < 3u * size.ws_row; ++row)
+        printf("\033[48;2;%u;%u;%um \033[0m\n", 80 + (row >> 16), (row >> 8) & 255, row & 255);
     if (fflush(stdout))
         return 1;
     char line[16];

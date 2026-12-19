@@ -26,6 +26,7 @@
 #include "tvvt_clipboard.hpp"
 #include "tvvt_compose.hpp"
 #include "tvvt_config.h"
+#include "terminal_keys.hpp"
 #include "tvvt_font.hpp"
 #include "tvvt_history.hpp"
 
@@ -91,6 +92,8 @@ public:
     xkb_state* keys{};
 
     tvvt_config config;
+    tvvt::Keys shortcuts;
+    unsigned shortcut_mods{};
     TerminalFont font;
     Screen screen{};
     terminal_service::CursorBlink blink;
@@ -207,17 +210,24 @@ void keymap(void* data, wl_keyboard*, uint32_t format, int fd, uint32_t bytes) {
     terminal.keys = state;
 }
 
-void send_key(Terminal& terminal, uint32_t code) {
+void send_key(Terminal& terminal, uint32_t code, tvvt::TerminalAction action) {
     if (!terminal.keys)
         return;
     terminal.finish_paste();
     code += 8; // Wayland reports evdev codes, XKB starts eight positions later.
     const auto symbol = xkb_state_key_get_one_sym(terminal.keys, code);
-    if (terminal.ctrl && terminal.shift && !terminal.alt &&
-        (symbol == XKB_KEY_Page_Up || symbol == XKB_KEY_Page_Down)) {
-        const int page = terminal.screen.height;
-        terminal.scroll_history(symbol == XKB_KEY_Page_Up ? page : -page);
+    switch (action) {
+    case tvvt::PageUp:
+        terminal.scroll_history(terminal.screen.height);
         return;
+    case tvvt::PageDown:
+        terminal.scroll_history(-int(terminal.screen.height));
+        return;
+    case tvvt::Copy:
+    case tvvt::Paste:
+        return; // No new clipboard access on auto-repeat.
+    default:
+        break;
     }
     const char* sequence = nullptr;
     switch (symbol) {
@@ -246,6 +256,13 @@ void send_key(Terminal& terminal, uint32_t code) {
     case XKB_KEY_BackSpace: sequence = "\177"; break;
     default: break;
     }
+    // Re-pressing Shift between page steps must not jump to the bottom.
+    // Only input which actually reaches the PTY should leave scrollback.
+    char bytes[8];
+    const int count =
+        sequence ? 0 : xkb_state_key_get_utf8(terminal.keys, code, bytes, sizeof(bytes));
+    if (!sequence && (count <= 0 || size_t(count) >= sizeof(bytes)))
+        return;
     if (terminal.history.view) {
         terminal.history.view = nullptr;
         terminal.full_damage = true;
@@ -256,10 +273,7 @@ void send_key(Terminal& terminal, uint32_t code) {
         terminal.queue(sequence, strlen(sequence));
         return;
     }
-    char bytes[8];
-    const int count = xkb_state_key_get_utf8(terminal.keys, code, bytes, sizeof(bytes));
-    if (count > 0 && size_t(count) < sizeof(bytes))
-        terminal.queue(bytes, count);
+    terminal.queue(bytes, count);
 }
 
 void key(void* data, wl_keyboard*, uint32_t serial, uint32_t, uint32_t code, uint32_t state) {
@@ -271,18 +285,16 @@ void key(void* data, wl_keyboard*, uint32_t serial, uint32_t, uint32_t code, uin
     }
     // A real event serial grants ownership. Key repeats never re-publish
     // the selection or queue extra copies of a running paste.
-    if (terminal.ctrl && terminal.shift && !terminal.alt && terminal.keys) {
-        const auto sym = xkb_keysym_to_lower(xkb_state_key_get_one_sym(terminal.keys, code + 8));
-        if (sym == XKB_KEY_c) {
+    const auto action = terminal.shortcuts.lookup(terminal.keys, code + 8, terminal.shortcut_mods);
+    if (action == tvvt::Copy || action == tvvt::Paste) {
+        terminal.repeat_at = UINT64_MAX;
+        if (action == tvvt::Copy)
             terminal.clipboard.publish(false, serial, terminal.selection, terminal.selection_size);
-            return;
-        }
-        if (sym == XKB_KEY_v) {
+        else
             terminal.paste(false);
-            return;
-        }
+        return;
     }
-    send_key(terminal, code);
+    send_key(terminal, code, action);
     if (terminal.keys && terminal.repeat_rate > 0 && terminal.repeat_delay >= 0 &&
         xkb_keymap_key_repeats(xkb_state_get_keymap(terminal.keys), code + 8)) {
         terminal.repeating = code;
@@ -310,6 +322,11 @@ const wl_keyboard_listener keyboard_events{
         terminal.shift = xkb_state_mod_name_is_active(state, XKB_MOD_NAME_SHIFT, XKB_STATE_MODS_EFFECTIVE) > 0;
         terminal.alt = xkb_state_mod_name_is_active(state, XKB_MOD_NAME_ALT, XKB_STATE_MODS_EFFECTIVE) > 0;
         terminal.ctrl = xkb_state_mod_name_is_active(state, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0;
+        const bool super =
+            xkb_state_mod_name_is_active(state, XKB_MOD_NAME_LOGO, XKB_STATE_MODS_EFFECTIVE) > 0;
+        terminal.shortcut_mods = (terminal.ctrl ? tvvt::Ctrl : 0u) |
+                                 (terminal.shift ? tvvt::Shift : 0u) |
+                                 (terminal.alt ? tvvt::Alt : 0u) | (super ? tvvt::Super : 0u);
     },
     [](void* data, wl_keyboard*, int32_t rate, int32_t delay) {
         auto& terminal = *static_cast<Terminal*>(data);
@@ -370,11 +387,11 @@ const wl_seat_listener seat_events{
 };
 
 const tunix_appearance_v1_listener appearance_events{
-    [](void* data, tunix_appearance_v1*) {
+    [](void* data, tunix_appearance_v1*) { static_cast<Terminal*>(data)->reload_pending = true; },
+    [](void*, tunix_appearance_v1*, const char*) {},
+    [](void* data, tunix_appearance_v1*, uint32_t, uint32_t) {
         static_cast<Terminal*>(data)->reload_pending = true;
     },
-    [](void*, tunix_appearance_v1*, const char*) {},
-    [](void*, tunix_appearance_v1*, uint32_t, uint32_t) {},
 };
 
 const wl_registry_listener registry_events{
@@ -395,9 +412,9 @@ const wl_registry_listener registry_events{
                 wl_registry_bind(registry, id, &zxdg_decoration_manager_v1_interface, 1));
         else if (!strcmp(name, xdg_wm_base_interface.name))
             terminal.shell = static_cast<xdg_wm_base*>(wl_registry_bind(registry, id, &xdg_wm_base_interface, 1));
-        else if (terminal.desktop_background && !strcmp(name, tunix_appearance_v1_interface.name)) {
-            terminal.appearance = static_cast<tunix_appearance_v1*>(
-                wl_registry_bind(registry, id, &tunix_appearance_v1_interface, 1));
+        else if (!strcmp(name, tunix_appearance_v1_interface.name)) {
+            terminal.appearance = static_cast<tunix_appearance_v1*>(wl_registry_bind(
+                registry, id, &tunix_appearance_v1_interface, version >= 2 ? 2 : 1));
             if (terminal.appearance)
                 tunix_appearance_v1_add_listener(terminal.appearance, &appearance_events, data);
         } else if (!strcmp(name, wl_seat_interface.name) && version >= 5) {
@@ -678,6 +695,7 @@ void Terminal::scroll_history(int rows) {
 
 bool Terminal::start_window() {
     tvvt_load(&config);
+    shortcuts.load();
     if (!font.open(config.font, config.fallback, config.emoji, config.pixels) &&
         !font.open(TerminalFont::primary, TerminalFont::fallback, config.emoji, 13)) {
         errno = EINVAL;
@@ -861,6 +879,7 @@ void Terminal::reload_appearance() {
     reload_pending = false;
     tvvt_config next{};
     tvvt_load(&next);
+    shortcuts.load();
 
     const bool font_changed = config.pixels != next.pixels || strcmp(config.font, next.font) ||
                               strcmp(config.fallback, next.fallback) || strcmp(config.emoji, next.emoji);
@@ -1128,7 +1147,7 @@ int Terminal::run() {
             return 1;
         const auto now = monotonic();
         if (now >= repeat_at && repeat_rate > 0) {
-            send_key(*this, repeating);
+            send_key(*this, repeating, shortcuts.lookup(keys, repeating + 8, shortcut_mods));
             repeat_at = now + 1000000000u / unsigned(repeat_rate) + 1;
         }
         // Batch the keys from this dispatch into one nonblocking write.

@@ -220,9 +220,9 @@ PopupWindow {
                     Button {
                         width: (parent.width - 6) / 2
                         icon: "palette"
-                        label: "Appearance"
+                        label: "TVVT Settings"
                         onClicked: {
-                            Quickshell.execDetached(["/usr/bin/tunix-appearance"]);
+                            Quickshell.execDetached(["/usr/bin/tvvt-settings"]);
                             flyout.dismiss();
                         }
                     }

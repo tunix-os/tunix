@@ -2,7 +2,7 @@
   "version": 1,
   "name": "tunix-desktop",
   "package_version": "0.1",
-  "package_revision": 9,
+  "package_revision": 10,
   "source": {
     "kind": "local", "path": "userspace/programs/desktop",
     "files": [
@@ -13,7 +13,7 @@
   "host_tools": ["make", "pkg-config", "wayland-scanner"],
   "build_system": "make",
   "build_dependencies": ["libpng-dev", "libwlroots-0.20-dev>=0:0.20.2-2", "libfreetype-dev", "mesa-dev", "tunix-wayland-protocols>=0:1.0-5", "tunix-appearance-protocol"],
-  "runtime_dependencies": ["libpng16-16t64", "libwlroots-0.20>=0:0.20.2-2", "libfreetype6", "libegl-mesa0", "libgles2", "tunix-compositor>=0:0.1-2", "vimix-cursors"],
+  "runtime_dependencies": ["libpng16-16t64", "libwlroots-0.20>=0:0.20.2-2", "libfreetype6", "libegl-mesa0", "libgles2", "tunix-compositor>=0:0.1-2", "vimix-cursors>=0:0+git9bc292f-2"],
   "install_commands": [
     ["ln", "-s", "tvvt-wc", "{destdir}/usr/bin/tunix-desktop"]
   ],

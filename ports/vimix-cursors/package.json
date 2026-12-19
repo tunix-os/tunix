@@ -1,6 +1,7 @@
 {
   "version": 1,
   "name": "vimix-cursors",
+  "package_revision": 2,
   "package_version": "0+git9bc292f",
   "source": {
     "kind": "archive",
@@ -14,6 +15,7 @@
     {"source": true, "from": "LICENSE", "to": "usr/share/licenses/vimix-cursors/LICENSE"}
   ],
   "install_commands": [
+    ["cp", "-a", "{source}/dist-white", "{destdir}/usr/share/icons/Vimix-white-cursors"],
     ["cp", "-a", "{source}/dist/cursors", "{destdir}/usr/share/icons/Vimix-cursors/"]
   ]
 }

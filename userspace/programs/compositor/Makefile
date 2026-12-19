@@ -76,7 +76,7 @@ primary.c: $(WAYLAND_PROTOCOLS)/unstable/primary-selection/primary-selection-uns
 viewport.o scale.o primary.o: %.o: %.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $<
 
-tvvtt: tvvt.cpp tvvt_clipboard.hpp primary-client.h primary.o viewport-client.h scale-client.h viewport.o scale.o decoration-client.h decoration.o appearance_config.h tunix-appearance-v1-client.h tunix-appearance-v1-protocol.o tvvt_font.hpp tvvt_emoji_presentation.inc tvvt_compose.hpp tvvt_latin_composition.inc tvvt_history.hpp tvvt_config.h xdg-shell-client.h xdg-shell-protocol.o \
+tvvtt: tvvt.cpp terminal_keys.hpp tvvt_clipboard.hpp primary-client.h primary.o viewport-client.h scale-client.h viewport.o scale.o decoration-client.h decoration.o appearance_config.h tunix-appearance-v1-client.h tunix-appearance-v1-protocol.o tvvt_font.hpp tvvt_emoji_presentation.inc tvvt_compose.hpp tvvt_latin_composition.inc tvvt_history.hpp tvvt_config.h xdg-shell-client.h xdg-shell-protocol.o \
       shared/services/terminal/cursor.hpp shared/services/terminal/screen.hpp \
       shared/libc/unicode_properties.hpp shared/libc/unicode_ctype_data.inc
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(shell $(PKG_CONFIG) --cflags freetype2) -std=c++20 -fno-exceptions -fno-rtti -Wall -Wextra \

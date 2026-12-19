@@ -218,7 +218,7 @@ index 5e07d86..3216ce9 100644
 +    "modules-left": ["custom/appearance", "wlr/taskbar"],
 +    "modules-right": ["cpu", "memory", "disk", "network", "user", "clock"],
 +    "custom/appearance": {
-+        "format": "Appearance",
++        "format": "TVVT Settings",
 +        "tooltip": false,
 +        "on-click": "/usr/bin/tunix-appearance"
 +    },

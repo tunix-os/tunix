@@ -1,6 +1,7 @@
 {
   "version": 1,
   "name": "waybar",
+  "package_revision": 2,
   "package_version": "0.16.0",
   "source": {
     "kind": "archive",

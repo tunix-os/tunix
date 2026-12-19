@@ -1,8 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Appearance
+Name=TVVT Settings
+Keywords=appearance;theme;shortcuts;keyboard;icons;cursor;
 Comment=Customize the TVVT desktop and terminal
-Exec=tunix-appearance
+Exec=tvvt-settings
 Icon=preferences-desktop-theme
 Terminal=false
 Categories=Settings;DesktopSettings;

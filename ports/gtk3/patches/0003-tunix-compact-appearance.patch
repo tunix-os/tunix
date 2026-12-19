@@ -14,7 +14,7 @@ index 22b1420..6e9dce7 100644
  #include <pango/pangofc-fontmap.h>
  #endif
  
-@@ -1911,6 +1916,130 @@ settings_init_style (GtkSettings *settings)
+@@ -1911,6 +1916,165 @@ settings_init_style (GtkSettings *settings)
    settings_update_key_theme (settings);
  }
  
@@ -38,25 +38,60 @@ index 22b1420..6e9dce7 100644
 +  if (frame > APPEARANCE_VECTOR || accent > 0xffffff)
 +    return;
 +
-+  gboolean compact = frame != APPEARANCE_CLASSIC;
-+  gboolean vector = frame == APPEARANCE_VECTOR;
++  /* Settings exports the same role colors used by the Qt platform plugin.
++   * Accept only hex colors here. Never splice arbitrary settings into CSS. */
++  GKeyFile *file = g_key_file_new ();
++  char *path = g_build_filename (g_get_user_config_dir (), "tvvt-shell", "settings.ini", NULL);
++  g_key_file_load_from_file (file, path, G_KEY_FILE_NONE, NULL);
++  g_free (path);
++  char *layout = g_key_file_get_string (file, "General", "layout", NULL);
++  char *cursor = g_key_file_get_string (file, "General", "cursorTheme", NULL);
++  char *icons = g_key_file_get_string (file, "General", "iconTheme", NULL);
++  const char *roles[] = { "canvas", "raised", "ink", "line" };
++  guint colors[] = { 0x10191e, 0x1c292f, 0xddf4ef, 0x33444b };
++  for (guint i = 0; i < G_N_ELEMENTS (roles); ++i)
++    {
++      char *hex = g_key_file_get_string (file, "Palette", roles[i], NULL);
++      if (hex && strlen (hex) == 6 && strspn (hex, "0123456789abcdefABCDEF") == 6)
++        colors[i] = (guint) strtoul (hex, NULL, 16);
++      g_free (hex);
++    }
++  g_key_file_unref (file);
++  gboolean light = g_strcmp0 (layout, "bloom") == 0;
++  /* Papirus is a Qt resource. GTK uses its installed filesystem themes. */
++  g_object_set (settings,
++                "gtk-application-prefer-dark-theme", !light,
++                "gtk-font-name", !layout || !strcmp (layout, "vector") ? "Fira Code 14px" : "Inter Variable 14px",
++                "gtk-icon-theme-name", icons && *icons && !g_str_has_prefix (icons, "Papirus") ? icons : "Adwaita",
++                "gtk-cursor-theme-name", cursor && *cursor ? cursor : "Vimix-cursors", NULL);
++  g_free (icons);
++  g_free (cursor);
++  g_free (layout);
++
 +  char *css = g_strdup_printf (
 +    "%s"
++    "@define-color theme_bg_color #%06x; @define-color theme_base_color #%06x;"
++    "@define-color theme_fg_color #%06x; @define-color borders #%06x;"
++    "@define-color theme_text_color @theme_fg_color;"
 +    "@define-color tunix_accent #%06x; @define-color tunix_accent_ink #%06x;"
 +    "@define-color theme_selected_bg_color @tunix_accent;"
 +    "@define-color theme_selected_fg_color @tunix_accent_ink;"
-+    "selection, treeview.view:selected { background-color: @tunix_accent; color: @tunix_accent_ink; }"
-+    "button.suggested-action, switch:checked, progressbar progress {"
++    ".background, headerbar, .titlebar, .sidebar, toolbar, menubar, statusbar {"
++    " background-image: none; background-color: @theme_bg_color; color: @theme_fg_color; }"
++    "entry, .view, textview text, menu, popover, list, button, headerbar button {"
++    " background-image: none; background-color: @theme_base_color; color: @theme_fg_color;"
++    " border-color: @borders; text-shadow: none; }"
++    "button:hover, headerbar button:hover, menuitem:hover { background-color: mix(@theme_base_color,@tunix_accent,0.24); }"
++    "selection, .view:selected, row:selected, button:checked, button.suggested-action,"
++    " switch:checked, progressbar progress {"
 +    " background-image: none; background-color: @tunix_accent; color: @tunix_accent_ink;"
 +    " border-color: shade(@tunix_accent, 0.75); }"
++    "entry:focus {border-color: @tunix_accent;}"
 +    "%s",
-+    compact ? "@import url('file:///usr/share/tunix-appearance/tunix-compact.css');" : "",
++    frame != APPEARANCE_CLASSIC ? "@import url('file:///usr/share/tunix-appearance/tunix-compact.css');" : "",
++    colors[0], colors[1], colors[2], colors[3],
 +    accent, appearance_accent_ink (accent),
-+    vector ?
-+      "window.csd decoration { border-width: 2px; }"
-+      "headerbar, .titlebar { background-color: #232941; }"
-+      "headerbar button.titlebutton { border-radius: 4px; }"
-+      : "");
++    frame == APPEARANCE_VECTOR ? "window.csd decoration { border-width: 2px; }" : "");
 +
 +  GtkCssProvider *next = gtk_css_provider_new ();
 +  GError *error = NULL;

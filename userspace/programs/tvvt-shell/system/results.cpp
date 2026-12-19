@@ -18,12 +18,15 @@ QString expand(const QString& text) {
 void settings(QList<Entry>& entries) {
     entries.emplaceBack(Kind::Setting, "Desktop appearance",
                         "Panel, accent, frames and lock screen", "preferences-desktop-theme",
-                        "desktop", "theme colors wallpaper border decoration vector trace night");
+                        "desktop",
+                        "theme colors icons cursor wallpaper border decoration vector trace night");
     entries.emplaceBack(Kind::Setting, "Big Terminal", "Fonts, colors, cursor and scrollback",
                         "preferences-desktop-font", "terminal",
                         "terminal appearance font antialiasing");
     entries.emplaceBack(Kind::Setting, "Launcher", "Search providers and history", "system-search",
                         "launcher", "search providers suggestions history");
+    entries.emplaceBack(Kind::Setting, "Keyboard shortcuts", "Desktop and terminal bindings",
+                        "input-keyboard", "shortcuts", "hotkeys key bindings copy paste scroll");
     entries.emplaceBack(Kind::Setting, "Screen sharing", "Review capture permissions",
                         "preferences-system-privacy", "sharing", "screenshot capture privacy");
 }
@@ -57,7 +60,7 @@ Results search(const Query& query) {
     auto disabled = [&](const QString& provider) {
         if (prefs.enabled(provider))
             return false;
-        result.message = "This provider is disabled in Appearance → Launcher";
+        result.message = "This provider is disabled in TVVT Settings → Launcher";
         return true;
     };
 

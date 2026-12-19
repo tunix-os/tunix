@@ -3,7 +3,7 @@
 `tvvt-shell` runs Quickshell as the default panel for the [TVVT desktop](tvvt.md).
 It connects directly to `tvvt-wc`, alongside the Big Terminal and ordinary
 Wayland apps. The demo opens **Vector** on each monitor with the **Night** lock screen. For the minimalist
-alternative, select **Waybar** under **Appearance → Desktop → Panel at login**, apply and log back in.
+alternative, select **Waybar** under **TVVT Settings → Appearance → Panel at login**, apply and log back in.
 
 ## Try it
 
@@ -25,7 +25,7 @@ Waybar and leaves the preference intact. For an explicitly bare session use
 
 ## Pick a layout
 
-Click the clock and open **Appearance → Desktop**. Choose a shell theme
+Click the clock and open **TVVT Settings → Appearance**. Choose a shell theme
 and lock screen, then press **Apply**. The shell theme selector offers
 the same layouts as `tvvt-shell --style`. Preferences live in
 `tvvt-shell/settings.ini` in the account's configuration directory.
@@ -43,7 +43,7 @@ The layouts are original Tunix designs. Visual references include
 [Caelestia](https://github.com/caelestia-dots/shell). Their complete Linux
 configurations have additional service and compositor dependencies.
 
-Use **Appearance** in the dashboard to change the shared accent, window
+Use **TVVT Settings** in the dashboard to change the shared accent, window
 decorations and terminal. Waybar's stylesheet setting affects Waybar only.
 
 ## Use the panel
@@ -61,7 +61,7 @@ decorations and terminal. Waybar's stylesheet setting affects Waybar only.
 | USB filesystem | Use the dashboard to request read-only, writable or unmount. Confirm the compositor prompt with **Alt+Y** or cancel with **Escape**. |
 | Run, Terminal, Tile | Open the launcher, start a terminal or toggle stacking and binary tiling. |
 | Sharing | Open the compositor's [capture review](tvvt-session.md#capture-and-revocation). The panel receives no frame or capture grant. |
-| Lock screen | Lock immediately through the compositor. Choose the prompt style in Appearance. The shell never reads a password or unlocks the seat. |
+| Lock screen | Lock immediately through the compositor. Choose the prompt style in TVVT Settings. The shell never reads a password or unlocks the seat. |
 | Log out | Click again to confirm. |
 
 Each connected output gets its own layer and task list. The compositor reserves

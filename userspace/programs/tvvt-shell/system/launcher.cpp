@@ -422,8 +422,8 @@ void LauncherModel::configure() {
     if (!state_->open || state_->selection || !state_->prefs.enabled("settings"))
         return;
     state_->selection = [this] {
-        if (!start(*this, "/usr/bin/tunix-appearance", {"--page", "launcher"}))
-            emit notice("Unable to open Appearance");
+        if (!start(*this, "/usr/bin/tvvt-settings", {"--page", "launcher"}))
+            emit notice("Unable to open TVVT Settings");
     };
     emit dismiss();
 }
@@ -514,7 +514,7 @@ void LauncherModel::choose(int row, bool alternate, bool confirmed) {
             emit notice("Result copied");
             break;
         case Kind::Setting:
-            ok = start(*this, "/usr/bin/tunix-appearance", {"--page", id});
+            ok = start(*this, "/usr/bin/tvvt-settings", {"--page", id});
             break;
         case Kind::Command:
             // Only the explicit '>' provider can construct a shell invocation.
