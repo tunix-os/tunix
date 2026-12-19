@@ -1,5 +1,8 @@
 # Files, media and desktop settings {#desktop_files}
 
+Use **Super+E** to open [Files](file-manager.md). The [launcher](launcher.md)
+uses the same desktop entries and MIME handlers as the file manager.
+
 Applications use [GIO](https://docs.gtk.org/gio/) for both local paths and
 desktop locations. A native file stays on the [VFS](vfs.md) path. A URI
 such as `trash:///` selects a per-login GVfs backend. Use the async interfaces

@@ -1,0 +1,272 @@
+--- a/src/placesmodel.h
++++ b/src/placesmodel.h
+@@ -134,7 +134,7 @@
+     PlacesModelItem* desktopItem;
+     PlacesModelItem* homeItem;
+     PlacesModelItem* computerItem;
+-    PlacesModelItem* networkItem;
++    PlacesModelItem* recentItem = nullptr;
+     PlacesModelItem* applicationsItem;
+     QIcon ejectIcon_;
+     QList<GMount*> shadowedMounts_;
+--- a/src/placesmodel.cpp
++++ b/src/placesmodel.cpp
+@@ -69,13 +69,11 @@
+         placesRoot->appendRow(applicationsItem);
+     }
+ 
+-    { // Network
+-        const char* network_icon_names[] = {"network", "folder-network", "folder"};
+-        // NOTE: g_themed_icon_new_from_names() accepts char**, but actually const char** is OK.
+-        Fm::GIconPtr gicon{g_themed_icon_new_from_names((char**)network_icon_names, G_N_ELEMENTS(network_icon_names)), false};
+-        auto fmicon = Fm::IconInfo::fromGIcon(std::move(gicon));
+-        networkItem = new PlacesModelItem(fmicon, tr("Network"), Fm::FilePath::fromUri("network:///"));
+-        placesRoot->appendRow(networkItem);
++    // Only advertise backends supplied by the active GIO session.
++    if(g_strv_contains(g_vfs_get_supported_uri_schemes(g_vfs_get_default()), "recent")) {
++        recentItem = new PlacesModelItem("document-open-recent", tr("Recent"),
++                                         Fm::FilePath::fromUri("recent:///"));
++        placesRoot->appendRow(recentItem);
+     }
+ 
+     devicesRoot = new QStandardItem(tr("Devices"));
+@@ -123,7 +121,7 @@
+                 }
+                 else {
+                     PlacesModelItem* item = new PlacesModelMountItem(mount);
+-                    QStandardItem* eject_btn = new QStandardItem(ejectIcon_, QString());
++                    QStandardItem* eject_btn = new QStandardItem(g_mount_can_unmount(mount) ? ejectIcon_ : QIcon(), QString());
+                     devicesRoot->appendRow(QList<QStandardItem*>() << item << eject_btn);
+                 }
+             }
+@@ -359,7 +357,7 @@
+             }
+             // update the mount indicator (eject button)
+             if(QStandardItem* ejectBtn = item->parent()->child(item->row(), 1)) {
+-                ejectBtn->setIcon(pThis->ejectIcon_);
++                ejectBtn->setIcon(item->canRelease() ? pThis->ejectIcon_ : QIcon());
+             }
+         }
+         g_object_unref(vol);
+@@ -370,7 +368,7 @@
+          * signals and added a device more than one. So, make a sanity check here. */
+         if(!item) {
+             item = new PlacesModelMountItem(mount);
+-            QStandardItem* eject_btn = new QStandardItem(pThis->ejectIcon_, QString());
++            QStandardItem* eject_btn = new QStandardItem(g_mount_can_unmount(mount) ? pThis->ejectIcon_ : QIcon(), QString());
+             pThis->devicesRoot->appendRow(QList<QStandardItem*>() << item << eject_btn);
+         }
+     }
+@@ -455,7 +453,7 @@
+     if(!volumeItem) {
+         volumeItem = new PlacesModelVolumeItem(volume);
+         QStandardItem* ejectBtn = new QStandardItem();
+-        if(volumeItem->isMounted()) {
++        if(volumeItem->canRelease()) {
+             ejectBtn->setIcon(pThis->ejectIcon_);
+         }
+         pThis->devicesRoot->appendRow(QList<QStandardItem*>() << volumeItem << ejectBtn);
+@@ -468,7 +466,7 @@
+         item->update();
+         QStandardItem* ejectBtn = item->parent()->child(item->row(), 1);
+         Q_ASSERT(ejectBtn);
+-        if(!item->isMounted()) { // the volume is unmounted, remove the eject button if needed
++        if(!item->canRelease()) {
+             // remove the eject button for the volume (at column 1 of the same row)
+             ejectBtn->setIcon(QIcon());
+         }
+@@ -587,7 +585,7 @@
+                         }
+                     }
+                 }
+-                else if (item != applicationsItem && item != networkItem  && item != computerItem) {
++                else if (item != applicationsItem && item != recentItem && item != computerItem) {
+                     PlacesModelItem* placesItem = static_cast<PlacesModelItem*>(item);
+                     auto destPath = placesItem->path();
+                     if(destPath) {
+--- a/src/placesmodelitem.h
++++ b/src/placesmodelitem.h
+@@ -92,6 +92,13 @@
+     bool canEject() {
+         return g_volume_can_eject(volume_);
+     }
++    bool canUnmount() const {
++        GMountPtr mount{g_volume_get_mount(volume_), false};
++        return mount && g_mount_can_unmount(mount.get());
++    }
++    bool canRelease() {
++        return canEject() || canUnmount();
++    }
+     bool canSafelyRemove();
+     int type() const override {
+         return Volume;
+--- a/src/placesview.cpp
++++ b/src/placesview.cpp
+@@ -228,33 +228,20 @@
+             // check if mounting volumes is needed
+             if(item->type() == PlacesModelItem::Volume) {
+                 PlacesModelVolumeItem* volumeItem = static_cast<PlacesModelVolumeItem*>(item);
+-                if(!volumeItem->isMounted()) {
+-                    // Mount the volume
+-                    GVolume* volume = volumeItem->volume();
+-                    MountOperation* op = new MountOperation(true, this);
+-                    op->mount(volume);
+-                    // WARNING: "QAbstractItemView::mouseReleaseEvent" will be dispatched only
+-                    // after this function returns. Therefore, without a single-shot timer, if
+-                    // the window is closed before the mount operation is finished, the operation
+-                    // will be canceled, this function will return and "mouseReleaseEvent" will
+-                    // be sent to a destroyed QAbstractItemView, resulting in a crash.
+-                    QTimer::singleShot(0, op, [this, op, type, index] () {
+-                        if(op->wait()) {
+-                            if(PlacesModelItem* item = static_cast<PlacesModelItem*>(model_->itemFromIndex(proxyModel_->mapToSource(index)))) {
+-                                auto path = item->path();
+-                                if(!path && item->type() == PlacesModelItem::Volume) {
+-                                    // If the signal "mount-added" is not emitted at this moment,
+-                                    // the path is not set yet. Try to update the item.
+-                                    auto volumeItem = static_cast<PlacesModelVolumeItem*>(item);
+-                                    volumeItem->update();
+-                                    path = volumeItem->path();
+-                                }
+-                                if(path) {
+-                                    Q_EMIT chdirRequested(type, path);
+-                                }
++                if(!volumeItem->isMounted() && g_volume_can_mount(volumeItem->volume())) {
++                    // The row can disappear and be reused during a hotplug.
++                    // Keep the selected GVolume alive and use only its mount.
++                    GVolumePtr selected{volumeItem->volume(), true};
++                    auto* op = new MountOperation(true, this);
++                    connect(op, &MountOperation::finished, this, [this, selected, type](GError* error) {
++                        if(!error) {
++                            GMountPtr mount{g_volume_get_mount(selected.get()), false};
++                            if(mount) {
++                                Q_EMIT chdirRequested(type, FilePath{g_mount_get_root(mount.get()), false});
+                             }
+                         }
+                     });
++                    op->mount(selected.get());
+                 }
+             }
+         }
+@@ -282,6 +269,9 @@
+     // The eject button is clicked for a device item (volume or mount)
+     if(item->type() == PlacesModelItem::Volume) {
+         PlacesModelVolumeItem* volumeItem = static_cast<PlacesModelVolumeItem*>(item);
++        if(!volumeItem->canRelease()) {
++            return;
++        }
+         MountOperation* op = new MountOperation(true, this);
+         if(volumeItem->canEject()) { // do eject if applicable
+             op->eject(volumeItem->volume());
+@@ -292,10 +282,11 @@
+     }
+     else if(item->type() == PlacesModelItem::Mount) {
+         PlacesModelMountItem* mountItem = static_cast<PlacesModelMountItem*>(item);
+-        MountOperation* op = new MountOperation(true, this);
+-        op->unmount(mountItem->mount());
+-    }
+-    qDebug("PlacesView::onEjectButtonClicked");
++        if(g_mount_can_unmount(mountItem->mount())) {
++            MountOperation* op = new MountOperation(true, this);
++            op->unmount(mountItem->mount());
++        }
++    }
+ }
+ 
+ void PlacesView::onClicked(const QModelIndex& index) {
+@@ -492,12 +483,10 @@
+         return;
+     }
+     PlacesModelVolumeItem* item = static_cast<PlacesModelVolumeItem*>(model_->itemFromIndex(action->index()));
+-    MountOperation* op = new MountOperation(true, this);
+-    op->mount(item->volume());
+-    // A crash will happen with Qt6 if the current slot does not return first.
+-    QTimer::singleShot(0, op, [op] {
+-        op->wait();
+-    });
++    if(g_volume_can_mount(item->volume())) {
++        auto* op = new MountOperation(true, this);
++        op->mount(item->volume());
++    }
+ }
+ 
+ void PlacesView::onUnmountVolume() {
+@@ -506,11 +495,10 @@
+         return;
+     }
+     PlacesModelVolumeItem* item = static_cast<PlacesModelVolumeItem*>(model_->itemFromIndex(action->index()));
+-    MountOperation* op = new MountOperation(true, this);
+-    op->unmount(item->volume());
+-    QTimer::singleShot(0, op, [op] {
+-        op->wait();
+-    });
++    if(item->canUnmount()) {
++        auto* op = new MountOperation(true, this);
++        op->unmount(item->volume());
++    }
+ }
+ 
+ void PlacesView::onUnmountMount() {
+@@ -520,11 +508,10 @@
+     }
+     PlacesModelMountItem* item = static_cast<PlacesModelMountItem*>(model_->itemFromIndex(action->index()));
+     GMount* mount = item->mount();
+-    MountOperation* op = new MountOperation(true, this);
+-    op->unmount(mount);
+-    QTimer::singleShot(0, op, [op] {
+-        op->wait();
+-    });
++    if(g_mount_can_unmount(mount)) {
++        auto* op = new MountOperation(true, this);
++        op->unmount(mount);
++    }
+ }
+ 
+ void PlacesView::onEjectVolume() {
+@@ -533,11 +520,10 @@
+         return;
+     }
+     PlacesModelVolumeItem* item = static_cast<PlacesModelVolumeItem*>(model_->itemFromIndex(action->index()));
+-    MountOperation* op = new MountOperation(true, this);
+-    op->eject(item->volume());
+-    QTimer::singleShot(0, op, [op] {
+-        op->wait();
+-    });
++    if(item->canEject() || item->canSafelyRemove()) {
++        auto* op = new MountOperation(true, this);
++        op->eject(item->volume());
++    }
+ }
+ 
+ void PlacesView::contextMenuEvent(QContextMenuEvent* event) {
+@@ -642,15 +628,16 @@
+         case PlacesModelItem::Volume: {
+             PlacesModelVolumeItem* volumeItem = static_cast<PlacesModelVolumeItem*>(item);
+ 
+-            if(volumeItem->isMounted()) {
++            if(volumeItem->canUnmount()) {
+                 action = new PlacesModel::ItemAction(item->index(), tr("Unmount"), menu);
+                 connect(action, &QAction::triggered, this, &PlacesView::onUnmountVolume);
+-            }
+-            else {
++                menu->addAction(action);
++            }
++            else if(!volumeItem->isMounted() && g_volume_can_mount(volumeItem->volume())) {
+                 action = new PlacesModel::ItemAction(item->index(), tr("Mount"), menu);
+                 connect(action, &QAction::triggered, this, &PlacesView::onMountVolume);
+-            }
+-            menu->addAction(action);
++                menu->addAction(action);
++            }
+ 
+             if(volumeItem->canEject()) {
+                 action = new PlacesModel::ItemAction(item->index(), tr("Eject"), menu);
+@@ -681,6 +668,9 @@
+             break;
+         }
+         case PlacesModelItem::Mount: {
++            if(!g_mount_can_unmount(static_cast<PlacesModelMountItem*>(item)->mount())) {
++                break;
++            }
+             action = new PlacesModel::ItemAction(item->index(), tr("Unmount"), menu);
+             connect(action, &QAction::triggered, this, &PlacesView::onUnmountMount);
+             menu->addAction(action);

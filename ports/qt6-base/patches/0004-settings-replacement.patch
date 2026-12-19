@@ -1,0 +1,124 @@
+--- a/src/corelib/io/qsettings_p.h
++++ b/src/corelib/io/qsettings_p.h
+@@ -26,4 +26,7 @@
+ #include <QtCore/qvariant.h>
+ #include "qsettings.h"
++#ifdef Q_OS_TUNIX
++#  include <sys/stat.h>
++#endif
+
+ #ifndef QT_NO_QOBJECT
+@@ -126,5 +129,17 @@
+
+     QString name;
++#ifdef Q_OS_TUNIX
++    // A writer can atomically replace a file while preserving its mtime.
++    // Track the object actually read and retain the VFS timestamp precision.
++    struct Revision {
++        quint64 device = 0, inode = 0;
++        qint64 bytes = -1, modified = 0, changed = 0;
++        qint64 modifiedNs = 0, changedNs = 0;
++        static Revision from(const struct stat &st);
++        bool matches(const QString &path) const;
++    } revision;
++#else
+     QDateTime timeStamp;
++#endif
+     qint64 size;
+     UnparsedSettingsMap unparsedIniSections;
+--- a/src/corelib/io/qsettings.cpp
++++ b/src/corelib/io/qsettings.cpp
+@@ -1326,4 +1326,25 @@
+ }
+
++#ifdef Q_OS_TUNIX
++QConfFile::Revision QConfFile::Revision::from(const struct stat &st)
++{
++    return {st.st_dev, st.st_ino, st.st_size, st.st_mtim.tv_sec, st.st_ctim.tv_sec,
++            st.st_mtim.tv_nsec, st.st_ctim.tv_nsec};
++}
++
++bool QConfFile::Revision::matches(const QString &path) const
++{
++    // One stat for a cache hit. A virtual resource, missing file or failed
++    // query must go through normal QFile handling.
++    struct stat st;
++    if (bytes < 0 || ::stat(QFile::encodeName(path).constData(), &st) != 0)
++        return false;
++    const Revision now = from(st);
++    return device == now.device && inode == now.inode && bytes == now.bytes
++            && modified == now.modified && modifiedNs == now.modifiedNs
++            && changed == now.changed && changedNs == now.changedNs;
++}
++#endif
++
+ void QConfFileSettingsPrivate::syncConfFile(QConfFile *confFile)
+ {
+@@ -1335,8 +1356,14 @@
+         hasn't changed.
+     */
+-    if (readOnly && confFile->size > 0) {
+-        if (confFile->size == fileInfo.size() && confFile->timeStamp == fileInfo.lastModified(QTimeZone::UTC))
+-            return;
+-    }
++    auto unchanged = [&] {
++#ifdef Q_OS_TUNIX
++        return confFile->revision.matches(confFile->name);
++#else
++        return confFile->size == fileInfo.size()
++                && (confFile->size == 0 || confFile->timeStamp == fileInfo.lastModified(QTimeZone::UTC));
++#endif
++    };
++    if (readOnly && confFile->size > 0 && unchanged())
++        return;
+
+     if (!readOnly && !confFile->isWritable()) {
+@@ -1377,6 +1404,5 @@
+
+     if (!readOnly)
+-        mustReadFile = (confFile->size != fileInfo.size()
+-                        || (confFile->size != 0 && confFile->timeStamp != fileInfo.lastModified(QTimeZone::UTC)));
++        mustReadFile = !unchanged();
+
+     if (mustReadFile) {
+@@ -1384,4 +1410,7 @@
+         confFile->originalKeys.clear();
+
++#ifdef Q_OS_TUNIX
++        confFile->revision = {};
++#endif
+         QFile file(confFile->name);
+         if (!createFile && !file.open(QFile::ReadOnly)) {
+@@ -1389,4 +1418,12 @@
+             return;
+         }
++
++#ifdef Q_OS_TUNIX
++        // The path may already designate another inode by the end of the
++        // read. Only the descriptor identifies the bytes we are parsing.
++        struct stat st;
++        if (file.isOpen() && file.handle() >= 0 && ::fstat(file.handle(), &st) == 0)
++            confFile->revision = QConfFile::Revision::from(st);
++#endif
+
+         /*
+@@ -1439,5 +1476,7 @@
+
+         confFile->size = fileInfo.size();
++#ifndef Q_OS_TUNIX
+         confFile->timeStamp = fileInfo.lastModified(QTimeZone::UTC);
++#endif
+     }
+
+@@ -1503,5 +1542,11 @@
+             fileInfo.refresh();
+             confFile->size = fileInfo.size();
++#ifdef Q_OS_TUNIX
++            // commit() closed the writer. Revalidate once on the next sync
++            // instead of attributing our keys to a racing replacement.
++            confFile->revision = {};
++#else
+             confFile->timeStamp = fileInfo.lastModified(QTimeZone::UTC);
++#endif
+
+             // If we have created the file, apply the file perms

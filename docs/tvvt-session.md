@@ -44,9 +44,10 @@ Use layer surfaces with output-relative anchors and exclusive zones. Mapping,
 resizing or destroying a panel adjusts the available area. Fullscreen covers
 the ordinary panel layer. The compositor supervises panel and background
 children independently. Panel exit withdraws its controls and reclaims the
-reserved area. The built-in launcher remains usable without either child.
+reserved area. Without a panel, Super+Space opens the compositor's built-in
+command prompt.
 
-The [Quickshell launcher](tvvt-shell.md) reads `TVVT_RENDERER` from the
+The [Quickshell startup script](tvvt-shell.md) reads `TVVT_RENDERER` from the
 compositor. Its value is the active backend (`pixman` or `egl`). When a panel
 exits abnormally before its first layer maps, the next launch also receives
 `TVVT_PANEL_RECOVERY=1`. That hint lets a panel try software rendering. A
@@ -66,6 +67,9 @@ extension for session controls that have no standard equivalent.
 | `monitor` | Coordinates and sizes are logical pixels. Cadence uses millihertz, zero when unavailable. A detached slot can retain a terminal. |
 | `attach` / `detach` | Nested virtual displays only. An empty slot creates a new display. Reuse a detached slot to recover its terminal. |
 | `retire` | Ask before using this on a detached terminal. Closing the private connection can hang up its PTY. |
+| `subscribe_launcher` / `show_launcher` (v3) | One private shell connection offers the [launcher](launcher.md). The compositor names the target output and issues a single-use serial. |
+| `finish_launcher` / `launcher_closed` (v3) | The shell requests dismissal or activation. Dispatch only after a positive acknowledgment for this serial. |
+| `resume_launcher` (v4) | Reuse the admitted overlay on its original output. The client must submit a fresh frame after the new request. The old layer ID can never authorize a selection. |
 | `action` | Submit a [desktop action](tvvt-controls.md) by name and argument. Results for modifying requests arrive in order, with zero for success or an errno value. Command execution remains local to the shortcut file or launcher. |
 | Workspaces | Use the workspace handle and ID. Visible numbers change after collection. A monitor group can gain and lose workspaces during a move. |
 | Taskbar | Enumerate application windows, including minimized windows, through foreign toplevel management. Background terminals are absent. |

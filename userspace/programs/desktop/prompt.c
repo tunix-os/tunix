@@ -60,8 +60,7 @@ static bool paint_line(struct Desktop *desktop, struct Prompt *prompt) {
     return label_buffer(desktop, prompt->text, start, 0xffffff, prompt->width, 32, CLIP_LABEL);
 }
 
-static bool prompt(struct Desktop *desktop, const char *label, void (*done)(void *, bool),
-                   void *data, bool capture, bool review) {
+bool prompt_available(struct Desktop *desktop) {
     struct Output *output = desktop->current;
     struct Input *input = &desktop->input;
     if (!desktop->running || desktop->idle.locking || desktop->idle.parked ||
@@ -70,6 +69,16 @@ static bool prompt(struct Desktop *desktop, const char *label, void (*done)(void
         input->seat->pointer_state.button_count || wlr_seat_pointer_has_grab(input->seat) ||
         wlr_seat_keyboard_has_grab(input->seat))
         return false;
+    return true;
+}
+
+static bool prompt(struct Desktop *desktop, const char *label, void (*done)(void *, bool),
+                   void *data, bool capture, bool review) {
+    if (!prompt_available(desktop))
+        return false;
+    close_launcher(desktop);
+    struct Output *output = desktop->current;
+    struct Input *input = &desktop->input;
     int width = output->bounds.width - output->bounds.width / 4;
     if (width < 90 || output->bounds.height < 100)
         return false;
@@ -148,10 +157,6 @@ void prompt_visible(struct Output *output) {
     struct Prompt *p = output->desktop->prompt;
     if (p && p->output == output && p->submitted)
         p->visible = true;
-}
-
-bool open_launcher(struct Desktop *desktop) {
-    return start_prompt(desktop, "Run command       Enter to start     Esc to cancel", NULL, NULL);
 }
 
 void prompt_key(struct Desktop *desktop, struct wlr_keyboard *device, uint32_t code) {

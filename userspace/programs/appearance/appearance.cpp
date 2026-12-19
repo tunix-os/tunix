@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <QtWidgets/QtWidgets>
 #include "tvvt_config.h"
-#include "theme.hpp"
+#include "widgettheme.hpp"
+#include "launcher_preferences.hpp"
 
 extern "C" bool notify_session(struct wl_display*, bool);
 extern "C" bool usable_font(const char*, unsigned, int, int);
@@ -59,6 +60,9 @@ class Settings : public QWidget {
     QLabel status, preview;
     const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     const QString panelPath = base + "/tvvt-wc/panel";
+    QHash<QString, QCheckBox*> providers;
+    QCheckBox remember{"Remember application launches"},
+        forget{"Clear launch history when I apply"};
     QSettings shell{base + "/tvvt-shell/settings.ini", QSettings::IniFormat};
     QString savedPanel;
     size_t historyBytes = 0;
@@ -93,22 +97,7 @@ class Settings : public QWidget {
         const auto name = layoutChoice.currentData().toString();
         const auto colors = shellColors(name);
         auto color = [&](const char* key) { return colors.value(key).value<QColor>(); };
-        auto palette = QApplication::style()->standardPalette();
-        for (auto role :
-             {QPalette::WindowText, QPalette::Text, QPalette::ButtonText, QPalette::ToolTipText}) {
-            palette.setColor(role, color("ink"));
-            palette.setColor(QPalette::Disabled, role, color("muted"));
-        }
-        palette.setColor(QPalette::Window, color("canvas"));
-        for (auto role : {QPalette::Base, QPalette::Button, QPalette::ToolTipBase})
-            palette.setColor(role, color("raised"));
-        palette.setColor(QPalette::AlternateBase, color("canvas"));
-        palette.setColor(QPalette::Mid, color("line"));
-        palette.setColor(QPalette::PlaceholderText, color("muted"));
-        palette.setColor(QPalette::Highlight, accent.value);
-        palette.setColor(QPalette::Accent, accent.value);
-        palette.setColor(QPalette::HighlightedText,
-                         QColor::fromRgb(appearance_accent_ink(accent.value.rgb())));
+        const auto palette = desktopPalette(name, accent.value);
         QApplication::setPalette(palette);
         const auto contrast = palette.highlightedText().color().name();
         setStyleSheet(
@@ -121,9 +110,7 @@ class Settings : public QWidget {
                 "QPushButton:default:pressed {background: %3; color: %6;}")
                 .arg(color("line").name(), color("canvas").name(), color("raised").name(),
                      accent.value.name(), contrast, color("ink").name()));
-        QFont ui(name == "vector" ? "Fira Code" : "Inter Variable");
-        ui.setPixelSize(14);
-        QApplication::setFont(ui);
+        QApplication::setFont(desktopFont(name));
     }
 
     void updatePreview() {
@@ -136,6 +123,49 @@ class Settings : public QWidget {
             QString("tunix ~ $ <span style='color:%1;font-weight:%2'>Hello, world!</span>")
                 .arg(bright.isChecked() ? QColor::fromRgb(brightColor).name() : fg.value.name(),
                      bold.isChecked() ? "bold" : "normal"));
+    }
+
+    void launcherPage() {
+        auto* launcher = page("Launcher");
+        launcher->addRow(new QLabel("Choose what Super+Space can search."));
+        auto provider = [&](QString key, QString name, QString example) {
+            auto* toggle = new QCheckBox(name);
+            providers.insert(key, toggle);
+            launcher->addRow(toggle, new QLabel(example));
+        };
+        provider("applications", "Applications", "Files, Terminal, Appearance");
+        provider("windows", "Open windows", "@title");
+        provider("commands", "Shell &commands", ">htop");
+        provider("calculator", "Calculator", "=1920/16");
+        provider("files", "Files and folders", "~/Documents/");
+        provider("settings", "Settings pages", "Theme, fonts, sharing");
+        provider("workspaces", "Workspaces", "Workspace 2");
+        provider("power", "Session controls", "Lock, log out, reboot, power off");
+        launcher->addRow(&remember);
+        launcher->addRow(&forget);
+        auto* note = new QLabel("Clearing history keeps your pins. The launcher never saves "
+                                "search text, commands or paths.");
+        note->setWordWrap(true);
+        launcher->addRow(note);
+    }
+
+    bool saveLauncher() {
+        QSettings options(tunix::search::configPath(), QSettings::IniFormat);
+        for (auto it = providers.cbegin(); it != providers.cend(); ++it)
+            options.setValue("Providers/" + it.key(), it.value()->isChecked());
+        options.setValue("History/Remember", remember.isChecked());
+        options.sync();
+        if (options.status() != QSettings::NoError)
+            return false;
+        if (forget.isChecked() || !remember.isChecked()) {
+            tunix::search::Preferences prefs;
+            prefs.load();
+            prefs.recent.clear();
+            if (!prefs.save())
+                return false;
+            forget.setChecked(false);
+        }
+        return true;
     }
 
     void load(bool defaults) {
@@ -151,6 +181,13 @@ class Settings : public QWidget {
         select(layoutChoice, defaults ? "vector" : shell.value("layout", "vector").toString());
         select(lock, defaults ? "night" : shell.value("greeter", "night").toString());
         select(login, defaults ? "default" : savedPanel);
+        tunix::search::Preferences prefs;
+        if (!defaults)
+            prefs.load();
+        for (auto it = providers.cbegin(); it != providers.cend(); ++it)
+            it.value()->setChecked(prefs.enabled(it.key()));
+        remember.setChecked(prefs.remember);
+        forget.setChecked(false);
         waybar.setCurrentIndex(a.panel);
         decoration.setCurrentIndex(a.frame);
         frame.setCurrentIndex(a.style);
@@ -232,6 +269,7 @@ class Settings : public QWidget {
         shell.setValue("layout", layoutChoice.currentData());
         shell.setValue("greeter", lock.currentData());
         shell.sync();
+        const bool savedLauncher = saveLauncher();
         const auto panel = login.currentData().toString();
         bool ok = true;
         if (panel != savedPanel) {
@@ -241,13 +279,18 @@ class Settings : public QWidget {
                 savedPanel = panel;
         }
         bool active = notify();
-        status.setText(!ok                                    ? "Could not save login panel."
+        status.setText(!savedLauncher ? "Could not save launcher preferences."
+                       : !ok          ? "Could not save login panel."
                        : shell.status() != QSettings::NoError ? "Could not save shell settings."
                        : active ? "Saved. Panel selection applies at login."
                                 : "Saved for the next login.");
     }
 
 public:
+    void selectPage(int index) {
+        tabs.setCurrentIndex(index);
+    }
+
     Settings() {
         setWindowTitle("Appearance");
         QFile panel(panelPath);
@@ -312,6 +355,7 @@ public:
         terminal->addRow(&bright);
         terminal->addRow(&blink);
         terminal->addRow(&preview);
+        launcherPage();
         auto* sharing = page("Sharing");
         auto* review = new QPushButton("Re&view screen sharing");
         sharing->addRow(new QLabel("Review or revoke active captures in the compositor."));
@@ -365,6 +409,16 @@ int main(int argc, char** argv) {
     QApplication::setStyle("Fusion");
     QApplication::setDesktopFileName("tunix-appearance");
     Settings window;
+    const auto args = app.arguments();
+    if (args.size() != 1) {
+        const QStringList pages{"desktop", "terminal", "launcher", "sharing"};
+        const int page = pages.indexOf(args.value(2));
+        if (args.size() != 3 || args[1] != "--page" || page < 0) {
+            fputs("usage: tunix-appearance [--page desktop|terminal|launcher|sharing]\n", stderr);
+            return 1;
+        }
+        window.selectPage(page);
+    }
     window.show();
     return app.exec();
 }

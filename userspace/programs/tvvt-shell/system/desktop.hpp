@@ -72,6 +72,15 @@ public:
     /// Send a named compositor action. True means queued. Await actionFinished.
     Q_INVOKABLE bool action(const QString& name, const QString& argument = {});
 
+    /// Advertise the UI only when it can respond to a new opening.
+    Q_INVOKABLE void offerLauncher(bool enabled);
+    /// Queue a reveal after a new Qt Quick frame, or return false to remap instead.
+    Q_INVOKABLE bool resumeLauncher(quint32 serial, quint32 layer, QObject* window);
+    /// Relinquish the current serial. Old events never target a new opening.
+    Q_INVOKABLE void finishLauncher(quint32 serial, bool activate);
+    /// Current workspaces on the given output. Activation revalidates the ID.
+    Q_INVOKABLE QVariantList workspaceTargets(const QString& output) const;
+
     /// Request activation only for a live handle advertising that capability.
     Q_INVOKABLE bool activate(const QString& workspaceId);
 
@@ -79,6 +88,8 @@ public:
     Q_INVOKABLE QVariantMap themeColors(const QString& name) const { return shellColors(name); }
 
 signals:
+    void showLauncher(quint32 serial, const QString& output);
+    void launcherClosed(quint32 serial, bool accepted);
     void appearanceReloaded();
     void panelChanged();
     void volumesChanged();
@@ -115,6 +126,8 @@ private:
         bool operator==(const Row&) const = default;
     };
 
+    bool offersLauncher_ = false;
+    quint32 launcherSerial_ = 0;
     struct Connection;
     QList<Row> rows_;
     QVariantList outputs_;

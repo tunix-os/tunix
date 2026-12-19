@@ -15,6 +15,7 @@ void update_shield(struct Output *output) {
 static void blank(struct Desktop *desktop, bool enabled) {
     struct Idle *idle = &desktop->idle;
     if (enabled) {
+        close_launcher(desktop);
         close_overview(desktop);
         cancel_prompt(desktop);
         revoke_capture(desktop);
@@ -41,6 +42,7 @@ static void blank(struct Desktop *desktop, bool enabled) {
 
 static void end_interactions(struct Desktop *desktop) {
     struct Input *input = &desktop->input;
+    close_launcher(desktop);
     close_overview(desktop);
     cancel_prompt(desktop);
     revoke_capture(desktop);

@@ -280,6 +280,7 @@ void collect_output(struct Output *output) {
 static void disconnect_output(struct wl_listener *listener, void *data) {
     (void)data;
     struct Output *output = wl_container_of(listener, output, destroy);
+    launcher_output_lost(output);
     close_overview(output->desktop);
     stop_transition(output);
     cancel_prompt(output->desktop);

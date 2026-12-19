@@ -44,8 +44,9 @@ panel](docs/tvvt-shell.md) and a full-screen zsh terminal behind your windows.
 Click the clock to change layouts, manage removable media or open
 **Appearance**. The [desktop buses](docs/desktop-bus.md) provide notifications,
 tray items and media controls. Try `gio list computer:///` to view drives
-through the [desktop file services](docs/gvfs.md). Press **Super+Space**
-to run a command or **Super+W** for the overview. Run `shutdown` in the guest
+through the [desktop file services](docs/gvfs.md). Press **Super+E** for
+[Files](docs/file-manager.md), **Super+Space** to [search apps and files](docs/launcher.md)
+or **Super+W** for the overview. Run `shutdown` in the guest
 for an orderly power-off. Use `make -j32 demo ROOT_FS=ext2` to exercise the
 legacy format. Changing the default leaves existing installations untouched.
 

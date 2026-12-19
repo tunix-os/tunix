@@ -1,0 +1,53 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -4,7 +4,7 @@
+ # The cmake_minimum_required(VERSION) command implicitly invokes the cmake_policy(VERSION)
+ # command to specify that the current project code is written for the given range of CMake
+ # versions.
+-project(lxqt2-build-tools)
++project(lxqt2-build-tools LANGUAGES C)
+ 
+ option(WITH_XDG_DIRS_FALLBACK "Use our XDG_CONFIG_DIRS fallback" ON)
+ 
+@@ -17,7 +17,9 @@
+ include(CMakePackageConfigHelpers)
+ include(GNUInstallDirs) # Standard directories for installation
+ include(FeatureSummary)
+-include(cmake/FindInstallConfigPath.cmake) # sets LXQT_ETC_XDG_DIR, if unset
++if(NOT DEFINED LXQT_ETC_XDG_DIR)
++    include(cmake/FindInstallConfigPath.cmake)
++endif()
+ include(cmake/modules/LXQtPreventInSourceBuilds.cmake)
+ 
+ #-----------------------------------------------------------------------------
+--- a/cmake/modules/LXQtTranslateTs.cmake.in
++++ b/cmake/modules/LXQtTranslateTs.cmake.in
+@@ -59,7 +59,9 @@
+ #
+ 
+ # See https://bugreports.qt.io/browse/QTBUG-95791
+-find_package(Qt6 "@LXQT_MIN_LINGUIST_VERSION@" REQUIRED COMPONENTS LinguistTools)
++if(NOT TUNIX_LRELEASE)
++    find_package(Qt6 "@LXQT_MIN_LINGUIST_VERSION@" REQUIRED COMPONENTS LinguistTools)
++endif()
+ 
+ function(lxqt_translate_ts qmFiles)
+     set(oneValueArgs
+@@ -106,6 +108,17 @@
+             ${tsFiles}
+             OPTIONS ${TR_UPDATE_OPTIONS}
+         )
++    elseif(TUNIX_LRELEASE)
++        # The host generator is pinned separately from the target Qt SDK.
++        set(QM)
++        foreach(source IN LISTS tsFiles)
++            get_filename_component(stem "${source}" NAME_WE)
++            set(output "${CMAKE_CURRENT_BINARY_DIR}/${stem}.qm")
++            add_custom_command(OUTPUT "${output}"
++                COMMAND "${TUNIX_LRELEASE}" "${source}" -qm "${output}"
++                DEPENDS "${source}" "${TUNIX_LRELEASE}" VERBATIM)
++            list(APPEND QM "${output}")
++        endforeach()
+     else()
+         qt6_add_translation(QM ${tsFiles})
+     endif()

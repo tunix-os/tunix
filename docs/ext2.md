@@ -204,9 +204,14 @@ symlink buffers are heap-backed and allocated only when needed.
 external serialization. Reset detaches, closes new inode publication and retires
 cache references outside the index lock. Existing files remain readable and keep
 media write exclusion until final reclamation. File reads use the shared VFS
-offset reservation; dup/fork serialize offsets without holding the position
-mutex across I/O or checked user copies. Readdir uses physical byte cookies and
-copies records before advancing the public offset.
+offset reservation. Dup and fork share an offset without holding the position
+mutex across I/O or checked user copies.
+
+For directory reads, ext2 and ext4 validate the HTree once per batch. Under
+the directory read lease, a scan reuses one filesystem block for headers and
+names, verifying checksums where enabled. Each child still needs a valid inode
+and matching type. The scan ends before the VFS copies results to the caller.
+Only the physical byte cookie survives into the next batch.
 
 Mode/ACL checks authorize disk execution through owning immutable snapshots.
 Set-ID bits are suppressed on the default nosuid mounts. Explicit non-nosuid

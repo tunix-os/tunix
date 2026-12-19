@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "name": "libexif",
+  "package_version": "0.6.26",
+  "package_name": "libexif12",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/libexif/libexif/releases/download/v0.6.26/libexif-0.6.26.tar.xz",
+    "sha256": "4a055ed6575e61ca46c3172be3c753cc16c9becd0f99ec71d58dd0e471476c0c"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "install",
+    "patch"
+  ],
+  "build_dependencies": [],
+  "runtime_dependencies": [],
+  "configure_args": [
+    "--enable-shared",
+    "--disable-static",
+    "--disable-nls",
+    "--disable-docs"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/libexif/COPYING"
+    ],
+    [
+      "rm",
+      "-f",
+      "{destdir}/usr/lib/libexif.la"
+    ]
+  ],
+  "subpackages": {
+    "libexif-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/libexif.so",
+        "usr/lib/pkgconfig"
+      ],
+      "runtime_dependencies": [
+        "libexif12"
+      ]
+    }
+  }
+}

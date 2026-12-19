@@ -1,0 +1,40 @@
+{
+  "version": 1,
+  "name": "papirus-icon-theme",
+  "package_version": "20260801",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/PapirusDevelopmentTeam/papirus-icon-theme/tar.gz/refs/tags/20260801",
+    "sha256": "646f622e9e7e9e65eef9d0ab58999d4920ddb33d98e6a75232627cfe3bd508f9"
+  },
+  "build_system": "data",
+  "host_tools": [
+    "python3",
+    "cmake",
+    "ninja"
+  ],
+  "build_dependencies": [],
+  "runtime_dependencies": [],
+  "qt_host_tools": "qt6-base",
+  "install_files": [
+    {
+      "source": true,
+      "from": "LICENSE",
+      "to": "usr/share/licenses/papirus-icon-theme/LICENSE"
+    },
+    {
+      "source": true,
+      "from": "AUTHORS",
+      "to": "usr/share/licenses/papirus-icon-theme/AUTHORS"
+    }
+  ],
+  "install_commands": [
+    [
+      "python3",
+      "{recipe}/pack.py",
+      "{source}",
+      "{destdir}/usr/share/tvvt/papirus.rcc",
+      "{qt_host}/libexec/rcc"
+    ]
+  ]
+}

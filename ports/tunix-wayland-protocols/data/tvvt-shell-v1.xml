@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <protocol name="tvvt_shell_v1">
-  <interface name="tvvt_shell_v1" version="2">
+  <interface name="tvvt_shell_v1" version="4">
     <description summary="TVVT private desktop shell">
       Only the compositor-launched shell can bind this interface. Ordinary
       clients use xdg-shell, activation and data-device protocols. A shell
@@ -39,6 +39,8 @@
     <request name="action">
       <description summary="invoke a compositor desktop action">
         Arguments are data. This interface does not execute shell commands.
+        Since v3 the launcher action optionally accepts the wl_output name
+        of the panel button. An empty argument uses the focused output.
       </description>
       <arg name="name" type="string"/>
       <arg name="argument" type="string"/>
@@ -83,6 +85,52 @@
       <arg name="cookie" type="uint"/>
       <arg name="error" type="int" summary="zero or native errno"/>
     </event>
+    <request name="subscribe_launcher" since="3">
+      <description summary="offer the interactive launcher">
+        Subscribe only after loading the UI. Without a subscriber the
+        compositor provides a basic local prompt. The first subscriber
+        owns the offer until withdrawal, destruction or startup timeout.
+      </description>
+      <arg name="enabled" type="uint"/>
+    </request>
+    <request name="finish_launcher" since="3">
+      <description summary="release an opening before activating the selection">
+        The compositor accepts a selection only for the currently focused
+        opening. Wait for launcher_closed before acting. Stale serials are
+        ignored. No user text or command crosses this interface.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="activate" type="uint" summary="one for selection, zero for dismissal"/>
+    </request>
+    <event name="show_launcher" since="3">
+      <description summary="present one overlay on the active output">
+        Use a layer surface in the tvvt-launcher-SERIAL namespace (unsigned
+        decimal). Focus belongs to this opening only. A private connection
+        is required. A name by itself confers no access.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="output" type="string"/>
+    </event>
+    <event name="launcher_closed" since="3">
+      <description summary="dismiss a completed or cancelled opening">
+        The layer loses input and visibility. Discard the pending selection on
+        cancellation, including lock, output loss or loss of keyboard focus.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="accepted" type="uint" summary="one for a committed selection"/>
+    </event>
+    <request name="resume_launcher" since="4">
+      <description summary="present a fresh buffer on a retained overlay">
+        On the same output, the shell may keep the previous Wayland surface
+        mapped after launcher_closed. It is absent from composition and hit
+        testing. After show_launcher and submission of a new frame, ask the
+        compositor to use this surface for the new opening. It must belong
+        to this client and have been admitted on this output. The original
+        serial identifies the layer only and can never authorize activation.
+      </description>
+      <arg name="serial" type="uint" summary="current show_launcher serial"/>
+      <arg name="layer" type="uint" summary="serial in the existing layer namespace"/>
+    </request>
   </interface>
   <interface name="tvvt_action_manager_v1" version="1">
     <description summary="application activation by a configured action name">

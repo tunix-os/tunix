@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Chocolate Doom
+Comment=Play Freedoom Phase 1
+Icon=chocolate-doom
+Exec=chocolate-doom -iwad /usr/share/games/doom/freedoom1.wad
+Terminal=false
+Categories=Game;ActionGame;
+Keywords=Freedoom;FPS;

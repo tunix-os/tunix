@@ -2,7 +2,7 @@
   "version": 1,
   "name": "tvvt-shell",
   "package_version": "0.1",
-  "package_revision": 4,
+  "package_revision": 6,
   "source": {"kind": "local", "path": "userspace/programs/tvvt-shell/panel"},
   "build_system": "cmake-ninja",
   "qt_host_tools": "qt6-declarative",
@@ -10,8 +10,9 @@
   "host_tools": ["cmake", "ninja", "pkg-config"],
   "build_dependencies": ["qt6-declarative-dev=6.11.3", "quickshell", "qml6-module-tunix-system"],
   "runtime_dependencies": [
-    "quickshell>=0:0.3.2-2", "dbus", "dbus-user-session", "udisks2", "qml6-module-qtquick=6.11.3", "qml6-module-tunix-system>=0:1.0-3", "fonts-inter-variable",
-    "tunix-desktop>=0:0.1-7", "tunix-appearance>=0:0.1-5", "tunix-compositor>=0:0.1-4"
+    "quickshell>=0:0.3.2-2", "dbus", "dbus-user-session", "udisks2", "qml6-module-qtquick=6.11.3", "qml6-module-tunix-system>=0:1.0-5", "fonts-inter-variable",
+    "tunix-desktop>=0:0.1-8", "tunix-appearance>=0:0.1-7", "tunix-compositor>=0:0.1-6",
+    "tunix-qt-theme", "tunix-xdg-utils>=0:1.0-2"
   ],
   "configure_args": [
     "-DCMAKE_BUILD_TYPE=Release",

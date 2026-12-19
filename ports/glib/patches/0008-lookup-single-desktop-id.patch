@@ -1,0 +1,218 @@
+--- a/gio/gdesktopappinfo.c
++++ b/gio/gdesktopappinfo.c
+@@ -147,6 +147,7 @@
+   gchar                      *alternatively_watching;
+   gboolean                    is_config;
+   gboolean                    is_setup;
++  gboolean                    indexed;
+   GFileMonitor               *monitor;
+   GHashTable                 *app_names;
+   GHashTable                 *mime_tweaks;
+@@ -797,7 +798,8 @@
+ 
+           g_hash_table_insert (*apps, app_name, g_strdup (filename));
+         }
+-      else if (g_file_test (filename, G_FILE_TEST_IS_DIR))
++      else if (g_file_test (filename, G_FILE_TEST_IS_DIR) &&
++               !g_file_test (filename, G_FILE_TEST_IS_SYMLINK))
+         {
+           gchar *subprefix;
+ 
+@@ -1068,6 +1070,9 @@
+ {
+   GDesktopAppInfo *info = NULL;
+ 
++  if (!g_file_test (filename, G_FILE_TEST_IS_REGULAR))
++    return NULL;
++
+   info = g_object_new (G_TYPE_DESKTOP_APP_INFO, "filename", filename, NULL);
+ 
+   if (!g_desktop_app_info_load_file (info))
+@@ -1540,6 +1545,7 @@
+     }
+ 
+   dir->is_setup = FALSE;
++  dir->indexed = FALSE;
+ }
+ 
+ static void
+@@ -1582,8 +1588,6 @@
+                                                      desktop_file_dir_ref (dir),
+                                                      closure_notify_cb, NULL);
+ 
+-  desktop_file_dir_unindexed_init (dir);
+-
+   dir->is_setup = TRUE;
+ }
+ 
+@@ -1689,8 +1693,12 @@
+ 
+ /* Lock/unlock and global setup API {{{2 */
+ 
+-static void
+-desktop_file_dirs_lock (void)
++/* A single desktop entry needs the same XDG roots and monitors as the
++ * full catalog. Defer building the application and MIME tables until a
++ * caller needs enumeration, associations or search. Both modes hold
++ * desktop_file_dir_lock, and monitor invalidation retires both together. */
++static void
++desktop_file_paths_lock (void)
+ {
+   guint i;
+   const gchar *user_config_dir = g_get_user_config_dir ();
+@@ -1744,6 +1752,21 @@
+   for (i = 0; i < desktop_file_dirs->len; i++)
+     if (!((DesktopFileDir *) g_ptr_array_index (desktop_file_dirs, i))->is_setup)
+       desktop_file_dir_init (g_ptr_array_index (desktop_file_dirs, i));
++}
++
++static void
++desktop_file_dirs_lock (void)
++{
++  desktop_file_paths_lock ();
++  for (guint i = 0; i < desktop_file_dirs->len; i++)
++    {
++      DesktopFileDir *dir = g_ptr_array_index (desktop_file_dirs, i);
++      if (!dir->indexed)
++        {
++          desktop_file_dir_unindexed_init (dir);
++          dir->indexed = TRUE;
++        }
++    }
+ }
+ 
+ static void
+@@ -1914,41 +1937,26 @@
+ static char *
+ g_desktop_app_info_get_desktop_id_for_filename (GDesktopAppInfo *self)
+ {
+-  guint i;
+-  gchar *desktop_id = NULL;
+-
+   g_return_val_if_fail (self->filename != NULL, NULL);
+ 
+-  for (i = 0; i < desktop_file_dirs->len; i++)
++  /* Desktop Entry Specification, Desktop File ID. A reverse linear scan
++   * of app_names for each file makes a full enumeration quadratic. */
++  for (guint i = 0; i < desktop_file_dirs->len; i++)
+     {
+       DesktopFileDir *dir = g_ptr_array_index (desktop_file_dirs, i);
+-      GHashTable *app_names;
+-      GHashTableIter iter;
+-      gpointer key, value;
+-
+-      app_names = dir->app_names;
+-
+-      if (!app_names)
++      const gchar *relative;
++
++      if (dir->is_config || !g_str_has_prefix (self->filename, dir->path))
+         continue;
+-
+-      g_hash_table_iter_init (&iter, app_names);
+-      while (g_hash_table_iter_next (&iter, &key, &value))
+-        {
+-          if (!strcmp (value, self->filename))
+-            {
+-              desktop_id = g_strdup (key);
+-              break;
+-            }
+-        }
+-
+-      if (desktop_id)
+-        break;
+-    }
+-
+-  if (!desktop_id)
+-    desktop_id = g_path_get_basename (self->filename);
+-
+-  return g_steal_pointer (&desktop_id);
++      relative = self->filename + strlen (dir->path);
++      if (*relative != '/' || strstr (relative, "//") ||
++          strstr (relative, "/./") || strstr (relative, "/../"))
++        continue;
++      if (g_str_has_suffix (relative, ".desktop"))
++        return g_strdelimit (g_strdup (relative + 1), "/", '-');
++    }
++
++  return g_path_get_basename (self->filename);
+ }
+ 
+ static gboolean
+@@ -2190,13 +2198,58 @@
+ {
+   GDesktopAppInfo *info = NULL;
+ 
+-  desktop_file_dirs_lock ();
++  desktop_file_paths_lock ();
+ 
+   info = g_desktop_app_info_new_from_filename_unlocked (filename);
+ 
+   desktop_file_dirs_unlock ();
+ 
+   return info;
++}
++
++/* A new process resolving a single ID should not have to read all
++ * installed desktops first. Prefer a literal filename. For IDs containing
++ * dashes, only visit actual directory prefixes of the requested ID.
++ * Replacing a slash with a dash preserves the consumed byte count.
++ * Skip dot components and never follow a directory symlink recursively. */
++static GDesktopAppInfo *
++desktop_file_dir_lookup_one (DesktopFileDir *dir,
++                             const gchar    *desktop_id)
++{
++  g_autoptr(GPtrArray) pending = NULL;
++  gsize root_len;
++
++  if (dir->is_config)
++    return NULL;
++  if (dir->indexed)
++    return desktop_file_dir_get_app (dir, desktop_id);
++
++  root_len = strlen (dir->path);
++  pending = g_ptr_array_new_with_free_func (g_free);
++  g_ptr_array_add (pending, g_strdup (dir->path));
++  while (pending->len)
++    {
++      g_autofree gchar *base = g_ptr_array_steal_index_fast (pending, pending->len - 1);
++      const gchar *rest = desktop_id + (strlen (base) - root_len);
++      g_autofree gchar *filename = g_build_filename (base, rest, NULL);
++      GDesktopAppInfo *info = g_desktop_app_info_new_from_filename_unlocked (filename);
++      if (info)
++        return info;
++
++      for (const gchar *p = rest; (p = strchr (p, '-')) != NULL; p++)
++        {
++          GStatBuf st;
++          g_autofree gchar *prefix = g_strndup (rest, p - rest);
++          if (!*prefix || g_str_equal (prefix, ".") || g_str_equal (prefix, ".."))
++            continue;
++
++          g_autofree gchar *path = g_build_filename (base, prefix, NULL);
++          if (!g_lstat (path, &st) && S_ISDIR (st.st_mode))
++            g_ptr_array_add (pending, g_steal_pointer (&path));
++        }
++    }
++
++  return NULL;
+ }
+ 
+ /**
+@@ -2224,11 +2277,14 @@
+   GDesktopAppInfo *appinfo = NULL;
+   guint i;
+ 
+-  desktop_file_dirs_lock ();
++  if (!desktop_id || strchr (desktop_id, '/') || !g_str_has_suffix (desktop_id, ".desktop"))
++    return NULL;
++
++  desktop_file_paths_lock ();
+ 
+   for (i = 0; i < desktop_file_dirs->len; i++)
+     {
+-      appinfo = desktop_file_dir_get_app (g_ptr_array_index (desktop_file_dirs, i), desktop_id);
++      appinfo = desktop_file_dir_lookup_one (g_ptr_array_index (desktop_file_dirs, i), desktop_id);
+ 
+       if (appinfo)
+         break;

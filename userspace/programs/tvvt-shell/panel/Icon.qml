@@ -43,6 +43,7 @@ Shape {
                 case "sliders": return "M3 7H7M13 7H21M10 4A3 3 0 1 0 10 10A3 3 0 1 0 10 4M3 17H12M18 17H21M15 14A3 3 0 1 0 15 20A3 3 0 1 0 15 14";
                 case "lock": return "M5 10H19V21H5ZM8 10V7A4 4 0 0 1 16 7V10M12 14V17";
                 case "logout": return "M11 4H4V20H11M10 12H22M17 7L22 12L17 17";
+                case "pin": return "M14 3L21 10L18 11L14 15L15 19L5 9L9 10L13 6ZM10 14L4 20";
                 case "search": return "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10M15 15L21 21";
                 case "sharing": return "M3 4H21V16H3ZM8 20H16M12 16V20M9 10L11 12L15 8";
                 case "palette": return "M21 11Q21 3 12 3A9 9 0 0 0 12 21Q15 21 14 18Q12 14 17 14Q21 14 21 11M7 10V10.5M11 7V7.5M16 8V8.5";

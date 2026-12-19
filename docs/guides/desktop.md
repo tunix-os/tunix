@@ -4,10 +4,12 @@
 
 - @subpage tvvt_terminal "TVVT desktop"
 - @subpage tvvt_shell "Quickshell panel and layouts"
+- @subpage tvvt_launcher "Search and launch"
 - @subpage tvvt_controls "Desktop controls and shortcuts"
 - @subpage tvvtt_guide "The Big Terminal and terminal windows"
 - @subpage tvvt_session "Shell, display and session interfaces"
 - @subpage desktop_files "Files, media and desktop settings"
+- @subpage tvvt_files "Files and PCManFM-Qt"
 - @subpage tvvt_validation "TVVT validation and performance"
 
 ## Display providers and graphics libraries

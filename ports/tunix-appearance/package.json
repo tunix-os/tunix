@@ -2,11 +2,15 @@
   "version": 1,
   "name": "tunix-appearance",
   "package_version": "0.1",
-  "package_revision": 6,
+  "package_revision": 7,
   "source": {
     "kind": "local",
     "path": "userspace/programs/appearance",
     "files": [
+      {
+        "repo_path": "userspace/programs/tvvt-shell/system/launcher_preferences.hpp",
+        "path": "launcher_preferences.hpp"
+      },
       {
         "repo_path": "userspace/programs/compositor/appearance_config.h",
         "path": "appearance_config.h"

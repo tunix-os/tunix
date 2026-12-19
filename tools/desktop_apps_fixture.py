@@ -1,0 +1,250 @@
+"""Drive desktop applications from a real seat and inspect their session report on the VT."""
+import json
+import re
+import subprocess
+import time
+
+from httpget_fixture import guest_command
+
+
+def capture(desktop, name):
+    width, height, pixels = desktop.frame()
+    subprocess.run(['convert', 'ppm:-', str(desktop.results / f'{name}.png')],
+                   input=f'P6\n{width} {height}\n255\n'.encode() + pixels, check=True)
+
+
+def marker(index):
+    # A terminal background is independent of the user's font and text rasterizer.
+    return f"printf '\\033[48;2;18;201;{index}m            \\033[m\\n'"
+
+
+def files_media(d):
+    from iommu_test import qmp_commands
+    from media_fixture import device_image
+
+    def qmp(name, **args):
+        qmp_commands(d.qmp, [(name, args)])
+
+    def approve():
+        y = (height - 92) // 4
+        test = dict(minimum=width, rows=(y, y + 3))
+        d.expect((104, 220, 236), **test)
+        time.sleep(.09)
+        d.keyboard.key('alt-y')
+        d.expect((104, 220, 236), visible=False, **test)
+        time.sleep(.4)
+
+    # Locate the live window by its Trace border. Find the new device by
+    # its USB icon. Neither the partition id nor the mount name is fixed.
+    width, height, frame = d.frame()
+    origin = frame.find(bytes((104, 220, 236)) * (width // 3))
+    if origin < 0:
+        raise RuntimeError('missing active file manager frame')
+    top, left = divmod(origin // 3, width)
+    disk, _ = device_image(d.work)
+    qmp('blockdev-add', driver='raw', file={'driver': 'file', 'filename': str(disk.absolute())},
+        **{'node-name': 'media'})
+    qmp('device_add', driver='usb-storage', id='removable', bus='usb.0', port='2', drive='media')
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        _, _, pixels = d.frame()
+        def new_icon(y):
+            pos = (y * width + left + 20) * 3
+            return (pixels[pos:pos + 48] == bytes((142, 142, 142)) * 16 and
+                    frame[pos:pos + 48] != pixels[pos:pos + 48])
+        row = next((y for y in range(top + 240, height) if new_icon(y)), None)
+        if row:
+            break
+        time.sleep(.05)
+    else:
+        capture(d, 'files-no-media')
+        raise RuntimeError('removable storage did not appear in Places')
+    d.move_to(left + 72, row + 8)
+    d.button('left')
+    approve()
+    capture(d, 'files-mounted')
+    # The initial splitter width follows the login font. The eject control
+    # is at the right edge of the highlighted media row.
+    _, _, pixels = d.frame()
+    y = row + 8
+    selection = bytes((104, 220, 236))
+    def selected(x):
+        pos = (y * width + x) * 3
+        return pixels[pos:pos + 3] == selection
+    edge = next((x for x in range(width // 2, left, -1) if selected(x)), None)
+    if edge is None:
+        raise RuntimeError('mounted storage selection missing')
+    d.move_to(edge - 12, y)
+    d.button('left')
+    approve()
+    qmp('device_del', id='removable')
+    time.sleep(.4)
+    capture(d, 'files-unplugged')
+    d.keyboard.key('alt-f4')
+    d.expect((34, 39, 58), visible=False)
+    print('PASS: live Places mount and unmount through both native prompts')
+
+
+def files_drag(d):
+    from iommu_test import qmp_commands
+
+    def pointer(event):
+        qmp_commands(d.qmp, [('input-send-event', {'events': [event]})])
+        time.sleep(.06)
+
+    k = d.keyboard
+    k.type_text('mkdir left right; echo drag-proof > left/tunix.txt; pcmanfm-qt left\n')
+    d.expect((34, 39, 58))
+    for key in ('meta_l-left', 'ctrl-n', 'meta_l-right', 'ctrl-l'):
+        k.key(key)
+        time.sleep(.36)
+    k.type_text('/home/tester/right\n')
+    time.sleep(.4)
+    # Locate the light paper of the one text-file icon. The font determines
+    # the Places width, so an absolute starting point can drag the sidebar.
+    width, _, frame = d.frame()
+    paper = frame.find(bytes((228, 228, 228)) * 16)
+    y, x = divmod(paper // 3, width)
+    if paper < 0 or x >= width // 2:
+        capture(d, 'files-drag-source')
+        raise RuntimeError('missing text document icon in the left view')
+    # Move to the same position in the empty tile, splitting motion into
+    # reports below the relative pointer limit.
+    d.move_to(x + 12, y + 18)
+    pointer({'type': 'btn', 'data': {'button': 'left', 'down': True}})
+    for step in range(0, width // 2, 96):
+        pointer({'type': 'rel', 'data': {'axis': 'x', 'value': min(96, width // 2 - step)}})
+    pointer({'type': 'btn', 'data': {'button': 'left', 'down': False}})
+    time.sleep(.3)
+    capture(d, 'files-drop')
+    k.key('down')
+    k.key('ret')
+    time.sleep(.55)
+    capture(d, 'files-copy')
+    k.key('alt-f4')
+    time.sleep(.35)
+    k.key('alt-f4')
+    d.expect((34, 39, 58), visible=False)
+    k.type_text('test -e left/tunix.txt && cat right/tunix.txt >> ~/.apps\n')
+
+
+def files(d):
+    k = d.keyboard
+    benchmark = d.suite == 'files-benchmark'
+    k.type_text('files-probe' + (' --benchmark' if benchmark else '') +
+                ' > ~/.apps 2>&1; echo probe:$? >> ~/.apps; ' + marker(148) + '\n')
+    d.expect((18, 201, 148), timeout=300 if benchmark else 45, minimum=200)
+    if benchmark:
+        return
+
+    k.key('meta_l-e')
+    d.expect((34, 39, 58))
+    time.sleep(.45)
+    files_media(d)
+    files_drag(d)
+    # Start with no manager. The private session bus has to activate the
+    # installed handler, open /etc and make fstab the current selection.
+    base = (34, 39, 58)
+    def file_manager(method, uri):
+        k.type_text('dbus-send --session --print-reply --dest=org.freedesktop.FileManager1 '
+                    '/org/freedesktop/FileManager1 org.freedesktop.FileManager1.' + method +
+                    ' array:string:' + uri + ' string: >> ~/.apps 2>&1; echo ' + method +
+                    ':$? >> ~/.apps\n')
+
+    file_manager('ShowItems', 'file:///etc/fstab')
+    d.expect(base)
+    time.sleep(.48)
+    capture(d, 'files-reveal')
+    k.key('alt-ret')
+    d.expect((51, 56, 74), minimum=85000)
+    capture(d, 'files-properties')
+    k.key('esc')
+    d.expect((51, 56, 74), minimum=85000, visible=False)
+    d.expect(base)
+    k.key('ctrl-d')
+    time.sleep(.22)
+    k.key('ctrl-t')
+    time.sleep(.17)
+    k.key('ctrl-l')
+    k.type_text('trash:///\n')
+    time.sleep(.35)
+    capture(d, 'files-trash')
+    k.key('alt-f4')
+    d.expect(base, visible=False)
+
+    file_manager('ShowFolders', 'file:///etc')
+    d.expect(base, minimum=85000)
+    time.sleep(.25)
+    capture(d, 'files-folders')
+    k.key('alt-f4')
+    d.expect(base, visible=False)
+    file_manager('ShowItemProperties', 'file:///etc/fstab')
+    d.expect((51, 56, 74), minimum=85000)
+    capture(d, 'files-bus-properties')
+    k.key('esc')
+    d.expect((51, 56, 74), minimum=85000, visible=False)
+
+    k.type_text('xdg-mime default geany.desktop text/x-tunix-probe && '
+                'echo override:$(xdg-mime query default text/x-tunix-probe) >> ~/.apps; '
+                'xdg-mime query default inode/directory >> ~/.apps; '
+                'xdg-mime query default text/plain >> ~/.apps; '
+                'echo payload > sample.txt; tar cf "two words.tar" sample.txt; '
+                'xdg-open "two words.tar" >> ~/.apps 2>&1\n')
+    d.expect(base)
+    time.sleep(.36)
+    capture(d, 'files-archive')
+    k.key('alt-f4')
+    d.expect(base, visible=False)
+    k.type_text('(sleep 2; tvvt-shell --style bloom) &\n')
+    time.sleep(.12)
+    k.key('meta_l-e')
+    d.expect(base)
+    time.sleep(.35)
+    capture(d, 'files-home')
+    d.expect((237, 240, 252), minimum=50000)
+    d.expect((255, 255, 255))
+    capture(d, 'files-bloom')
+    k.key('alt-f4')
+    d.expect((255, 255, 255), visible=False)
+    k.type_text('cat ~/.gtk-bookmarks ~/.config/gtk-3.0/bookmarks >> ~/.apps 2>/dev/null; '
+                + marker(149) + '\n')
+    d.expect((18, 201, 149), minimum=200)
+
+
+def exercise(desktop):
+    if desktop.suite.startswith('launcher'):
+        import launcher_fixture
+        launcher_fixture.exercise(desktop)
+    else:
+        files(desktop)
+
+
+def collect(desktop):
+    report = guest_command(desktop.qmp, desktop.serial, 'cat ~/.apps', timeout=12).replace('\r', '')
+    (desktop.results / f'{desktop.suite}.log').write_text(report)
+    if desktop.suite.startswith('launcher'):
+        import launcher_fixture
+        launcher_fixture.collect(desktop, report)
+        return
+    required = ['FILES PASS live create move delete jpeg png', 'FILES PASS trash restore',
+                'FILES PASS churn', 'FILES PASS copy batch', 'FILES PASS complete', 'probe:0']
+    if desktop.suite == 'files-benchmark':
+        required += ['FILES PASS cancel and copy over 2 GiB', 'FILES enumerate count=100000',
+                     'FILES names count=100000', 'FILES icons count=100000',
+                     'FILES PASS streamed navigation reload retire']
+    else:
+        required += ['FILES PASS installed and native translations',
+                     'drag-proof', 'ShowItems:0', 'ShowFolders:0', 'ShowItemProperties:0',
+                     'pcmanfm-qt.desktop', 'geany.desktop', 'file:///etc ', 'override:geany.desktop']
+    for token in required:
+        if token not in report:
+            raise RuntimeError(f'missing {token!r} in desktop app report\n' + report)
+    metrics = {}
+    for row in report.splitlines():
+        if not row.startswith('FILES '):
+            continue
+        first = re.search(r' \w+=\d+', row)
+        if first:
+            metrics[row[:first.start()]] = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', row)}
+        print(row)
+    (desktop.results / f'{desktop.suite}.json').write_text(json.dumps(metrics, indent=2) + '\n')

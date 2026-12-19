@@ -1,0 +1,84 @@
+{
+  "version": 1,
+  "name": "libfm-qt",
+  "package_version": "2.5.0",
+  "package_name": "libfm-qt6-18",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/lxqt/libfm-qt/releases/download/2.5.0/libfm-qt-2.5.0.tar.xz",
+    "sha256": "866204267d6d0e66c8abe0f14e874cad41645ad92b90660b428c8e4dd64722af"
+  },
+  "build_system": "cmake-ninja",
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "pkg-config",
+    "install",
+    "patch",
+    "perl"
+  ],
+  "build_dependencies": [
+    "qt6-base-dev=6.11.3",
+    "libglib2.0-dev",
+    "lxqt2-build-tools>=2.5.0",
+    "lxqt-menu-data>=2.5.0",
+    "libexif-dev"
+  ],
+  "runtime_dependencies": [
+    "libglib2.0-0t64>=0:2.86.4-3",
+    "libexif12",
+    "libqt6widgets6=6.11.3",
+    "lxqt-menu-data>=2.5.0",
+    "qt6-jpeg-plugin",
+    "libqt6svg6=6.11.3"
+  ],
+  "qt_host_tools": "qt6-base",
+  "cxx": true,
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_C_FLAGS=-D_GNU_SOURCE",
+    "-DCMAKE_SKIP_RPATH=ON",
+    "-DBUILD_TESTING=OFF"
+  ],
+  "qt_linguist": true,
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE",
+      "{destdir}/usr/share/licenses/libfm-qt/LICENSE"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE.BSD-3-Clause",
+      "{destdir}/usr/share/licenses/libfm-qt/LICENSE.BSD-3-Clause"
+    ]
+  ],
+  "subpackages": {
+    "libfm-qt6-dev": {
+      "paths": [
+        "usr/include",
+        "usr/lib/libfm-qt6.so",
+        "usr/lib/pkgconfig",
+        "usr/share/cmake"
+      ],
+      "runtime_dependencies": [
+        "libfm-qt6-18=2.5.0",
+        "libglib2.0-dev",
+        "qt6-base-dev=6.11.3"
+      ]
+    },
+    "libfm-qt6-l10n": {
+      "paths": [
+        "usr/share/libfm-qt6/translations"
+      ],
+      "runtime_dependencies": [
+        "libfm-qt6-18=2.5.0"
+      ]
+    }
+  }
+}

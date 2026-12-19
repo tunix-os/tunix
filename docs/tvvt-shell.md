@@ -50,7 +50,7 @@ decorations and terminal. Waybar's stylesheet setting affects Waybar only.
 
 | Control | Action |
 | --- | --- |
-| Tunix mark | Left-click for the command launcher. Right-click opens a terminal. |
+| Tunix mark | Left-click for the [launcher](launcher.md) on this monitor. Right-click opens a terminal. |
 | Grid | Show the compositor overview. |
 | Workspace | Click to activate. Use the wheel to cycle on this output. |
 | Window | Click to minimize the active task or activate another. Right-click toggles maximize. Middle-click closes it. Scroll through crowded lists. |

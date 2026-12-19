@@ -7,6 +7,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileSystemWatcher>
+#include <QSettings>
 #include <QTemporaryDir>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -125,6 +126,46 @@ void aliases() {
     check(qt.files() == QStringList{other}, "retire missing name only");
     g_file_monitor_cancel(right);
     g_object_unref(right);
+}
+
+// Notifications and content caching must agree about replacement. A theme
+// change from Orbit to Bloom can keep both byte length and modification time.
+void replacedSettings(const QTemporaryDir& dir) {
+    const auto path = dir.filePath("settings.ini");
+    const auto temp = dir.filePath("replacement");
+    auto publish = [&](const char* layout) {
+        QFile file(temp);
+        const timespec times[2] = {{1700000000, 0}, {1700000000, 0}};
+        const auto data = QByteArray("[General]\nlayout=") + layout + '\n';
+        check(file.open(QIODevice::WriteOnly | QIODevice::NewOnly) &&
+                  file.write(data) == data.size() && file.flush() &&
+                  !futimens(file.handle(), times),
+              "prepare settings");
+        file.close();
+        check(!::rename(QFile::encodeName(temp), QFile::encodeName(path)), "publish settings");
+    };
+
+    publish("orbit");
+    QSettings settings(path, QSettings::IniFormat);
+    check(settings.value("layout").toString() == "orbit", "initial settings");
+    bool notified = false;
+    QFileSystemWatcher watcher;
+    check(watcher.addPath(path), "watch settings");
+    QObject::connect(&watcher, &QFileSystemWatcher::fileChanged, [&] { notified = true; });
+    publish("bloom");
+    dispatch([&] { return notified; });
+    check(notified, "replaced settings notification");
+    settings.sync();
+    check(settings.value("layout").toString() == "bloom", "refresh replaced settings");
+
+    // A pending edit must also merge with the latest inode under the write lock.
+    settings.setValue("pinned", true);
+    publish("orbit");
+    settings.sync();
+    check(settings.status() == QSettings::NoError && settings.value("pinned").toBool() &&
+              settings.value("layout").toString() == "orbit",
+          "merge replaced settings");
+    dprintf(1, "inotify Qt same-time settings refresh and merge passed\n");
 }
 
 // Editors commonly publish a temporary inode with rename(2). Exercise
@@ -307,6 +348,7 @@ int main(int argc, char** argv) {
     g_object_unref(monitor);
     g_object_unref(folder);
     aliases();
+    replacedSettings(directory);
     replacement(base.toUtf8().constData());
     movedDirectory(directory);
     check(watches() == initial, "all toolkit watches retired");

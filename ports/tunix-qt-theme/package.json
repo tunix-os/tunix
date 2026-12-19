@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "name": "tunix-qt-theme",
+  "package_version": "1.0",
+  "source": {
+    "kind": "local",
+    "path": "userspace/programs/tunix-qt-theme",
+    "files": [
+      {
+        "repo_path": "userspace/programs/compositor/appearance_config.h",
+        "path": "appearance_config.h"
+      },
+      {
+        "repo_path": "userspace/programs/appearance/theme.hpp",
+        "path": "theme.hpp"
+      },
+      {
+        "repo_path": "userspace/programs/appearance/widgettheme.hpp",
+        "path": "widgettheme.hpp"
+      }
+    ]
+  },
+  "build_system": "cmake-ninja",
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "pkg-config",
+    "install"
+  ],
+  "build_dependencies": [
+    "qt6-base-dev=6.11.3",
+    "tunix-appearance-protocol"
+  ],
+  "runtime_dependencies": [
+    "libqt6core6t64>=0:6.11.3-3",
+    "libqt6gui6=6.11.3",
+    "libqt6svg6=6.11.3",
+    "papirus-icon-theme",
+    "fonts-firacode",
+    "fonts-inter-variable",
+    "hicolor-icon-theme"
+  ],
+  "qt_host_tools": "qt6-base",
+  "cxx": true,
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_C_FLAGS=-D_GNU_SOURCE",
+    "-DCMAKE_SKIP_RPATH=ON"
+  ]
+}

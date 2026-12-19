@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "name": "pcmanfm-qt",
+  "package_version": "2.5.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/lxqt/pcmanfm-qt/releases/download/2.5.0/pcmanfm-qt-2.5.0.tar.xz",
+    "sha256": "b70d65e83f14aac2b58ebc8dd7653061c6a58083869e0b1a2d43dd7f65464c9d"
+  },
+  "build_system": "cmake-ninja",
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "pkg-config",
+    "install",
+    "patch",
+    "perl"
+  ],
+  "build_dependencies": [
+    "qt6-base-dev=6.11.3",
+    "libfm-qt6-dev=2.5.0",
+    "lxqt2-build-tools>=2.5.0"
+  ],
+  "runtime_dependencies": [
+    "libfm-qt6-18=2.5.0",
+    "libqt6widgets6=6.11.3",
+    "libqt6dbus6=6.11.3",
+    "libglib2.0-0t64>=0:2.86.4-3",
+    "qt6-wayland=6.11.3",
+    "qt6-qpa-plugins=6.11.3",
+    "gvfs",
+    "gvfs-backends",
+    "gvfs-tunix-volume-monitor",
+    "dbus-user-session",
+    "xdg-user-dirs",
+    "desktop-file-utils",
+    "adwaita-icon-theme",
+    "shared-mime-info",
+    "tunix-qt-theme",
+    "tunix-xdg-utils",
+    "tunix-compositor"
+  ],
+  "qt_host_tools": "qt6-base",
+  "cxx": true,
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_C_FLAGS=-D_GNU_SOURCE",
+    "-DCMAKE_SKIP_RPATH=ON"
+  ],
+  "qt_linguist": true,
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE",
+      "{destdir}/usr/share/licenses/pcmanfm-qt/LICENSE"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/org.freedesktop.FileManager1.service",
+      "{destdir}/usr/share/dbus-1/services/org.freedesktop.FileManager1.service"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/tvvt-mimeapps.list",
+      "{destdir}/etc/xdg/tvvt-mimeapps.list"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/pcmanfm-qt-archive.desktop",
+      "{destdir}/usr/share/applications/pcmanfm-qt-archive.desktop"
+    ]
+  ],
+  "subpackages": {
+    "pcmanfm-qt-l10n": {
+      "paths": [
+        "usr/share/pcmanfm-qt/translations"
+      ],
+      "runtime_dependencies": [
+        "pcmanfm-qt=2.5.0",
+        "libfm-qt6-l10n=2.5.0"
+      ]
+    }
+  }
+}

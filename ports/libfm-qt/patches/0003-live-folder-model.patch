@@ -1,0 +1,952 @@
+--- a/src/folderview.cpp
++++ b/src/folderview.cpp
+@@ -19,6 +19,7 @@
+ 
+ 
+ #include "folderview.h"
++#include <unordered_set>
+ #include "foldermodel.h"
+ #include <QHeaderView>
+ #include <QVBoxLayout>
+@@ -1461,33 +1462,29 @@
+     }
+     QModelIndex index, firstIndex;
+     int count = model_->rowCount();
+-    Fm::FileInfoList list = files;
++    std::unordered_set<const Fm::FileInfo*> remaining;
++    for(const auto& file : files) {
++        remaining.insert(file.get());
++    }
+     bool singleFile(files.size() == 1);
+     QItemSelectionModel::SelectionFlags flags = QItemSelectionModel::Select;
+     if(mode == DetailedListMode) {
+         flags |= QItemSelectionModel::Rows;
+     }
+     for(int row = 0; row < count; ++row) {
+-        if (list.empty()) {
++        if(remaining.empty()) {
+             break;
+         }
+         index = model_->index(row, 0);
+         auto info = model_->fileInfoFromIndex(index);
+-        for(auto it = list.cbegin(); it != list.cend(); ++it) {
+-            auto& item = *it;
+-            if(item == info) {
+-                if(model_->showHidden() || !info->isHidden()) {
+-                    if (!firstIndex.isValid()) {
+-                        firstIndex = index;
+-                        if(!add) {
+-                            selectionModel()->clear();
+-                        }
+-                    }
+-                    selectionModel()->select(index, flags);
+-                }
+-                list.erase(it);
+-                break;
+-            }
++        if(info && remaining.erase(info.get()) && (model_->showHidden() || !info->isHidden())) {
++            if(!firstIndex.isValid()) {
++                firstIndex = index;
++                if(!add) {
++                    selectionModel()->clear();
++                }
++            }
++            selectionModel()->select(index, flags);
+         }
+     }
+     if (firstIndex.isValid()) {
+--- a/src/foldermodel.cpp
++++ b/src/foldermodel.cpp
+@@ -54,6 +54,9 @@
+ 
+ void FolderModel::setFolder(const std::shared_ptr<Fm::Folder>& new_folder) {
+     if(folder_) {
++        disconnect(folder_.get(), nullptr, this, nullptr);
++        folder_.reset();
++        isLoaded_ = false;
+         removeAll();        // remove old items
+     }
+     if(new_folder) {
+@@ -63,11 +66,14 @@
+         connect(folder_.get(), &Fm::Folder::filesAdded, this, &FolderModel::onFilesAdded);
+         connect(folder_.get(), &Fm::Folder::filesChanged, this, &FolderModel::onFilesChanged);
+         connect(folder_.get(), &Fm::Folder::filesRemoved, this, &FolderModel::onFilesRemoved);
+-        // handle the case if the folder is already loaded
++        // A new view can attach in the middle of a streamed listing.
++        // Seed it with the published prefix before taking future batches.
++        auto loaded = folder_->files();
++        if(!loaded.empty()) {
++            insertFiles(0, loaded);
++        }
+         if(folder_->isLoaded()) {
+-            isLoaded_ = true;
+-            insertFiles(0, folder_->files());
+-            onClipboardDataChange(); // files may have been cut
++            onFinishLoading();
+         }
+     }
+ }
+@@ -86,21 +92,7 @@
+ }
+ 
+ void FolderModel::onFilesAdded(const Fm::FileInfoList& files) {
+-    int n_files = files.size();
+-    beginInsertRows(QModelIndex(), items.count(), items.count() + n_files - 1);
+-    for(auto& info : files) {
+-        FolderModelItem item(info);
+-
+-        // cut files may be removed and added again
+-        if(isLoaded_ && cutFilesHashSet_.count(info->path().hash()) != 0) {
+-            item.isCut = true;
+-            hasCutfile_ = true;
+-        }
+-
+-        items.append(item);
+-    }
+-    endInsertRows();
+-
++    insertFiles(items.size(), files);
+     if(isLoaded_) {
+         Q_EMIT filesAdded(files);
+     }
+@@ -115,10 +107,12 @@
+         if(it != items.end()) {
+             FolderModelItem& item = *it;
+             // try to update the item
++            fileRows_.remove(oldInfo.get());
++            fileRows_.insert(newInfo.get(), row);
+             item.info = newInfo;
+             item.thumbnails.clear();
+-            QModelIndex index = createIndex(row, 0, &item);
+-            Q_EMIT dataChanged(index, index);
++            QModelIndex index = createIndex(row, 0);
++            Q_EMIT dataChanged(index, createIndex(row, NumOfColumns - 1));
+             if(oldInfo->size() != newInfo->size()) {
+                 Q_EMIT fileSizeChanged(index);
+             }
+@@ -127,14 +121,35 @@
+ }
+ 
+ void FolderModel::onFilesRemoved(const Fm::FileInfoList& files) {
+-    for(auto& info : files) {
+-        int row;
+-        QList<FolderModelItem>::iterator it = findItemByName(info->name().c_str(), &row);
+-        if(it != items.end()) {
+-            beginRemoveRows(QModelIndex(), row, row);
+-            items.erase(it);
+-            endRemoveRows();
+-        }
++    if(files.empty()) {
++        return;
++    }
++    // A reload retires the whole snapshot. For a partial deletion find the
++    // exact objects, not the first item with the same basename. Deleting
++    // contiguous runs backwards preserves the coordinates of earlier rows.
++    if(files.size() == static_cast<size_t>(items.size())) {
++        removeAll();
++        return;
++    }
++    QList<int> rows;
++    rows.reserve(files.size());
++    for(const auto& info : files) {
++        int row = 0;
++        if(findItemByFileInfo(info.get(), &row) != items.end()) {
++            rows.append(row);
++        }
++    }
++    std::sort(rows.begin(), rows.end());
++    while(!rows.isEmpty()) {
++        const int last = rows.takeLast();
++        int first = last;
++        while(!rows.isEmpty() && rows.last() + 1 >= first) {
++            first = rows.takeLast();
++        }
++        beginRemoveRows(QModelIndex(), first, last);
++        fileRows_.clear();
++        items.remove(first, last - first + 1);
++        endRemoveRows();
+     }
+ }
+ 
+@@ -164,11 +179,21 @@
+ }
+ 
+ void FolderModel::insertFiles(int row, const Fm::FileInfoList& files) {
+-    int n_files = files.size();
+-    beginInsertRows(QModelIndex(), row, row + n_files - 1);
+-    for(auto& info : files) {
++    if(files.empty()) {
++        return;
++    }
++    Q_ASSERT(row == items.size());
++    beginInsertRows(QModelIndex(), row, row + files.size() - 1);
++    for(const auto& info : files) {
+         FolderModelItem item(info);
+-        items.append(item);
++        if(isLoaded_ && cutFilesHashSet_.count(info->path().hash()) != 0) {
++            item.isCut = true;
++            hasCutfile_ = true;
++        }
++        if(!fileRows_.isEmpty()) {
++            fileRows_.insert(info.get(), items.size());
++        }
++        items.append(std::move(item));
+     }
+     endInsertRows();
+ }
+@@ -267,6 +292,7 @@
+         return;
+     }
+     beginRemoveRows(QModelIndex(), 0, items.size() - 1);
++    fileRows_.clear();
+     items.clear();
+     endRemoveRows();
+ }
+@@ -286,7 +312,10 @@
+ }
+ 
+ FolderModelItem* FolderModel::itemFromIndex(const QModelIndex& index) const {
+-    return reinterpret_cast<FolderModelItem*>(index.internalPointer());
++    // Appends and removals can move every item. Use the row maintained
++    // by Qt (including QPersistentModelIndex) instead of a QList address.
++    return index.model() == this && index.row() >= 0 && index.row() < items.size()
++               ? const_cast<FolderModelItem*>(&items.at(index.row())) : nullptr;
+ }
+ 
+ std::shared_ptr<const Fm::FileInfo> FolderModel::fileInfoFromIndex(const QModelIndex& index) const {
+@@ -333,7 +362,7 @@
+ }
+ 
+ QVariant FolderModel::data(const QModelIndex& index, int role/* = Qt::DisplayRole*/) const {
+-    if(!index.isValid() || index.row() > items.size() || index.column() >= NumOfColumns) {
++    if(!index.isValid() || index.model() != this || index.row() >= items.size() || index.column() >= NumOfColumns) {
+         return QVariant();
+     }
+     FolderModelItem* item = itemFromIndex(index);
+@@ -427,8 +456,7 @@
+     if(row < 0 || row >= items.size() || column < 0 || column >= NumOfColumns) {
+         return QModelIndex();
+     }
+-    const FolderModelItem& item = items.at(row);
+-    return createIndex(row, column, (void*)&item);
++    return createIndex(row, column);
+ }
+ 
+ QModelIndex FolderModel::parent(const QModelIndex& /*index*/) const {
+@@ -481,18 +509,18 @@
+ }
+ 
+ QList< FolderModelItem >::iterator FolderModel::findItemByFileInfo(const Fm::FileInfo* info, int* row) {
+-    QList<FolderModelItem>::iterator it = items.begin();
+-    int i = 0;
+-    while(it != items.end()) {
+-        FolderModelItem& item = *it;
+-        if(item.info.get() == info) {
+-            *row = i;
+-            return it;
+-        }
+-        ++it;
+-        ++i;
+-    }
+-    return items.end();
++    if(fileRows_.isEmpty()) {
++        fileRows_.reserve(items.size());
++        for(int i = 0; i < items.size(); ++i) {
++            fileRows_.insert(items.at(i).info.get(), i);
++        }
++    }
++    const auto found = fileRows_.constFind(info);
++    if(found == fileRows_.cend()) {
++        return items.end();
++    }
++    *row = found.value();
++    return items.begin() + *row;
+ }
+ 
+ QStringList FolderModel::mimeTypes() const {
+@@ -664,7 +692,7 @@
+     if(it != items.end()) {
+         // the file is found in our model
+         FolderModelItem& item = *it;
+-        QModelIndex index = createIndex(row, 0, (void*)&item);
++        QModelIndex index = createIndex(row, 0);
+         // store the image in the folder model item.
+         FolderModelItem::Thumbnail* thumbnail = item.findThumbnail(size);
+         thumbnail->image = image;
+--- a/src/foldermodel.h
++++ b/src/foldermodel.h
+@@ -27,6 +27,7 @@
+ #include <QIcon>
+ #include <QImage>
+ #include <QList>
++#include <QHash>
+ #include <vector>
+ #include <utility>
+ #include <forward_list>
+@@ -96,6 +97,10 @@
+     void cacheThumbnails(int size);
+     void releaseThumbnails(int size);
+ 
++    bool showFullNames() const {
++        return showFullNames_;
++    }
++
+     void setShowFullName(bool fullName) {
+         showFullNames_ = fullName;
+     }
+@@ -145,6 +150,9 @@
+ 
+     std::shared_ptr<Fm::Folder> folder_;
+     QList<FolderModelItem> items;
++    // Demand-built only for updates and thumbnails. The model owns
++    // every key through items. Clear the index when row numbers move.
++    QHash<const FileInfo*, int> fileRows_;
+ 
+     bool hasPendingThumbnailHandler_;
+     std::vector<Fm::ThumbnailJob*> pendingThumbnailJobs_;
+--- a/src/proxyfoldermodel.cpp
++++ b/src/proxyfoldermodel.cpp
+@@ -19,6 +19,7 @@
+ 
+ 
+ #include "proxyfoldermodel.h"
++#include "foldermodelitem.h"
+ #include "foldermodel.h"
+ #include <QCollator>
+ #include <QApplication>
+@@ -152,8 +153,10 @@
+     FolderModel* srcModel = static_cast<FolderModel*>(sourceModel());
+     // left and right are indexes of source model, not the proxy model.
+     if(srcModel) {
+-        auto leftInfo = srcModel->fileInfoFromIndex(left);
+-        auto rightInfo = srcModel->fileInfoFromIndex(right);
++        // Both source rows live through this comparison. Sorting a large
++        // folder should not churn the atomic shared_ptr counts.
++        const auto& leftInfo = srcModel->itemFromIndex(left)->info;
++        const auto& rightInfo = srcModel->itemFromIndex(right)->info;
+ 
+         if(folderFirst_) {
+             bool leftIsFolder = leftInfo->isDir();
+@@ -197,18 +200,22 @@
+             // To have a more natural sorting like that of GTK, we consider dot
+             // as a separator and compare sub-strings from left to right.
+             // QString::split() is not used because some dots may not be needed.
+-            QString leftText = left.data(Qt::DisplayRole).toString();
+-            QString rightText = right.data(Qt::DisplayRole).toString();
++            // Keep the original collation rules, but slice views of the
++            // cached display names rather than allocating on each comparison.
++            const bool names = sortColumn() == FolderModel::ColumnFileName
++                               && (!srcModel->showFullNames()
++                                   || (leftInfo->displayName() == QUtf8StringView(leftInfo->name())
++                                       && rightInfo->displayName() == QUtf8StringView(rightInfo->name())));
++            const QString leftText = names ? leftInfo->displayName() : left.data(Qt::DisplayRole).toString();
++            const QString rightText = names ? rightInfo->displayName() : right.data(Qt::DisplayRole).toString();
+             int leftStart = 0, rightStart = 0;
+             int leftEnd = 0, rightEnd = 0;
+             for(;;) {
+                 leftEnd = leftText.indexOf(QLatin1Char('.'), leftStart);
+                 rightEnd = rightText.indexOf(QLatin1Char('.'), rightStart);
+ 
+-                QString lefPart = leftEnd == -1 ? leftText.sliced(leftStart, leftText.size() - leftStart)
+-                                                : leftText.sliced(leftStart, leftEnd - leftStart);
+-                QString rightPart = rightEnd == -1 ? rightText.sliced(rightStart, rightText.size() - rightStart)
+-                                                   : rightText.sliced(rightStart, rightEnd - rightStart);
++                const auto lefPart = QStringView(leftText).mid(leftStart, leftEnd < 0 ? -1 : leftEnd - leftStart);
++                const auto rightPart = QStringView(rightText).mid(rightStart, rightEnd < 0 ? -1 : rightEnd - rightStart);
+                 comp = collator_.compare(lefPart, rightPart);
+                 if(comp == 0) {
+                     // This is a workaround for QCollator's behavior that, for example,
+--- a/src/core/dirlistjob.cpp
++++ b/src/core/dirlistjob.cpp
+@@ -1,4 +1,6 @@
+ #include "dirlistjob.h"
++#include <QElapsedTimer>
++#include <QSemaphore>
+ #include <gio/gio.h>
+ #include "fileinfo_p.h"
+ #include "gioptrs.h"
+@@ -84,14 +86,42 @@
+ 
+     FileInfoList foundFiles;
+     FileInfoList incrementalBatch;
+-    // batch size trades round-trip overhead against result latency;
+-    // revisit if very large recursive incremental listing feels laggy.
+-    constexpr std::size_t incrementalBatchSize = 32;
++    // Start with half a 60 Hz frame of work. While the UI merges
++    // the previous slice, build the next one. A single outstanding
++    // delivery keeps later input events from sitting behind the entire
++    // scan if the view becomes more expensive than enumeration.
++    const auto delivery = streamLocal_ ? std::make_shared<QSemaphore>(1) : nullptr;
++    QElapsedTimer batch;
++    batch.start();
++    int interval = streamLocal_ ? 8 : 16;
++    auto publish = [&] {
++        if(streamLocal_) {
++            delivery->acquire();
++            // Qt also destroys the queued argument if the receiver
++            // disappears. Release in either case without touching the
++            // job or the GUI from a worker thread.
++            auto retire = [delivery](const FileInfoList* rows) {
++                delete rows;
++                delivery->release();
++            };
++            Q_EMIT localBatch(std::shared_ptr<const FileInfoList>(
++                new FileInfoList(std::move(incrementalBatch)), std::move(retire)));
++        }
++        else {
++            Q_EMIT filesFound(incrementalBatch);
++        }
++        incrementalBatch.clear();
++        batch.restart();
++        // Subsequent batches update progress at about 28 Hz. Qt rebuilds
++        // the list layout after each insertion, including offscreen rows.
++        // Flush immediately at EOF regardless of the current deadline.
++        interval = 36;
++    };
+     /* check if FS is R/O and set attr. into inf */
+     // FIXME:  _fm_file_info_job_update_fs_readonly(gf, inf, nullptr, nullptr);
+     err.reset();
+     GFileEnumeratorPtr enu = GFileEnumeratorPtr{
+-            g_file_enumerate_children(dir_gfile.get(), defaultGFileInfoQueryAttribs,
++            g_file_enumerate_children(dir_gfile.get(), streamLocal_ ? localAttributes : defaultGFileInfoQueryAttribs,
+                                       G_FILE_QUERY_INFO_NONE, cancellable().get(), &err),
+             false
+     };
+@@ -135,13 +165,14 @@
+                 auto fileInfo = std::make_shared<FileInfo>(inf, FilePath(), realParentPath);
+                 if(emit_files_found) {
+                     incrementalBatch.push_back(fileInfo);
+-                    if(incrementalBatch.size() >= incrementalBatchSize) {
+-                        Q_EMIT filesFound(incrementalBatch);
+-                        incrementalBatch.clear();
++                    if(batch.elapsed() >= interval) {
++                        publish();
+                     }
+                 }
+ 
+-                foundFiles.push_back(std::move(fileInfo));
++                if(!streamLocal_) {
++                    foundFiles.push_back(std::move(fileInfo));
++                }
+             }
+             else {
+                 if(err) {
+@@ -156,8 +187,7 @@
+             }
+         }
+         if(emit_files_found && !incrementalBatch.empty()) {
+-            Q_EMIT filesFound(incrementalBatch);
+-            incrementalBatch.clear();
++            publish();
+         }
+         err.reset();
+         g_file_enumerator_close(enu.get(), cancellable().get(), &err);
+--- a/src/core/folder.cpp
++++ b/src/core/folder.cpp
+@@ -99,7 +99,7 @@
+         while(it != cache_.end()) {
+             auto folder = it->second.lock();
+             if(folder && folder->hasFileMonitor() && folder->isValid()
+-               && folder->info()->fileId() == folderId) {
++               && g_strcmp0(folder->info()->fileId(), folderId) == 0) {
+                 QTimer::singleShot(0, folder.get(), &Folder::reallyReload);
+             }
+             ++it;
+@@ -236,7 +236,11 @@
+ 
+ void Folder::onFileInfoFinished() {
+     FileInfoJob* job = static_cast<FileInfoJob*>(sender());
+-    fileinfoJobs_.erase(std::find(fileinfoJobs_.cbegin(), fileinfoJobs_.cend(), job));
++    auto current = std::find(fileinfoJobs_.cbegin(), fileinfoJobs_.cend(), job);
++    if(current == fileinfoJobs_.cend()) {
++        return; // queued completion of an obsolete listing
++    }
++    fileinfoJobs_.erase(current);
+ 
+     /* NOTE: The pending changes should be processed in the order reported by GIO;
+        otherwise; the final file info might be wrong. Here, we ensure that the next
+@@ -248,17 +252,12 @@
+     }
+ 
+     FileInfoList files_to_add;
+-    FileInfoList files_to_delete;
+     std::vector<FileInfoPair> files_to_update;
+ 
+-    const auto& paths = job->paths();
+-    const auto& infos = job->files();
+-    auto path_it = paths.cbegin();
+-    auto info_it = infos.cbegin();
+-    for(; path_it != paths.cend() && info_it != infos.cend(); ++path_it, ++info_it) {
+-        const auto& path = *path_it;
+-        const auto& info = *info_it;
+-
++    // Failed queries leave no result. Use the actual path of each
++    // successful query rather than zipping a shorter vector with the input.
++    for(const auto& info : job->files()) {
++        auto path = info->path();
+         if(path == dirPath_) { // got the info for the folder itself.
+             dirInfo_ = info;
+         }
+@@ -281,20 +280,18 @@
+     }
+     Q_EMIT contentChanged();
+ 
+-    // process the changes accumulated during this info job
+-    if(filesystem_info_pending // means a pending change; see "onFileSystemInfoFinished()"
+-       || !paths_to_update.empty() || !paths_to_add.empty() || !paths_to_del.empty()) {
+-        QTimer::singleShot(0, this, &Folder::processPendingChanges);
+-    }
+-    // there's no pending change at the moment; let the next one be processed
+-    else {
+-        has_idle_update_handler = false;
++    has_idle_update_handler = false;
++    if(filesystem_info_pending || !paths_to_update.empty() || !paths_to_del.empty()) {
++        queueUpdate();
+     }
+ }
+ 
+ void Folder::processPendingChanges() {
+-    // FmFileInfoJob* job = nullptr;
+-    std::lock_guard<std::mutex> lock{mutex_};
++    // Only the GUI thread mutates these collections. Keep model signals
++    // and file operations outside the global folder-cache lock.
++    if(!has_idle_update_handler || !fileinfoJobs_.empty() || dirlist_job) {
++        return;
++    }
+ 
+     // idle_handler = 0;
+     /* if we were asked to block updates let delay it for now */
+@@ -303,14 +300,16 @@
+         return;
+     }
+ 
++    if(!paths_to_update.empty() || !paths_to_del.empty()) {
++        lastUpdate_.start();
++    }
+     FileInfoJob* info_job = nullptr;
+-    if(!paths_to_update.empty() || !paths_to_add.empty()) {
++    if(!paths_to_update.empty()) {
+         FilePathList paths;
+-        paths.insert(paths.end(), paths_to_add.cbegin(), paths_to_add.cend());
+         paths.insert(paths.end(), paths_to_update.cbegin(), paths_to_update.cend());
+-        info_job = new FileInfoJob{paths};
++        info_job = new FileInfoJob{std::move(paths)};
++        info_job->folderUpdate_ = true;
+         paths_to_update.clear();
+-        paths_to_add.clear();
+     }
+     else {
+         // let the next pending changes be processed; see "onFileInfoFinished()"
+@@ -334,20 +333,15 @@
+ 
+     // process deletion
+     FileInfoList deleted_files;
+-    auto path_it = paths_to_del.begin();
+-    while(path_it != paths_to_del.end()) {
+-        const auto& path = *path_it;
++    for(const auto& path : paths_to_del) {
+         auto name = path.baseName();
+         auto it = files_.find(name.get());
+         if(it != files_.end()) {
+             deleted_files.push_back(it->second);
+             files_.erase(it);
+-            path_it = paths_to_del.erase(path_it);
+-        }
+-        else {
+-            ++path_it;
+-        }
+-    }
++        }
++    }
++    paths_to_del.clear();
+     if(!deleted_files.empty()) {
+         Q_EMIT filesRemoved(deleted_files);
+         Q_EMIT contentChanged();
+@@ -366,15 +360,19 @@
+     }
+ }
+ 
+-/* should be called only with G_LOCK(lists) on! */
+ void Folder::queueUpdate() {
+-    // qDebug() << "queue_update:" << !has_idle_handler << paths_to_add.size() << paths_to_update.size() << paths_to_del.size();
+-    if(!has_idle_update_handler) {
+-        QTimer::singleShot(0, this, &Folder::processPendingChanges);
+-        has_idle_update_handler = true;
+-    }
+-}
+-
++    if(has_idle_update_handler || dirlist_job) {
++        return;
++    }
++    // Start an isolated change immediately. During a burst, gather paths
++    // for at most half a 60 Hz frame between starts. Never postpone a
++    // scheduled update when new events arrive. Job time counts toward
++    // the interval, so a busy folder can keep a worker occupied.
++    constexpr int batchMs = 8;
++    const int delay = lastUpdate_.isValid() ? qMax<qint64>(0, batchMs - lastUpdate_.elapsed()) : 0;
++    has_idle_update_handler = true;
++    QTimer::singleShot(delay, this, &Folder::processPendingChanges);
++}
+ 
+ /* NOTE: When queuing files for addition/update/deletion in the following functions,
+    the currently detected files (namely, "files_") should not be taken into account
+@@ -382,68 +380,21 @@
+ 
+ /* returns true if reference was taken from path */
+ bool Folder::eventFileAdded(const FilePath &path) {
+-    bool added = true;
+-    // G_LOCK(lists);
+-    if(std::find(paths_to_del.cbegin(), paths_to_del.cend(), path) != paths_to_del.cend()) {
+-        // if the file was going to be deleted, its addition means an update,
+-        // so remove it from the deletion queue and add it to the update queue
+-        paths_to_del.erase(std::remove(paths_to_del.begin(), paths_to_del.end(), path), paths_to_del.cend());
+-        if(std::find(paths_to_update.cbegin(), paths_to_update.cend(), path) == paths_to_update.cend()) {
+-            paths_to_update.push_back(path);
+-        }
+-    }
+-    else if(std::find(paths_to_add.cbegin(), paths_to_add.cend(), path) == paths_to_add.cend()) {
+-        paths_to_add.push_back(path);
+-    }
+-    else { // file already queued for adding, don't duplicate
+-        added = false;
+-    }
+-
+-    if(added) {
+-        queueUpdate();
+-    }
+-    // G_UNLOCK(lists);
++    return eventFileChanged(path);
++}
++
++bool Folder::eventFileChanged(const FilePath& path) {
++    paths_to_del.erase(path);
++    bool added = paths_to_update.insert(path).second;
++    queueUpdate();
+     return added;
+ }
+ 
+-bool Folder::eventFileChanged(const FilePath &path) {
+-    bool added;
+-    // G_LOCK(lists);
+-    if(std::find(paths_to_update.cbegin(), paths_to_update.cend(), path) == paths_to_update.cend()
+-       && std::find(paths_to_add.cbegin(), paths_to_add.cend(), path) == paths_to_add.cend()) {
+-        paths_to_update.push_back(path);
+-        added = true;
+-        queueUpdate();
+-    }
+-    else {
+-        added = false;
+-    }
+-    // G_UNLOCK(lists);
+-    return added;
+-}
+-
+ void Folder::eventFileDeleted(const FilePath& path) {
+-    bool deleted = true;
+-    // qDebug() << "delete " << path.baseName().get();
+-    // G_LOCK(lists);
+-    /* WARNING: If the file is in the addition queue, we should not remove it from that queue
+-       and ignore its deletion because it may have been added by the directory list job, in
+-       which case, ignoring an addition-deletion sequence would result in a nonexistent file. */
+-    if(std::find(paths_to_del.cbegin(), paths_to_del.cend(), path) == paths_to_del.cend()) {
+-        paths_to_del.push_back(path);
+-        // the update queue can be cancelled for a file that is going to be deleted
+-        paths_to_update.erase(std::remove(paths_to_update.begin(), paths_to_update.end(), path), paths_to_update.cend());
+-    }
+-    else {
+-        deleted = false;
+-    }
+-
+-    if(deleted) {
+-        queueUpdate();
+-    }
+-    // G_UNLOCK(lists);
+-}
+-
++    paths_to_update.erase(path);
++    paths_to_del.insert(path);
++    queueUpdate();
++}
+ 
+ void Folder::onDirChanged(GFileMonitorEvent evt) {
+     switch(evt) {
+@@ -464,12 +415,8 @@
+         break;
+     case G_FILE_MONITOR_EVENT_ATTRIBUTE_CHANGED:
+     case G_FILE_MONITOR_EVENT_CHANGED: {
+-        std::lock_guard<std::mutex> lock{mutex_};
+         pending_change_notify = true;
+-        if(std::find(paths_to_update.cbegin(), paths_to_update.cend(), dirPath_) != paths_to_update.cend()) {
+-            paths_to_update.push_back(dirPath_);
+-            queueUpdate();
+-        }
++        eventFileChanged(dirPath_);
+         /* g_debug("folder is changed"); */
+         break;
+     }
+@@ -498,7 +445,6 @@
+         return;
+     }
+     else {
+-        std::lock_guard<std::mutex> lock{mutex_};
+         auto path = FilePath{gf, true};
+         /* NOTE: sometimes, for unknown reasons, GFileMonitor gives us the
+          * same event of the same file for multiple times. So we need to
+@@ -522,11 +468,13 @@
+ 
+ void Folder::onDirListFinished() {
+     DirListJob* job = static_cast<DirListJob*>(sender());
++    if(!job || job != dirlist_job) {
++        return;
++    }
+     if(job->isCancelled()) { // this is a cancelled job, ignore!
+-        if(job == dirlist_job) {
+-            dirlist_job = nullptr;
+-            Q_EMIT finishLoading(); // this was the last job until now
+-        }
++        dirlist_job = nullptr;
++        queueUpdate();
++        Q_EMIT finishLoading();
+         return;
+     }
+     dirInfo_ = job->dirInfo();
+@@ -535,14 +483,18 @@
+     std::vector<FileInfoPair> files_to_update;
+     const auto& infos = job->files();
+ 
+-    // with "search://", there is no update for infos and all of them should be added,
+-    // unless they were already streamed live via onDirListFilesFound() as they were found
++    // Every streamed batch was already published. Replaying it here
++    // duplicates rows and turns initial enumeration into O(n²) updates.
++    if(job->incremental()) {
++        dirlist_job = nullptr;
++        queueUpdate();
++        Q_EMIT finishLoading();
++        return;
++    }
+     if(dirPath_.hasUriScheme("search")) {
+-        if(!job->incremental()) {
+-            files_to_add = infos;
+-            for(auto& file: files_to_add) {
+-                files_[file->path().baseName().get()] = file;
+-            }
++        files_to_add = infos;
++        for(auto& file: files_to_add) {
++            files_[file->path().baseName().get()] = file;
+         }
+     }
+     else {
+@@ -623,16 +575,29 @@
+ #endif
+ 
+     dirlist_job = nullptr;
++    queueUpdate();
+     Q_EMIT finishLoading();
+ }
+ 
+-// slot, called (via a blocking queued connection) while an incremental listing is still running,
+-// so matched files can appear in the view as they're found instead of all at once at the end.
+-void Folder::onDirListFilesFound(FileInfoList& foundFiles) {
++void Folder::onDirListFilesFound(const FileInfoList& foundFiles) {
++    // A reload may have superseded a queued worker. Retain the original
++    // search semantics (different parents can contain the same basename).
++    if(!dirlist_job || sender() != dirlist_job || dirlist_job->isCancelled()) {
++        return;
++    }
++    dirInfo_ = dirlist_job->dirInfo();
+     FileInfoList files_to_add;
+     files_to_add.reserve(foundFiles.size());
++    const bool local = dirPath_.isNative();
+     for(auto& file: foundFiles) {
+-        files_[file->path().baseName().get()] = file;
++        if(local) {
++            if(!files_.emplace(file->name(), file).second) {
++                continue;
++            }
++        }
++        else {
++            files_[file->path().baseName().get()] = file;
++        }
+         files_to_add.push_back(file);
+     }
+     if(!files_to_add.empty()) {
+@@ -722,9 +687,7 @@
+ 
+     /* clear all update-lists now, see SF bug #919 - if update comes before
+        listing job is finished, a duplicate may be created in the folder */
+-    if(has_idle_update_handler) {
+-        // FIXME: cancel the idle handler
+-        paths_to_add.clear();
++    {
+         paths_to_update.clear();
+         paths_to_del.clear();
+ 
+@@ -782,7 +745,16 @@
+     dirlist_job->setIncremental(wants_incremental);
+     connect(dirlist_job, &DirListJob::error, this, &Folder::error, Qt::BlockingQueuedConnection);
+     connect(dirlist_job, &DirListJob::finished, this, &Folder::onDirListFinished, Qt::BlockingQueuedConnection);
+-    if(wants_incremental) {
++    if(dirPath_.isNative()) {
++        // Queued batches overlap enumeration with proxy sorting. The blocking
++        // finished signal on this same receiver runs after all earlier batches.
++        dirlist_job->streamLocal();
++        connect(dirlist_job, &DirListJob::localBatch, this,
++                [this](const std::shared_ptr<const FileInfoList>& rows) {
++                    onDirListFilesFound(*rows);
++                }, Qt::QueuedConnection);
++    }
++    else if(wants_incremental) {
+         connect(dirlist_job, &DirListJob::filesFound, this, &Folder::onDirListFilesFound, Qt::BlockingQueuedConnection);
+     }
+ 
+--- a/src/core/folder.h
++++ b/src/core/folder.h
+@@ -21,10 +21,12 @@
+ #define __LIBFM2_QT_FM_FOLDER_H__
+ 
+ #include <gio/gio.h>
++#include <QElapsedTimer>
+ #include <cstdint>
+ #include <memory>
+ #include <vector>
+ #include <unordered_map>
++#include <unordered_set>
+ #include <mutex>
+ #include <functional>
+ 
+@@ -146,7 +148,7 @@
+ 
+     void onDirListFinished();
+ 
+-    void onDirListFilesFound(FileInfoList& foundFiles);
++    void onDirListFilesFound(const FileInfoList& foundFiles);
+ 
+     void onFileSystemInfoFinished();
+ 
+@@ -172,9 +174,9 @@
+     /* for file monitor */
+     bool has_idle_reload_handler;
+     bool has_idle_update_handler;
+-    FilePathList paths_to_add;
+-    FilePathList paths_to_update;
+-    FilePathList paths_to_del;
++    QElapsedTimer lastUpdate_;
++    std::unordered_set<FilePath, FilePathHash> paths_to_update;
++    std::unordered_set<FilePath, FilePathHash> paths_to_del;
+     // GSList* pending_jobs;
+     bool pending_change_notify;
+     bool filesystem_info_pending;
+--- a/src/core/dirlistjob.h
++++ b/src/core/dirlistjob.h
+@@ -27,6 +27,13 @@
+ 
+     void setIncremental(bool set);
+ 
++    // Folder consumes native batches on its owning thread and never
++    // needs a second complete snapshot in the worker.
++    void streamLocal() {
++        streamLocal_ = true;
++        setIncremental(true);
++    }
++
+     bool incremental() const {
+         return emit_files_found;
+     }
+@@ -43,6 +50,7 @@
+ 
+ Q_SIGNALS:
+     void filesFound(FileInfoList& foundFiles);
++    void localBatch(std::shared_ptr<const FileInfoList> foundFiles);
+ 
+ protected:
+ 
+@@ -55,6 +63,7 @@
+     std::shared_ptr<const FileInfo> dir_fi;
+     FileInfoList files_;
+     bool emit_files_found;
++    bool streamLocal_ = false;
+     // guint delay_add_files_handler;
+     // GSList* files_to_add;
+ };
+--- a/src/core/fileinfo.cpp
++++ b/src/core/fileinfo.cpp
+@@ -300,7 +300,9 @@
+     filesystemId_ = g_intern_string(tmp);
+ 
+     tmp = g_file_info_get_attribute_string(inf.get(), G_FILE_ATTRIBUTE_ID_FILE);
+-    fileId_ = g_intern_string(tmp);
++    // File IDs are usually unique. Keep their lifetime tied to inf_
++    // rather than growing GLib's intern table on every folder visit.
++    fileId_ = tmp;
+ 
+     mtime_ = g_file_info_get_attribute_uint64(inf.get(), G_FILE_ATTRIBUTE_TIME_MODIFIED);
+     atime_ = g_file_info_get_attribute_uint64(inf.get(), G_FILE_ATTRIBUTE_TIME_ACCESS);
+--- a/src/foldermodelitem.cpp
++++ b/src/foldermodelitem.cpp
+@@ -29,7 +29,6 @@
+ FolderModelItem::FolderModelItem(const std::shared_ptr<const Fm::FileInfo>& _info):
+     info{_info},
+     isCut{false} {
+-    thumbnails.reserve(2);
+ }
+ 
+ FolderModelItem::FolderModelItem(const FolderModelItem& other):
+--- a/src/foldermodelitem.h
++++ b/src/foldermodelitem.h
+@@ -50,6 +50,9 @@
+ public:
+     explicit FolderModelItem(const std::shared_ptr<const Fm::FileInfo>& _info);
+     FolderModelItem(const FolderModelItem& other);
++    FolderModelItem(FolderModelItem&&) noexcept = default;
++    FolderModelItem& operator=(const FolderModelItem&) = default;
++    FolderModelItem& operator=(FolderModelItem&&) noexcept = default;
+     virtual ~FolderModelItem();
+ 
+     const QString& displayName() const {
+--- a/src/core/fileinfo_p.h
++++ b/src/core/fileinfo_p.h
+@@ -5,6 +5,17 @@
+ 
+     extern const char defaultGFileInfoQueryAttribs[];
+ 
++    // Query what FileInfo and its rename action consume. Wildcards also
++    // trigger unused thumbnail/symbolic-icon and permission work per row.
++    // Virtual backends, transfer jobs and explicit queries keep the full set.
++    inline constexpr char localAttributes[] =
++        "standard::name,standard::display-name,standard::edit-name,standard::type,"
++        "standard::size,standard::content-type,standard::icon,standard::target-uri,"
++        "standard::is-hidden,standard::is-backup,standard::is-symlink,standard::symlink-target,"
++        "unix::mode,unix::uid,unix::gid,time::modified,time::access,time::created,time::changed,"
++        "access::can-read,access::can-write,access::can-delete,access::can-rename,"
++        "id::filesystem,id::file,metadata::emblems,metadata::trust";
++
+ } // namespace Fm
+ 
+ #endif // FILEINFO_P_H
+--- a/src/core/fileinfojob.h
++++ b/src/core/fileinfojob.h
+@@ -34,6 +34,10 @@
+     void exec() override;
+ 
+ private:
++    friend class Folder;
++    // Only Folder opts in for monitor updates. Launch, operation and
++    // file-dialog callers still receive the full upstream attributes.
++    bool folderUpdate_ = false;
+     FilePathList paths_;
+     FileInfoList results_;
+     FilePath currentPath_;
+--- a/src/core/fileinfojob.cpp
++++ b/src/core/fileinfojob.cpp
+@@ -19,8 +19,10 @@
+         do {
+             retry = false;
+             GErrorPtr err;
++            const char* attributes = folderUpdate_ && path.isNative() ? localAttributes
++                                                                       : defaultGFileInfoQueryAttribs;
+             GFileInfoPtr inf{
+-                g_file_query_info(path.gfile().get(), defaultGFileInfoQueryAttribs,
++                g_file_query_info(path.gfile().get(), attributes,
+                                   G_FILE_QUERY_INFO_NONE, cancellable().get(), &err),
+                 false
+             };

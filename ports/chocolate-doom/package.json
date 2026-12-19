@@ -2,6 +2,7 @@
   "version": 1,
   "name": "chocolate-doom",
   "package_version": "3.1.0",
+  "package_revision": 2,
   "build_system": "cmake",
   "source": {
     "kind": "archive",
@@ -12,7 +13,8 @@
     "cmake",
     "gcc",
     "make",
-    "patch"
+    "patch",
+    "install"
   ],
   "build_dependencies": [
     "libsdl2-dev",
@@ -30,6 +32,10 @@
   ],
   "make_args": [
     "chocolate-doom"
+  ],
+  "install_commands": [
+    ["install", "-Dm644", "{recipe}/chocolate-doom.desktop",
+     "{destdir}/usr/share/applications/chocolate-doom.desktop"]
   ],
   "install_files": [
     {

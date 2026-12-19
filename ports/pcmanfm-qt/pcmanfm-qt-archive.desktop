@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Browse Archive
+Exec=pcmanfm-qt --archive -- %f
+Icon=package-x-generic
+NoDisplay=true
+Terminal=false
+MimeType=application/zip;application/x-tar;application/x-compressed-tar;application/x-bzip-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;application/x-7z-compressed;

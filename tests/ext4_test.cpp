@@ -168,12 +168,30 @@ static void reads(Disk& disk) {
     assert(!fs.lookup(root, "sub", node) && node.defaults.count);
     assert(!fs.lookup(root, "longlink", node) && !node.fast_link);
     assert(!fs.lookup(root, "relative", node) && node.fast_link);
-    uint64_t offset = 0;
-    Entry ent;
+    // Cross HTree nodes and checksum tails in one lease. Compare every
+    // record to a fresh reader resuming from its physical byte cookie.
+    uint64_t offset = 0, resumed = 0;
+    Entry ent, other;
     unsigned names = 0;
-    while (fs.next(root, offset, ent) == 1)
-        ++names;
-    assert(offset == root.size && names > 64);
+    {
+        Volume::DirectoryScan scan(fs, root);
+        disk.watch_first = disk.watch_reads = 0;
+        disk.watch_end = disk.size;
+        uint64_t reads = 0;
+        for (;;) {
+            const auto before = disk.watch_reads;
+            const auto count = scan.next(offset, ent);
+            reads += disk.watch_reads - before;
+            assert(count >= 0 && fs.next(root, resumed, other) == count && offset == resumed);
+            if (!count)
+                break;
+            assert(ent.inode == other.inode && ent.type == other.type && ent.next == other.next &&
+                   !strcmp(ent.name, other.name));
+            ++names;
+        }
+        assert(offset == root.size && names > 64 && reads < names);
+        disk.watch_end = disk.watch_reads = 0;
+    }
     admission(disk, fs, work);
     const auto block = fs.block_bytes();
     uint8_t bytes[65536];

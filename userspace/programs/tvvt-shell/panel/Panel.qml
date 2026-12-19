@@ -13,6 +13,7 @@ Scope {
     readonly property var outputs: Quickshell.screens.filter(screen => screen && screen.name
         && Desktop.monitors.some(m => m.name === screen.name))
     Session { id: bus }
+    Launcher { outputs: root.outputs }
     Variants {
         id: layers
         model: root.outputs

@@ -228,6 +228,26 @@ public:
     /// Distinguish unwritten allocations from holes, including beyond EOF.
     long file_extents(const Inode&, vfs::FileExtents&) const;
     long read(const Inode&, uint64_t offset, void*, size_t) const;
+
+    /** Scan one directory under a single stable read lease. The caller
+     * keeps both objects alive and excludes mutations throughout this scope.
+     * The window owns one decoded block and never pins a cache mapping. */
+    class DirectoryScan {
+    public:
+        DirectoryScan(const Volume& volume, const Inode& directory)
+            : volume_(volume), directory_(directory) {}
+
+        /// Advance the physical byte cookie. Return 1, 0 at EOF or negative errno.
+        long next(uint64_t& cursor, Entry&);
+
+    private:
+        const Volume& volume_;
+        const Inode& directory_;
+        uint64_t base_ = UINT64_MAX;
+        uint8_t block_[4096]; ///< Largest block admitted by Volume::open().
+    };
+
+    /// Read a single entry without retaining any state between calls.
     long next(const Inode& directory, uint64_t& cursor, Entry&) const;
 
     struct DirectoryMatch {

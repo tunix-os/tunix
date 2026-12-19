@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "name": "launcher-probe",
+  "package_version": "1.0",
+  "source": {
+    "kind": "local",
+    "path": "tests/launcher",
+    "files": [
+      {
+        "repo_path": "userspace/programs/tvvt-shell/system/launcher_preferences.hpp",
+        "path": "launcher_preferences.hpp"
+      },
+      {
+        "repo_path": "userspace/programs/tvvt-shell/system/calculate.hpp",
+        "path": "calculate.hpp"
+      },
+      {
+        "repo_path": "userspace/programs/tvvt-shell/system/calculate.cpp",
+        "path": "calculate.cpp"
+      },
+      {
+        "repo_path": "userspace/programs/tvvt-shell/system/catalog.hpp",
+        "path": "catalog.hpp"
+      },
+      {
+        "repo_path": "userspace/programs/tvvt-shell/system/catalog.cpp",
+        "path": "catalog.cpp"
+      },
+      {
+        "repo_path": "userspace/programs/tvvt-shell/system/results.hpp",
+        "path": "results.hpp"
+      },
+      {
+        "repo_path": "userspace/programs/tvvt-shell/system/results.cpp",
+        "path": "results.cpp"
+      },
+      {
+        "repo_path": "userspace/programs/tvvt-shell/system/match.hpp",
+        "path": "match.hpp"
+      },
+      {
+        "repo_path": "userspace/programs/tvvt-shell/system/process.hpp",
+        "path": "process.hpp"
+      }
+    ]
+  },
+  "build_system": "cmake-ninja",
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "pkg-config",
+    "install"
+  ],
+  "build_dependencies": [
+    "qt6-base-dev=6.11.3",
+    "libwayland-dev"
+  ],
+  "runtime_dependencies": [
+    "tvvt-menu",
+    "pcmanfm-qt",
+    "geany",
+    "tunix-xdg-utils",
+    "libqt6widgets6=6.11.3",
+    "libwayland-client0",
+    "tunix-qt-theme"
+  ],
+  "qt_host_tools": "qt6-base",
+  "cxx": true,
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_C_FLAGS=-D_GNU_SOURCE",
+    "-DCMAKE_SKIP_RPATH=ON"
+  ]
+}

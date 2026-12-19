@@ -20,6 +20,7 @@ extern "C" const unsigned char tunix_observeso_start[], tunix_observeso_end[];
 #include <kernel/terminal.hpp>
 #include <tunix/terminal_service.h>
 #include <kernel/heap.hpp>
+#include <kernel/memory.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/preempt.hpp>
 #include <new>
@@ -2145,6 +2146,66 @@ long seek(File& file, int64_t offset, int origin) {
     return valid ? position : -TU_EINVAL;
 }
 
+// Backends supply byte cookies and backing identities. Cross covers in the
+// descriptor's original namespace, even if another process received the FD.
+// Caller holds the topology lease but no backend directory lock.
+static long visible_entry(File& file, tunix_dirent& entry) {
+    Path visible;
+    const auto& fs = *file.node->mount->filesystem;
+    auto* topology = file.entry.view()->publication;
+    if (equal(entry.d_name, "."))
+        visible = file.entry;
+    else if (equal(entry.d_name, ".."))
+        visible = parent_published(file.entry);
+    else if (file.entry.get() != &dentries[fd_directory] &&
+             (!fs.entry_identity ||
+              (topology && topology->may_cover_child(file.entry, entry.d_ino)))) {
+        const auto error = fs.lookup(*file.entry, entry.d_name, visible);
+        if (error && error != -TU_ENOENT)
+            return error;
+        if (!error)
+            visible = cross_published(file.entry.within(visible.get()));
+    }
+    if (visible) {
+        entry.d_ino = visible->node->inode;
+        entry.d_type = (visible->node->mode & TU_S_IFMT) >> 12;
+    }
+    return 0;
+}
+
+static long prepare_entries(File& file, int64_t position, tunix_dirent* records, size_t capacity,
+                            MountNamespace* space) {
+    NamespaceRead topology(space, file.entry);
+    const auto& fs = *file.node->mount->filesystem;
+    if (!fs.entry_batch)
+        capacity = 1;
+    __builtin_memset(records, 0, sizeof(*records) * capacity);
+    const long count = fs.entry_batch ? fs.entry_batch(file, position, records, capacity)
+                                      : fs.entry(file, position, records[0]);
+    if (count <= 0)
+        return count;
+    if (size_t(count) > capacity)
+        return -TU_EIO;
+    for (long i = 0; i < count; ++i) {
+        auto& entry = records[i];
+        bool terminated = false;
+        for (auto c : entry.d_name) {
+            if (!c) {
+                terminated = true;
+                break;
+            }
+        }
+        if (!terminated || entry.d_reclen != sizeof(entry) || entry.d_off <= position)
+            return i ? i : -TU_EIO;
+        if (space && file.entry.view()) {
+            if (auto error = visible_entry(file, entry))
+                return i ? i : error;
+        }
+        position = entry.d_off;
+    }
+    return count;
+}
+
 static long read_entries(File& file, Transfer& transfer, size_t bytes, MountNamespace* space) {
     if (!file.node || !directory(*file.node))
         return -TU_ENOTDIR;
@@ -2153,64 +2214,32 @@ static long read_entries(File& file, Transfer& transfer, size_t bytes, MountName
     int64_t position;
     if (!position_begin(file, position))
         return -TU_EINTR;
+
+    // Stage at most one page under each read lease. A longer request takes
+    // more turns. Never hold the topology lease over a potential user fault.
+    constexpr size_t window = memory::page_size / sizeof(tunix_dirent);
+    static_assert(window > 0);
+    tunix_dirent records[window];
     size_t done = 0;
     while (bytes - done >= sizeof(tunix_dirent)) {
-        tunix_dirent entry{};
-        long result;
-        {
-            NamespaceRead topology(space, file.entry);
-            result = file.node->mount->filesystem->entry(file, position, entry);
-            if (result > 0 && space && file.entry.view()) {
-                // Backends supply cookies/names. Resolve directory identity in
-                // the descriptor's original tree, including foreign descriptors.
-                bool terminated = false;
-                for (auto c : entry.d_name)
-                    terminated |= c == 0;
-                if (!terminated)
-                    result = -TU_EIO;
-                else {
-                    Path visible;
-                    // FD aliases are character devices with no mount covers.
-                    // Their enumerated identity needs no second path lookup.
-                    if (equal(entry.d_name, "."))
-                        visible = file.entry;
-                    else if (equal(entry.d_name, ".."))
-                        visible = parent_published(file.entry);
-                    else if (file.entry.get() != &dentries[fd_directory] &&
-                             (!file.node->mount->filesystem->entry_identity ||
-                              (file.entry.view()->publication &&
-                               file.entry.view()->publication->may_cover_child(file.entry, entry.d_ino)))) {
-                        const auto error = file.node->mount->filesystem->lookup(
-                            *file.entry, entry.d_name, visible);
-                        if (error && error != -TU_ENOENT)
-                            result = error;
-                        else if (!error)
-                            visible = cross_published(file.entry.within(visible.get()));
-                    }
-                    if (result > 0 && visible) {
-                        entry.d_ino = visible->node->inode;
-                        entry.d_type = (visible->node->mode & TU_S_IFMT) >> 12;
-                    }
-                }
+        const auto room = (bytes - done) / sizeof(tunix_dirent);
+        const auto count =
+            prepare_entries(file, position, records, room < window ? room : window, space);
+        if (count <= 0) {
+            position_end(file, position);
+            return done ? long(done) : count;
+        }
+        // Preserve the prefix on a fault in a later record. Neither a failed
+        // copy nor speculative enumeration advances the shared description.
+        for (long i = 0; i < count; ++i) {
+            const auto& entry = records[i];
+            if (!transfer.out(transfer.context, done, &entry, sizeof(entry))) {
+                position_end(file, position);
+                return done ? long(done) : -TU_EFAULT;
             }
+            position = entry.d_off;
+            done += sizeof(entry);
         }
-        if (result <= 0) {
-            position_end(file, position);
-            return done ? long(done) : result;
-        }
-        bool terminated = false;
-        for (auto c : entry.d_name)
-            terminated |= c == 0;
-        if (!terminated || entry.d_reclen != sizeof(entry) || entry.d_off <= position) {
-            position_end(file, position);
-            return done ? long(done) : -TU_EIO;
-        }
-        if (!transfer.out(transfer.context, done, &entry, sizeof(entry))) {
-            position_end(file, position);
-            return done ? long(done) : -TU_EFAULT;
-        }
-        position = entry.d_off;
-        done += sizeof(entry);
     }
     position_end(file, position);
     return long(done);

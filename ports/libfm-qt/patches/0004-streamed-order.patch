@@ -1,0 +1,264 @@
+--- a/src/folderview.cpp
++++ b/src/folderview.cpp
+@@ -1237,6 +1237,11 @@
+ 
+     FolderItemDelegate* delegate = static_cast<FolderItemDelegate*>(listView->itemDelegateForColumn(FolderModel::ColumnFileName));
+     delegate->setItemSize(grid);
++    // The icon and thumbnail delegates return one size for every row.
++    // Tell Qt once per layout instead of measuring every previous row
++    // again on each append. Compact mode uses variable label widths.
++    listView->setUniformItemSizes(grid.isValid());
++    listView->setGridSize(grid);
+     delegate->setIconSize(icon);
+     delegate->setMargins(itemDelegateMargins_);
+ }
+--- a/src/foldermodel.cpp
++++ b/src/foldermodel.cpp
+@@ -85,13 +85,24 @@
+     removeAll();
+ }
+ 
++void FolderModel::setAppending(bool active) {
++    if(appending_ != active) {
++        appending_ = active;
++        Q_EMIT appendingChanged(active);
++    }
++}
++
+ void FolderModel::onFinishLoading() {
++    setAppending(false);
+     isLoaded_ = true;
+     // files may have been cut before (e.g., by another app)
+     onClipboardDataChange();
+ }
+ 
+ void FolderModel::onFilesAdded(const Fm::FileInfoList& files) {
++    if(!isLoaded_ && !items.empty() && folder_ && folder_->path().isNative()) {
++        setAppending(true);
++    }
+     insertFiles(items.size(), files);
+     if(isLoaded_) {
+         Q_EMIT filesAdded(files);
+@@ -295,6 +306,7 @@
+     fileRows_.clear();
+     items.clear();
+     endRemoveRows();
++    setAppending(false);
+ }
+ 
+ int FolderModel::rowCount(const QModelIndex& parent) const {
+--- a/src/foldermodel.h
++++ b/src/foldermodel.h
+@@ -97,6 +97,10 @@
+     void cacheThumbnails(int size);
+     void releaseThumbnails(int size);
+ 
++    bool appending() const {
++        return appending_;
++    }
++
+     bool showFullNames() const {
+         return showFullNames_;
+     }
+@@ -106,6 +110,9 @@
+     }
+ 
+ Q_SIGNALS:
++    // True between the second batch of a local listing and its
++    // completion or withdrawal. Never set for monitor updates.
++    void appendingChanged(bool active);
+     void thumbnailLoaded(const QModelIndex& index, int size);
+     void fileSizeChanged(const QModelIndex& index);
+     void filesAdded(FileInfoList infoList);
+@@ -134,6 +141,7 @@
+ private:
+     QString makeTooltip(FolderModelItem* item) const;
+     void updateCutFilesSet();
++    void setAppending(bool active);
+ 
+ private:
+ 
+@@ -160,6 +168,7 @@
+ 
+     bool showFullNames_;
+ 
++    bool appending_ = false;
+     bool isLoaded_;
+ 
+     bool hasCutfile_;
+--- a/src/proxyfoldermodel.cpp
++++ b/src/proxyfoldermodel.cpp
+@@ -25,8 +25,80 @@
+ #include <QApplication>
+ 
+ #include <cmath>
++#include <memory_resource>
++#include <set>
+ 
+ namespace Fm {
++
++// Accumulate the exact comparator order during the append-only part
++// of a local scan. This spreads collation over successive slices. At
++// publication Qt only has to compare integer ranks, and owns the layout
++// notification and persistent-index remapping as usual.
++class ProxyFolderModel::LoadingOrder final : public QObject {
++    struct Less {
++        const ProxyFolderModel* proxy;
++        bool reverse;
++
++        bool operator()(const QModelIndex& a, const QModelIndex& b) const {
++            return reverse ? proxy->lessThan(b, a) : proxy->lessThan(a, b);
++        }
++    };
++
++    // A monotonic arena retires with this scan. Equal keys keep insertion
++    // order, including in a descending view. Rows only append while valid.
++    std::pmr::monotonic_buffer_resource storage_;
++    std::pmr::multiset<QModelIndex, Less> rows_;
++    const FolderModel& source_;
++    const int column_;
++    const bool fullNames_;
++    bool valid_ = true;
++
++    void invalidate() {
++        valid_ = false;
++        ranks.clear();
++    }
++
++    void append() {
++        if(!valid_ || source_.showFullNames() != fullNames_) {
++            invalidate();
++            return;
++        }
++        int end = source_.rowCount();
++        for(int row = int(rows_.size()); row < end; ++row) {
++            rows_.insert(source_.index(row, column_));
++        }
++    }
++
++public:
++    QList<int> ranks;
++
++    LoadingOrder(ProxyFolderModel& proxy, const FolderModel& source):
++        rows_(Less{&proxy, proxy.sortOrder() == Qt::DescendingOrder}, &storage_),
++        source_(source),
++        column_(proxy.sortColumn()),
++        fullNames_(source.showFullNames()) {
++        // Changes that can invalidate a key fall back to an ordinary
++        // Qt sort at completion. Never consult a superseded model index.
++        connect(&proxy, &ProxyFolderModel::sortFilterChanged, this, &LoadingOrder::invalidate);
++        connect(&source, &FolderModel::dataChanged, this, &LoadingOrder::invalidate);
++        connect(&source, &FolderModel::rowsAboutToBeRemoved, this, &LoadingOrder::invalidate);
++        connect(&source, &FolderModel::rowsInserted, this, &LoadingOrder::append);
++        append();
++    }
++
++    void finish() {
++        if(!valid_ || source_.showFullNames() != fullNames_ ||
++           source_.rowCount() != int(rows_.size())) {
++            return;
++        }
++        const bool reverse = rows_.key_comp().reverse;
++        ranks.resize(source_.rowCount());
++        int rank = reverse ? ranks.size() : 0;
++        for(const auto& index : rows_) {
++            ranks[index.row()] = reverse ? --rank : rank++;
++        }
++    }
++};
+ 
+ ProxyFolderModel::ProxyFolderModel(QObject* parent):
+     QSortFilterProxyModel(parent),
+@@ -58,23 +130,48 @@
+     if(model == sourceModel()) // avoid setting the same model twice
+         return;
+     FolderModel* oldSrcModel = static_cast<FolderModel*>(sourceModel());
++    if(oldSrcModel) {
++        disconnect(oldSrcModel, &FolderModel::appendingChanged, this, &ProxyFolderModel::onAppendingChanged);
++        if(showThumbnails_ && thumbnailSize_ != 0) {
++            oldSrcModel->releaseThumbnails(thumbnailSize_);
++            disconnect(oldSrcModel, &FolderModel::thumbnailLoaded, this, &ProxyFolderModel::onThumbnailLoaded);
++        }
++    }
+     if(model) {
+-        // we only support Fm::FolderModel
+         Q_ASSERT(model->inherits("Fm::FolderModel"));
+-
+-        if(showThumbnails_ && thumbnailSize_ != 0) { // if we're showing thumbnails
+-            if(oldSrcModel) { // we need to release cached thumbnails for the old source model
+-                oldSrcModel->releaseThumbnails(thumbnailSize_);
+-                disconnect(oldSrcModel, &FolderModel::thumbnailLoaded, this, &ProxyFolderModel::onThumbnailLoaded);
+-            }
+-            FolderModel* newSrcModel = static_cast<FolderModel*>(model);
+-            if(newSrcModel) { // tell the new source model that we want thumbnails of this size
+-                newSrcModel->cacheThumbnails(thumbnailSize_);
+-                connect(newSrcModel, &FolderModel::thumbnailLoaded, this, &ProxyFolderModel::onThumbnailLoaded);
+-            }
+-        }
+-    }
++        auto* source = static_cast<FolderModel*>(model);
++        connect(source, &FolderModel::appendingChanged, this, &ProxyFolderModel::onAppendingChanged);
++        if(showThumbnails_ && thumbnailSize_ != 0) {
++            source->cacheThumbnails(thumbnailSize_);
++            connect(source, &FolderModel::thumbnailLoaded, this, &ProxyFolderModel::onThumbnailLoaded);
++        }
++    }
++    const bool restoreSorting = bool(loading_);
++    loading_.reset();
+     QSortFilterProxyModel::setSourceModel(model);
++    if(restoreSorting) {
++        setDynamicSortFilter(true);
++    }
++    onAppendingChanged(model && static_cast<FolderModel*>(model)->appending());
++}
++
++void ProxyFolderModel::onAppendingChanged(bool active) {
++    // On hash-ordered filesystems almost every incoming file can land
++    // in a separate interval. Qt moves the suffix and rebuilds its inverse
++    // mapping for each such insert, which is quadratic in directory size.
++    // Append sorted batches during enumeration, then order the complete
++    // view once. Qt remaps persistent indexes on the final layout change.
++    if(active && dynamicSortFilter() && sortColumn() >= 0 &&
++       sourceModel() && sortColumn() < sourceModel()->columnCount()) {
++        auto* source = static_cast<FolderModel*>(sourceModel());
++        loading_ = std::make_unique<LoadingOrder>(*this, *source);
++        setDynamicSortFilter(false);
++    }
++    else if(!active && loading_) {
++        loading_->finish();
++        setDynamicSortFilter(true);
++        loading_.reset();
++    }
+ }
+ 
+ void ProxyFolderModel::sort(int column, Qt::SortOrder order) {
+@@ -150,6 +247,9 @@
+ }
+ 
+ bool ProxyFolderModel::lessThan(const QModelIndex& left, const QModelIndex& right) const {
++    if(loading_ && !loading_->ranks.isEmpty()) {
++        return loading_->ranks.at(left.row()) < loading_->ranks.at(right.row());
++    }
+     FolderModel* srcModel = static_cast<FolderModel*>(sourceModel());
+     // left and right are indexes of source model, not the proxy model.
+     if(srcModel) {
+--- a/src/proxyfoldermodel.h
++++ b/src/proxyfoldermodel.h
+@@ -25,6 +25,7 @@
+ #include <QSortFilterProxyModel>
+ #include <QList>
+ #include <QCollator>
++#include <memory>
+ 
+ #include "core/fileinfo.h"
+ 
+@@ -108,6 +109,9 @@
+     // void reloadAllThumbnails();
+ 
+ private:
++    void onAppendingChanged(bool active);
++    class LoadingOrder;
++    std::unique_ptr<LoadingOrder> loading_;
+     QCollator collator_;
+     bool showHidden_;
+     bool backupAsHidden_;

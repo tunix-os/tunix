@@ -42,6 +42,10 @@ help:
 	  'make test-qt6             Exercise Qt, TLS, native JIT and Qt Quick (QT6_RENDERER=egl or pixman)' \
 	  'make test-quickshell      Check the panel, client isolation and native QML models' \
 	  'make benchmark-tvvt-shell  Measure Quickshell startup, idle and interaction' \
+	  'make test-file-manager   Exercise Files, live changes, drag-and-drop and removable media' \
+	  'make benchmark-file-manager  Measure streaming, folder churn and transfer jobs' \
+	  'make test-launcher       Exercise search, activation, multiple outputs, lock and recovery' \
+	  'make benchmark-launcher  Measure warm and cold activation, query latency and memory' \
 	  'make test-tvvt-desktop   Check nested Wayland window management, clipboard and shell controls' \
 	  'make test-tvvt-upgrade TVVT_UPGRADE_FROM=DIR   Check migration from earlier packages' \
 	  'make test-tvvt-guard     Test lock, authentication and compositor recovery' \

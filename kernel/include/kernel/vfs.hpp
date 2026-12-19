@@ -103,6 +103,12 @@ struct Filesystem {
     /// The caller has pinned the path and checked descriptor and mount rights.
     long (*file_attributes)(Node&, const security::Credentials&, unsigned long command,
                             uint32_t& word) = nullptr;
+    /** Optional sequential enumeration under the same topology lease as entry().
+     * Fill up to capacity zeroed kernel records, returning the complete prefix
+     * (in records), zero at EOF, or a negative errno before the first record.
+     * Release backend locks before return. Only VFS commits the shared offset
+     * after checked copies. Neither the array nor any cursor survives a call. */
+    long (*entry_batch)(File&, int64_t cookie, tunix_dirent*, size_t capacity) = nullptr;
 };
 
 /// Submission-time file size ceiling, checked under the backend write reservation.

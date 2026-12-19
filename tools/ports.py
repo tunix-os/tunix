@@ -895,9 +895,18 @@ class Ports:
                          target=sdk['target'], profile=sdk['profile'])
         if recipe.get('subpackages'):
             selection['output_format'] = 2
+        if recipe.get('qt_linguist') and (
+                not recipe.get('qt_host_tools') or
+                recipe.get('build_system') not in ('cmake', 'cmake-ninja')):
+            raise ValueError('qt_linguist requires Qt host tools and CMake: ' + name)
         if recipe.get('qt_host_tools'):
             import qt_host
             selection['qt_generators'] = qt_host.specification(self.recipes, recipe['qt_host_tools'])
+            if recipe.get('qt_linguist'):
+                import qt_linguist
+                tools, path = self.recipe('qt6-l10n-tools')
+                selection['qt_linguist'] = qt_linguist.specification(
+                    selection['qt_generators'], tools, self.source_inputs(tools, path))
         # A legacy dependency can now resolve to a different binary name.
         if runtime != tpkg.preferred_names(recipe, 'runtime_dependencies'):
             selection['runtime_packages'] = runtime
@@ -1050,6 +1059,14 @@ class Ports:
                                          recipe['qt_host_tools'], ninja_jobs)
                 cxx_args.extend(['-DQT_HOST_PATH=' + str(prefix),
                                  '-DPKG_CONFIG_EXECUTABLE=' + str(view / 'bin' / environment['PKG_CONFIG'])])
+                if recipe.get('qt_linguist'):
+                    import qt_linguist
+                    tools, key = self.prepare('qt6-l10n-tools')
+                    pins = request.selection['qt_linguist']
+                    if key != pins['source']:
+                        raise ValueError('Qt translation source changed during build')
+                    lrelease = qt_linguist.prepare(host_root, pins, tools, prefix, ninja_jobs)
+                    cxx_args.append('-DTUNIX_LRELEASE=' + str(lrelease))
             generator = 'Ninja' if system == 'cmake-ninja' else 'Unix Makefiles'
             run(['cmake', '-S', str(source), '-B', '.', '-G', generator, *cxx_args,
                  '-DCMAKE_TOOLCHAIN_FILE=' + str(view / 'cmake/tunix-toolchain.cmake'),
@@ -1157,6 +1174,12 @@ class Ports:
         # terminfo) after cross-install. Never run a target-side generator.
         substitutions = dict(destdir=str(payload), source=str(source),
                              recipe=str(directory), output=str(output), sdk=str(view))
+        if system == 'data' and recipe.get('qt_host_tools'):
+            # Resource-only packages need rcc, never a target sysroot or compiler.
+            import qt_host
+            host_root = self.cache.directory / 'host-tools' if self.cache else self.build
+            substitutions['qt_host'] = str(qt_host.prepare(
+                host_root, request.selection['qt_generators'], recipe['qt_host_tools'], ninja_jobs))
         for command in recipe.get('install_commands', []):
             if not isinstance(command, list) or not command or not all(isinstance(a, str) for a in command):
                 raise ValueError('invalid install command: ' + name)

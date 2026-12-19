@@ -147,7 +147,8 @@ Other recipe fields:
 | `dependencies` | Legacy shorthand for the same build and runtime dependencies |
 | `host_tools` | Required executables already installed on the build host |
 | `host_cflags` | Flags for host generators, separate from target flags |
-| `qt_host_tools` | With CMake, choose the matching Qt host generator set through `qt6-base`, `qt6-shadertools` or `qt6-declarative`. See [Qt cross builds](qt6.md#cross-build). |
+| `qt_host_tools` | Select [Qt host generators](qt6.md#cross-build) through `qt6-base`, `qt6-shadertools` or `qt6-declarative`. Data recipes can use `{qt_host}/libexec/rcc` in install commands. |
+| `qt_linguist` | With CMake and `qt_host_tools`, set to true to build the matched host `lrelease` and pass it as `TUNIX_LRELEASE`. Only opted-in ports depend on the translation tool. |
 | `build_system` | `configure` (default), `configure-in-tree` for a private writable source layout, `configure-simple` for scripts taking compiler assignments as arguments (ed), `openssl` for its native Perl Configure, `cmake` (SDK-rooted, Unix Makefiles), `cmake-ninja` (SDK-rooted, Ninja), `meson` (Tunix cross file and Ninja), copied `make` tree, or split `gcc-product` and guest-built `native-product` payloads (see [GNU toolchain](native-toolchain.md)) |
 | `configure_args`, `make_args`, `install_args` | Argument arrays; no implicit shell evaluation |
 | `cflags`, `ldflags` | Additional target flags |

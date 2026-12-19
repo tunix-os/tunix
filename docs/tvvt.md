@@ -10,7 +10,8 @@ The greeter presents a white `login: ` prompt on black and hides password
 input. Use `DEMO_LOGIN_POLICY=graphical` to try first-administrator setup or
 `DEMO_LOGIN_POLICY=demo` for a text login.
 
-Try **Super+Enter** for a terminal window, **Super+Space** for a command,
+Try **Super+Enter** for a terminal window, **Super+E** for [Files](file-manager.md),
+**Super+Space** for the [launcher](launcher.md),
 **Super+W** for the overview and **Super+L** to lock. Use **Super+Shift+Q**
 to log out. Run `shutdown` or `reboot` for [system power control](power.md).
 
@@ -20,6 +21,8 @@ to log out. Run `shutdown` or `reboot` for [system power control](power.md).
 | Big Terminal and standalone terminals | `tvvtt` | `tunix-compositor` |
 | Base compositor for dedicated sessions and tests | `twc` | `tunix-compositor` |
 | Default [Quickshell panel and taskbar](tvvt-shell.md) | `tvvt-shell` | `tvvt-shell` and `quickshell` |
+| File manager | `pcmanfm-qt` | `pcmanfm-qt` |
+| Scriptable chooser | `tvvt-menu` | `tvvt-menu` |
 | Minimalist panel | `waybar` | `waybar` |
 | Desktop preferences | `tunix-appearance` | `tunix-appearance` |
 

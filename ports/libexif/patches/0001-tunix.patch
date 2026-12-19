@@ -1,0 +1,77 @@
+--- a/config.sub
++++ b/config.sub
+@@ -2010,7 +2010,7 @@
+ 	| emscripten* \
+ 	| emx* \
+ 	| es* \
+-	| fiwix* \
++	| tunix* | fiwix* \
+ 	| freebsd* \
+ 	| fuchsia* \
+ 	| genix* \
+--- a/configure
++++ b/configure
+@@ -6866,7 +6866,7 @@
+   lt_cv_deplibs_check_method=pass_all
+   ;;
+ 
+-*-mlibc)
++*-mlibc | tunix*)
+   lt_cv_deplibs_check_method=pass_all
+   ;;
+ 
+@@ -10538,7 +10538,7 @@
+       lt_prog_compiler_static='-Bstatic'
+       ;;
+ 
+-    *-mlibc)
++    *-mlibc | tunix*)
+       lt_prog_compiler_wl='-Wl,'
+       lt_prog_compiler_pic='-fPIC'
+       lt_prog_compiler_static='-static'
+@@ -11205,7 +11205,7 @@
+       fi
+       ;;
+ 
+-    *-mlibc)
++    *-mlibc | tunix*)
+ 	archive_cmds='$CC -shared $pic_flag $libobjs $deplibs $compiler_flags $wl-soname $wl$soname -o $lib'
+ 	archive_expsym_cmds='$CC -shared $pic_flag $libobjs $deplibs $compiler_flags $wl-soname $wl$soname $wl-retain-symbols-file $wl$export_symbols -o $lib'
+       ;;
+@@ -11914,7 +11914,7 @@
+       esac
+       ;;
+ 
+-    *-mlibc)
++    *-mlibc | tunix*)
+       ;;
+ 
+     netbsd* | netbsdelf*-gnu)
+@@ -13107,6 +13107,18 @@
+   shlibpath_var=LD_LIBRARY_PATH
+   shlibpath_overrides_runpath=yes
+   hardcode_into_libs=yes
++  ;;
++
++tunix*)
++  version_type=linux # correct to gnu/linux during the next big refactor
++  need_lib_prefix=no
++  need_version=no
++  library_names_spec='$libname$release$shared_ext$versuffix $libname$release$shared_ext$major $libname$shared_ext'
++  soname_spec='$libname$release$shared_ext$major'
++  dynamic_linker='Tunix native ELF loader'
++  shlibpath_var=LD_LIBRARY_PATH
++  shlibpath_overrides_runpath=no
++  hardcode_into_libs=no
+   ;;
+ 
+ *-mlibc)
+@@ -13586,7 +13598,7 @@
+       lt_prog_compiler_static='-Bstatic'
+       ;;
+ 
+-    *-mlibc)
++    *-mlibc | tunix*)
+       lt_prog_compiler_wl='-Wl,'
+       lt_prog_compiler_pic='-fPIC'
+       lt_prog_compiler_static='-static'

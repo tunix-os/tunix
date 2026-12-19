@@ -2,7 +2,7 @@
   "version": 1,
   "name": "tunix-wayland-protocols",
   "package_version": "1.0",
-  "package_revision": 3,
+  "package_revision": 5,
   "source": {"kind": "local", "path": "ports/tunix-wayland-protocols/data"},
   "build_system": "data",
   "install_files": [

@@ -19,6 +19,8 @@ On the 9950X use `make -j32` with one target below. Set
 | `test-tvvt-desktop` | Nested compositor, panel permissions, layers, popups, activation, three-window cycling, dynamic workspaces, rows and columns, mixed scales, presentation, splits, zones, pointer constraints, shortcuts, clipboard, drag and drop, a 96 KiB paste against a stalled PTY reader and loss of all outputs. |
 | `test-tvvt-upgrade` | Install the current packages over the three old packages. Check the account settings, aliases and package owners. Then run the nested test. |
 | `test-wayland-login` and `test-wayland-greeter` | Physical foreground handoff in the VM, first administrator setup, rejected password, terminal-only mode, logout and recovery. Add `TVVT_TEST_APPS=1` to the greeter for Vim and htop. |
+| `test-file-manager` / `benchmark-file-manager` | [Files](file-manager.md) on a logged-in desktop, removable media and folder model workloads. |
+| `test-launcher` / `benchmark-launcher` | [Search and launch](launcher.md) across two outputs, panel recovery, lock and latency with a large catalog. |
 | `test-tvvt-native` | Authenticated desktop, window and overview, VT switching, lock, static idle, launcher and compositor crash. Quickshell is the default. This exercises task controls, panel restart, live Appearance updates, saved values and PTY resize. |
 | `test-tvvt-hotplug` | Independent keyboard focus on both terminals via USB mouse, panel on two outputs, visible client area after a window move, a third output appearing after login, resizes, loss of every output, reconnection and protected hotplug. |
 | `test-tvvt-guard TVVT_EXTENDED=1` | Automatic lock, inhibitors, blank/wake, VT attempts, wrong and correct passwords. Terminate the locker, compositor, display policy, account provider and GPU driver in separate trials. |
@@ -119,7 +121,7 @@ outputs, protected unlock and exit to the VT after compositor loss.
 
 | Dashboard action | What the fixture checks |
 | --- | --- |
-| Click **Run** or **Sharing** | The compositor prompt opens and Escape returns to the terminal. |
+| Click **Run** or **Sharing** | Run opens search. Sharing opens the compositor prompt. Escape returns to the terminal. |
 | Type `x` into the menu and press Escape | The terminal receives neither character. The first command typed after dismissal switches layouts without refocusing the terminal. |
 | Kill the panel with a menu open in Vector | The replacement uses Vector. A terminal command switches to Orbit without a mouse click. |
 

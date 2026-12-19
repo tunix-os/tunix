@@ -3608,10 +3608,39 @@ test-dbus-desktop:
 	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell TVVT_BUS=1 \
 	  TVVT_NATIVE_EXTRA_PORTS="dbus-desktop-probe $(TVVT_NATIVE_EXTRA_PORTS)"
 
+# Gallium can create shader workers during the first overlay and widen
+# their host affinity after QEMU placement. Reuse the desktop benchmark
+# guard in QEMU only. Both placement snapshots must still match exactly.
+ifeq ($(TVVT_NATIVE_RENDERER),egl)
+$(BUILD_DIR)/tests/mesa-affinity-guard.so: tools/mesa_affinity_guard.c
+	@mkdir -p "$(@D)"
+	$(HOST_CC) -O2 -shared -fPIC "$<" -ldl -o "$@"
+
+benchmark-file-manager benchmark-launcher: $(BUILD_DIR)/tests/mesa-affinity-guard.so
+benchmark-file-manager benchmark-launcher: export TUNIX_TEST_MESA_AFFINITY_GUARD ?= $(abspath $(BUILD_DIR)/tests/mesa-affinity-guard.so)
+endif
+
+.PHONY: test-file-manager benchmark-file-manager
+test-file-manager benchmark-file-manager:
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell LTO_DEFAULT=1 \
+	  TVVT_SUITE=$(if $(filter benchmark-%,$@),files-benchmark,files) \
+	  TVVT_NATIVE_ROOT_SIZE_MB=$(if $(filter benchmark-%,$@),8192,2304) \
+	  TVVT_NATIVE_DIR="$(if $(filter command line,$(origin TVVT_NATIVE_DIR)),$(TVVT_NATIVE_DIR),$(BUILD_DIR)/file-manager/$(TVVT_NATIVE_RENDERER))" \
+	  TVVT_NATIVE_EXTRA_PORTS="file-manager-probe tar $(TVVT_NATIVE_EXTRA_PORTS)"
+
+.PHONY: test-launcher benchmark-launcher
+test-launcher benchmark-launcher:
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell LTO_DEFAULT=1 \
+	  TVVT_SUITE=$(if $(filter benchmark-%,$@),launcher-benchmark,launcher) \
+	  TVVT_EXTENDED=$(if $(filter test-%,$@),1,0) TVVT_NATIVE_ROOT_SIZE_MB=2304 \
+	  TVVT_NATIVE_DIR="$(if $(filter command line,$(origin TVVT_NATIVE_DIR)),$(TVVT_NATIVE_DIR),$(BUILD_DIR)/launcher/$(TVVT_NATIVE_RENDERER))" \
+	  TVVT_NATIVE_EXTRA_PORTS="launcher-probe htop $(TVVT_NATIVE_EXTRA_PORTS)"
+
 test-tvvt-native: tvvt-native-images
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture \
 	  --wayland-login $(if $(filter 1,$(TVVT_CAPTURE_TEST)),--tvvt-capture) $(if $(filter 1,$(TVVT_GUARD_TEST)),--tvvt-guard) $(if $(filter 1,$(TVVT_EXTENDED)),--tvvt-extended) $(if $(filter 1,$(TVVT_HOTPLUG)),--tvvt-hotplug) --tvvt-native "$(TVVT_NATIVE_RENDERER)" --tvvt-native-panel "$(TVVT_NATIVE_PANEL)" \
 	  $(if $(filter 1,$(TVVT_TEST_APPS)),--tvvt-apps) $(if $(filter 1,$(TVVT_BUS)),--tvvt-bus) \
+	  $(if $(TVVT_SUITE),--tvvt-suite "$(TVVT_SUITE)") \
 	  $(foreach load,$(TVVT_W9_LOADS),--tvvt-w9-load "$(load)") $(if $(filter 1,$(TVVT_W9_TRACE)),--tvvt-w9-trace) \
 	  $(if $(filter 1,$(TVVT_FORCE_COMPOSE)),--tvvt-force-compose) \
 	  $(if $(filter-out 0,$(TVVT_W9_ANIMATION)),--tvvt-w9-animation "$(TVVT_W9_ANIMATION)") \

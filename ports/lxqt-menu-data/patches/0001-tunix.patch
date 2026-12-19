@@ -1,0 +1,20 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -4,7 +4,7 @@
+ # The cmake_minimum_required(VERSION) command implicitly invokes the cmake_policy(VERSION)
+ # command to specify that the current project code is written for the given range of CMake
+ # versions.
+-project(lxqt-menu-data)
++project(lxqt-menu-data LANGUAGES C)
+ 
+ include(GNUInstallDirs)
+ 
+@@ -20,7 +20,7 @@
+ 
+ include(LXQtConfigVars)
+ include(LXQtPreventInSourceBuilds)
+-include(LXQtTranslate)
++include(LXQtTranslateDesktop)
+ 
+ include(CMakePackageConfigHelpers)
+ 

@@ -10,6 +10,8 @@ a Linux compatibility mount nor a Linux service manager is required.
 | Input | Where it runs | Purpose |
 | --- | --- | --- |
 | Qt Base, Shader Tools and Declarative generators | Build host | `moc`, `uic`, `rcc`, `qtwaylandscanner`, `qdbusxml2cpp`, `qdbuscpp2xml`, `qsb`, QML type registration, import scanning and ahead-of-time compilation |
+| Qt Linguist | Build host | Optional `lrelease` compiler for translated menus and messages |
+| `qt6-l10n-tools` | Tunix | Native `lrelease-qt6` and `lconvert-qt6` for on-device builds |
 | Qt Base and SVG | Tunix | Core, Concurrent, Network, DBus, Test, GUI, Widgets, OpenGL, Wayland QPA, TLS and image plugins |
 | Qt Shader Tools and Declarative | Tunix | QML and JavaScript, Qt Quick, Controls, Shapes, layouts, effects and QML imports |
 | Quickshell | Tunix | Wayland panels, popup surfaces, task models, subprocesses and instance IPC |
@@ -51,6 +53,12 @@ out of configure probes. See `ports/qt6-probe/package.json` and
 | Shader packages | `qt6-shadertools` | `qt6-shadertools-dev` |
 | QML and Qt Quick | `qt6-declarative` | `qt6-declarative-dev` |
 
+For CMake translation catalogs set `qt_linguist` to true alongside `qt_host_tools`.
+The recipe receives the absolute path in `TUNIX_LRELEASE`. A separate
+cache key covers the Qt Tools source, patches, host Qt and generator helper.
+For resource-only data recipes use `qt_host_tools` with `{qt_host}/libexec/rcc`
+in the install command. See `ports/papirus-icon-theme` for a mapped icon set.
+
 Runtime recipes must include the QPA plugin (`qt6-wayland`), QML imports
 and dynamically discovered plugins they use. ELF dependencies alone cannot
 discover these. Headers, static objects and linker names ship in development
@@ -68,6 +76,7 @@ version constraints.
 | --- | --- |
 | Workers and deadlines | QThread uses native pthreads. Worker counts observe affinity. QMutex and QSemaphore use [adaptive waits](pthread-runtime.md) on aligned private words. Short waits use libc's qualified CPU policy, then park on a futex. Deadlines use `CLOCK_MONOTONIC`. |
 | Event delivery | Each Unix event dispatcher combines read, write and exception watches per descriptor in one epoll set, including the wake pipe. If subscription fails, the whole set falls back to poll. Nested dispatch that excludes socket notifiers waits on the pipe only. |
+| Shared preferences | `QSettings::sync()` checks file identity, size and nanosecond modification and change times. A cache hit takes one stat. A same-length atomic replacement with a preserved mtime still invalidates the cache. |
 | Files and directories | QFileSystemWatcher subscribes to [inotify](fsnotify.md) through QSocketNotifier. It tracks hard-link names independently and rechecks watched paths after queue loss. |
 | Child processes and plugins | QProcess uses COW fork, pipes and exec. QLibrary requests eager binding. Both startup and runtime loading use [checked SysV symbol lookup](runtime-loader.md#interpreter-search-and-symbol-publication). |
 | IPC | QLocalSocket and QLocalServer use pathname Unix sockets. The panel attaches to the compositor's private Wayland connection once. Applications inherit the public display name. |
@@ -82,6 +91,23 @@ The Quickshell build omits the Linux NetworkManager, PipeWire, Polkit, PAM,
 tray and notification providers, X11, compositor-specific IPC, direct
 screen capture and session-lock implementations. The Tunix model presents
 network information without granting configuration rights.
+
+## Qt desktop integration
+
+TVVT selects `QT_QPA_PLATFORMTHEME=tunix` for its Wayland session.
+Qt Widgets applications can inherit the shared palette, accent and font
+without linking to Appearance. Follow palette roles for live changes.
+Overriding them in a style sheet takes precedence.
+
+| Package | Application use |
+| --- | --- |
+| `tunix-qt-theme` | TVVT platform plugin, settings watches and icon paths |
+| `papirus-icon-theme` | Light and dark icons through `QIcon::fromTheme` |
+| `qt6-jpeg-plugin` | Decode and encode with `QImageReader` and `QImageWriter` |
+| `tunix-xdg-utils` | Open files and query MIME associations through [GIO](gvfs.md) |
+
+See [Files](file-manager.md) for the Qt/GLib event loop and
+[Search and launch](launcher.md) for integration with the panel.
 
 ## JavaScript execution
 

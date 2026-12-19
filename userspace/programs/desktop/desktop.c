@@ -68,6 +68,7 @@ int main(int argc, char **argv) {
     setlocale(LC_CTYPE, "");
     wlr_log_init(getenv("TUNIX_DESKTOP_DEBUG") ? WLR_DEBUG : WLR_ERROR, NULL);
     struct Desktop desktop = {.panel_child.pid = -1, .terminal_disabled = no_terminal, .status = 1};
+    desktop.trace_launcher = getenv("TUNIX_LAUNCHER_TRACE") != NULL;
     const char *order = getenv("TVVT_MONITOR_LAYOUT");
     if (order && (desktop.order = monitor_order(order)) == BAD_ORDER) {
         wlr_log(WLR_ERROR, "Unknown TVVT_MONITOR_LAYOUT, using row");
@@ -192,7 +193,7 @@ int main(int argc, char **argv) {
         goto done;
     }
     desktop.shell_api =
-        wl_global_create(desktop.display, &tvvt_shell_v1_interface, 2, &desktop, bind_shell);
+        wl_global_create(desktop.display, &tvvt_shell_v1_interface, 4, &desktop, bind_shell);
     if (!desktop.shell_api || !register_settings(&desktop) ||
         !wl_global_create(desktop.display, &tunix_appearance_v1_interface, 2, &desktop,
                           bind_appearance))
@@ -233,6 +234,7 @@ done:
         wl_event_source_remove(interrupt);
     if (desktop.panel_retry)
         wl_event_source_remove(desktop.panel_retry);
+    close_launcher(&desktop);
     stop_panel(&desktop);
     if (desktop.appearance_reload)
         wl_event_source_remove(desktop.appearance_reload);
@@ -293,6 +295,7 @@ done:
                 (unsigned long long)key->timing.retired);
     }
     free(desktop.key_forwards);
+    report_launcher(&desktop);
     finish_probe(&desktop.probe);
     if (desktop.status)
         fputs("tvvt-wc: session failed\n", stderr);

@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "name": "qt6-l10n-tools",
+  "package_version": "6.11.3",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.qt.io/official_releases/qt/6.11/6.11.3/submodules/qttools-everywhere-src-6.11.3.tar.xz",
+    "sha256": "524ca79ee653fa36d4644ce66a5c0825930ee2550ff1d0987e703a66fd6c61ec"
+  },
+  "build_system": "cmake-ninja",
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "pkg-config",
+    "install",
+    "patch"
+  ],
+  "build_dependencies": [
+    "qt6-base-dev=6.11.3"
+  ],
+  "runtime_dependencies": [
+    "libqt6core6t64=6.11.3"
+  ],
+  "qt_host_tools": "qt6-base",
+  "cxx": true,
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_C_FLAGS=-D_GNU_SOURCE",
+    "-DCMAKE_SKIP_RPATH=ON",
+    "-DTUNIX_TRANSLATION_TOOLS=ON"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-d",
+      "{destdir}/usr/share/licenses"
+    ],
+    [
+      "cp",
+      "-R",
+      "{source}/LICENSES",
+      "{destdir}/usr/share/licenses/qt6-l10n-tools"
+    ],
+    [
+      "install",
+      "-d",
+      "{destdir}/usr/bin"
+    ],
+    [
+      "ln",
+      "-s",
+      "../lib/qt6/bin/lrelease",
+      "{destdir}/usr/bin/lrelease-qt6"
+    ],
+    [
+      "ln",
+      "-s",
+      "../lib/qt6/bin/lconvert",
+      "{destdir}/usr/bin/lconvert-qt6"
+    ]
+  ]
+}

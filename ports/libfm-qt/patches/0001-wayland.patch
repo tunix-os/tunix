@@ -1,0 +1,413 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -32,13 +32,15 @@
+ set(QT_MINIMUM_VERSION "6.10.0")
+ 
+ find_package(Qt6Widgets "${QT_MINIMUM_VERSION}" REQUIRED)
+-find_package(Qt6LinguistTools "${QT_MINIMUM_VERSION}" REQUIRED)
+ find_package(Qt6GuiPrivate REQUIRED)
+ find_package(lxqt2-build-tools "${LXQTBT_MINIMUM_VERSION}" REQUIRED)
+-find_package(GLIB "${GLIB_MINIMUM_VERSION}" REQUIRED COMPONENTS gio gio-unix gobject gthread)
++find_package(PkgConfig REQUIRED)
++pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-unix-2.0>=${GLIB_MINIMUM_VERSION})
++# Tunix provides pthreads in libc. Target GCC has no -pthread option.
++list(REMOVE_ITEM GIO_CFLAGS_OTHER -pthread)
++set_property(TARGET PkgConfig::GIO PROPERTY INTERFACE_COMPILE_OPTIONS "${GIO_CFLAGS_OTHER}")
++pkg_check_modules(EXIF REQUIRED IMPORTED_TARGET libexif)
+ find_package(lxqt-menu-data "${LXQTMENUDATA_MINIMUM_VERSION}" REQUIRED)
+-find_package(Exif REQUIRED)
+-find_package(XCB REQUIRED)
+ 
+ message(STATUS "Building ${PROJECT_NAME} with Qt ${Qt6Core_VERSION}")
+ 
+@@ -67,7 +69,7 @@
+     COMPONENT Devel
+ )
+ 
+-enable_testing()
++include(CTest)
+ add_subdirectory(src)
+ add_subdirectory(data)
+ 
+--- a/cmake/fm-qt-config.cmake.in
++++ b/cmake/fm-qt-config.cmake.in
+@@ -32,6 +32,12 @@
+ endif()
+ 
+ include(CMakeFindDependencyMacro)
++find_dependency(Qt6Widgets @QT_MINIMUM_VERSION@)
++find_dependency(PkgConfig)
++pkg_check_modules(GIO REQUIRED IMPORTED_TARGET gio-unix-2.0>=@GLIB_MINIMUM_VERSION@)
++# Tunix provides pthreads in libc. Target GCC has no -pthread option.
++list(REMOVE_ITEM GIO_CFLAGS_OTHER -pthread)
++set_property(TARGET PkgConfig::GIO PROPERTY INTERFACE_COMPILE_OPTIONS "${GIO_CFLAGS_OTHER}")
+ 
+ if (NOT TARGET @LIBFM_QT_LIBRARY_NAME@)
+     if (POLICY CMP0024)
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -99,7 +99,6 @@
+     filesearchdialog.cpp
+     filedialog.cpp
+     fm-search.c # might be moved to libfm later
+-    xdndworkaround.cpp
+     filedialoghelper.cpp
+ )
+ 
+@@ -140,14 +139,10 @@
+ target_link_libraries(${LIBFM_QT_LIBRARY_NAME}
+     PRIVATE
+         Qt6::GuiPrivate
++        PkgConfig::EXIF
+     PUBLIC
+         Qt6::Widgets
+-        ${GLIB_LIBRARIES}
+-        ${GLIB_GIO_LIBRARIES}
+-        ${GLIB_GOBJECT_LIBRARIES}
+-        ${GLIB_GTHREAD_LIBRARIES}
+-        ${XCB_LIBRARIES}
+-        ${EXIF_LIBRARIES}
++        PkgConfig::GIO
+ )
+ 
+ # set libtool soname
+@@ -159,11 +154,6 @@
+ target_include_directories(${LIBFM_QT_LIBRARY_NAME}
+     PRIVATE "${Qt6Gui_PRIVATE_INCLUDE_DIRS}"
+         core/legacy
+-    PUBLIC
+-        "${GLIB_INCLUDE_DIRS}"
+-        "${GLIB_GIO_UNIX_INCLUDE_DIR}"
+-        "${XCB_INCLUDE_DIRS}"
+-        "${EXIF_INCLUDE_DIRS}"
+     INTERFACE
+         "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
+         "$<BUILD_INTERFACE:${LIBFM_QT_INTREE_INCLUDE_DIR}>"
+@@ -185,7 +175,7 @@
+ install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/
+     DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/libfm-qt6"
+     COMPONENT Devel
+-    FILES_MATCHING PATTERN "*.h"
++    FILES_MATCHING PATTERN "*.h" PATTERN "xdndworkaround.h" EXCLUDE PATTERN "giocontext.h" EXCLUDE
+ )
+ 
+ generate_export_header(${LIBFM_QT_LIBRARY_NAME}
+@@ -199,7 +189,7 @@
+ 
+ file(COPY ${CMAKE_CURRENT_SOURCE_DIR}/
+     DESTINATION "${LIBFM_QT_INTREE_INCLUDE_DIR}/libfm-qt6"
+-    FILES_MATCHING PATTERN "*.h"
++    FILES_MATCHING PATTERN "*.h" PATTERN "xdndworkaround.h" EXCLUDE PATTERN "giocontext.h" EXCLUDE
+ )
+ 
+ configure_package_config_file(
+@@ -253,6 +243,10 @@
+ set_directory_properties(PROPERTIES CLEAN_NO_CUSTOM true)
+ 
+ 
++if(NOT BUILD_TESTING)
++    return()
++endif()
++
+ set(TEST_LIBRARIES
+     Qt6::Core
+     Qt6::Widgets
+--- a/src/libfm-qt.pc.in
++++ b/src/libfm-qt.pc.in
+@@ -6,7 +6,7 @@
+ Name: libfm-qt
+ Description: A Qt/glib/gio-based lib used to develop file managers providing some file management utilities.
+ URL: https://github.com/lxqt/libfm-qt
+-Requires: @REQUIRED_QT@
++Requires: @REQUIRED_QT@ gio-unix-2.0
+ Version: @LIBFM_QT_API_VERSION@
+ Libs: -L${libdir} -l@LIBFM_QT_LIBRARY_NAME@
+ Cflags: -I${includedir}
+--- a/src/fontbutton.cpp
++++ b/src/fontbutton.cpp
+@@ -20,7 +20,6 @@
+ 
+ #include "fontbutton.h"
+ #include <QFontDialog>
+-#include <X11/X.h>
+ 
+ namespace Fm {
+ 
+--- a/src/applaunchcontext.cpp
++++ b/src/applaunchcontext.cpp
+@@ -20,7 +20,6 @@
+ 
+ #include "applaunchcontext.h"
+ #include <QApplication>
+-#include <X11/Xlib.h>
+ 
+ typedef struct _FmAppLaunchContext {
+   GAppLaunchContext parent;
+@@ -29,13 +28,7 @@
+ G_DEFINE_TYPE(FmAppLaunchContext, fm_app_launch_context, G_TYPE_APP_LAUNCH_CONTEXT)
+ 
+ static char* fm_app_launch_context_get_display(GAppLaunchContext * /*context*/, GAppInfo * /*info*/, GList * /*files*/) {
+-  if(auto x11NativeInterface = qApp->nativeInterface<QNativeInterface::QX11Application>()) {
+-    Display* dpy = x11NativeInterface->display();
+-    if(dpy) {
+-      char* xstr = DisplayString(dpy);
+-      return g_strdup(xstr);
+-    }
+-  }
++  // Child processes inherit the Wayland session from the caller.
+   return nullptr;
+ }
+ 
+--- a/src/libfmqt.cpp
++++ b/src/libfmqt.cpp
+@@ -21,7 +21,7 @@
+ #include <QLocale>
+ #include <QPixmapCache>
+ #include "core/thumbnailer.h"
+-#include "xdndworkaround.h"
++#include "giocontext.h"
+ #include "core/vfs/fm-file.h"
+ #include "core/legacy/fm-config.h"
+ 
+@@ -32,7 +32,7 @@
+     ~LibFmQtData();
+ 
+     QTranslator translator;
+-    XdndWorkaround workaround;
++    GioContext context;
+     int refCount;
+     Q_DISABLE_COPY(LibFmQtData)
+ };
+--- a/src/folderview.cpp
++++ b/src/folderview.cpp
+@@ -46,8 +46,6 @@
+ #include <QTextEdit>
+ #include <QWidgetAction> // for detailed list header context menu
+ #include <QLabel> // for detailed list header context menu
+-#include <xcb/xcb.h> // for XDS support
+-#include "xdndworkaround.h" // for XDS support
+ #include "folderview_p.h"
+ 
+ #include <cmath>
+@@ -1569,50 +1567,6 @@
+ }
+ 
+ void FolderView::childDropEvent(QDropEvent* e) {
+-    // qDebug("drop");
+-    // Try to support XDS
+-    // NOTE: in theory, it's not possible to implement XDS with pure Qt.
+-    // We achieved this with some dirty XCB/XDND workarounds.
+-    // Please refer to XdndWorkaround::clientMessage() in xdndworkaround.cpp for details.
+-    if(QGuiApplication::platformName() == QStringLiteral("xcb") && e->mimeData()->hasFormat(QStringLiteral("XdndDirectSave0"))) {
+-        e->setDropAction(Qt::CopyAction);
+-        const QWidget* targetWidget = childView()->viewport();
+-        // these are dynamic QObject property set by our XDND workarounds in xdndworkaround.cpp.
+-        xcb_window_t dndSource = xcb_window_t(targetWidget->property("xdnd::lastDragSource").toUInt());
+-        //xcb_timestamp_t dropTimestamp = (xcb_timestamp_t)targetWidget->property("xdnd::lastDropTime").toUInt();
+-        // qDebug() << "XDS: source window" << dndSource << dropTimestamp;
+-        if(dndSource != 0) {
+-            xcb_atom_t XdndDirectSaveAtom = XdndWorkaround::internAtom("XdndDirectSave0", 15);
+-            xcb_atom_t textAtom = XdndWorkaround::internAtom("text/plain", 10);
+-
+-            // 1. get the filename from XdndDirectSave property of the source window
+-            QByteArray basename = XdndWorkaround::windowProperty(dndSource, XdndDirectSaveAtom, textAtom, 1024);
+-
+-            // 2. construct the fill URI for the file, and update the source window property.
+-            Fm::FilePath filePath;
+-            if(model_) {
+-                QModelIndex index = view->indexAt(e->position().toPoint());
+-                auto info = model_->fileInfoFromIndex(index);
+-                if(info && info->isDir()) {
+-                    filePath = info->path().child(basename.constData());
+-                }
+-            }
+-            if(!filePath.isValid()) {
+-                filePath = path().child(basename.constData());
+-            }
+-            QByteArray fileUri = filePath.uri().get();
+-            XdndWorkaround::setWindowProperty(dndSource,  XdndDirectSaveAtom, textAtom, (void*)fileUri.constData(), fileUri.length());
+-
+-            // 3. send to XDS selection data request with type "XdndDirectSave" to the source window and
+-            //    receive result from the source window. (S: success, E: error, or F: failure)
+-            QByteArray result = e->mimeData()->data(QStringLiteral("XdndDirectSave0"));
+-            // NOTE: there seems to be some bugs in file-roller so it always replies with "E" even if the
+-            //       file extraction is finished successfully. Anyways, we ignore any error at the moment.
+-        }
+-        e->accept(); // yeah! we've done with XDS so stop Qt from further event propagation.
+-        return;
+-    }
+-
+     if(e->modifiers() == Qt::NoModifier) {
+         // If no key modifiers are used, pop up a menu
+         // to ask the user for the action he/she wants to perform.
+--- a/src/foldermodel.cpp
++++ b/src/foldermodel.cpp
+@@ -500,10 +500,6 @@
+     QStringList types = QAbstractItemModel::mimeTypes();
+     // now types contains "application/x-qabstractitemmodeldatalist"
+ 
+-    // add support for freedesktop Xdnd direct save (XDS) protocol.
+-    // https://www.freedesktop.org/wiki/Specifications/XDS/#index4h2
+-    // the real implementation is in FolderView::childDropEvent().
+-    types << QStringLiteral("XdndDirectSave0");
+     types << QStringLiteral("text/uri-list");
+     types << QStringLiteral("libfm/files"); // see FolderModel::mimeData() below
+     return types;
+--- a/src/dnddest.cpp
++++ b/src/dnddest.cpp
+@@ -25,7 +25,6 @@
+ 
+ const char* supportedMimeTypes[] = {
+   "text/uri-list"
+-  "XdndDirectSave0"/* X direct save */
+   /* TODO: add more targets to support: text types, _NETSCAPE_URL, property/bgimage ... */
+ };
+ 
+--- a/data/terminals.list
++++ b/data/terminals.list
+@@ -1,3 +1,7 @@
++[tvvtt]
++launch=--window
++open_arg=-e
++
+ [xterm]
+ open_arg=-e
+ noclose_arg=-hold -e
+--- /dev/null
++++ b/src/giocontext.h
+@@ -0,0 +1,123 @@
++// Tunix integration for libfm-qt. SPDX-License-Identifier: LGPL-2.1-or-later
++#pragma once
++
++#include <QAbstractEventDispatcher>
++#include <QHash>
++#include <QSocketNotifier>
++#include <QTimer>
++
++#include <glib.h>
++#include <utility>
++
++namespace Fm {
++
++// Keep Qt's native Tunix event dispatcher. GLib owns the poll set and its
++// wakeup fd. Qt supplies the wait and GLib validates readiness at dispatch,
++// including fds removed while the GUI thread was asleep.
++class GioContext final : public QObject {
++public:
++    GioContext() {
++        // Own the default context on the GUI thread for the library lifetime.
++        // GIO workers post into it and must never dispatch our UI callbacks.
++        if (!g_main_context_acquire(context_)) {
++            qFatal("libfm-qt requires the default GLib context on its GUI thread");
++        }
++        deadline_.setSingleShot(true);
++        deadline_.setTimerType(Qt::PreciseTimer);
++        connect(&deadline_, &QTimer::timeout, this, &GioContext::dispatch);
++        connect(QAbstractEventDispatcher::instance(), &QAbstractEventDispatcher::aboutToBlock,
++                this, &GioContext::arm);
++        arm();
++    }
++
++    ~GioContext() override {
++        deadline_.stop();
++        for (const auto& watch : std::as_const(notifiers_)) {
++            delete watch.notifier;
++        }
++        g_main_context_release(context_);
++    }
++
++private:
++    using Key = std::pair<int, QSocketNotifier::Type>;
++
++    struct Watch {
++        QSocketNotifier* notifier = nullptr;
++        bool active = false;
++    };
++
++    void observe(int fd, QSocketNotifier::Type type) {
++        auto& watch = notifiers_[{fd, type}];
++        watch.active = true;
++        if (!watch.notifier) {
++            watch.notifier = new QSocketNotifier(fd, type, this);
++            connect(watch.notifier, &QSocketNotifier::activated, this, &GioContext::dispatch);
++        }
++        else if (!watch.notifier->isEnabled()) {
++            // GLib can retire a source during Qt's poll and subsequently
++            // reuse the fd. Qt disables a notifier on POLLNVAL.
++            watch.notifier->setEnabled(true);
++        }
++    }
++
++    void arm() {
++        // Attachments made by the context owner need not signal the wakeup
++        // fd. Take a fresh snapshot before Qt sleeps, including in modal loops.
++        int priority = 0;
++        int timeout = -1;
++        g_main_context_prepare(context_, &priority);
++        int count;
++        while ((count = g_main_context_query(context_, priority, &timeout, poll_.data(),
++                                             poll_.size())) > poll_.size()) {
++            poll_.resize(count);
++        }
++
++        for (int i = 0; i < count; ++i) {
++            const auto& fd = poll_[i];
++            if (fd.fd < 0) {
++                continue;
++            }
++            if (fd.events & G_IO_IN) {
++                observe(fd.fd, QSocketNotifier::Read);
++            }
++            if (fd.events & G_IO_OUT) {
++                observe(fd.fd, QSocketNotifier::Write);
++            }
++            if (fd.events & G_IO_PRI) {
++                observe(fd.fd, QSocketNotifier::Exception);
++            }
++        }
++        for (auto it = notifiers_.begin(); it != notifiers_.end();) {
++            if (it->active) {
++                it->active = false;
++                ++it;
++            }
++            else {
++                it->notifier->setEnabled(false);
++                it->notifier->deleteLater();
++                it = notifiers_.erase(it);
++            }
++        }
++
++        if (timeout < 0) {
++            deadline_.stop();
++        }
++        else if (!deadline_.isActive() || timeout < deadline_.remainingTime()) {
++            deadline_.start(timeout);
++        }
++    }
++
++    void dispatch() {
++        // One nonblocking iteration gives Qt a turn between GLib batches.
++        // A source can enter a nested event loop or remove itself here.
++        g_main_context_iteration(context_, false);
++        arm();
++    }
++
++    GMainContext* context_ = g_main_context_default();
++    QVector<GPollFD> poll_;
++    QHash<Key, Watch> notifiers_;
++    QTimer deadline_;
++};
++
++} // namespace Fm
+--- a/src/core/vfs/vfs-search.c
++++ b/src/core/vfs/vfs-search.c
+@@ -32,7 +32,9 @@
+ #include <stdio.h>
+ #include <time.h>
+ 
++#ifndef _GNU_SOURCE
+ #define _GNU_SOURCE /* for FNM_CASEFOLD in fnmatch.h, a GNU extension */
++#endif
+ #include <fnmatch.h>
+ 
+ #if __GNUC__ >= 4

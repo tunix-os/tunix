@@ -6,11 +6,14 @@
 #include "workspace.h"
 
 #include <QtConcurrent/QtConcurrentRun>
+#include <QtCore/QPointer>
+#include <QtCore/QRunnable>
 #include <QtCore/QSet>
 #include <QtCore/QTimer>
 #include <QtDBus/QDBusConnection>
 #include <QtGui/QGuiApplication>
 #include <QtGui/QScreen>
+#include <QtQuick/QQuickWindow>
 #include <wayland-client.h>
 #include <algorithm>
 #include <cstring>
@@ -91,12 +94,14 @@ struct Desktop::Connection {
             return;
         if (!shell && !strcmp(name, tvvt_shell_v1_interface.name)) {
             shell = static_cast<Shell*>(
-                wl_registry_bind(registry, id, &tvvt_shell_v1_interface, std::min(version, 2u)));
+                wl_registry_bind(registry, id, &tvvt_shell_v1_interface, std::min(version, 4u)));
             if (!shell)
                 return;
             shellGlobal = id;
             tvvt_shell_v1_add_listener(shell, &shellEvents, this);
             tvvt_shell_v1_enumerate(shell);
+            if (version >= 3 && model.offersLauncher_)
+                tvvt_shell_v1_subscribe_launcher(shell, 1);
             if (version >= 2)
                 model.media_ = std::make_unique<Media>(model);
             emit model.panelChanged();
@@ -126,6 +131,8 @@ struct Desktop::Connection {
         tvvt_shell_v1_destroy(shell);
         shell = nullptr;
         shellGlobal = 0;
+        if (model.launcherSerial_)
+            emit model.launcherClosed(std::exchange(model.launcherSerial_, 0), false);
         monitors.clear();
         model.outputs_.clear();
         emit model.panelChanged();
@@ -229,6 +236,18 @@ struct Desktop::Connection {
         [](void* data, Shell*, uint32_t cookie, int error) {
             if (auto& media = self(data).model.media_)
                 media->complete(cookie, error);
+        },
+        [](void* data, Shell*, uint32_t serial, const char* output) {
+            auto& model = self(data).model;
+            model.launcherSerial_ = serial;
+            emit model.showLauncher(serial, QString::fromUtf8(output));
+        },
+        [](void* data, Shell*, uint32_t serial, uint32_t accepted) {
+            auto& model = self(data).model;
+            if (model.launcherSerial_ == serial) {
+                model.launcherSerial_ = 0;
+                emit model.launcherClosed(serial, accepted != 0);
+            }
         },
     };
 
@@ -358,6 +377,54 @@ bool Desktop::action(const QString& name, const QString& argument) {
     connection_->pending.append(name);
     tvvt_shell_v1_action(connection_->shell, name.toUtf8(), argument.toUtf8());
     return true;
+}
+
+void Desktop::offerLauncher(bool enabled) {
+    offersLauncher_ = enabled;
+    if (panel() && tvvt_shell_v1_get_version(connection_->shell) >= 3)
+        tvvt_shell_v1_subscribe_launcher(connection_->shell, enabled);
+}
+
+bool Desktop::resumeLauncher(quint32 serial, quint32 layer, QObject* target) {
+    auto* window = qobject_cast<QQuickWindow*>(target);
+    if (!serial || serial != launcherSerial_ || !layer || !window || !window->isVisible() ||
+        !panel() || tvvt_shell_v1_get_version(connection_->shell) < 4)
+        return false;
+
+    // An older swap can still be in flight. First synchronize the new
+    // contents, then wait until that frame has been submitted. Only the
+    // GUI thread may touch the shell connection or the opening serial.
+    auto reveal = [self = QPointer(this), serial, layer]() {
+        QMetaObject::invokeMethod(
+            qApp,
+            [self, serial, layer] {
+                if (self && self->launcherSerial_ == serial && self->panel())
+                    tvvt_shell_v1_resume_launcher(self->connection_->shell, serial, layer);
+            },
+            Qt::QueuedConnection);
+    };
+    window->scheduleRenderJob(QRunnable::create([window, reveal] {
+                                  window->scheduleRenderJob(QRunnable::create(reveal),
+                                                            QQuickWindow::AfterSwapStage);
+                              }),
+                              QQuickWindow::AfterSynchronizingStage);
+    window->update();
+    return true;
+}
+
+void Desktop::finishLauncher(quint32 serial, bool activate) {
+    if (!serial || serial != launcherSerial_ || !panel())
+        return;
+    tvvt_shell_v1_finish_launcher(connection_->shell, serial, activate);
+}
+
+QVariantList Desktop::workspaceTargets(const QString& output) const {
+    QVariantList result;
+    for (const Row& row : rows_)
+        if ((row.capabilities & CanActivateSpace) && row.outputs.contains(output))
+            result.append(
+                QVariantMap{{"id", row.id}, {"name", row.name}, {"ordinal", row.ordinal}});
+    return result;
 }
 
 bool Desktop::activate(const QString& id) {

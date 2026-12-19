@@ -1,0 +1,74 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -11,6 +11,30 @@
+     HOMEPAGE_URL "https://qt.io/"
+     LANGUAGES CXX C
+ )
++
++# Use one QtCore-only source list for both the pinned cross-build
++# generator and the native SDK. Neither build runs qmake.
++if(TUNIX_TRANSLATION_TOOLS)
++    find_package(Qt6 ${PROJECT_VERSION} EXACT REQUIRED COMPONENTS Core CorePrivate)
++    set(dir src/linguist)
++    set(shared ${dir}/shared)
++    add_library(formats OBJECT)
++    foreach(format numerus po qm qph translator translatormessage ts xliff xmlparser)
++        target_sources(formats PRIVATE ${shared}/${format}.cpp)
++    endforeach()
++    target_include_directories(formats PUBLIC ${shared})
++    target_compile_definitions(formats PUBLIC
++        QT_NO_CAST_FROM_ASCII QT_NO_CAST_TO_ASCII LINGUIST_CONSOLE_APPLICATION)
++    target_link_libraries(formats PUBLIC Qt6::CorePrivate)
++    add_executable(lrelease ${dir}/lrelease/main.cpp ${shared}/releasehelper.cpp
++        ${shared}/validator.cpp ${shared}/linguistproject/projectdescriptionreader.cpp)
++    add_executable(lconvert ${dir}/lconvert/main.cpp)
++    foreach(tool lrelease lconvert)
++        target_link_libraries(${tool} PRIVATE formats)
++        install(TARGETS ${tool} RUNTIME DESTINATION lib/qt6/bin)
++    endforeach()
++    return()
++endif()
+ 
+ # add platform specific compontents
+ set(optional_components "")
+--- a/src/linguist/lrelease/main.cpp
++++ b/src/linguist/lrelease/main.cpp
+@@ -6,7 +6,6 @@
+ 
+ #include <linguistproject/profileutils.h>
+ #include <linguistproject/projectdescriptionreader.h>
+-#include <linguistproject/projsongenerator.h>
+ 
+ #ifndef QT_BOOTSTRAPPED
+ #include <QtCore/QCoreApplication>
+@@ -163,28 +162,8 @@
+     const QStringList proFiles = extractProFiles(&inputFiles);
+ 
+     if (!proFiles.isEmpty()) {
+-        QStringList translationsVariables = { u"TRANSLATIONS"_s, u"EXTRA_TRANSLATIONS"_s };
+-        QHash<QString, QString> outDirMap;
+-        QString outDir = QDir::currentPath();
+-        QStringList cleanProFiles;
+-        cleanProFiles.reserve(proFiles.size());
+-        for (const QString &proFile : std::as_const(proFiles)) {
+-            const QString cleanFile = QDir::cleanPath(QFileInfo(proFile).absoluteFilePath());
+-            cleanProFiles << cleanFile;
+-            outDirMap[cleanFile] = outDir;
+-        }
+-
+-        projectDescription = generateProjects(cleanProFiles, translationsVariables, outDirMap, 0,
+-                                              true, &errorString);
+-        if (!errorString.isEmpty()) {
+-            printErr("lrelease error: %1\n"_L1.arg(errorString));
+-            return 1;
+-        }
+-        if (projectDescription.empty()) {
+-            printErr(u"lrelease error: No projects found in .pro files\n"_s);
+-            return 1;
+-        }
+-        inputFiles = translationsFromProjects(projectDescription);
++        printErr("Use TS files or -project JSON. qmake input is unavailable.\n"_L1);
++        return 1;
+     } else if (!projectDescriptionFile.isEmpty()) {
+         if (!inputFiles.isEmpty()) {
+             printErr(QLatin1String(

@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "name": "file-manager-probe",
+  "package_version": "1.0",
+  "source": {
+    "kind": "local",
+    "path": "tests/file-manager"
+  },
+  "build_system": "cmake-ninja",
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "pkg-config",
+    "install"
+  ],
+  "build_dependencies": [
+    "qt6-base-dev=6.11.3",
+    "libfm-qt6-dev=2.5.0"
+  ],
+  "runtime_dependencies": [
+    "tunix-qt-theme",
+    "pcmanfm-qt",
+    "pcmanfm-qt-l10n",
+    "qt6-l10n-tools",
+    "geany",
+    "tunix-xdg-utils",
+    "libqt6dbus6=6.11.3",
+    "libqt6widgets6=6.11.3",
+    "libfm-qt6-18=2.5.0"
+  ],
+  "qt_host_tools": "qt6-base",
+  "cxx": true,
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_C_FLAGS=-D_GNU_SOURCE",
+    "-DCMAKE_SKIP_RPATH=ON"
+  ]
+}

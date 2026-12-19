@@ -177,10 +177,14 @@ cycles spanning different inodes. Exhaustion returns ENOLCK. Ordinary I/O
 continues under advisory locking.
 
 Libc supplies open/openat, read/write, close, dup/dup2, fcntl, stat/fstat/fstatat,
-lseek, chdir/fchdir/getcwd and opendir/readdir/rewinddir/closedir/dirfd. Directory
-reads use a tunix fixed-record getdents extension internally; ordinary read on
-a directory fails with EISDIR. Seeking directories supports rewind to offset
-zero only. Directory streams use an anonymous mapping for their small buffer.
+lseek, chdir/fchdir/getcwd and opendir/readdir/rewinddir/closedir/dirfd.
+
+Directory streams buffer fixed-size `getdents` records in an anonymous mapping.
+The VFS resolves mount covers in the descriptor's namespace, then releases the
+topology lease before copying a batch. A partial read advances the shared offset
+only past complete records. If the first copy faults, it returns `EFAULT` without
+moving the offset. Direct `read` on a directory returns `EISDIR`. Seeking
+supports rewind to zero only.
 
 Each successful open creates a new reference-counted open-file description.
 Dup and fork share its offset and status flags. Each descriptor owns CLOEXEC

@@ -2,7 +2,7 @@
   "version": 1,
   "name": "qt6-base",
   "package_version": "6.11.3",
-  "package_revision": 2,
+  "package_revision": 3,
   "source": {
     "kind": "archive",
     "url": "https://download.qt.io/official_releases/qt/6.11/6.11.3/submodules/qtbase-everywhere-src-6.11.3.tar.xz",

@@ -464,7 +464,9 @@ def readback(qmp, qtest, device_id='storage'):
 
 
 def run(args):
-    if args.wayland_latency or args.tvvt_native_latency:
+    app_benchmark = args.tvvt_suite and args.tvvt_suite.endswith('-benchmark')
+    measure_wayland = args.wayland_latency or args.tvvt_native_latency or app_benchmark
+    if measure_wayland:
         from wayland_latency import renderer_helpers
         args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
     clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'cache-scale', 'gvfs', 'inotify', 'driver-sdk', 'mesa',
@@ -673,7 +675,7 @@ def run(args):
             command += ['-device', (f'nvme-ns,drive=data{n},bus=storage,nsid={n+1},shared=off,logical_block_size=512,physical_block_size=4096' if args.transport == 'nvme' else f'ide-hd,drive=data{n},bus={port},logical_block_size=512,physical_block_size=4096,werror=report,rerror=report')]
         if (args.scheduler_probe or args.httpget_profile or args.sdk_benchmark or
                 args.utilities_benchmark or args.https_benchmark or args.pipe_benchmark or
-                args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.dbus_benchmark or args.app_bench or args.wayland_latency):
+                args.htop or args.openssh_raw_port or args.unix_socket_benchmark or args.dbus_benchmark or args.app_bench or measure_wayland):
             command = ['taskset', '-c', ','.join(map(str, args.helper_cpus)), *command]
         network = contextlib.nullcontext((None, None))
         if args.dhcp_peer:
@@ -684,7 +686,6 @@ def run(args):
             if guest:
                 pass_fds = (guest.fileno(),)
                 command[command.index('-netdev') + 1] = f'socket,id=httpwire,fd={guest.fileno()}'
-            measure_wayland = args.wayland_latency or args.tvvt_native_latency
             if measure_wayland:
                 # Disable host Mesa's threaded GL paths equally in both guests.
                 # Radeon worker LLC chasing can otherwise override test affinity.
@@ -741,7 +742,7 @@ def run(args):
                                 kernel = args.disk.parent.parent / 'kernel/tunix.elf'
                                 return dict(affinity=verified, counts=kick_counts(
                                     qtest, profile_pages(qtest, kernel, args.build_cpus)))
-                        elif args.tvvt_geany:
+                        elif args.tvvt_geany or app_benchmark:
                             def measure(stage):
                                 if stage == 'measurement_start':
                                     affinity['moved_helpers'] = pin_helpers(process, affinity)
@@ -758,7 +759,7 @@ def run(args):
                                 measure_tunix(args, process, affinity, work, qmp, qtest, x=x, y=y, **case)
                         login = NativeDesktopFixture(qmp, serial, args.uefi, work, args.tvvt_native,
                                                      args.tvvt_native_panel, measure, apps=args.tvvt_apps, bus=args.tvvt_bus,
-                                                     panel_profile=args.tvvt_panel_profile,
+                                                     panel_profile=args.tvvt_panel_profile, suite=args.tvvt_suite,
                                                      interactive_samples=args.tvvt_interactive_samples,
                                                      workers=args.build_cpus, loads=args.tvvt_w9_load,
                                                      w9_trace=args.tvvt_w9_trace, tuning=args.sysctl,
@@ -1576,6 +1577,7 @@ if __name__ == '__main__':
     parser.add_argument('--wayland-disk-driver', action='store_true')
     parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
     parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar', 'quickshell'), default='none')
+    parser.add_argument('--tvvt-suite', choices=('files', 'files-benchmark', 'launcher', 'launcher-benchmark'))
     parser.add_argument('--tvvt-guard', action='store_true')
     parser.add_argument('--tvvt-capture', action='store_true')
     parser.add_argument('--tvvt-extended', action='store_true')

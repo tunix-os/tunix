@@ -112,7 +112,9 @@ struct Panel {
     struct wl_list link;
     struct Output *output;
     int width, height; // last configured size, cleared on unmap
-    bool mapped;
+    bool mapped, launcher;
+    bool launcher_fresh; ///< Has attached a new buffer since the current request.
+    uint32_t launcher_layer; ///< First admitted serial, zero for other or untrusted layers.
     struct wlr_layer_surface_v1 *surface;
     struct wlr_scene_layer_surface_v1 *scene;
     struct wl_listener commit, map, unmap, destroy;
@@ -258,6 +260,10 @@ struct Desktop {
     bool allow_stream, review_next;
     struct Shortcuts *bindings;
     struct Prompt *prompt;
+    struct wl_resource *launcher_owner;
+    struct Launcher *launcher;
+    bool trace_launcher;
+    struct wl_array launcher_samples;
     struct Media *media;
     struct wl_list actions;
     struct wlr_xdg_shell *xdg;
@@ -368,9 +374,31 @@ void notify_action(struct Desktop *desktop, const char *name);
 void revoke_actions(struct Desktop *desktop);
 bool start_prompt(struct Desktop *desktop, const char *label, void (*done)(void *, bool),
                   void *data);
-bool open_launcher(struct Desktop *desktop);
+bool prompt_available(struct Desktop *desktop);
 void cancel_prompt(struct Desktop *desktop);
 void prompt_key(struct Desktop *desktop, struct wlr_keyboard *device, uint32_t code);
+
+// launcher.c. The Wayland thread owns the offer and each temporary opening.
+/// Offer or withdraw a launcher on the supervised shell connection.
+void subscribe_launcher(struct wl_client *, struct wl_resource *, uint32_t enabled);
+/// Finish a matching opening. A late reply cannot dismiss its successor.
+void finish_launcher(struct wl_client *, struct wl_resource *, uint32_t serial, uint32_t activate);
+/// Open on the selected panel's monitor (empty for focused) or toggle closed.
+bool open_launcher(struct Desktop *desktop, const char *name);
+void launcher_output_lost(struct Output *output);
+void close_launcher(struct Desktop *desktop);
+/// Optional timing only. No query text, keycodes or window titles are recorded.
+void trace_launcher(struct Desktop *desktop, char event);
+void report_launcher(struct Desktop *desktop);
+void map_launcher(struct Panel *panel);
+/// Reuse a disabled layer only on the same live output and supervised connection.
+void resume_launcher(struct wl_client *, struct wl_resource *, uint32_t serial, uint32_t layer);
+/// Pace a retained layer only while the shell is preparing a fresh presentation.
+void launcher_commit(struct Panel *panel);
+struct Panel *launcher_focus(struct Desktop *desktop);
+/// Hold input for the requested surface only until its first map.
+bool pending_launcher_key(struct Desktop *, struct wlr_keyboard *,
+                          const struct wlr_keyboard_key_event *);
 
 // pointer.c
 bool start_protocols(struct Desktop *desktop);
@@ -511,6 +539,7 @@ int attach_virtual(struct Desktop *desktop, struct Output *reuse, int width, int
                    uint32_t cadence);
 void collect_output(struct Output *output);
 void announce_outputs(struct Desktop *desktop);
+struct Desktop *shell_desktop(struct wl_resource *resource);
 void bind_shell(struct wl_client *, void *, uint32_t version, uint32_t id);
 int desktop_action(struct Desktop *desktop, const char *name, const char *argument);
 void finish_outputs(struct Desktop *desktop);

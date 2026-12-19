@@ -229,11 +229,43 @@ uint64_t cache_setting(const char* name, bool write = false, uint64_t value = 0)
     return request.value;
 }
 
+#if TUNIX_EXT2_WRITE_TEST
+// A fault in the middle of a backend batch commits only complete records.
+// Read the rest through a duplicate, then compare the entire stream against
+// the single-record path after rewinding the original open description.
+void directory_copy_test(int directory, size_t children) {
+    const size_t bytes = (children + 2) * sizeof(tunix_dirent);
+    auto* expected = static_cast<uint8_t*>(malloc(bytes));
+    auto* pages = static_cast<uint8_t*>(
+        mmap(nullptr, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+    const int alias = dup(directory);
+    MAP_CHECK(expected && pages != MAP_FAILED && alias >= 0);
+    MAP_CHECK(!mprotect(pages + 4096, 4096, PROT_NONE));
+    auto read = [](int fd, void* buffer, size_t size) {
+        return tunix_syscall6(TU_GETDENTS, fd, uintptr_t(buffer), size, 0, 0, 0);
+    };
+    constexpr size_t prefix = 5 * sizeof(tunix_dirent);
+    auto* start = pages + 4096 - prefix;
+    MAP_CHECK(read(directory, start, prefix * 2) == long(prefix));
+    memcpy(expected, start, prefix);
+    MAP_CHECK(read(alias, pages + 4096, sizeof(tunix_dirent)) == -TU_EFAULT);
+    MAP_CHECK(read(alias, expected + prefix, bytes - prefix) == long(bytes - prefix));
+    tunix_dirent row;
+    MAP_CHECK(!read(directory, &row, sizeof(row)) && !lseek(alias, 0, SEEK_SET));
+    for (size_t offset = 0; offset < bytes; offset += sizeof(row)) {
+        MAP_CHECK(read(directory, &row, sizeof(row)) == long(sizeof(row)));
+        MAP_CHECK(!memcmp(&row, expected + offset, sizeof(row)));
+    }
+    MAP_CHECK(!read(alias, &row, sizeof(row)));
+    MAP_CHECK(!munmap(pages, 8192) && !close(alias));
+    free(expected);
+    puts("userspace: directory batch partial copy, duplicate and rewind passed");
+}
+
 // Grow from a linear leaf through several HTree splits while candidate
 // insertions and cached negatives compete for the same directory records.
 // The current parent epoch must protect both create and rename, even if a
 // former occupant remains live through a descriptor or another hard link.
-#if TUNIX_EXT2_WRITE_TEST
 void negative_lookup_tests(int directory) {
     constexpr unsigned count = 96;
     char name[224];
@@ -257,6 +289,7 @@ void negative_lookup_tests(int directory) {
         absent("incoming");
         MAP_CHECK(!close(fd));
     }
+    directory_copy_test(directory, count);
     for (unsigned n = 0; n < count; ++n) {
         const unsigned i = (n * 37) % count;
         select(i);

@@ -87,8 +87,8 @@ PopupWindow {
                 Group {
                     Choice {
                         icon: "search"
-                        label: "Run"
-                        onClicked: flyout.act("launcher")
+                        label: "Search"
+                        onClicked: flyout.act("launcher", flyout.panel.screen.name)
                     }
                     Choice {
                         icon: "terminal"

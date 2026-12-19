@@ -2,6 +2,7 @@
   "version": 1,
   "name": "inotify-probe",
   "package_version": "1",
+  "package_revision": 2,
   "source": {
     "kind": "local",
     "path": "tests/inotify"
@@ -20,7 +21,7 @@
     "libinotifytools0-dev"
   ],
   "runtime_dependencies": [
-    "libqt6core6t64=6.11.3",
+    "libqt6core6t64>=0:6.11.3-3",
     "libglib2.0-0t64=2.86.4",
     "inotify-tools",
     "libinotifytools0"

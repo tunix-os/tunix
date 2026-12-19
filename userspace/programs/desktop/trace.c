@@ -149,7 +149,7 @@ static int sample_panel(void *data) {
         goto failed;
     fprintf(stderr, "WCPANEL first_map_ns=%llu elapsed_ns=%llu user_ns=%llu kernel_ns=%llu "
                     "commits=%llu rss_bytes=%llu threads=%u window_s=%d initial_rss_bytes=%llu "
-                    "registry_ns=%llu layer_ns=%llu initial_user_ns=%llu initial_kernel_ns=%llu\n",
+                    "registry_ns=%llu layer_ns=%llu initial_user_ns=%llu initial_kernel_ns=%llu pid=%d\n",
             (unsigned long long)(probe->mapped - probe->start),
             (unsigned long long)(now->base.sampled_ns - first->base.sampled_ns),
             (unsigned long long)(now->user_ns - first->user_ns),
@@ -159,7 +159,7 @@ static int sample_panel(void *data) {
             (unsigned long long)first->resident_bytes,
             (unsigned long long)(probe->registry - probe->start),
             (unsigned long long)(probe->layer - probe->start),
-            (unsigned long long)first->user_ns, (unsigned long long)first->kernel_ns);
+            (unsigned long long)first->user_ns, (unsigned long long)first->kernel_ns, desktop->panel_child.pid);
     probe_panel_stop(desktop);
     return 0;
 failed:

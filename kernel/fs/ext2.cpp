@@ -996,40 +996,63 @@ long Volume::read(const Inode& node, uint64_t offset, void* output, size_t count
 }
 
 long Volume::next(const Inode& directory, uint64_t& cursor, Entry& output) const {
+    DirectoryScan scan(*this, directory);
+    return scan.next(cursor, output);
+}
+
+long Volume::DirectoryScan::next(uint64_t& cursor, Entry& output) {
+    const auto& directory = directory_;
     if ((directory.mode & TU_S_IFMT) != TU_S_IFDIR)
         return -TU_ENOTDIR;
-    if (directory.flags & htree::indexed) {
+    if (base_ == UINT64_MAX && (directory.flags & htree::indexed)) {
         htree::Cursor tree;
-        if (auto error = index_cursor(directory, tree))
+        if (auto error = volume_.index_cursor(directory, tree))
             return error;
     }
+
+    // Directory records cannot span blocks. One read validates the entire
+    // block (including an ext4 checksum) before exposing any header or name.
+    // A seek cookie may point anywhere, including the last few bytes.
+    const unsigned bytes = volume_.block_bytes_;
+    if (!bytes || bytes > sizeof(block_))
+        return -TU_EINVAL;
     while (cursor < directory.size) {
-        if (checksums_.enabled && cursor % block_bytes_ == leaf_bytes()) {
+        const unsigned within = cursor % bytes;
+        if (volume_.checksums_.enabled && within == volume_.leaf_bytes()) {
             cursor += ext4::leaf_tail;
             continue;
         }
-        uint8_t raw[8];
-        if (auto error = read(directory, cursor, raw, sizeof(raw)))
-            return error;
-        const unsigned length = u16(raw + 4), name = incompat_ & 2 ? raw[6] : u16(raw + 6);
-        if (length < 8 || (length & 3) || length > block_bytes_ - cursor % block_bytes_ ||
+        if (bytes - within < 8 || directory.size - cursor < 8)
+            return -TU_EIO;
+        const uint64_t base = cursor - within;
+        if (base != base_) {
+            const uint64_t left = directory.size - base;
+            base_ = UINT64_MAX;
+            if (auto e = volume_.read(directory, base, block_, left < bytes ? left : bytes))
+                return e;
+            base_ = base;
+        }
+        const auto* raw = block_ + within;
+        const unsigned length = u16(raw + 4);
+        const unsigned name = volume_.incompat_ & 2 ? raw[6] : u16(raw + 6);
+        if (length < 8 || (length & 3) || length > bytes - within ||
             length > directory.size - cursor || name > 255 || name > length - 8)
             return -TU_EIO;
         Entry entry;
         entry.inode = u32(raw);
-        entry.type = incompat_ & 2 ? raw[7] : 0;
+        entry.type = volume_.incompat_ & 2 ? raw[7] : 0;
         entry.next = cursor + length;
         if (!entry.inode) {
             cursor = entry.next;
             continue;
         }
-        if (!name || entry.inode > inodes_ || entry.type > 7)
+        if (!name || entry.inode > volume_.inodes_ || entry.type > 7)
             return -TU_EIO;
-        if (auto error = read(directory, cursor + 8, entry.name, name))
-            return error;
-        for (unsigned i = 0; i < name; ++i)
-            if (!entry.name[i] || entry.name[i] == '/')
+        for (unsigned i = 0; i < name; ++i) {
+            if (!raw[8 + i] || raw[8 + i] == '/')
                 return -TU_EIO;
+            entry.name[i] = char(raw[8 + i]);
+        }
         cursor = entry.next;
         output = entry;
         return 1;

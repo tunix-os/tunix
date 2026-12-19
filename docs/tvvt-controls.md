@@ -9,8 +9,9 @@ changes. It never fills a workspace or appears in the taskbar.
 
 | Default | Action |
 | --- | --- |
-| Super+Space | Type a command in the launcher, then press Enter. Escape cancels. |
+| Super+Space | Open the [launcher](launcher.md). Search by name or type `>` before a shell command. |
 | Super+Enter | Open a new terminal window. |
+| Super+E | Open the home directory in [Files](file-manager.md). |
 | Super+Escape | Raise or lower this monitor's Big Terminal. |
 | Alt+Tab / Alt+Shift+Tab | Cycle windows in either direction. |
 | Super+1 … 9 | Select a workspace by its current number. Hold Shift to send a window there. |
@@ -103,7 +104,8 @@ Only local bindings can run arbitrary commands or send a named notification.
 
 | Desktop action | Arguments and scope |
 | --- | --- |
-| `terminal`, `toggle-terminal`, `launcher` | Open a terminal window, raise or lower the Big Terminal, or show the launcher. |
+| `terminal`, `toggle-terminal` | Open a terminal window or raise or lower the Big Terminal. |
+| `files`, `launcher` | Open the login’s home directory or show the launcher on the active monitor. |
 | `cycle`, `cycle-reverse`, `overview` | Navigate windows or toggle the overview. |
 | `close`, `fullscreen`, `maximize`, `minimize` | Act on the focused window. |
 | `workspace`, `move-workspace` | `previous`, `next` or a positive workspace number on this monitor |

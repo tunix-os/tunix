@@ -117,6 +117,7 @@ void new_popup(struct wl_listener *listener, void *data) {
 // the layer then restores the surviving focus without saving a stale pointer.
 static bool accepts_keys(const struct Panel *panel) {
     return panel && panel->output->wlr && panel->mapped &&
+           (!panel->launcher || panel == launcher_focus(panel->output->desktop)) &&
            panel->scene->tree->node.parent->node.enabled &&
            panel->surface->current.keyboard_interactive !=
                ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE;
@@ -192,6 +193,9 @@ void keyboard_focus(struct Desktop *desktop, struct Panel *clicked) {
             }
         }
     }
+    // An opening owns focus even while its requested surface is pending.
+    if (desktop->launcher)
+        choice = launcher_focus(desktop);
     input->layer_focus = choice;
     if (desktop->overview || desktop->prompt || desktop->region || desktop->idle.parked ||
         desktop->idle.locking)
@@ -199,6 +203,7 @@ void keyboard_focus(struct Desktop *desktop, struct Panel *clicked) {
     struct wlr_xdg_popup_grab *grab = panel_grab(desktop);
     struct wlr_surface *target = grab           ? popup_target(grab)
                                  : choice       ? choice->surface->surface
+                                 : desktop->launcher ? NULL
                                  : input->focus ? input->focus->toplevel->base->surface
                                                 : NULL;
     if (target == input->seat->keyboard_state.focused_surface)
@@ -321,6 +326,8 @@ void arrange_layers(struct Output *output) {
 static void panel_commit(struct wl_listener *listener, void *data) {
     (void)data;
     struct Panel *panel = wl_container_of(listener, panel, commit);
+    if (panel->launcher && panel->mapped)
+        launcher_commit(panel);
     if (panel->output->desktop->panel_probe)
         ++panel->output->desktop->panel_commits;
     if (panel->surface->initial_commit || panel->surface->current.committed)
@@ -331,6 +338,8 @@ static void panel_map(struct wl_listener *listener, void *data) {
     (void)data;
     struct Panel *panel = wl_container_of(listener, panel, map);
     panel->mapped = true;
+    if (panel->launcher)
+        map_launcher(panel);
     // Only the supervised panel connection can bind layer-shell.
     if (!panel->output->desktop->panel_mapped)
         probe_panel_map(panel->output->desktop);
@@ -342,6 +351,9 @@ static void panel_unmap(struct wl_listener *listener, void *data) {
     (void)data;
     struct Panel *panel = wl_container_of(listener, panel, unmap);
     panel->mapped = false;
+    panel->launcher_layer = 0;
+    if (panel == launcher_focus(panel->output->desktop))
+        close_launcher(panel->output->desktop);
     arrange(panel->output);
     panel->width = panel->height = 0;
 }
@@ -385,6 +397,7 @@ void new_panel(struct wl_listener *listener, void *data) {
     }
     panel->output = output;
     panel->surface = surface;
+    panel->launcher = !strncmp(surface->namespace, "tvvt-launcher-", sizeof("tvvt-launcher-") - 1);
     surface->data = panel;
     surface->output = output->wlr;
     wl_list_insert(output->panels.prev, &panel->link);

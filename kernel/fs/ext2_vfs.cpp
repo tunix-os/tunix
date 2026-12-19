@@ -1480,13 +1480,13 @@ long lookup(vfs::Dentry& parent, const char* name, vfs::Path& out) {
     return make_path(s, disk, name, &parent, out);
 }
 
-long enumerate(vfs::File& file, int64_t cookie, tunix_dirent& out) {
-    if (cookie < 0)
+long enumerate_batch(vfs::File& file, int64_t cookie, tunix_dirent* records, size_t capacity) {
+    if (cookie < 0 || !capacity)
         return -TU_EINVAL;
     auto& parent = *file.entry;
-    out = {};
-    out.d_reclen = sizeof(out);
     if (cookie < 2) {
+        auto& out = records[0];
+        out.d_reclen = sizeof(out);
         auto* p = &parent;
         if (cookie) {
             const auto& mount = *parent.node->mount;
@@ -1503,27 +1503,37 @@ long enumerate(vfs::File& file, int64_t cookie, tunix_dirent& out) {
     }
     auto& s = state(*parent.node);
     Shared guard(s);
+    // The lease protects both the index proof and the last block read.
+    // Never carry either across a user copy, seek or namespace mutation.
+    Volume::DirectoryScan scan(s.volume(), inode(*parent.node));
     uint64_t cursor = uint64_t(cookie - 2);
-    Entry entry;
-    for (;;) {
-        const auto result = s.volume().next(inode(*parent.node), cursor, entry);
+    size_t count = 0;
+    while (count < capacity) {
+        Entry entry;
+        const auto result = scan.next(cursor, entry);
         if (result <= 0)
-            return result;
+            return count ? long(count) : result;
         if (entry.name[0] == '.' && (!entry.name[1] || (entry.name[1] == '.' && !entry.name[2])))
             continue;
         Inode disk;
         if (auto error = s.volume().inode(entry.inode, disk))
-            return error;
-        const unsigned expected = file_type(disk.mode);
-        if (entry.type && entry.type != expected)
-            return -TU_EIO;
+            return count ? long(count) : error;
+        if (entry.type && entry.type != file_type(disk.mode))
+            return count ? long(count) : -TU_EIO;
+        auto& out = records[count++];
+        out.d_reclen = sizeof(out);
         out.d_ino = entry.inode;
         out.d_off = int64_t(cursor + 2);
         out.d_type = disk.mode >> 12;
         for (unsigned i = 0; (out.d_name[i] = entry.name[i]); ++i) {
         }
-        return 1;
     }
+    return long(count);
+}
+
+long enumerate(vfs::File& file, int64_t cookie, tunix_dirent& out) {
+    out = {};
+    return enumerate_batch(file, cookie, &out, 1);
 }
 
 bool authorize(const vfs::Node& node, const security::Credentials& credentials,
@@ -1927,14 +1937,35 @@ long information(const vfs::Node& node, tunix_fs_info& out) {
     return 0;
 }
 
-const vfs::Filesystem operations{
-    "ext2",      lookup,      enumerate,   true,           true,           authorize, metadata,
-    readlink,    image_read,  image_begin, image_end,      &mutations,     acl,       information,
-    synchronize, can_unmount, true,        user_attribute, file_attributes};
-const vfs::Filesystem ext4_operations{
-    "ext4",      lookup,      enumerate,   true,           true,           authorize, metadata,
-    readlink,    image_read,  image_begin, image_end,      &mutations,     acl,       information,
-    synchronize, can_unmount, true,        user_attribute, file_attributes};
+// Both formats use the same VFS contract. On-disk feature checks and
+// checksums belong to the mounted volume, including during batched reads.
+constexpr vfs::Filesystem ext_operations(const char* name) {
+    return {
+        .name = name,
+        .lookup = lookup,
+        .entry = enumerate,
+        .mountable = true,
+        .mountpoints = true,
+        .authorize = authorize,
+        .metadata = metadata,
+        .readlink = readlink,
+        .image_read = image_read,
+        .image_begin = image_begin,
+        .image_end = image_end,
+        .mutations = &mutations,
+        .acl = acl,
+        .information = information,
+        .sync_backing = synchronize,
+        .can_unmount = can_unmount,
+        .entry_identity = true,
+        .xattr = user_attribute,
+        .file_attributes = file_attributes,
+        .entry_batch = enumerate_batch,
+    };
+}
+
+constexpr auto operations = ext_operations("ext2");
+constexpr auto ext4_operations = ext_operations("ext4");
 }
 
 Filesystem::~Filesystem() {

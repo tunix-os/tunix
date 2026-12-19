@@ -112,6 +112,8 @@ int desktop_action(struct Desktop *desktop, const char *name, const char *argume
         return tiling_action(desktop, name, argument);
     if (!strcmp(name, "snap"))
         return snap(desktop->input.focus, argument);
+    if (!strcmp(name, "launcher"))
+        return open_launcher(desktop, argument) ? 0 : EBUSY;
     if (*argument)
         return workspace_action(desktop, name, argument);
     if (!strcmp(name, "screenshot") || !strcmp(name, "region"))
@@ -120,14 +122,19 @@ int desktop_action(struct Desktop *desktop, const char *name, const char *argume
         return share_settings(desktop);
     if (!strcmp(name, "terminal"))
         return spawn_application(desktop, "/usr/bin/tvvtt", "--window") ? 0 : errno;
+    if (!strcmp(name, "files")) {
+        // Respect the user's directory handler and the public Wayland socket.
+        const char *home = getenv("HOME");
+        if (!home || *home != '/')
+            return ENOENT;
+        return spawn_application(desktop, "/usr/bin/xdg-open", home) ? 0 : errno;
+    }
     if (!strcmp(name, "reload"))
         return load_shortcuts(desktop) ? 0 : EINVAL;
     if (!strcmp(name, "revoke-actions")) {
         revoke_actions(desktop);
         return 0;
     }
-    if (!strcmp(name, "launcher"))
-        return open_launcher(desktop) ? 0 : EBUSY;
     struct View *view = desktop->input.focus;
     if (view && !view->background) {
         if (!strcmp(name, "close")) {
@@ -182,8 +189,17 @@ static void cancel(struct wl_client *client, struct wl_resource *resource, uint3
         cancel_media(shell->desktop, resource, cookie);
 }
 
+struct Desktop *shell_desktop(struct wl_resource *resource) {
+    struct Shell *shell = wl_resource_get_user_data(resource);
+    return shell->desktop;
+}
+
 static void release_shell(struct wl_resource *resource) {
     struct Shell *shell = wl_resource_get_user_data(resource);
+    if (shell->desktop->launcher_owner == resource) {
+        shell->desktop->launcher_owner = NULL;
+        close_launcher(shell->desktop);
+    }
     cancel_media(shell->desktop, resource, 0);
     wl_list_remove(&shell->link);
     free(shell);
@@ -199,6 +215,9 @@ void bind_shell(struct wl_client *client, void *data, uint32_t version, uint32_t
         .action = action,
         .media = media,
         .cancel_media = cancel,
+        .subscribe_launcher = subscribe_launcher,
+        .finish_launcher = finish_launcher,
+        .resume_launcher = resume_launcher,
     };
     struct Desktop *desktop = data;
     if (desktop->panel_child.connection != client) {

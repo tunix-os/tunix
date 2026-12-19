@@ -1,3 +1,4 @@
 0001-tunix.patch
 0002-native-inotify.patch
 0003-inotify-overflow.patch
+0004-settings-replacement.patch

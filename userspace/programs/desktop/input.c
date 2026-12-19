@@ -48,6 +48,10 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
             return;
         --keyboard->count;
     }
+    if (desktop->launcher && desktop->trace_launcher && pressed)
+        trace_launcher(desktop, 'K');
+    if (desktop->launcher && pending_launcher_key(desktop, keyboard->device, key))
+        return;
     if (desktop->probe.rows && pressed && key->keycode == 30)
         probe_key(desktop, key->time_msec);
     if (desktop->key_forwards && pressed && desktop->key_count < desktop->key_capacity) {
@@ -567,6 +571,16 @@ static void pointer_button(struct wl_listener *listener, void *data) {
         update_pointer(desktop, event->time_msec);
         double x, y;
         struct wlr_scene_node *node = pointer_node(desktop, &x, &y);
+        if (desktop->launcher) {
+            struct Panel *target = launcher_focus(desktop);
+            if (!target || desktop->input.seat->pointer_state.focused_surface != target->surface->surface) {
+                // An outside click dismisses the chooser. Do not click
+                // through to an action in the newly exposed window.
+                desktop->input.grab_button = event->button;
+                close_launcher(desktop);
+                return;
+            }
+        }
         struct View *view = hit_view(node);
         if (view) {
             focus_view(desktop, view);

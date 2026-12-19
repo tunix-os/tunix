@@ -210,6 +210,8 @@ static void view_commit(struct wl_listener *listener, void *data) {
 static void view_map(struct wl_listener *listener, void *data) {
     (void)data;
     struct View *view = wl_container_of(listener, view, map);
+    if (!view->background && view->desktop->trace_launcher)
+        trace_launcher(view->desktop, 'V');
     wlr_scene_node_set_enabled(&view->tree->node, !view->minimized);
     if (!view->background) {
         wl_list_insert(&view->space->recent, &view->recent);

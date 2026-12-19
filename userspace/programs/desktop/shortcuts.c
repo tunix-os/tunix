@@ -8,6 +8,7 @@
 #define ARROW(k, d) "Super+" k " = snap " d "\nSuper+Shift+" k " = move-monitor " d "\n"
 static const char defaults[] =
     "Super+Escape = toggle-terminal\nSuper+Return = terminal\nSuper+space = launcher\n"
+    "Super+e = files\n"
     "Alt+Tab = cycle\nAlt+Shift+Tab = cycle-reverse\nAlt+F4 = close\n"
     "Super+Page_Up = workspace previous\nSuper+Page_Down = workspace next\n"
     "Super+Shift+Page_Up = move-workspace previous\nSuper+Shift+Page_Down = move-workspace next\n"
@@ -90,6 +91,7 @@ static bool valid(const char *name, const char *arg) {
         "off",
         "toggle-terminal",
         "terminal",
+        "files",
         "launcher",
         "logout",
         "cycle",
@@ -346,6 +348,13 @@ bool handle_shortcut(struct Desktop *desktop, struct wlr_keyboard *device, uint3
     if (desktop->prompt) {
         prompt_key(desktop, device, keycode);
         return true;
+    }
+    if (desktop->launcher) {
+        if (b && (!strcmp(b->action, "launcher") || !strcmp(b->action, "close"))) {
+            close_launcher(desktop);
+            return true;
+        }
+        return false;
     }
     if (!b || desktop->input.inhibited || desktop->input.seat->drag)
         return false;

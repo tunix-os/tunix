@@ -5,3 +5,4 @@
 0005-inotify-overflow.patch
 0006-tunix-event-sources.patch
 0007-desktop-applications.patch
+0008-lookup-single-desktop-id.patch

@@ -17,8 +17,10 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                  interactive_samples=0, workers=0, loads=(), w9_trace=False,
                  tuning=(), results=None, animation=0, key_latency=False, key_flush=False,
                  game=None, game_delay=False, geany=None, doom=None, profile_trace=False,
-                 sync_present=False, force_compose=False, extended=False, guard=False, capture=False, hotplug=False):
+                 sync_present=False, force_compose=False, extended=False, guard=False, capture=False, hotplug=False,
+                 suite=None):
         super().__init__(qmp, serial, uefi)
+        self.suite = suite
         self.work = work
         self.renderer = renderer
         self.guard = guard
@@ -111,7 +113,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         if self.renderer == 'egl' and not self.force_compose:
             if self.animation and direct < self.animation // 2:
                 raise RuntimeError(f'no sustained fullscreen scanout: {self.frame_stats}')
-            if not self.interactive_samples and not direct:
+            if not self.interactive_samples and not self.suite and not direct:
                 raise RuntimeError(f'fullscreen snapshot never reached scanout: {self.frame_stats}')
         if self.delay_followers and not self.interactive_samples:
             if not any(h['delayed'] and h['peer_frames'] > 0 for h in outputs):
@@ -312,6 +314,18 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.change_viewer(2, 800, 600, rb'Monitor .* logical=800x600')
         if self.panel == 'quickshell':
             self.expect(self.panels[self.panel][1], panel=True, secondary=2)
+            # Retire the new output with a previously used launcher open.
+            # Its old selection must not migrate to an unrelated monitor.
+            third_x = self.frame()[0] + self.frame(secondary=1)[0]
+            self.move_to(third_x + 21, 20)
+            for attempt in range(2):
+                self.button('left')
+                self.expect((19, 22, 34), minimum=16000, rows=(55, 540), secondary=2)
+                if not attempt:
+                    self.keyboard.key('esc')
+                    self.expect((19, 22, 34), minimum=16000, rows=(55, 540), secondary=2,
+                                visible=False)
+            self.keyboard.type_text('>unexpected')
         before = self.serial.read_bytes()
         if before.count(b'Big Terminal launched') != 3:
             raise RuntimeError('missing independent terminal on the new connector')
@@ -338,6 +352,11 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 self.expect(self.panels[self.panel][1], panel=True, secondary=head)
             if self.serial.read_bytes().count(b'Desktop panel launched') != 1:
                 raise RuntimeError('hotplug restarted the panel')
+            self.move_to(24, 20)
+            self.button('left')
+            self.expect((19, 22, 34), minimum=16000, rows=(55, 700))
+            self.keyboard.key('esc')
+            self.expect((19, 22, 34), minimum=16000, rows=(55, 700), visible=False)
         after = self.serial.read_bytes()[len(before):]
         if b'Desktop compositor launched' in after or b'Big Terminal launched' in after:
             raise RuntimeError('monitor swap replaced the session or an existing terminal')
@@ -489,7 +508,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         else:
             raise RuntimeError("Qt Appearance did not open")
         time.sleep(.25)
-        # The third Qt page opens the compositor's protected review prompt.
+        # The Sharing page opens the compositor's protected review prompt.
         # Its accent rule must cover three quarters of the output even when
         # there are no shares. Escape restores keyboard focus to Appearance.
         self.keyboard.key('ctrl-pgup')
@@ -634,14 +653,20 @@ class NativeDesktopFixture(GraphicalLoginFixture):
 
     def dashboard_prompt(self, control):
         # Both actions require exclusive input. A request sent before unmapping
-        # the grabbed popup fails with EBUSY. Check the prompt's accent rule.
+        # the grabbed popup fails with EBUSY.
         width, height = self.open_dashboard()
         right, y = {'run': (307, 126), 'sharing': (108, 414)}[control]
         self.move_to(width - right, y)
         self.button('left')
         top = (height - 92) // 4
-        rule = dict(minimum=width, rows=(top, top + 3))
-        self.expect((104, 220, 236), **rule)
+        # Run opens the Quickshell overlay. Sharing still opens a trusted
+        # compositor prompt with a full-width cyan rule near its top edge.
+        if control == 'run':
+            rule = dict(rgb=self.panels[self.panel][1], minimum=28000,
+                        rows=(height // 5, height * 2 // 3))
+        else:
+            rule = dict(rgb=(104, 220, 236), minimum=width, rows=(top, top + 3))
+        self.expect(**rule)
         return rule
 
     def check_bus_actions(self, *, loaded):
@@ -787,7 +812,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             rule = self.dashboard_prompt(control)
             record(control)
             self.keyboard.key('esc')
-            self.expect((104, 220, 236), **rule, visible=False)
+            self.expect(**rule, visible=False)
 
         # The live popup must own input. If 'x' reaches the terminal it
         # corrupts the command below. Escape must restore typing without a
@@ -1021,13 +1046,20 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 delay += 'TUNIX_W9_TRACE=1 '
             if self.panel not in ('quickshell', 'waybar'):
                 delay += 'TVVT_LOCK_STYLE=console '
+            if self.suite and self.suite.startswith('launcher'):
+                sync += 'TVVT_LOCK_STYLE=console TUNIX_LAUNCHER_TRACE=1 '
+            if self.suite and self.suite.endswith('-benchmark'):
+                sync += 'TUNIX_PANEL_PROFILE=1 TUNIX_PANEL_IDLE_S=3 '
             if self.panel == 'quickshell':
                 self.keyboard.type_text(
                     'mkdir -p ~/.config/tvvt-wc; '
                     'printf "%s\\n" "Super+F7 = scale 125" "Super+F8 = scale 100" '
                     '"Super+F9 = rotate 90" "Super+F10 = rotate 0" > ~/.config/tvvt-wc/shortcuts.conf; ')
+            # Per-frame console logging is expensive on graphical guests.
+            # Workload traces and final stats have their own opt-in flags.
+            debug = '' if self.suite and self.suite.endswith('-benchmark') else 'TUNIX_DESKTOP_DEBUG=1 '
             self.keyboard.type_text(
-                f'{sync}{delay}TUNIX_DESKTOP_PROFILE=1 TUNIX_DESKTOP_DEBUG=1 startwayland{desktop}{gpu}{panel}; echo desktop-exit:$?\n')
+                f'{sync}{delay}TUNIX_DESKTOP_PROFILE=1 {debug}startwayland{desktop}{gpu}{panel}; echo desktop-exit:$?\n')
             self.stage += 1
         elif self.stage == 6 and 'Tunix native desktop ready' in observed:
             # The compositor publishes its socket before the TVVT PTY maps.
@@ -1040,6 +1072,16 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                     self.expect((16, 25, 30), panel=True, timeout=15)
                     self.keyboard.type_text('tvvt-shell --style orbit\n')
                 self.expect(self.panels[self.panel][1], panel=True, timeout=15)
+            if self.suite:
+                from desktop_apps_fixture import exercise
+                if self.measure:
+                    self.measure('measurement_start')
+                exercise(self)
+                if self.measure:
+                    self.measure('measurement_end')
+                self.keyboard.key('ctrl-alt-backspace')
+                self.stage = 7
+                return
             if self.panel == 'waybar':
                 self.expect_clock()
             if self.panel == 'quickshell':
@@ -1123,6 +1165,11 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                 raise RuntimeError('native TVVT session failed: ' + observed)
             self.check_panel_renderer(observed)
             self.collect_frames(observed)
+            if self.suite:
+                from desktop_apps_fixture import collect
+                collect(self)
+                self.done = True
+                return
             self.expect(window, visible=False)
             self.after = len(text)
             gpu = ' --gpu' if self.renderer == 'egl' else ''

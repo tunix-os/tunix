@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "name": "lxqt-menu-data",
+  "package_version": "2.5.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/lxqt/lxqt-menu-data/releases/download/2.5.0/lxqt-menu-data-2.5.0.tar.xz",
+    "sha256": "74983c6d27d9b79ba5a20db645a554ea8065cc7e9faa657363a77988a7228a74"
+  },
+  "build_system": "cmake-ninja",
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "pkg-config",
+    "install",
+    "patch",
+    "perl"
+  ],
+  "build_dependencies": [
+    "lxqt2-build-tools"
+  ],
+  "runtime_dependencies": [],
+  "configure_args": [
+    "-DLXQT_ETC_XDG_DIR=/etc/xdg"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/LICENSE",
+      "{destdir}/usr/share/licenses/lxqt-menu-data/LICENSE"
+    ]
+  ]
+}

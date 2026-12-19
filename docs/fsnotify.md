@@ -153,6 +153,10 @@ make -j32 benchmark-inotify-linux
 make -j32 benchmark-inotify IOMMU_TEST_VENDOR=amd
 ```
 
+The toolkit test replaces a watched INI file with one of the same length and
+modification time. It checks that Qt reads the new value on notification
+and preserves other processes' updates when writing back an unrelated key.
+
 The guest benchmark records raw trials for hot reads, unrelated watches,
 direct watches, open/close pairs and packed drains. It also measures time
 from the start of a read on the watched file to a blocking monitor receiving

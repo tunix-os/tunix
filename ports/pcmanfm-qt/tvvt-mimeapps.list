@@ -1,0 +1,13 @@
+[Default Applications]
+inode/directory=pcmanfm-qt.desktop
+text/plain=geany.desktop
+text/x-c=geany.desktop
+text/x-c++=geany.desktop
+application/json=geany.desktop
+application/zip=pcmanfm-qt-archive.desktop
+application/x-tar=pcmanfm-qt-archive.desktop
+application/x-compressed-tar=pcmanfm-qt-archive.desktop
+application/x-bzip-compressed-tar=pcmanfm-qt-archive.desktop
+application/x-xz-compressed-tar=pcmanfm-qt-archive.desktop
+application/x-zstd-compressed-tar=pcmanfm-qt-archive.desktop
+application/x-7z-compressed=pcmanfm-qt-archive.desktop

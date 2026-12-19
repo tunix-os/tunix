@@ -63,9 +63,12 @@ PanelWindow {
             subtle: Style.compact
             glyph: Style.compact ? Style.highlight : Style.contrast
             label: Style.compact && bar.wide ? "TUNIX" : ""
-            description: "Run a command"
+            description: "Search applications, windows and files"
             buttons: Qt.LeftButton | Qt.RightButton
-            onClicked: button => Style.action(button === Qt.RightButton ? "terminal" : "launcher")
+            onClicked: button => {
+                if (button === Qt.RightButton) Style.action("terminal");
+                else Style.action("launcher", bar.screen.name);
+            }
         }
         Button {
             visible: !bar.slim

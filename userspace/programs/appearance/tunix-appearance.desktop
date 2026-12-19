@@ -3,6 +3,6 @@ Type=Application
 Name=Appearance
 Comment=Customize the TVVT desktop and terminal
 Exec=tunix-appearance
-Icon=preferences-desktop-appearance-symbolic
+Icon=preferences-desktop-theme
 Terminal=false
 Categories=Settings;DesktopSettings;

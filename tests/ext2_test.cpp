@@ -49,6 +49,21 @@ int main(int argc, char** argv) {
     }
     ext2::Inode root, hello, hard, payload, sparse, link, acl;
     assert(!volume.inode(2, root));
+    // The dot pair shares a block. A failed refill cannot publish bytes,
+    // and the second record must not need a second physical read.
+    {
+        ext2::Volume::DirectoryScan scan(volume, root);
+        uint64_t at = 0;
+        ext2::Entry item;
+        disk.fail = disk.calls + 1;
+        assert(scan.next(at, item) == -TU_EIO && !at && !item.inode);
+        disk.fail = 0;
+        assert(scan.next(at, item) == 1 && !strcmp(item.name, "."));
+        const auto calls = disk.calls;
+        assert(scan.next(at, item) == 1 && !strcmp(item.name, "..") && disk.calls == calls);
+        at = volume.block_bytes() - 1;
+        assert(scan.next(at, item) == -TU_EIO);
+    }
     assert(!volume.lookup(root, "hello", hello));
     assert(!volume.lookup(root, "hard", hard) && hello.number == hard.number && hello.links == 2);
     assert(hello.uid == 70000 && hello.gid == 80000);
