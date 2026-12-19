@@ -11,14 +11,19 @@
     "make",
     "gcc",
     "install",
-    "patch"
+    "patch",
+    "python3"
   ],
   "runtime_dependencies": [
     "libssl-dev",
-    "zstd"
+    "zstd",
+    "libarchive13t64>=3.8.11",
+    "zlib1g-dev",
+    "liblzma-dev",
+    "libbz2-dev"
   ],
   "configure_args": [
-    "--disable-shared",
+    "--enable-shared",
     "--disable-bsdtar",
     "--disable-bsdcpio",
     "--disable-bsdcat",
@@ -35,9 +40,9 @@
     "--without-mbedtls",
     "--without-md",
     "--with-zstd",
-    "--without-bz2lib",
-    "--without-lzma",
-    "--without-zlib"
+    "--with-bz2lib",
+    "--with-lzma",
+    "--with-zlib"
   ],
   "install_commands": [
     [
@@ -45,6 +50,12 @@
       "-Dm644",
       "{source}/COPYING",
       "{destdir}/usr/share/licenses/libarchive/COPYING"
+    ],
+    [
+      "python3",
+      "{recipe}/clean-pkgconfig.py",
+      "{destdir}",
+      "{sdk}"
     ]
   ],
   "package_name": "libarchive-dev",
@@ -54,9 +65,27 @@
   "replaces": [
     "libarchive<0:3.8.11-1"
   ],
-  "package_revision": 1,
+  "package_revision": 2,
   "build_dependencies": [
     "libssl-dev",
-    "zstd"
-  ]
+    "zstd",
+    "zlib1g-dev",
+    "liblzma-dev",
+    "libbz2-dev"
+  ],
+  "subpackages": {
+    "libarchive13t64": {
+      "paths": [
+        "usr/share/licenses/libarchive"
+      ],
+      "globs": [
+        "usr/lib/libarchive.so.*"
+      ],
+      "runtime_dependencies": [
+        "liblzma5",
+        "libbz2-1.0",
+        "zlib1g"
+      ]
+    }
+  }
 }

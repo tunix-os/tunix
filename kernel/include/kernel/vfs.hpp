@@ -201,6 +201,7 @@ struct Operations {
     /// Snapshot one bounded run of file mappings. No user memory accesses.
     /// Success advances the cursor or completes it. Negative errno on failure.
     long (*extents)(File&, FileExtents&) = nullptr;
+    bool read_empty = false; ///< Fixed-record descriptors may reject short reads, including zero.
 };
 
 struct File {

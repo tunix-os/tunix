@@ -18,6 +18,10 @@ void retain(MountNamespace&);
 void release(MountNamespace*);
 /// Return an observation identity, not a capability authorizing entry.
 uint64_t namespace_identity(const MountNamespace&);
+/// A watch pins its original namespace. Poll may sample the revision without
+/// acquiring the topology lock. Actual rows still require namespace_snapshot().
+uint64_t namespace_revision(const MountNamespace&);
+ipc::PollSource& namespace_changes(MountNamespace&);
 /// Return an owning root path in this exact attachment tree.
 Path namespace_root(MountNamespace&);
 long namespace_attach(MountNamespace&, const Path& covered, const Path& backing_root, Path& result,

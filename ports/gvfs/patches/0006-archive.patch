@@ -1,0 +1,561 @@
+--- a/daemon/gvfsbackendarchive.c
++++ b/daemon/gvfsbackendarchive.c
+@@ -24,6 +24,8 @@
+ #include <config.h>
+ 
+ #include <glib/gi18n.h>
++#include <errno.h>
++#include <stdio.h>
+ #include <string.h>
+ #include <archive.h>
+ #include <archive_entry.h>
+@@ -53,7 +55,8 @@
+ struct _ArchiveFile {
+   char *	name;			/* name of the file inside the archive */
+   GFileInfo *	info;			/* file info created from archive_entry */
+-  GSList *	children;		/* (unordered) list of child files */
++  GHashTable *children; /* borrowed names and nodes, only for populated directories */
++  ArchiveFile *next;    /* flat allocation list rooted at the archive */
+ };
+ 
+ struct _GVfsBackendArchive
+@@ -63,6 +66,8 @@
+   GFile *		file;
+   ArchiveFile *		files;		/* the tree of files */
+   gsize                 size;
++  char                 *file_id;
++  char                 *etag;
+ };
+ 
+ G_DEFINE_TYPE (GVfsBackendArchive, g_vfs_backend_archive, G_VFS_TYPE_BACKEND)
+@@ -78,7 +83,8 @@
+   GVfsJob *	    job;
+   GVfsBackendArchive *backend;
+   GError *	    error;
+-  guchar	    data[4096];
++  /* Read ahead for compressed streams without growing a task's stack. */
++  guchar            data[64 * 1024];
+ } GVfsArchive;
+ 
+ #define gvfs_archive_return(d) ((d)->error ? ARCHIVE_FATAL : ARCHIVE_OK)
+@@ -94,6 +100,20 @@
+   d->stream = g_file_read (d->file,
+ 			   d->job->cancellable,
+ 			   &d->error);
++  if (d->stream)
++    {
++      /* Each member gets a fresh stream. Validate that open descriptor,
++       * not a second pathname lookup. An atomic replacement must not
++       * supply bytes to an index for an earlier archive. */
++      g_autoptr(GFileInfo) info = g_file_input_stream_query_info (
++          d->stream, "id::file,etag::value", d->job->cancellable, &d->error);
++      if (info &&
++          (g_strcmp0 (d->backend->file_id,
++                      g_file_info_get_attribute_string (info, G_FILE_ATTRIBUTE_ID_FILE)) ||
++           g_strcmp0 (d->backend->etag, g_file_info_get_etag (info))))
++        g_set_error_literal (&d->error, G_IO_ERROR, G_IO_ERROR_WRONG_ETAG,
++                             _("Archive changed. Reopen it to refresh the file list."));
++    }
+   return gvfs_archive_return (d);
+ }
+ 
+@@ -114,6 +134,36 @@
+ 
+   g_debug ("READ %d\n", (int) read_bytes);
+   return read_bytes;
++}
++
++/* ZIP and 7z use an index at the end of the file. Support random
++ * access to the container even though each exposed member is a stream. */
++static la_int64_t
++gvfs_archive_seek (struct archive *archive,
++                   void           *data,
++                   la_int64_t      offset,
++                   int             whence)
++{
++  GVfsArchive *d = data;
++  GSeekType mode;
++  g_autoptr(GError) error = NULL;
++
++  switch (whence)
++    {
++      case SEEK_SET: mode = G_SEEK_SET; break;
++      case SEEK_CUR: mode = G_SEEK_CUR; break;
++      case SEEK_END: mode = G_SEEK_END; break;
++      default: return ARCHIVE_FATAL;
++    }
++  if (!g_seekable_can_seek (G_SEEKABLE (d->stream)))
++    return ARCHIVE_FAILED;
++  if (!g_seekable_seek (G_SEEKABLE (d->stream), offset, mode,
++                        d->job->cancellable, &error))
++    {
++      archive_set_error (archive, EIO, "%s", error->message);
++      return ARCHIVE_FATAL;
++    }
++  return g_seekable_tell (G_SEEKABLE (d->stream));
+ }
+ 
+ static int64_t
+@@ -164,10 +214,11 @@
+   if (gvfs_archive_in_error (archive))
+     return;
+ 
++  const char *description = archive_error_string (archive->archive);
+   g_set_error_literal (&archive->error,
+ 		       G_IO_ERROR,
+ 		       g_io_error_from_errno (archive_errno (archive->archive)),
+-		       archive_error_string (archive->archive));
++		       description ? description : _("Invalid archive"));
+ }
+ 
+ static void 
+@@ -200,8 +251,8 @@
+ {
+   gvfs_archive_pop_job (archive);
+ 
++  archive_read_free (archive->archive);
+   g_object_unref (archive->backend);
+-  archive_read_free (archive->archive);
+   g_slice_free (GVfsArchive, archive);
+ }
+ 
+@@ -218,14 +269,33 @@
+   gvfs_archive_push_job (d, job);
+ 
+   d->archive = archive_read_new ();
+-  archive_read_support_filter_all (d->archive);
+-  archive_read_support_format_all (d->archive);
+-  archive_read_open2 (d->archive,
+-		      d,
+-		      gvfs_archive_open,
+-		      gvfs_archive_read,
+-		      gvfs_archive_skip,
+-		      gvfs_archive_close);
++  /* Only in-process decoders from the Tunix libarchive build. The
++   * catch-all enables external programs and accepts plain text as an
++   * mtree filesystem manifest. Neither belongs in a desktop browser. */
++  archive_read_support_filter_bzip2 (d->archive);
++  archive_read_support_filter_compress (d->archive);
++  archive_read_support_filter_gzip (d->archive);
++  archive_read_support_filter_lzip (d->archive);
++  archive_read_support_filter_lzma (d->archive);
++  archive_read_support_filter_xz (d->archive);
++  archive_read_support_filter_uu (d->archive);
++  archive_read_support_filter_rpm (d->archive);
++  archive_read_support_filter_zstd (d->archive);
++  archive_read_support_format_ar (d->archive);
++  archive_read_support_format_cpio (d->archive);
++  archive_read_support_format_lha (d->archive);
++  archive_read_support_format_tar (d->archive);
++  archive_read_support_format_warc (d->archive);
++  archive_read_support_format_7zip (d->archive);
++  archive_read_support_format_cab (d->archive);
++  archive_read_support_format_rar (d->archive);
++  archive_read_support_format_rar5 (d->archive);
++  archive_read_support_format_iso9660 (d->archive);
++  archive_read_support_format_zip (d->archive);
++  archive_read_set_seek_callback (d->archive, gvfs_archive_seek);
++  if (archive_read_open2 (d->archive, d, gvfs_archive_open, gvfs_archive_read,
++                          gvfs_archive_skip, gvfs_archive_close) < ARCHIVE_WARN)
++    gvfs_archive_set_error_from_errno (d);
+ 
+   return d;
+ }
+@@ -249,77 +319,78 @@
+ }
+ 
+ /*** FILE TREE HANDLING ***/
++/* Archive names are relative to the virtual root. Do the same linear
++ * normalization at index and open time. An invalid component invalidates
++ * the entire entry before we create even an implicit parent directory. */
+ static char *
+ fixup_path (const char *path)
+ {
+-  char *str, *ptr;
+-  int len;
+-
+-  /* skip leading garbage if present */
+-  if (g_str_has_prefix (path, "./"))
+-    str = g_strdup (path + 2);
+-  else
+-    str = g_strdup (path);
+-
+-  /* strip '/./' from the path */
+-  ptr = str;
+-  while ((ptr = strstr (ptr, "/./")))
+-    {
+-      char *dst = ptr + 2;
+-      while (*dst)
+-        *++ptr = *++dst;
+-    }
+-
+-  /* strip '//' from the path */
+-  ptr = str;
+-  while ((ptr = strstr (ptr, "//")))
+-    {
+-      char *dst = ptr + 1;
+-      while (*dst)
+-        *++ptr = *++dst;
+-    }
+-
+-  /* strip trailing slash from the path */
+-  len = strlen (str);
+-  if (len > 0 && str[len - 1] == '/')
+-    str[len - 1] = '\0';
+-
+-  return str;
+-}
+-
+-/* Filename must be a clean path containing no '.' entries, no empty entries
+- * and must not start with a '/'. */
++  char *result, *out;
++
++  if (!path || *path == '/')
++    return NULL;
++
++  result = out = g_malloc (strlen (path) + 1);
++  while (*path)
++    {
++      const char *start = path;
++      gsize n;
++
++      while (*path && *path != '/')
++        path++;
++      n = path - start;
++      if (*path)
++        path++;
++      if (!n || (n == 1 && start[0] == '.'))
++        continue;
++      if (n == 2 && start[0] == '.' && start[1] == '.')
++        {
++          g_free (result);
++          return NULL;
++        }
++      if (out != result)
++        *out++ = '/';
++      memcpy (out, start, n);
++      out += n;
++    }
++  *out = 0;
++  return result;
++}
++
+ static ArchiveFile *
+-archive_file_get_from_path (ArchiveFile *file, const char *filename, gboolean add)
+-{
+-  char **names;
+-  ArchiveFile *cur;
+-  GSList *walk;
+-  guint i;
+-
++archive_file_get_from_path (ArchiveFile *root, const char *filename, gboolean add)
++{
++  ArchiveFile *file = root;
++  g_auto(GStrv) names = NULL;
++
++  if (!filename)
++    return NULL;
+   names = g_strsplit (filename, "/", -1);
+-
+-  g_debug ("%s %s\n", add ? "add" : "find", filename);
+-  for (i = 0; file && names[i] != NULL; i++)
+-    {
+-      cur = NULL;
+-      for (walk = file->children; walk; walk = walk->next)
+-	{
+-	  cur = walk->data;
+-	  if (g_str_equal (cur->name, names[i]))
+-	    break;
+-	  cur = NULL;
+-	}
+-      if (cur == NULL && add != FALSE)
+-	{
+-          g_debug ("adding node %s to %s\n", names[i], file->name);
+-          cur = g_slice_new0 (ArchiveFile);
+-          cur->name = g_strdup (names[i]);
+-          file->children = g_slist_prepend (file->children, cur);
+-	}
+-      file = cur;
+-    }
+-  g_strfreev (names);
++  for (gsize i = 0; names[i] != NULL; i++)
++    {
++      ArchiveFile *child;
++
++      if (file->info && g_file_info_get_file_type (file->info) != G_FILE_TYPE_DIRECTORY)
++        return NULL;
++      if (!file->children)
++        {
++          if (!add)
++            return NULL;
++          file->children = g_hash_table_new (g_str_hash, g_str_equal);
++        }
++      child = g_hash_table_lookup (file->children, names[i]);
++      if (!child)
++        {
++          if (!add)
++            return NULL;
++          child = g_new0 (ArchiveFile, 1);
++          child->name = g_strdup (names[i]);
++          child->next = root->next;
++          root->next = child;
++          g_hash_table_insert (file->children, child->name, child);
++        }
++      file = child;
++    }
+   return file;
+ }
+ #define archive_file_find(ba, filename) archive_file_get_from_path((ba)->files, (filename) + 1, FALSE)
+@@ -333,7 +404,7 @@
+   char *s, *display_name;
+   GIcon *icon;
+ 
+-  root = g_slice_new0 (ArchiveFile);
++  root = g_new0 (ArchiveFile, 1);
+   root->name = g_strdup ("/");
+   ba->files = root;
+ 
+@@ -402,7 +473,11 @@
+ 	      }
+ 	  }
+ 
+-	  size += read;
++          /* Sparse members can have holes. A negative or overflowing
++           * logical extent cannot be represented as a GFileInfo size. */
++          if (offset < 0 || read > (guint64) (G_MAXINT64 - offset))
++            return -1;
++          size = MAX (size, offset + (gint64) read);
+ 	}
+     }
+   while (result >= ARCHIVE_FAILED && result != ARCHIVE_EOF);
+@@ -452,8 +527,9 @@
+ 	type = G_FILE_TYPE_REGULAR;
+ 	break;
+       case AE_IFLNK:
+-	g_file_info_set_symlink_target (info,
+-	                                archive_entry_symlink (entry));
++        g_file_info_set_is_symlink (info, TRUE);
++        if (archive_entry_symlink (entry))
++          g_file_info_set_symlink_target (info, archive_entry_symlink (entry));
+ 	type = G_FILE_TYPE_SYMBOLIC_LINK;
+ 	break;
+       case AE_IFDIR:
+@@ -490,7 +566,9 @@
+     g_file_info_set_is_hidden (info, TRUE);
+ 
+   mode = archive_entry_perm (entry);
+-  g_file_info_set_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_READ, TRUE);
++  g_file_info_set_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_READ,
++                                     type == G_FILE_TYPE_DIRECTORY ||
++                                     (type == G_FILE_TYPE_REGULAR && !archive_entry_hardlink (entry)));
+   g_file_info_set_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_WRITE, FALSE);
+   g_file_info_set_attribute_boolean (info, G_FILE_ATTRIBUTE_ACCESS_CAN_DELETE, FALSE);
+   g_file_info_set_attribute_boolean (info,
+@@ -526,24 +604,18 @@
+   /* FIXME: do ACLs */
+ }
+ 
++/* Walk the allocation list. Neither the mount nor teardown stack grows
++ * with archive nesting depth. */
+ static void
+ fixup_dirs (ArchiveFile *file)
+ {
+-  GSList *l;
+-
+-  if (file->info == NULL)
+-    {
+-      GFileInfo *info = g_file_info_new ();
+-      
+-      file->info = info;
+-      g_file_info_set_name (info, file->name);
+-      gvfs_file_info_populate_default (info,
+-                                       file->name,
+-                                       G_FILE_TYPE_DIRECTORY);
+-    }
+-  
+-  for (l = file->children; l != NULL; l = l->next)
+-    fixup_dirs (l->data);
++  for (; file; file = file->next)
++    if (!file->info)
++      {
++        file->info = g_file_info_new ();
++        g_file_info_set_name (file->info, file->name);
++        gvfs_file_info_populate_default (file->info, file->name, G_FILE_TYPE_DIRECTORY);
++      }
+ }
+ 
+ static void
+@@ -556,6 +628,11 @@
+ 
+   archive = gvfs_archive_new (ba, job);
+ 
++  if (gvfs_archive_in_error (archive))
++    {
++      gvfs_archive_finish (archive);
++      return;
++    }
+   g_assert (ba->files != NULL);
+ 
+   do
+@@ -577,11 +654,23 @@
+           path = fixup_path (archive_entry_pathname (entry));
+           file = archive_file_get_from_path (ba->files, path, TRUE);
+           g_free (path);
+-          /* Don't set info for root */
+-          if (file != ba->files)
++          /* First member wins, matching the sequential read below.
++           * Explicit directories may complete an implicit parent. */
++          if (file && !file->info &&
++              (!file->children || archive_entry_filetype (entry) == AE_IFDIR))
+ 	    {
+ 	      archive_file_set_info_from_entry (archive, file, entry, entry_index);
+-	      ba->size += g_file_info_get_size (file->info);
++              if (g_file_info_has_attribute (file->info, G_FILE_ATTRIBUTE_STANDARD_SIZE))
++                {
++                  guint64 size = g_file_info_get_size (file->info);
++                  if (size > G_MAXSIZE - ba->size)
++                    {
++                      g_set_error_literal (&archive->error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
++                                           _("Archive size is out of range"));
++                      break;
++                    }
++                  ba->size += size;
++                }
+             }
+ 	  archive_read_data_skip (archive->archive);
+ 	  entry_index++;
+@@ -599,10 +688,15 @@
+ static void
+ archive_file_free (ArchiveFile *file)
+ {
+-  g_slist_free_full (file->children, (GDestroyNotify) archive_file_free);
+-  if (file->info)
+-    g_object_unref (file->info);
+-  g_free (file->name);
++  while (file)
++    {
++      ArchiveFile *next = file->next;
++      g_clear_pointer (&file->children, g_hash_table_unref);
++      g_clear_object (&file->info);
++      g_free (file->name);
++      g_free (file);
++      file = next;
++    }
+ }
+ 
+ static void
+@@ -646,10 +740,8 @@
+   else
+     archive->file = g_file_new_for_commandline_arg (file);
+   
+-  g_debug ("Trying to mount %s\n", g_file_get_uri (archive->file));
+-
+   info = g_file_query_info (archive->file,
+-			    "*",
++                            "standard::type,standard::display-name,id::file,etag::value",
+ 			    G_FILE_QUERY_INFO_NONE,
+ 			    G_VFS_JOB (job)->cancellable,
+ 			    &error);
+@@ -663,14 +755,15 @@
+ 
+   if (g_file_info_get_file_type (info) != G_FILE_TYPE_REGULAR)
+     {
++      g_object_unref (info);
+       g_vfs_job_failed (G_VFS_JOB (job),
+                         G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                         _("Invalid mount spec"));
+       return;
+     }
+ 
+-  /* FIXME: check if this file is an archive */
+-  
++  archive->file_id = g_strdup (g_file_info_get_attribute_string (info, G_FILE_ATTRIBUTE_ID_FILE));
++  archive->etag = g_strdup (g_file_info_get_etag (info));
+   filename = g_file_get_uri (archive->file);
+   g_debug ("mounted %s\n", filename);
+   s = g_uri_escape_string (filename, NULL, FALSE);
+@@ -694,6 +787,8 @@
+ static void
+ backend_unmount (GVfsBackendArchive *ba)
+ {
++  g_clear_pointer (&ba->file_id, g_free);
++  g_clear_pointer (&ba->etag, g_free);
+   if (ba->file)
+     {
+       g_object_unref (ba->file);
+@@ -747,7 +842,21 @@
+       return;
+     }
+   
++  /* Links and special nodes are descriptive only. Never resolve
++   * their archive-provided targets as paths on the host. */
++  if (g_file_info_get_file_type (file->info) != G_FILE_TYPE_REGULAR)
++    {
++      g_vfs_job_failed (G_VFS_JOB (job), G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                        _("Can only open regular files"));
++      return;
++    }
++
+   archive = gvfs_archive_new (ba, G_VFS_JOB (job));
++  if (gvfs_archive_in_error (archive))
++    {
++      gvfs_archive_finish (archive);
++      return;
++    }
+ 
+   do
+     {
+@@ -764,7 +873,8 @@
+ 
+           entry_pathname = fixup_path (archive_entry_pathname (entry));
+ 
+-          if (g_str_equal (entry_pathname, filename + 1))
++          if (entry_pathname && g_str_equal (entry_pathname, filename + 1) &&
++              archive_entry_filetype (entry) == AE_IFREG && !archive_entry_hardlink (entry))
+             {
+               g_free (entry_pathname);
+ 
+@@ -846,9 +956,6 @@
+       return;
+     }
+ 
+-  if (!(flags & G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS))
+-    g_warning ("FIXME: follow symlinks");
+-
+   g_file_info_copy_into (file->info, info);
+ 
+   g_vfs_job_succeeded (G_VFS_JOB (job));
+@@ -863,7 +970,8 @@
+ {
+   GVfsBackendArchive *ba = G_VFS_BACKEND_ARCHIVE (backend);
+   ArchiveFile *file;
+-  GSList *walk;
++  GHashTableIter iter;
++  gpointer child;
+ 
+   file = archive_file_find (ba, filename);
+   if (file == NULL)
+@@ -884,14 +992,15 @@
+       return;
+     }
+ 
+-  if (!(flags & G_FILE_QUERY_INFO_NOFOLLOW_SYMLINKS))
+-    g_warning ("FIXME: follow symlinks");
+-
+-  for (walk = file->children; walk; walk = walk->next)
+-    {
+-      GFileInfo *info = g_file_info_dup (((ArchiveFile *) walk->data)->info);
+-      g_vfs_job_enumerate_add_info (job, info);
+-      g_object_unref (info);
++  if (file->children)
++    {
++      g_hash_table_iter_init (&iter, file->children);
++      while (g_hash_table_iter_next (&iter, NULL, &child))
++        {
++          GFileInfo *info = g_file_info_dup (((ArchiveFile *) child)->info);
++          g_vfs_job_enumerate_add_info (job, info);
++          g_object_unref (info);
++        }
+     }
+   g_vfs_job_enumerate_done (job);
+ 

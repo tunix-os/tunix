@@ -1,4 +1,5 @@
 #pragma once
+#include <kernel/mounted_partition.hpp>
 #include <kernel/partition.hpp>
 #include <kernel/block_cache.hpp>
 
@@ -40,7 +41,7 @@ public:
     long read(uint64_t byte_offset, void*, size_t) const;
     Reader reader() const;
     void reset();
-    uint64_t describe_filesystem(unsigned type, uint64_t mount_device);
+    block::MountedPartition describe_filesystem(unsigned type, uint64_t mount_device);
 
 private:
     friend struct file_pages::Domain;
@@ -69,7 +70,7 @@ public:
     // Discover while exclusive admission is held, publishing copied metadata.
     Error discover(Workspace&, Catalog&);
     long select(const Entry&);
-    uint64_t describe_filesystem(unsigned type, uint64_t mount_device);
+    block::MountedPartition describe_filesystem(unsigned type, uint64_t mount_device);
     long read(uint64_t, void*, size_t) const;
     /** Publish coherent bytes. Buffered metadata backends pass a stable inode
      * owner under its publication exclusion; nullptr requests full-domain sync.

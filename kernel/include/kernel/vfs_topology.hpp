@@ -47,7 +47,7 @@ public:
     }
 
     uint64_t revision() const {
-        return revision_;
+        return __atomic_load_n(&revision_, __ATOMIC_ACQUIRE);
     }
 
     /// Borrowed under global publication admission. Legacy tables have no owner.
@@ -69,6 +69,7 @@ private:
     MountView *root_ = nullptr, *tail_ = nullptr;
     unsigned count_ = 0;
     uint64_t revision_ = 1;
+    void advance();
     MountView* covering(const Path&) const;
 };
 

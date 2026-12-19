@@ -7,6 +7,7 @@
 - @subpage tvvt_controls "Desktop controls and shortcuts"
 - @subpage tvvtt_guide "The Big Terminal and terminal windows"
 - @subpage tvvt_session "Shell, display and session interfaces"
+- @subpage desktop_files "Files, media and desktop settings"
 - @subpage tvvt_validation "TVVT validation and performance"
 
 ## Display providers and graphics libraries

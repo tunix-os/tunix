@@ -1,0 +1,404 @@
+--- a/daemon/trashlib/trashdir.c
++++ b/daemon/trashlib/trashdir.c
+@@ -9,6 +9,9 @@
+ #include "trashdir.h"
+ 
+ #include <sys/stat.h>
++#include <sys/inotify.h>
++#include <unistd.h>
++#include <errno.h>
+ #include <string.h>
+ 
+ #include "dirwatch.h"
+@@ -21,28 +24,109 @@
+   GFile *directory;
+   GFile *topdir;
+   gboolean is_homedir;
+-  GDateTime *mtime;
++  TrashChanges *changes;
++  int wd;
++  dev_t dev;
++  ino_t ino;
+ 
+   DirWatch *watch;
+   GFileMonitor *monitor;
+ };
+ 
+-static GDateTime *
+-trash_dir_query_mtime (TrashDir *dir)
+-{
+-  GFileInfo *info;
+-  GDateTime *datetime = NULL;
+-
+-  info = g_file_query_info (dir->directory, G_FILE_ATTRIBUTE_TIME_MODIFIED ","
+-                                            G_FILE_ATTRIBUTE_TIME_MODIFIED_USEC,
+-                            G_FILE_QUERY_INFO_NONE, NULL, NULL);
+-  if (info)
+-    {
+-      datetime = g_file_info_get_modification_date_time (info);
+-      g_object_unref (info);
+-    }
+-
+-  return datetime;
++/* Two moves can share a timestamp, especially on ext2 and FAT. Consult
++ * a single nonblocking inotify queue before serving a synchronous request.
++ * A one-shot mark invalidates the snapshot at the first edit. It cannot
++ * accumulate an unbounded stream while nobody has the trash open.
++ * GFileMonitor still delivers live changes to directory subscribers. */
++void
++trash_changes_clear (TrashChanges *changes)
++{
++  if (changes->fd >= 0)
++    close (changes->fd);
++  changes->fd = -1;
++  if (changes->dirs)
++    {
++      GHashTableIter iter;
++      gpointer value;
++      g_hash_table_iter_init (&iter, changes->dirs);
++      while (g_hash_table_iter_next (&iter, NULL, &value))
++        ((TrashDir *) value)->wd = -1;
++      g_clear_pointer (&changes->dirs, g_hash_table_unref);
++    }
++}
++
++void
++trash_changes_drain (TrashChanges *changes)
++{
++  union { struct inotify_event alignment; char bytes[4096]; } buffer;
++  while (changes->fd >= 0)
++    {
++      ssize_t n = read (changes->fd, buffer.bytes, sizeof buffer.bytes);
++      if (n < 0 && errno == EINTR)
++        continue;
++      if (n < 0 && errno == EAGAIN)
++        return;
++      if (n <= 0)
++        break;
++
++      for (ssize_t i = 0; i < n; )
++        {
++          struct inotify_event *event = (void *) (buffer.bytes + i);
++          if (event->mask & IN_Q_OVERFLOW)
++            goto lost;
++          TrashDir *dir = g_hash_table_lookup (changes->dirs, GINT_TO_POINTER (event->wd));
++          if (dir)
++            {
++              dir->wd = -1;
++              g_hash_table_remove (changes->dirs, GINT_TO_POINTER (event->wd));
++            }
++          i += sizeof *event + event->len;
++        }
++    }
++ lost:
++  /* No complete history, no valid cached listings. */
++  trash_changes_clear (changes);
++}
++
++static void
++trash_dir_disarm (TrashDir *dir)
++{
++  if (dir->wd < 0)
++    return;
++  g_hash_table_remove (dir->changes->dirs, GINT_TO_POINTER (dir->wd));
++  inotify_rm_watch (dir->changes->fd, dir->wd);
++  dir->wd = -1;
++}
++
++static void
++trash_dir_arm (TrashDir *dir)
++{
++  TrashChanges *changes = dir->changes;
++  g_autofree char *path = g_file_get_path (dir->directory);
++  struct stat st;
++
++  trash_dir_disarm (dir);
++  if (lstat (path, &st) || !S_ISDIR (st.st_mode))
++    return;
++  if (changes->fd < 0)
++    {
++      changes->fd = inotify_init1 (IN_NONBLOCK | IN_CLOEXEC);
++      if (changes->fd < 0)
++        return;
++      changes->dirs = g_hash_table_new (g_direct_hash, g_direct_equal);
++    }
++
++  /* Arm before enumeration. A racing change stays pending for next time.
++   * An alias or resource failure falls back to an uncached listing. */
++  dir->wd = inotify_add_watch (changes->fd, path,
++                               IN_ONLYDIR | IN_DONT_FOLLOW | IN_ONESHOT | IN_MASK_CREATE |
++                               IN_CREATE | IN_DELETE | IN_MOVE | IN_DELETE_SELF | IN_MOVE_SELF);
++  if (dir->wd >= 0)
++    {
++      dir->dev = st.st_dev;
++      dir->ino = st.st_ino;
++      g_hash_table_insert (changes->dirs, GINT_TO_POINTER (dir->wd), dir);
++    }
+ }
+ 
+ static void
+@@ -95,8 +179,7 @@
+   GFileEnumerator *enumerator;
+   GHashTable *files = NULL;
+ 
+-  g_clear_pointer (&dir->mtime, g_date_time_unref);
+-  dir->mtime = trash_dir_query_mtime (dir);
++  trash_dir_arm (dir);
+ 
+   files = g_hash_table_new_full (g_str_hash, g_str_equal,
+                                  g_free, g_object_unref);
+@@ -109,8 +192,9 @@
+   if (enumerator)
+     {
+       GFileInfo *info;
+-
+-      while ((info = g_file_enumerator_next_file (enumerator, NULL, NULL)))
++      g_autoptr(GError) error = NULL;
++
++      while ((info = g_file_enumerator_next_file (enumerator, NULL, &error)))
+         {
+           GFile *file;
+           const gchar *name;
+@@ -123,6 +207,18 @@
+         }
+ 
+       g_object_unref (enumerator);
++      if (error)
++        {
++          trash_dir_disarm (dir);
++          g_hash_table_unref (files);
++          return;
++        }
++    }
++  else
++    {
++      trash_dir_disarm (dir);
++      g_hash_table_unref (files);
++      return;
+     }
+ 
+   trash_dir_set_files (dir, files); /* consumes files */
+@@ -136,6 +232,15 @@
+                    gpointer           user_data)
+ {
+   TrashDir *dir = user_data;
++
++  /* Touching the watched directory does not edit any of its children.
++   * A directory-wide invalidation, on the other hand, needs a fresh list. */
++  if (file && g_file_equal (file, dir->directory))
++    {
++      if (event_type == G_FILE_MONITOR_EVENT_CHANGED)
++        trash_dir_enumerate (dir);
++      return;
++    }
+ 
+   if (event_type == G_FILE_MONITOR_EVENT_CREATED)
+     {
+@@ -218,7 +323,7 @@
+   g_assert (dir->monitor != NULL);
+   g_object_unref (dir->monitor);
+   dir->monitor = NULL;
+-  g_clear_pointer (&dir->mtime, g_date_time_unref);
++  trash_dir_disarm (dir);
+ 
+   trash_dir_empty (dir);
+ }
+@@ -311,21 +416,13 @@
+ static gboolean
+ trash_dir_is_dirty (TrashDir *dir)
+ {
+-  GDateTime *mtime;
+-  gboolean retval = TRUE;
+-
+-  if (dir->mtime == NULL)
++  /* A parent may have been renamed or overmounted without an event
++   * on the watched child. Confirm the pathname still names our inode. */
++  if (dir->wd < 0)
+     return TRUE;
+-
+-  mtime = trash_dir_query_mtime (dir);
+-  if (mtime == NULL)
+-    return TRUE;
+-
+-  if (g_date_time_equal (mtime, dir->mtime))
+-    retval = FALSE;
+-  g_date_time_unref (mtime);
+-
+-  return retval;
++  g_autofree char *path = g_file_get_path (dir->directory);
++  struct stat st;
++  return lstat (path, &st) || st.st_dev != dir->dev || st.st_ino != dir->ino;
+ }
+ 
+ void
+@@ -341,11 +438,15 @@
+     trash_dir_enumerate (dir);
+ 
+   else
+-    trash_dir_empty (dir);
++    {
++      trash_dir_disarm (dir);
++      trash_dir_empty (dir);
++    }
+ }
+ 
+ TrashDir *
+ trash_dir_new (TrashRoot  *root,
++               TrashChanges *changes,
+                gboolean    watching,
+                gboolean    is_homedir,
+                const char *mount_point,
+@@ -369,7 +470,8 @@
+   dir->directory = g_file_get_child (dir->topdir, rel);
+   dir->monitor = NULL;
+   dir->is_homedir = is_homedir;
+-  dir->mtime = NULL;
++  dir->changes = changes;
++  dir->wd = -1;
+ 
+   if (watching)
+     dir->watch = dir_watch_new (dir->directory,
+@@ -389,6 +491,7 @@
+ void
+ trash_dir_free (TrashDir *dir)
+ {
++  trash_dir_disarm (dir);
+   if (dir->watch)
+     dir_watch_free (dir->watch);
+ 
+--- a/daemon/trashlib/trashdir.h
++++ b/daemon/trashlib/trashdir.h
+@@ -15,7 +15,17 @@
+ 
+ typedef struct          OPAQUE_TYPE__TrashDir    TrashDir;
+ 
++typedef struct
++{
++  int fd;
++  GHashTable *dirs; /* wd -> borrowed TrashDir, confined to the trash worker */
++} TrashChanges;
++
++void                    trash_changes_drain     (TrashChanges *changes);
++void                    trash_changes_clear     (TrashChanges *changes);
++
+ TrashDir               *trash_dir_new           (TrashRoot  *root,
++                                                 TrashChanges *changes,
+                                                  gboolean    watching,
+                                                  gboolean    is_homedir,
+                                                  const char *mount_point,
+--- a/daemon/trashlib/trashwatcher.c
++++ b/daemon/trashlib/trashwatcher.c
+@@ -30,14 +30,8 @@
+  * filesystem.  It must return one of the WatchType constants above.
+  *
+  *   TRASH_WATCHER_TRUSTED:
+- *
+- *     This is used for filesystems on which notification is supported
+- *     and all file events are reliably reported.  After initialisation
+- *     the trash directories are never manually rescanned since any
+- *     changes are already known to us from the notifications we
+- *     received about them (that's where the "trust" comes in).
+- *
+- *     This should be used for local filesystems such as ext3.
++ *     Local notification is reliable. Synchronous lookups also check
++ *     one-shot invalidations in case the event loop has yet to dispatch.
+  *
+  *   TRASH_WATCHER_WATCH:
+  *
+@@ -139,6 +133,7 @@
+ struct OPAQUE_TYPE__TrashWatcher
+ {
+   TrashRoot *root;
++  TrashChanges changes;
+ 
+   GUnixMountMonitor *mount_monitor;
+   gulong mounts_changed_id;
+@@ -186,11 +181,11 @@
+    */
+ 
+   /* (1) */
+-  mount->dirs[0] = trash_dir_new (watcher->root, watching, FALSE, mountpoint,
++  mount->dirs[0] = trash_dir_new (watcher->root, &watcher->changes, watching, FALSE, mountpoint,
+                                   ".Trash/%d/files", (int) getuid ());
+ 
+   /* (2) */
+-  mount->dirs[1] = trash_dir_new (watcher->root, watching, FALSE, mountpoint,
++  mount->dirs[1] = trash_dir_new (watcher->root, &watcher->changes, watching, FALSE, mountpoint,
+                                   ".Trash-%d/files", (int) getuid ());
+ 
+   g_hash_table_insert (watcher->mounts, g_strdup (mountpoint), mount);
+@@ -391,6 +386,7 @@
+ 
+   watcher = g_slice_new (TrashWatcher);
+   watcher->root = root;
++  watcher->changes = (TrashChanges) { .fd = -1 };
+   watcher->mounts = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, NULL);
+   watcher->watching = FALSE;
+   watcher->update_id = 0;
+@@ -402,7 +398,7 @@
+   homedir_trashdir = g_file_get_child (user_datadir, "Trash/files");
+   homedir_mount = find_mount_entry_for_file (homedir_trashdir);
+   watcher->homedir_type = decide_watch_type (homedir_mount, TRUE);
+-  watcher->homedir_trashdir = trash_dir_new (watcher->root,
++  watcher->homedir_trashdir = trash_dir_new (watcher->root, &watcher->changes,
+                                              FALSE, TRUE,
+                                              g_get_user_data_dir (),
+                                              "Trash/files");
+@@ -422,10 +418,21 @@
+ {
+   g_clear_handle_id (&watcher->update_id, g_source_remove);
+ 
+-  /* We just leak everything here, as this is not normally hit.
+-     This used to be a g_assert_not_reached(), and that got hit when
+-     mounting the trash backend failed due to the trash already being
+-     mounted. */
++  trash_changes_clear (&watcher->changes);
++
++  trash_watcher_unwatch (watcher);
++  GHashTableIter iter;
++  gpointer value;
++  g_hash_table_iter_init (&iter, watcher->mounts);
++  while (g_hash_table_iter_next (&iter, NULL, &value))
++    {
++      trash_mount_free (value);
++      g_hash_table_iter_remove (&iter);
++    }
++  g_hash_table_unref (watcher->mounts);
++  trash_dir_free (watcher->homedir_trashdir);
++  g_object_unref (watcher->mount_monitor);
++  g_slice_free (TrashWatcher, watcher);
+ }
+ 
+ void
+@@ -502,6 +509,7 @@
+   GHashTableIter iter;
+   gpointer value;
+ 
++  trash_changes_drain (&watcher->changes);
+   if (!watcher->watching)
+     trash_watcher_remount_do (watcher);
+   else if (watcher->update_id != 0)
+@@ -510,17 +518,14 @@
+       trash_watcher_remount_timeout (watcher);
+     }
+ 
+-  if (!watcher->watching || watcher->homedir_type != TRASH_WATCHER_TRUSTED)
+-    trash_dir_rescan (watcher->homedir_trashdir);
++  /* A synchronous client can outrun delivery to GFileMonitor. */
++  trash_dir_rescan (watcher->homedir_trashdir);
+ 
+   g_hash_table_iter_init (&iter, watcher->mounts);
+   while (g_hash_table_iter_next (&iter, NULL, &value))
+     {
+       TrashMount *mount = value;
+-      if (!watcher->watching || mount->type != TRASH_WATCHER_TRUSTED)
+-        {
+-          trash_dir_rescan (mount->dirs[0]);
+-          trash_dir_rescan (mount->dirs[1]);
+-        }
+-    }
+-}
++      trash_dir_rescan (mount->dirs[0]);
++      trash_dir_rescan (mount->dirs[1]);
++    }
++}

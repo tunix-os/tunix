@@ -10,13 +10,18 @@ cleanup() {
     fi
     rm -f -- "$runtime/wayland-0" "$runtime/wayland-0.lock"
     # These logs and live instance links belong to this private session.
-    rm -rf -- "$runtime/quickshell"
+    rm -rf -- "$runtime/quickshell" "$runtime/dconf" "$runtime/gvfsd" "$runtime/gvfs-metadata"
     rmdir "$runtime" 2>/dev/null || :
 }
 unset bus_supervisor
 trap cleanup EXIT
+# Establish the login environment before starting the bus. Activated apps
+# and the terminal then inherit the same directories and desktop defaults.
+export XDG_CURRENT_DESKTOP=TVVT XDG_SESSION_TYPE=wayland
+if [ -x /usr/bin/xdg-user-dirs-update ]; then
+    /usr/bin/xdg-user-dirs-update || echo "startwayland: XDG user directories unavailable" >&2
+fi
 if [ -r /usr/libexec/dbus-user-session ]; then
-    export XDG_CURRENT_DESKTOP=TVVT XDG_SESSION_TYPE=wayland
     . /usr/libexec/dbus-user-session
     start_session_bus || echo "startwayland: private D-Bus unavailable, continuing" >&2
 fi

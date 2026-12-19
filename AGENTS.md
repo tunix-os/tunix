@@ -220,8 +220,9 @@ See [guides](docs/index.md). Guide paths are relative to `docs/`.
   `test-tvvt-capture` and `test-tvvt-upgrade TVVT_UPGRADE_FROM=DIR`.
   Cover both IOMMUs, Pixman and EGL. Use `benchmark-tvvt-wc` to measure
   key delivery, visible updates and frame pacing separately.
-- **D-Bus** — `unix-direct.md`, `desktop-bus.md`, `dbus-validation.md`.
-  Run `test-dbus[-uefi]`, `test-dbus-desktop` and `benchmark-dbus`.
+- **D-Bus and GIO** — `unix-direct.md`, `desktop-bus.md`, `dbus-validation.md`,
+  `gvfs.md`. Run `test-dbus[-uefi]`, `test-gvfs[-uefi]`, `test-dbus-desktop`
+  and `benchmark-dbus`.
 - **Qt and Quickshell** — `qt6.md`, `tvvt-shell.md`. Run `test-qt6` and
   `test-quickshell` with `QT6_RENDERER=pixman` and `egl`. Use
   `test-tvvt-native` and `benchmark-tvvt-shell`

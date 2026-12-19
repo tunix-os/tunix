@@ -3,3 +3,5 @@
 0003-eager-module-binding.patch
 0004-unix-credentials.patch
 0005-inotify-overflow.patch
+0006-tunix-event-sources.patch
+0007-desktop-applications.patch

@@ -1,0 +1,136 @@
+--- a/gio/gio-querymodules.c
++++ b/gio/gio-querymodules.c
+@@ -181,9 +181,17 @@
+ 
+   /* Be defensive and ensure we're linked to GObject */
+   g_type_ensure (G_TYPE_OBJECT);
++  /* Keep libgio in the startup closure too. Its permanent GTypes use
++   * DF_1_NODELETE, which Tunix only admits at startup. */
++  g_type_ensure (g_io_module_get_type ());
+ 
+   for (i = 1; i < argc; i++)
+-    query_dir (argv[i]);
++    {
++      /* dlopen accepts explicit absolute paths and system sonames.
++       * Resolve a relative command-line directory against the caller's cwd. */
++      g_autofree char *dir = g_canonicalize_filename (argv[i], NULL);
++      query_dir (dir);
++    }
+ 
+   return 0;
+ }
+--- a/gio/giomodule.c
++++ b/gio/giomodule.c
+@@ -562,9 +562,28 @@
+           if (cache)
+             strv_extension_points = g_hash_table_lookup (cache, name);
+ 
+-	  if (strv_extension_points != NULL &&
+-	      g_stat (path, &statbuf) == 0 &&
+-	      statbuf.st_ctime <= cache_time)
++          gboolean lazy = strv_extension_points != NULL &&
++                          g_stat (path, &statbuf) == 0 &&
++                          statbuf.st_ctime <= cache_time;
++#ifdef __tunix__
++          /* Cross-built modules can ship their own query result. Each
++           * package replaces it with its .so, without executing target
++           * code on the build machine or sharing a writable cache file. */
++          g_auto(GStrv) extensions = NULL;
++          if (!lazy)
++            {
++              g_autofree char *sidecar = g_strconcat (path, ".gio", NULL);
++              g_autofree char *points = NULL;
++              if (g_file_get_contents (sidecar, &points, NULL, NULL) &&
++                  *g_strstrip (points) && !strchr (points, '\n'))
++                {
++                  extensions = g_strsplit (points, ",", -1);
++                  strv_extension_points = extensions;
++                  lazy = TRUE;
++                }
++            }
++#endif
++          if (lazy)
+ 	    {
+ 	      /* Lazy load/init the library when first required */
+ 	      for (i = 0; strv_extension_points[i] != NULL; i++)
+--- a/gio/gunixmounts.c
++++ b/gio/gunixmounts.c
+@@ -556,7 +556,7 @@
+ static const char *
+ get_mtab_monitor_file (void)
+ {
+-  return NULL; /* Use the existing snapshot-change poller. */
++  return NULL; /* No pathname represents a Tunix mount namespace. */
+ }
+ 
+ static GList *
+@@ -2472,6 +2472,18 @@
+ {
+   gboolean has_changed = FALSE;
+ 
++#ifdef __tunix__
++  if (cond & G_IO_IN)
++    {
++      guint64 revision;
++      ssize_t n;
++      do
++        n = read (g_io_channel_unix_get_fd (channel), &revision, sizeof revision);
++      while (n < 0 && errno == EINTR);
++      has_changed = n == sizeof revision;
++    }
++#endif
++
+ #ifdef HAVE_LIBMOUNT
+   if (cond & G_IO_IN)
+     {
+@@ -2541,7 +2553,7 @@
+       mount_poller_time = (guint64) g_get_monotonic_time ();
+       G_UNLOCK (proc_mounts_source);
+ 
+-      g_context_specific_group_emit (&mount_monitor_group, signals[MOUNTPOINTS_CHANGED]);
++      g_context_specific_group_emit (&mount_monitor_group, signals[MOUNTS_CHANGED]);
+     }
+ 
+   return TRUE;
+@@ -2581,7 +2593,7 @@
+       mtab_file_changed_id = 0;
+     }
+ 
+-  g_list_free_full (mount_poller_mounts, (GDestroyNotify) g_unix_mount_entry_free);
++  g_list_free_full (g_steal_pointer (&mount_poller_mounts), (GDestroyNotify) g_unix_mount_entry_free);
+ }
+ 
+ static void
+@@ -2597,6 +2609,32 @@
+ 
+       g_signal_connect (fstab_monitor, "changed", (GCallback)fstab_file_changed, NULL);
+     }
++
++#ifdef __tunix__
++  /* A revision coalesces bursts without copying any mount records.
++   * The watch is tied to the namespace seen when opening it. */
++  const struct tunix_mount_request request = {
++    .version = TU_MOUNT_VERSION, .bytes = sizeof (request),
++    .operation = TU_MOUNT_WATCH, .handle = -1
++  };
++  int fd = tunix_mount_control (&request);
++  if (fd >= 0)
++    {
++      GIOChannel *channel = g_io_channel_unix_new (fd);
++      g_io_channel_set_close_on_unref (channel, TRUE);
++      G_LOCK (proc_mounts_source);
++      proc_mounts_watch_source = g_io_create_watch (channel, G_IO_IN);
++      mount_poller_time = (guint64) g_get_monotonic_time ();
++      g_source_set_callback (proc_mounts_watch_source, G_SOURCE_FUNC (proc_mounts_changed),
++                             NULL, NULL);
++      g_source_attach (proc_mounts_watch_source, g_main_context_get_thread_default ());
++      g_source_unref (proc_mounts_watch_source);
++      G_UNLOCK (proc_mounts_source);
++      g_io_channel_unref (channel);
++      return;
++    }
++  /* Older kernels still support the generic snapshot comparison below. */
++#endif
+ 
+   if (get_mtab_monitor_file () != NULL)
+     {

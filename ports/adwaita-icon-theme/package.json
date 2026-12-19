@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "name": "adwaita-icon-theme",
+  "package_version": "51.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.gnome.org/sources/adwaita-icon-theme/51/adwaita-icon-theme-51.0.tar.xz",
+    "sha256": "ba561cf3c96305a47179fa5605856ad695c9238ea07f7093aebd9ba80c4e323b"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "install",
+    "python3",
+    "gtk-update-icon-cache"
+  ],
+  "build_system": "meson",
+  "runtime_dependencies": [
+    "hicolor-icon-theme"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "--sysconfdir=/etc",
+    "-Dauto_features=disabled"
+  ],
+  "install_commands": [
+    [
+      "gtk-update-icon-cache",
+      "-qtf",
+      "{destdir}/usr/share/icons/Adwaita"
+    ]
+  ]
+}

@@ -5,6 +5,11 @@ can have a persistent Big Terminal behind its windows. Use **Super+Enter**
 to open an independent window. From a foreground text login,
 `startwayland --terminal-only` gives one terminal the entire display.
 
+Use `tvvtt -e PROGRAM [ARG...]` to run a command in its own terminal window.
+The window closes when the command exits. [GIO](gvfs.md) uses this interface
+for desktop entries with `Terminal=true`. Arguments go directly to the program,
+so filenames with spaces or shell metacharacters stay intact.
+
 ## Input and color
 
 | Input | Action |

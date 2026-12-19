@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "name": "desktop-file-utils",
+  "package_version": "0.28",
+  "source": {
+    "kind": "archive",
+    "url": "https://deb.debian.org/debian/pool/main/d/desktop-file-utils/desktop-file-utils_0.28.orig.tar.xz",
+    "sha256": "4401d4e231d842c2de8242395a74a395ca468cd96f5f610d822df33594898a70"
+  },
+  "host_tools": ["meson", "ninja", "pkg-config", "install"],
+  "build_system": "meson",
+  "build_dependencies": ["libglib2.0-dev"],
+  "runtime_dependencies": ["libglib2.0-0t64"],
+  "configure_args": ["--buildtype=release"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/COPYING", "{destdir}/usr/share/licenses/desktop-file-utils/COPYING"]
+  ]
+}

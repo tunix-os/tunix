@@ -12,6 +12,7 @@ struct MountNamespace {
     NamespaceCharge* charge = nullptr;
     thread::RwLock lock;
     MountTopology topology{this};
+    ipc::PollSource changes; ///< One fan-out per namespace. No allocated event queue.
     MountNamespace* previous = nullptr; ///< Ordered registry links under global admission.
     MountNamespace* next = nullptr;
     bool registered = false;

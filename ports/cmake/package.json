@@ -13,7 +13,8 @@
     "libgcc-s1",
     "libm",
     "libcurl4t64",
-    "zlib1g"
+    "zlib1g",
+    "libarchive13t64>=3.8.11"
   ],
   "host_tools": [
     "cmake",
@@ -63,5 +64,5 @@
     "libstdc++-15-dev",
     "libm-dev"
   ],
-  "package_revision": 1
+  "package_revision": 2
 }

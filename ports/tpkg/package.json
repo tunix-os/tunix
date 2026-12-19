@@ -24,7 +24,8 @@
     "libssl3t64>=3.0.0",
     "zlib1g",
     "libcurl4t64>=7.85.0",
-    "ca-certificates"
+    "ca-certificates",
+    "libarchive13t64>=3.8.11"
   ],
-  "package_revision": 3
+  "package_revision": 4
 }

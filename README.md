@@ -21,7 +21,8 @@ sudo apt install build-essential libssl-dev binutils openssl grub-common grub-pc
   grub-efi-amd64-bin ovmf dosfstools mtools e2fsprogs python3 python3-venv \
   python3-mako python3-packaging python3-yaml meson ninja-build bison flex \
   curl xz-utils zstd lzip texinfo pkg-config libglib2.0-dev libpixman-1-dev \
-  libgtk-3-dev gettext gperf sassc cmake libwayland-dev libexpat1-dev libdbus-1-dev
+  libgtk-3-dev gettext gperf sassc cmake libwayland-dev libexpat1-dev libdbus-1-dev \
+  shared-mime-info gtk-update-icon-cache
 git submodule update --init -- busybox qemu
 make qemu-build
 make check-tools
@@ -42,7 +43,8 @@ password at the graphical greeter. TVVT starts with the [Quickshell
 panel](docs/tvvt-shell.md) and a full-screen zsh terminal behind your windows.
 Click the clock to change layouts, manage removable media or open
 **Appearance**. The [desktop buses](docs/desktop-bus.md) provide notifications,
-tray items and media controls. Press **Super+Space**
+tray items and media controls. Try `gio list computer:///` to view drives
+through the [desktop file services](docs/gvfs.md). Press **Super+Space**
 to run a command or **Super+W** for the overview. Run `shutdown` in the guest
 for an orderly power-off. Use `make -j32 demo ROOT_FS=ext2` to exercise the
 legacy format. Changing the default leaves existing installations untouched.

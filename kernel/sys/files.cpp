@@ -2,6 +2,7 @@
 #include <kernel/vfs.hpp>
 #include <kernel/fsnotify.hpp>
 #include <kernel/inotify.hpp>
+#include <kernel/eventfd.hpp>
 #include <kernel/memory.hpp>
 #include <kernel/user_iovecs.hpp>
 #include <kernel/user_buffer.hpp>
@@ -193,6 +194,11 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         vfs::FileSizeLimit limit{file_size_limit(process)};
         return finish(vfs::truncate_path(base, name, b, credentials(process), mounts, limit),
                       limit);
+    }
+    if (operation == TU_EVENTFD || operation == TU_EVENTFD2) {
+        if (a > UINT32_MAX || (operation == TU_EVENTFD2 && b > UINT32_MAX))
+            return -TU_EINVAL;
+        return vfs::eventfd(files, unsigned(a), operation == TU_EVENTFD ? 0 : unsigned(b));
     }
     if (operation == TU_INOTIFY_INIT || operation == TU_INOTIFY_INIT1) {
         if (operation == TU_INOTIFY_INIT1 && a > UINT32_MAX)

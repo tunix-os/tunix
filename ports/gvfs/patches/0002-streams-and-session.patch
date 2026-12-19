@@ -1,0 +1,67 @@
+--- a/daemon/main.c
++++ b/daemon/main.c
+@@ -45,8 +45,12 @@
+ {
+   if (connection == NULL)
+     {
+-      g_printerr ("A connection to the bus can't be made\n");
+-      process_result = 1;
++      /* An established login bus goes away on logout. */
++      if (!already_acquired)
++        {
++          g_printerr ("A connection to the bus can't be made\n");
++          process_result = 1;
++        }
+     }
+   else
+     {
+--- a/daemon/daemon-main.c
++++ b/daemon/daemon-main.c
+@@ -294,8 +294,12 @@
+   
+   if (connection == NULL)
+     {
+-      g_printerr ("A connection to the bus can't be made\n");
+-      process_result = 1;
++      /* An established login bus goes away on logout. */
++      if (!already_acquired)
++        {
++          g_printerr ("A connection to the bus can't be made\n");
++          process_result = 1;
++        }
+     }
+   else
+     {
+--- a/daemon/gvfschannel.c
++++ b/daemon/gvfschannel.c
+@@ -26,6 +26,7 @@
+ #include <unistd.h>
+ #include <errno.h>
+ #include <sys/types.h>
++#include <tunix/socket_pair.h>
+ #include <sys/socket.h>
+ #include <sys/un.h>
+ #include <fcntl.h>
+@@ -197,7 +198,10 @@
+   channel->priv = g_vfs_channel_get_instance_private (channel);
+   channel->priv->remote_fd = -1;
+ 
+-  ret = socketpair (AF_UNIX, SOCK_STREAM, 0, socket_fds);
++  /* This private channel only carries framed bytes. Hand its remote
++   * descriptor to the client without permitting nested SCM_RIGHTS. */
++  ret = socketpair (AF_UNIX, SOCK_STREAM | TU_SOCK_DATA_ONLY | SOCK_CLOEXEC | SOCK_NONBLOCK,
++                    0, socket_fds);
+   if (ret == -1) 
+     g_warning ("Error creating socket pair: %s\n", g_strerror (errno));
+   else
+@@ -206,10 +210,6 @@
+       channel->priv->cancellable = g_cancellable_new ();
+       channel->priv->reply_stream = g_unix_output_stream_new (socket_fds[0], FALSE);
+       channel->priv->remote_fd = socket_fds[1];
+-
+-      /* Set as nonblocking to be sure that _async methods don't block. */
+-      fcntl (socket_fds[0], F_SETFL, O_NONBLOCK);
+-      fcntl (socket_fds[1], F_SETFL, O_NONBLOCK);
+ 
+       start_request_reader (channel);
+     }

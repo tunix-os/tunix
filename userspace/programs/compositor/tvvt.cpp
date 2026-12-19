@@ -136,7 +136,7 @@ public:
     }
     bool desktop_background{}, windowed{}, reload_pending{};
     void reload_appearance();
-    bool start_shell();
+    bool start_child(char* const* command);
     bool resize();
     bool apply_geometry();
     void damage(unsigned x, unsigned y, unsigned w, unsigned h) {
@@ -901,22 +901,25 @@ void Terminal::reload_appearance() {
     full_damage = true;
 }
 
-bool Terminal::start_shell() {
-    const char* program = getenv("SHELL");
-    if (!program || program[0] != '/')
-        program = "/bin/sh";
-    const char* name = strrchr(program, '/') + 1;
-    const size_t length = strlen(name);
-    auto* login = static_cast<char*>(malloc(length + 2));
-    if (!login)
-        return false;
-    login[0] = '-';
-    memcpy(login + 1, name, length + 1);
+bool Terminal::start_child(char* const* command) {
+    const char* shell = getenv("SHELL");
+    char* login = nullptr;
+    if (!command) {
+        if (!shell || shell[0] != '/')
+            shell = "/bin/sh";
+        const char* name = strrchr(shell, '/') + 1;
+        const size_t length = strlen(name);
+        login = static_cast<char*>(malloc(length + 2));
+        if (!login)
+            return false;
+        login[0] = '-';
+        memcpy(login + 1, name, length + 1);
+    }
     const winsize size{static_cast<unsigned short>(screen.height), static_cast<unsigned short>(screen.width),
                        static_cast<unsigned short>(width), static_cast<unsigned short>(height)};
     child = forkpty(&master, nullptr, nullptr, &size);
     if (!child) {
-        // The shell opens its own Wayland connection through the desktop socket.
+        // The child opens its own Wayland connection through the desktop socket.
         close(wl_display_get_fd(display));
         unsetenv("WAYLAND_SOCKET");
         if (!desktop_background && !windowed) {
@@ -925,10 +928,16 @@ bool Terminal::start_shell() {
         }
         if (!setenv("TERM", "xterm-256color", 1) && !setenv("COLORTERM", "truecolor", 1) &&
             !setenv("TERM_PROGRAM", "tvvt", 1)) {
-            char* argv[]{login, nullptr};
-            execv(program, argv);
+            // Desktop entry expansion already produced argv. Never send
+            // a selected filename through shell command parsing.
+            if (command)
+                execvp(command[0], command);
+            else {
+                char* argv[]{login, nullptr};
+                execv(shell, argv);
+            }
         }
-        perror("tvvtt: login shell");
+        perror(command ? command[0] : "tvvtt: login shell");
         _exit(127);
     }
     free(login);
@@ -1207,13 +1216,14 @@ int Terminal::run() {
 
 int main(int argc, char** argv) {
     Terminal terminal;
+    char** command = argc >= 3 && !strcmp(argv[1], "-e") ? argv + 2 : nullptr;
     terminal.desktop_background = argc == 2 && !strcmp(argv[1], "--desktop-background");
-    terminal.windowed = argc == 2 && !strcmp(argv[1], "--window");
+    terminal.windowed = command || (argc == 2 && !strcmp(argv[1], "--window"));
     if (argc != 1 && !terminal.desktop_background && !terminal.windowed) {
-        fputs("usage: tvvtt [--desktop-background | --window]\n", stderr);
+        fputs("usage: tvvtt [--desktop-background | --window | -e PROGRAM [ARG...]]\n", stderr);
         return 2;
     }
-    if (!terminal.start_window() || !terminal.start_shell()) {
+    if (!terminal.start_window() || !terminal.start_child(command)) {
         perror("tvvtt");
         return 1;
     }

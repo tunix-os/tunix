@@ -2022,7 +2022,7 @@ long read(File& file, Transfer& transfer, size_t bytes) {
         return -TU_EISDIR;
     if (bytes > INT64_MAX)
         return -TU_EINVAL;
-    if (!bytes)
+    if (!bytes && !file.operations->read_empty)
         return 0;
     const auto result =
         file.operations->read ? file.operations->read(file, transfer, bytes) : -TU_EINVAL;

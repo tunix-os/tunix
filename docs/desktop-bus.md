@@ -37,6 +37,8 @@ bus address inherited from the running graphical login.
 | `dbus-bin`, `libdbus-1-3`, `libdbus-1-dev` | CLI clients, shared library and build interfaces |
 | `udisks2` | Tunix device bridge, system policy and supervised job |
 | `libudev1`, `libudev-dev` | Direct discovery library and development files |
+| `gvfs`, `gvfs-backends`, `gvfs-tunix-volume-monitor` | [File services](gvfs.md), read-only archives and native volume discovery |
+| `dconf-service`, `dconf-gsettings-backend` | Per-user GSettings changes and notifications |
 
 To build the device bridge from source, install the host GLib development
 tools including `gdbus-codegen`. The generator reads the XML interface on
@@ -152,6 +154,11 @@ properties and signals.
 | Drive, Block, Partition | Inspect geometry, transport, names, IDs, readiness, writability and parent links. |
 | Filesystem | Observe `MountPoints` and request interactive `Mount` (read-only by default, or explicit `ro` / `rw`) and `Unmount`. |
 | `org.tunix.Media1` | Register a desktop agent, receive a confirmation or cancellation and complete a pending request. |
+
+The bridge watches both the device catalog and its mount namespace. A
+command-line mount can change `MountPoints` without a hardware event. The
+native GIO client supplies `tunix.revision` on media requests and
+`tunix.attachment` on unmount. These optional guards reject stale selections.
 
 A request goes to the registering connection or an unambiguous agent for
 the sender's bus-authenticated UID. With several sessions for the same UID,

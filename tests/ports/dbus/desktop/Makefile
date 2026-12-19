@@ -1,4 +1,4 @@
-CPPFLAGS += $(shell $(PKG_CONFIG) --cflags gio-2.0)
+CPPFLAGS += $(shell $(PKG_CONFIG) --cflags gio-unix-2.0)
 LDLIBS += $(shell $(PKG_CONFIG) --libs gio-2.0)
 all: dbus-desktop-probe dbus-media-probe
 dbus-media-probe: media.c

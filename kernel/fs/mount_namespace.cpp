@@ -5,6 +5,7 @@
 #include <kernel/object_index.hpp>
 #include <kernel/owned_array.hpp>
 #include <kernel/tuning.hpp>
+#include <kernel/volume_selector.hpp>
 #include <new>
 
 namespace kernel::vfs {
@@ -283,6 +284,14 @@ const MountTopology& namespace_topology_locked(MountNamespace& space) {
     return space.topology;
 }
 
+uint64_t namespace_revision(const MountNamespace& space) {
+    return space.topology.revision();
+}
+
+ipc::PollSource& namespace_changes(MountNamespace& space) {
+    return space.changes;
+}
+
 uint64_t namespace_identity(const MountNamespace& space) {
     return space.identity;
 }
@@ -476,6 +485,11 @@ long namespace_snapshot(MountNamespace& space, tunix_mount_record* rows, unsigne
         row.namespace_id = namespace_identity(space);
         row.attachment = view->identity;
         row.filesystem = view->backing->device;
+        // The selected generation already supplied this immutable name.
+        // Avoid rejoining every mount with every live partition on each poll.
+        const auto& source = view->backing->storage_observation;
+        if (source.number)
+            storage::volume_name(row.source, source.disk, source.number);
         row.parent = view->covered ? view->covered.view()->identity : 0;
         const Path root(*view, view->root);
         row.options =

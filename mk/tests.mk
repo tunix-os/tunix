@@ -3526,6 +3526,10 @@ tvvt-native-images: check-qemu
 
 # The same event trace runs against Linux and a disposable Tunix disk. The
 # guest also covers delegated paths, pressure, FAT32 unmount and both toolkits.
+.PHONY: test-gvfs-linux
+test-gvfs-linux: $(BUILD_DIR)/tests/eventfd-linux
+	cd "$(BUILD_DIR)/tests" && ./eventfd-linux
+
 INOTIFY_DIR ?= $(BUILD_DIR)/inotify/$(ROOT_FS)
 .PHONY: test-inotify-linux test-inotify test-inotify-uefi benchmark-inotify-linux benchmark-inotify
 test-inotify-linux: $(BUILD_DIR)/tests/inotify-linux
@@ -3534,9 +3538,10 @@ test-inotify-linux: $(BUILD_DIR)/tests/inotify-linux
 benchmark-inotify-linux: $(BUILD_DIR)/tests/inotify-linux-bench
 	cd "$(BUILD_DIR)/tests" && ./inotify-linux-bench
 
+$(BUILD_DIR)/tests/eventfd-linux: tests/gvfs/events.c
 $(BUILD_DIR)/tests/inotify-linux: tests/inotify/probe.c
 $(BUILD_DIR)/tests/inotify-linux-bench: tests/inotify/bench.c
-$(BUILD_DIR)/tests/inotify-linux $(BUILD_DIR)/tests/inotify-linux-bench:
+$(BUILD_DIR)/tests/inotify-linux $(BUILD_DIR)/tests/inotify-linux-bench $(BUILD_DIR)/tests/eventfd-linux:
 	@mkdir -p "$(@D)"
 	$(HOST_CC) -D_GNU_SOURCE -std=gnu11 -O2 -pthread -Wall -Wextra -Werror "$<" -o "$@"
 
@@ -3552,6 +3557,22 @@ test-inotify test-inotify-uefi benchmark-inotify: check-qemu
 	  --root-source "$(INOTIFY_DIR)/root.img" --executables "$(INOTIFY_DIR)/userspace" \
 	  --disk "$(INOTIFY_DIR)/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
 	  --output "$(INOTIFY_DIR)/$@-$(IOMMU_TEST_VENDOR)"
+
+GVFS_DIR ?= $(BUILD_DIR)/gvfs/$(ROOT_FS)
+.PHONY: test-gvfs test-gvfs-uefi benchmark-gvfs
+test-gvfs test-gvfs-uefi benchmark-gvfs: check-qemu
+	+GNU_PRODUCTS="$(or $(GNU_PRODUCTS),$(abspath $(GNU_CROSS_DIR)/products))" $(MAKE) disk disk-uefi root-reset \
+	  BUILD_DIR="$(GVFS_DIR)" ROOT_IMAGE="$(abspath $(GVFS_DIR)/root.img)" \
+	  ROOT_DISK=1 ROOT_TRANSPORT=ahci ROOT_SIZE_MB=768 ROOT_LOGIN_POLICY=autologin ROOT_BOOT_TEST=1 \
+	  BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0 LTO_DEFAULT=1 PORTS=gvfs-probe
+	$(PYTHON) tests/gvfs_elf_test.py "$(GVFS_DIR)/ports-root"
+	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --sdk-smoke \
+	  --native-product gvfs --vendor "$(IOMMU_TEST_VENDOR)" --memory-mib 8192 \
+	  $(if $(filter benchmark-gvfs,$@),--sdk-benchmark --one-disk --vcpu-pins "$(SERVICE_BENCH_VCPU_CPUS)" --helper-cpus "$(SERVICE_BENCH_HELPER_CPUS)") \
+	  $(if $(filter %-uefi,$@),--uefi) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
+	  --root-source "$(GVFS_DIR)/root.img" --executables "$(GVFS_DIR)/userspace" \
+	  --disk "$(GVFS_DIR)/images/tunix$(if $(filter %-uefi,$@),-uefi).img" \
+	  --output "$(GVFS_DIR)/$@-$(IOMMU_TEST_VENDOR)"
 
 # Installed Qt applications run only in the guest, never as host probes.
 QT6_RENDERER ?= egl
@@ -3581,7 +3602,8 @@ test-tvvt-hotplug:
 test-tvvt-guard:
 	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=none TVVT_NATIVE_LOGIN=demo TVVT_GUARD_TEST=1 LTO_DEFAULT=1
 
-.PHONY: test-dbus-desktop
+.PHONY: test-dbus-desktop test-gvfs-desktop
+test-gvfs-desktop: test-dbus-desktop
 test-dbus-desktop:
 	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell TVVT_BUS=1 \
 	  TVVT_NATIVE_EXTRA_PORTS="dbus-desktop-probe $(TVVT_NATIVE_EXTRA_PORTS)"

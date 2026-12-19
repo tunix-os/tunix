@@ -1,6 +1,7 @@
 #include <kernel/fsnotify.hpp>
 #include <kernel/vfs_topology.hpp>
 #include <kernel/debug.hpp>
+#include <kernel/mount_namespace.hpp>
 
 namespace kernel::vfs {
 void release_publication(MountView* view) {
@@ -33,10 +34,20 @@ bool MountTopology::can_advance(unsigned changes) const {
     return changes <= UINT64_MAX - revision_;
 }
 
+void MountTopology::advance() {
+    // Single writer under the topology lease. Pollers can only see a revision,
+    // never intermediate rows of a multi-namespace propagation transaction.
+    __atomic_store_n(&revision_, revision_ + 1, __ATOMIC_RELEASE);
+#if !__STDC_HOSTED__
+    if (owner_)
+        namespace_changes(*owner_).notify();
+#endif
+}
+
 long MountTopology::touch() {
     if (!can_advance(1))
         return -TU_ENOSPC;
-    ++revision_;
+    advance();
     return 0;
 }
 
@@ -50,7 +61,7 @@ MountView* MountTopology::drain() {
         removed->retirement_next = retired;
         retired = removed;
     }
-    revision_ = UINT64_MAX;
+    __atomic_store_n(&revision_, UINT64_MAX, __ATOMIC_RELEASE);
     return retired;
 }
 
@@ -134,7 +145,7 @@ long MountTopology::insert(MountView& view) {
     if (auto notify = view.backing->publication_changed)
         notify(*view.backing);
     ++count_;
-    ++revision_;
+    advance();
     return 0;
 }
 
@@ -168,7 +179,7 @@ long MountTopology::remove(MountView& view, MountView*& retired, bool final_reti
         debug::panic("vfs", "missing mount index membership");
     --count_;
     if (revision_ != UINT64_MAX)
-        ++revision_;
+        advance();
     --view.backing->published_views;
 #if !__STDC_HOSTED__
     // Cloned mount namespaces and bind-equivalent views share inode marks.

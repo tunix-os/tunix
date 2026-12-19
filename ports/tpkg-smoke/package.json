@@ -25,7 +25,8 @@
     "tpkg>=0.1.0",
     "libssl3t64",
     "zlib1g",
-    "libcurl4t64"
+    "libcurl4t64",
+    "libarchive13t64>=3.8.11"
   ],
-  "package_revision": 1
+  "package_revision": 2
 }

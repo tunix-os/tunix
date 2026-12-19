@@ -8,7 +8,7 @@
 // Success requires a matching, restricted attachment in our own namespace.
 typedef struct {
     GDBusMethodInvocation *call;
-    guint64 id, serial, attachment;
+    guint64 id, serial, attachment, revision;
     guint uid, timeout, watch;
     gboolean writable, unmount;
 } Request;
@@ -87,6 +87,7 @@ void media_removed(guint64 id) {
 static GArray *inspect(Request *r) {
     Record part;
     if (tunix_device_lookup(r->id, &part) || part.kind != TU_DEV_PARTITION ||
+        (r->revision && part.revision != r->revision) ||
         part.transport != TU_DISK_USB || !(part.flags & TU_DEV_F_READY) ||
         (part.flags & (TU_DEV_F_FAULT | TU_DEV_F_BUSY | TU_DEV_F_REMOVING)) ||
         !*filesystem(&part) || (r->writable && !(part.flags & TU_DEV_F_WRITABLE)))
@@ -116,7 +117,14 @@ static gboolean confirm(Agent *a, Request *r) {
             fail(r->call, FAILURE "NotMountedByUser", "Expected one personal mount");
             return FALSE;
         }
-        r->attachment = g_array_index(state, Mount, 0).attachment;
+        // Ordinary UDisks clients select today's attachment. A native GMount
+        // supplies its observed ID so a stale view cannot detach a remount.
+        guint64 current = g_array_index(state, Mount, 0).attachment;
+        if (r->attachment && r->attachment != current) {
+            fail(r->call, FAILURE "Stale", "Attachment was replaced");
+            return FALSE;
+        }
+        r->attachment = current;
     } else if (state->len) {
         fail(r->call, FAILURE "AlreadyMounted", "The volume is already in use");
         return FALSE;
@@ -231,11 +239,14 @@ static void identity(GObject *source, GAsyncResult *result, gpointer data) {
     dispose(r);
 }
 
-static gboolean route(GDBusMethodInvocation *call, guint64 id, gboolean unmount, gboolean write) {
+static gboolean route(GDBusMethodInvocation *call, guint64 id, gboolean unmount, gboolean write,
+                      guint64 revision, guint64 attachment) {
     Request *r = g_new0(Request, 1);
     r->id = id;
     r->unmount = unmount;
     r->writable = write;
+    r->revision = revision;
+    r->attachment = attachment;
     r->call = g_object_ref(call);
     g_dbus_connection_call(g_dbus_method_invocation_get_connection(call), "org.freedesktop.DBus",
                            "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixUser",
@@ -247,7 +258,7 @@ static gboolean route(GDBusMethodInvocation *call, guint64 id, gboolean unmount,
 static gboolean registration(TuMedia *media, GDBusMethodInvocation *call, gpointer data) {
     (void)media;
     (void)data;
-    return route(call, 0, FALSE, FALSE);
+    return route(call, 0, FALSE, FALSE, 0, 0);
 }
 
 static gboolean request(TuFilesystem *fs, GDBusMethodInvocation *call, GVariant *options,
@@ -256,6 +267,7 @@ static gboolean request(TuFilesystem *fs, GDBusMethodInvocation *call, GVariant 
     const guint64 id = (guintptr)data;
     const gboolean unmount = !strcmp(g_dbus_method_invocation_get_method_name(call), "Unmount");
     gboolean write = FALSE, mode = FALSE;
+    guint64 revision = 0, attachment = 0;
     // No opaque option passthrough to the native mount API.
     GVariantIter it;
     g_variant_iter_init(&it, options);
@@ -272,13 +284,23 @@ static gboolean request(TuFilesystem *fs, GDBusMethodInvocation *call, GVariant 
             mode = TRUE;
             valid = write || !strcmp(arg, "ro") || !*arg;
         }
+        if (!revision && !strcmp(key, "tunix.revision") &&
+            g_variant_is_of_type(value, G_VARIANT_TYPE_UINT64)) {
+            revision = g_variant_get_uint64(value);
+            valid = revision != 0;
+        }
+        if (unmount && !attachment && !strcmp(key, "tunix.attachment") &&
+            g_variant_is_of_type(value, G_VARIANT_TYPE_UINT64)) {
+            attachment = g_variant_get_uint64(value);
+            valid = attachment != 0;
+        }
         g_variant_unref(value);
         if (!valid) {
             fail(call, FAILURE "NotSupported", "Interactive approval and ro or rw required");
             return TRUE;
         }
     }
-    return route(call, id, unmount, write);
+    return route(call, id, unmount, write, revision, attachment);
 }
 
 void media_init(TuMedia *media) {

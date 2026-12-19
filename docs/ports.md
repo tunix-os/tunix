@@ -353,6 +353,12 @@ desktop includes `tunix-compositor` (`twc` and `tvvtt`), `tunix-desktop`
 adds an accelerated example for the native Mesa Wayland platform.
 See the [Wayland implementation and commands](graphics-render-plan.md#wayland-software-window-implementation).
 
+The [desktop file services](gvfs.md) include GLib, GVfs, dconf, XDG directories,
+desktop-file-utils, MIME data and Adwaita icons. Building from source needs
+host `gdbus-codegen`, `glib-mkenums`, `glib-compile-schemas`, `msgfmt`,
+`update-mime-database` and `gtk-update-icon-cache`. Target GIO module
+declarations are checked in a running guest.
+
 The alternative `waybar` package brings in GTK 3, gtkmm, and gtk-layer-shell. A fresh source
 build also needs host `gperf`, `sassc`, `msgfmt`, `glib-compile-resources`,
 `glib-mkenums`, and `glib-genmarshal` on PATH. Tunix packages reuse the usual

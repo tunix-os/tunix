@@ -44,18 +44,18 @@ void unselect(uint64_t id) {
     registry.unselect(id);
 }
 
-void filesystem(uint64_t id, unsigned type, uint64_t device) {
+MountedPartition filesystem(uint64_t id, unsigned type, uint64_t device) {
     if (!id)
-        return;
+        return {};
     LockedIrq guard(lock);
-    registry.filesystem(id, type, device);
+    return registry.filesystem(id, type, device);
 }
 
-void mounted(uint64_t id, bool attached, bool root) {
-    if (!id)
+void mounted(MountedPartition source, bool attached, bool root) {
+    if (!source.observation)
         return;
     LockedIrq guard(lock);
-    registry.mounted(id, attached, root);
+    registry.mounted(source.observation, attached, root);
 }
 
 void failed(uint64_t lease) {

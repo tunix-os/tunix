@@ -533,7 +533,10 @@ development outputs below.
 | bison, flex | `bison`, `flex` | | `libbison-dev`, `libfl-dev` |
 | util-linux | `util-linux` | | `libblkid-dev`, `libfdisk-dev`, `libsmartcols-dev`, `uuid-dev` |
 | gmp, mpfr, mpc | | | `libgmp-dev`, `libmpfr-dev`, `libmpc-dev` |
-| libarchive, libsolv, libxcrypt | | | `libarchive-dev`, `libsolv-dev`, `libcrypt-dev` |
+| libarchive | | `libarchive13t64` | `libarchive-dev` |
+| libsolv, libxcrypt | | | `libsolv-dev`, `libcrypt-dev` |
+| GLib | `gio`, `gsettings` in runtime | `libglib2.0-0t64` | `libglib2.0-dev` |
+| dconf | `dconf-cli`, `dconf-service` | `libdconf1`, `dconf-gsettings-backend` | `libdconf-dev` |
 | sqlite | `sqlite3` | | `libsqlite3-dev` |
 
 The wide ncurses runtime also carries Tunix's existing `libtinfow` ABI. The

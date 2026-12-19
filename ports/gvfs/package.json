@@ -1,0 +1,133 @@
+{
+  "version": 1,
+  "name": "gvfs",
+  "package_version": "1.62.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.gnome.org/sources/gvfs/1.62/gvfs-1.62.0.tar.xz",
+    "sha256": "dd8e6c255fd3bed5eeb190b59027c88b38e63c1be0932ddce9cfeb48f3c43d0f"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "install",
+    "python3",
+    "patch",
+    "gdbus-codegen",
+    "glib-mkenums",
+    "msgfmt"
+  ],
+  "build_system": "meson",
+  "build_dependencies": [
+    "libglib2.0-dev",
+    "gsettings-desktop-schemas-dev",
+    "libarchive-dev",
+    "libintl-dev"
+  ],
+  "runtime_dependencies": [
+    "gvfs-daemons=1.62.0",
+    "gvfs-libs=1.62.0",
+    "libglib2.0-0t64>=0:2.86.4-3",
+    "libintl8"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "--sysconfdir=/etc",
+    "-Dauto_features=disabled",
+    "-Dsystemduserunitdir=no",
+    "-Dtmpfilesdir=no",
+    "-Darchive=true",
+    "-Dadmin=false",
+    "-Dafc=false",
+    "-Dcdda=false",
+    "-Ddnssd=false",
+    "-Dgoa=false",
+    "-Dgphoto2=false",
+    "-Dhttp=false",
+    "-Dmtp=false",
+    "-Dnfs=false",
+    "-Donedrive=false",
+    "-Dsftp=false",
+    "-Dsmb=false",
+    "-Dudisks2=false",
+    "-Dwsdd=false",
+    "-Dbluray=false",
+    "-Dfuse=false",
+    "-Dgcr=false",
+    "-Dgcrypt=false",
+    "-Dgudev=false",
+    "-Dkeyring=false",
+    "-Dlogind=false",
+    "-Dlibusb=false"
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/gvfs/COPYING"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/libgvfsdbus.so.gio",
+      "{destdir}/usr/lib/gio/modules/libgvfsdbus.so.gio"
+    ]
+  ],
+  "subpackages": {
+    "gvfs-common": {
+      "runtime_dependencies": [
+        "gsettings-desktop-schemas",
+        "shared-mime-info"
+      ],
+      "paths": [
+        "usr/share/locale",
+        "usr/share/glib-2.0",
+        "usr/share/licenses"
+      ]
+    },
+    "gvfs-libs": {
+      "runtime_dependencies": [
+        "libglib2.0-0t64>=0:2.86.4-3",
+        "gvfs-common=1.62.0",
+        "libintl8"
+      ],
+      "paths": [
+        "usr/lib/libgvfscommon.so",
+        "usr/lib/libgvfsdaemon.so"
+      ]
+    },
+    "gvfs-daemons": {
+      "runtime_dependencies": [
+        "libglib2.0-0t64>=0:2.86.4-3",
+        "gvfs-libs=1.62.0",
+        "dbus-user-session",
+        "gvfs-tunix-volume-monitor",
+        "libintl8"
+      ],
+      "paths": [
+        "usr/libexec/gvfsd",
+        "usr/libexec/gvfsd-metadata",
+        "usr/libexec/gvfsd-computer",
+        "usr/libexec/gvfsd-trash",
+        "usr/libexec/gvfsd-recent",
+        "usr/share/dbus-1",
+        "usr/share/gvfs/mounts/computer.mount",
+        "usr/share/gvfs/mounts/trash.mount",
+        "usr/share/gvfs/mounts/recent.mount"
+      ]
+    },
+    "gvfs-backends": {
+      "runtime_dependencies": [
+        "gvfs=1.62.0",
+        "libarchive13t64>=3.8.11",
+        "libintl8"
+      ],
+      "paths": [
+        "usr/libexec/gvfsd-archive",
+        "usr/share/gvfs/mounts/archive.mount"
+      ]
+    }
+  }
+}

@@ -130,10 +130,26 @@ physical IO. Dirty/unsupported filesystems are refused rather than repaired.
 
 SNAPSHOT returns a readonly, mandatory-CLOEXEC FD containing fixed
 `tunix_mount_record` rows for the calling namespace. Attachment identity, target,
-filesystem and policies are captured coherently. Source names are separately
-sampled advisory catalog observations; absent source metadata falls back to the
-backend name. Rows retain no live attachment pins and cannot make unmount busy.
+filesystem and policies are captured coherently. A partition-backed row names
+the disk and partition selected at admission. Other rows use their backend
+name. Rows retain no live attachment pins and cannot make unmount busy.
 CHECK validates an existing attachment's source/type and a selected policy mask.
+
+### Observing topology changes
+
+1. Open `TU_MOUNT_WATCH` with `handle=-1` **before** reading the initial
+   `TU_MOUNT_SNAPSHOT`. The nonblocking descriptor retains that namespace
+   and grants no mount or namespace-entry rights.
+2. On `POLLIN`, read one `uint64_t` revision. A successful read acknowledges
+   all changes through that revision. Duplicates share a cursor. An empty
+   cursor returns `EAGAIN` and failed copyout leaves the change pending.
+3. Read a fresh snapshot. Changes racing this step leave the watch readable.
+   Reopen after switching namespaces. The watch closes on exec.
+
+[GIO volume discovery](gvfs.md) uses this sequence alongside the device
+catalog. It does not need a periodic scan of every partition.
+
+### Detaching a filesystem
 
 Normal unmount rejects open paths, cwd, images, nested mounts and concurrent
 walks in each affected propagated attachment. Final backing admission also

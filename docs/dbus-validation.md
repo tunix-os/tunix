@@ -20,6 +20,10 @@ measurement host during a run.
 | `test-dbus-desktop TVVT_NATIVE_RENDERER=pixman IOMMU_TEST_VENDOR=amd` | Private login bus, Quickshell applets and USB media in a full TVVT session |
 | `test-dbus-desktop TVVT_NATIVE_RENDERER=egl IOMMU_TEST_VENDOR=intel` | Same test on the accelerated renderer and a different IOMMU |
 | `benchmark-dbus` | A fresh private bus for each transport. Set `DBUS_REVERSE=1` to swap run order. |
+| `test-gvfs-linux` | Run the event counter fixture on the Linux host |
+| `test-gvfs` and `test-gvfs-uefi` | GIO, XDG state, virtual locations, service recovery and removable storage |
+| `test-gvfs-desktop` | Same ordinary-user TVVT test as `test-dbus-desktop`, including direct GIO volume operations |
+| `benchmark-gvfs` | GMainContext, settings, storage discovery, directory scans and archive indexes |
 
 The D-Bus targets also inspect the staged ELF files before boot. They
 check shadow stack markings, segment permissions and relocation hardening.
@@ -253,3 +257,64 @@ notification and tray names. The system bus and the login bus were separate.
    identities were present, and the session services remained registered.
 4. Shut down normally. QEMU reported ACPI shutdown. The read-only host check
    `python3 tools/root_image.py check --image PATH` confirmed a clean root.
+
+## Desktop file services
+
+The [GIO and GVfs](gvfs.md) suite checks 22 target ELF images, then runs
+the applications and activated daemons in a production guest. It passed on
+BIOS with AMD-Vi and ext4, and on UEFI with VT-d and both ext4 and ext2.
+The second drive holds a disposable FAT32 partition. Host checks run after
+the guest powers off.
+
+| Scenario | Required result |
+| --- | --- |
+| Missing session bus | Local GIO works without a broker |
+| Restart the login bus | The configured folder, file association, settings and annotations persist |
+| Kill the GVfs manager and metadata writer | Fresh clients can browse and read the last acknowledged note, then update it |
+| Same-timestamp trash and restore | Both subscribers receive events. Cancelling one leaves the other live. Restored bytes match. |
+| Remount or replace | A note follows its FAT32 volume. A replaced archive at the same path cannot serve the old index. |
+| Graphical login | A terminal handler preserves literal filenames. The USB tests exercise cancellation, confirmation, busy mounts and stale handles. |
+
+### Measurements
+
+Run each placement separately and retain the output directory between runs.
+The target records the timing rows, actual CPU placement, QEMU command,
+serial log and filesystem check under `GVFS_DIR/benchmark-gvfs-VENDOR/`.
+
+```sh
+make -j32 benchmark-gvfs BUILD_DIR=build/gv-perf ROOT_FS=ext4 \
+    IOMMU_TEST_VENDOR=amd SERVICE_BENCH_VCPU_CPUS=1,2 \
+    SERVICE_BENCH_HELPER_CPUS=0,8,16,24
+```
+
+The Ryzen 9950X host ran one KVM guest at a time with two vCPUs, 8 GiB,
+LTO, native MWAITX and an AHCI root. The same-LLC column gives the median
+of three boots on CPUs 1 and 2. CPUs 1 and 9 provided one split-LLC check.
+
+| Workload | Same LLC | Split LLC |
+| --- | ---: | ---: |
+| Cross-thread main-context dispatch, median of 1,000 | 11.06 µs | 10.66 µs |
+| Cross-thread dispatch, p99 | 12.96 µs | 13.33 µs |
+| First monitor and volume query, one volume | 1.46 ms | 1.76 ms |
+| Cached volume query, mean of 10,000 | 78 ns | 78 ns |
+| GSettings enum read, mean of 10,000 | 1.01 µs | 1.01 µs |
+| Names, types and sizes of 1,024 local files, local GIO / GVfs session | 5.53 / 5.62 ms | 5.66 / 5.94 ms |
+| Also icons, content types and metadata, local GIO / GVfs session | 9.71 / 9.55 ms | 10.07 / 10.06 ms |
+
+Each listing result is the median of nine warm scans. Fresh processes
+alternate `GLocalVfs` and `GDaemonVfs` and verify the selected implementation.
+Startup and warm-up are excluded. Both use native files. On a fresh account,
+remembering an absent metadata store for one enumeration cut the same-LLC
+detailed scan from 11.74 to 9.55 ms. These figures do not measure a populated
+metadata journal or a file manager drawing thumbnails.
+
+| Flat tar entries | Original mount | Indexed mount | Listing after indexed mount |
+| ---: | ---: | ---: | ---: |
+| 512 | 26.03 ms | 22.38 ms | 8.63 ms |
+| 2,048 | 38.01 ms | 28.92 ms | 25.39 ms |
+| 8,192 | 318.60 ms | 67.31 ms | 90.43 ms |
+
+Mount time includes starting `gio mount`, activating the backend, parsing the
+tar and building the directory tree. A per-directory name index replaces
+repeated sibling scans. Listing still transfers each entry to the client.
+The archive data was freshly generated in the guest and could be cached.

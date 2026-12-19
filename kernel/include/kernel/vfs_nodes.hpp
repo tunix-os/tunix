@@ -1,4 +1,5 @@
 #pragma once
+#include <kernel/mounted_partition.hpp>
 #include <kernel/vfs_path.hpp>
 #include <kernel/object_index.hpp>
 #include <stddef.h>
@@ -51,7 +52,7 @@ struct Mount {
     void (*destroy)(Mount*) = nullptr;
     bool attached = true; ///< Topology-protected; detached roots cannot escape via covered.
     bool read_only = true;
-    uint64_t storage_observation = 0; ///< Copied partition identity; never disk authority.
+    block::MountedPartition storage_observation{};
     Mount* legacy_next = nullptr;     ///< Borrowed legacy publication registry; ancestry protected.
     bool nosuid = true; ///< Privileged exec needs explicit mount policy, never stored bits alone.
     MountAncestry* ancestry = nullptr; ///< Lazily published before the first scoped view.

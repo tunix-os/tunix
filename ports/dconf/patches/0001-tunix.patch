@@ -1,0 +1,70 @@
+--- a/meson.build
++++ b/meson.build
+@@ -45,22 +45,9 @@
+ gio_unix_dep = dependency('gio-unix-2.0', version: gio_req_version)
+ glib_dep = dependency('glib-2.0', version: '>= 2.76')
+ 
+-gio_module_dir = gio_dep.get_variable(pkgconfig: 'giomoduledir', pkgconfig_define: ['libdir', dconf_libdir])
+-dbus_session_service_dir = dependency('dbus-1').get_variable(pkgconfig: 'session_bus_services_dir', pkgconfig_define: ['datadir', dconf_datadir])
+-
+-systemd_userunitdir = get_option('systemduserunitdir')
+-
+-if systemd_userunitdir == ''
+-  systemd_dep = dependency('systemd', required: false)
+-
+-  if systemd_dep.found()
+-    systemd_userunitdir = systemd_dep.get_variable(pkgconfig: 'systemduserunitdir', pkgconfig_define: ['prefix', dconf_prefix])
+-  else
+-    # Fall back to the upstream default.
+-    # Note that this is always 'lib', even if libdir is something else
+-    systemd_userunitdir = join_paths(dconf_prefix, 'lib', 'systemd', 'user')
+-  endif
+-endif
++# Use target paths even when pkg-config prefixes all variables with a sysroot.
++gio_module_dir = dconf_libdir / 'gio/modules'
++dbus_session_service_dir = dconf_datadir / 'dbus-1/services'
+ 
+ bash = find_program('bash', required : false)
+ have_bash = bash.found() # For completion scripts
+@@ -93,6 +80,7 @@
+ top_inc = include_directories('.')
+ 
+ subdir('shm')
++subproject('gvdb', default_options: ['tests=false'])
+ subdir('gvdb')
+ subdir('common')
+ subdir('engine')
+@@ -102,7 +90,7 @@
+ subdir('client')
+ subdir('bin')
+ subdir('docs')
+-subdir('tests')
++
+ 
+ gnome.post_install(
+   gio_querymodules: gio_module_dir,
+--- a/service/ca.desrt.dconf.service.in
++++ b/service/ca.desrt.dconf.service.in
+@@ -1,4 +1,3 @@
+ [D-BUS Service]
+ Name=ca.desrt.dconf
+ Exec=@libexecdir@/dconf-service
+-SystemdService=dconf.service
+--- a/service/meson.build
++++ b/service/meson.build
+@@ -8,15 +8,6 @@
+   output: service,
+   configuration: service_conf,
+   install_dir: dbus_session_service_dir,
+-)
+-
+-systemd_service = 'dconf.service'
+-
+-configure_file(
+-  input: systemd_service + '.in',
+-  output: systemd_service,
+-  configuration: service_conf,
+-  install_dir: systemd_userunitdir,
+ )
+ 
+ lib_sources = [

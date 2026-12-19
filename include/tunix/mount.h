@@ -35,7 +35,14 @@ enum {
      * physical compositor. Only handle is supplied. The kernel derives the
      * source, type, restrictions and path under `/run/media/UID/PARTITION_ID`.
      * A successful return is zero. Never replay on an uncertain outcome. */
-    TU_MOUNT_MEDIA = 12
+    TU_MOUNT_MEDIA = 12,
+    /** Observe the caller's current mount namespace. Returns a nonblocking,
+     * close-on-exec descriptor with no authority to change or enter the
+     * namespace. Use handle=-1. Open before taking the initial SNAPSHOT.
+     * POLLIN means the topology changed. Read a uint64_t revision to
+     * acknowledge all changes through that revision, then refresh SNAPSHOT.
+     * EAGAIN means there is nothing to acknowledge. Duplicates share a cursor. */
+    TU_MOUNT_WATCH = 13
 };
 
 enum {
@@ -100,7 +107,7 @@ struct tunix_mount_request {
 static_assert(sizeof(tunix_mount_record) == 1208 && sizeof(tunix_mount_request) == 1200);
 extern "C" {
 #endif
-/** Returns a new FD for opens, narrowing and snapshots, zero for edits/CHECK; -1 and errno
+/** Returns a new FD for opens, narrowing, snapshots and watches, zero for edits/CHECK; -1 and errno
  * on failure. No checked-copy output occurs after a mount edit commits. */
 int tunix_mount_control(const struct tunix_mount_request*);
 #ifdef __cplusplus

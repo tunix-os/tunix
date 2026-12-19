@@ -38,7 +38,8 @@ int main() {
     assert(!registry.select(lease, forged));
     assert(registry.select(lease, table.entries[0]) == first);
     assert(!registry.mounted(first, true, true)); // No filesystem association yet.
-    assert(registry.filesystem(first, TU_FS_EXT2, 0x20000));
+    const auto source = registry.filesystem(first, TU_FS_EXT2, 0x20000);
+    assert(source.observation == first && source.disk == 0 && source.number == 1);
     assert(registry.mounted(first, true, true));
     q = {};
     q.kind = TU_HARDWARE_PARTITION;
@@ -54,6 +55,7 @@ int main() {
            q.records.partitions[0].flags == (TU_PART_SELECTED | TU_PART_FAILED));
     assert(withdraw(lease) && !withdraw(lease));
     assert(!registry.mounted(first, true, false));
+    assert(!registry.filesystem(first, TU_FS_EXT4, 0x30000).observation);
     q = {};
     q.kind = TU_HARDWARE_BLOCK_MEDIA;
     assert(!registry.query(q, 2) && !q.records.media[0].flags);

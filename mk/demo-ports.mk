@@ -8,6 +8,8 @@ DEMO_PORTS += autoconf automake bison libbison-dev flex libfl-dev libtool libltd
 DEMO_PORTS += libgmp-dev libarchive-dev libsolv-dev libmpc-dev libmpfr-dev sqlite3 libsqlite3-dev zstd libcrypt-dev
 DEMO_PORTS += inotify-tools libinotifytools0-dev
 DEMO_PORTS += chocolate-doom dbus dbus-user-session libdbus-1-dev udisks2 libudev-dev
+DEMO_PORTS += xdg-user-dirs desktop-file-utils shared-mime-info adwaita-icon-theme gsettings-desktop-schemas-dev
+DEMO_PORTS += libdconf-dev dconf-cli dconf-gsettings-backend gvfs gvfs-backends gvfs-tunix-volume-monitor
 # Repackage saved guest-built tools when the demo uses a different LTO profile.
 export GNU_NATIVE_BUILD ?= $(abspath build)
 DEMO_PREBUILTS ?= $(or $(XDG_DATA_HOME),$(HOME)/.local/share)/tunix/prebuilts/demo

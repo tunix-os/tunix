@@ -13,6 +13,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/inotify.h>
+#include <sys/eventfd.h>
 #include <tunix/file_attributes.h>
 #include <tunix/login.h>
 #include <tunix/sysctl.h>
@@ -1183,6 +1184,18 @@ int fallocate(int fd, int mode, off_t offset, off_t length) {
 
 int posix_fallocate(int fd, off_t offset, off_t length) {
     return -int(tunix_syscall6(TU_FALLOCATE, fd, offset, length, 0, 0, 0));
+}
+
+int eventfd(unsigned int initial, int flags) {
+    return call(TU_EVENTFD2, initial, unsigned(flags));
+}
+
+int eventfd_read(int fd, eventfd_t* value) {
+    return read(fd, value, sizeof(*value)) == sizeof(*value) ? 0 : -1;
+}
+
+int eventfd_write(int fd, eventfd_t value) {
+    return write(fd, &value, sizeof(value)) == sizeof(value) ? 0 : -1;
 }
 
 static_assert(sizeof(inotify_event) == sizeof(tunix_inotify_event));

@@ -91,9 +91,8 @@ long ReadOnlyView::open_partition(const block::Device& device, unsigned number) 
     return error;
 }
 
-uint64_t ReadOnlyView::describe_filesystem(unsigned type, uint64_t device) {
-    block::observation::filesystem(selected_observation_, type, device);
-    return selected_observation_;
+block::MountedPartition ReadOnlyView::describe_filesystem(unsigned type, uint64_t device) {
+    return block::observation::filesystem(selected_observation_, type, device);
 }
 
 Error ReadOnlyView::discover(Workspace& scratch, Catalog& output) {
@@ -221,9 +220,8 @@ Error WritableView::discover(Workspace& scratch, Catalog& output) {
     return error;
 }
 
-uint64_t WritableView::describe_filesystem(unsigned type, uint64_t mount_device) {
-    block::observation::filesystem(selected_observation_, type, mount_device);
-    return selected_observation_;
+block::MountedPartition WritableView::describe_filesystem(unsigned type, uint64_t mount_device) {
+    return block::observation::filesystem(selected_observation_, type, mount_device);
 }
 
 long WritableView::select(const Entry& entry) {

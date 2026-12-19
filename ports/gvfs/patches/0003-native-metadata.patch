@@ -1,0 +1,321 @@
+--- a/client/gdaemonvfs.c
++++ b/client/gdaemonvfs.c
+@@ -1095,7 +1095,7 @@
+ 
+   if (*extra_data == NULL)
+     {
+-      *extra_data = meta_lookup_cache_new ();
++      *extra_data = meta_lookup_cache_new_for_listing ();
+       *extra_data_free = (GDestroyNotify)meta_lookup_cache_free;
+     }
+   cache = (MetaLookupCache *)*extra_data;
+@@ -1354,18 +1354,15 @@
+ 					&tree_path);
+   if (tree)
+     {
+-      proxy = meta_tree_get_metadata_proxy ();
+-      if (proxy)
++      if (meta_tree_has_subtree (tree, tree_path))
+         {
+-          metatreefile = meta_tree_get_filename (tree);
+-          gvfs_metadata_call_remove (proxy,
+-                                     metatreefile,
+-                                     tree_path,
+-                                     NULL,
+-                                     NULL,
+-                                     NULL);
++          proxy = meta_tree_get_metadata_proxy ();
++          if (proxy)
++            {
++              metatreefile = meta_tree_get_filename (tree);
++              gvfs_metadata_call_remove_sync (proxy, metatreefile, tree_path, NULL, NULL);
++            }
+         }
+-      
+       meta_tree_unref (tree);
+       g_free (tree_path);
+     }
+@@ -1395,19 +1392,18 @@
+ 					 0,
+ 					 FALSE,
+ 					 &tree_path2);
+-  if (tree1 && tree2 && tree1 == tree2)
++  if (tree1 && tree1 == tree2 &&
++      (meta_tree_has_subtree (tree1, tree_path1) ||
++       meta_tree_has_subtree (tree2, tree_path2)))
+     {
+       proxy = meta_tree_get_metadata_proxy ();
+       if (proxy)
+         {
++          /* Do not let a later restore overtake the move to Trash.
++           * The filesystem mutation has committed and is never replayed. */
+           metatreefile = meta_tree_get_filename (tree1);
+-          gvfs_metadata_call_move (proxy,
+-                                   metatreefile,
+-                                   tree_path1,
+-                                   tree_path2,
+-                                   NULL,
+-                                   NULL,
+-                                   NULL);
++          gvfs_metadata_call_move_sync (proxy, metatreefile, tree_path1, tree_path2,
++                                        NULL, NULL);
+         }
+     }
+ 
+@@ -1480,9 +1476,6 @@
+ 
+ /* Module API */
+ 
+-void g_vfs_uri_mapper_smb_register (GIOModule *module);
+-void g_vfs_uri_mapper_http_register (GIOModule *module);
+-void g_vfs_uri_mapper_afp_register (GIOModule *module);
+ 
+ void
+ g_io_module_load (GIOModule *module)
+@@ -1515,9 +1508,6 @@
+ 				  10);
+   
+   g_vfs_uri_mapper_register (module);
+-  g_vfs_uri_mapper_smb_register (module);
+-  g_vfs_uri_mapper_http_register (module);
+-  g_vfs_uri_mapper_afp_register (module);
+ }
+ 
+ void
+--- a/metadata/meson.build
++++ b/metadata/meson.build
+@@ -45,6 +45,7 @@
+ )
+ 
+ deps = [
++  cc.find_library('tunix-device'),
+   gio_dep,
+   glib_dep,
+   libgvfscommon_dep,
+--- a/metadata/metatree.c
++++ b/metadata/metatree.c
+@@ -2,6 +2,8 @@
+ #include <sys/types.h>
+ #include <sys/stat.h>
+ #include <sys/mman.h>
++#include <tunix/device_manager.h>
++#include <tunix/mount.h>
+ #include <fcntl.h>
+ #include <string.h>
+ #include <unistd.h>
+@@ -1356,6 +1358,46 @@
+     }
+ 
+   return path_copy;
++}
++
++/* A short-lived client must wait for metadata to follow a completed
++ * rename or removal, including annotations on descendants. Skip the RPC
++ * when neither the compacted tree nor its outstanding log can cover the
++ * path. A redundant RPC after an earlier remove is harmless. */
++static gboolean
++subtree_key (MetaJournal *journal, MetaJournalEntryType type,
++             const char *path, guint64 mtime, const char *key, gpointer value,
++             char **query, gpointer unused)
++{
++  return get_prefix_match (path, *query) == NULL;
++}
++
++static gboolean
++subtree_copy (MetaJournal *journal, MetaJournalEntryType type,
++              const char *path, guint64 mtime, const char *source,
++              char **query, gpointer unused)
++{
++  /* An ancestor copied from elsewhere can introduce a whole subtree
++   * even if no descendant has a literal record under the new name. */
++  return type != JOURNAL_OP_COPY_PATH ||
++         (!get_prefix_match (path, *query) && !get_prefix_match (*query, path));
++}
++
++gboolean
++meta_tree_has_subtree (MetaTree *tree, const char *path)
++{
++  gboolean found;
++  g_rw_lock_reader_lock (&metatree_lock);
++  found = meta_tree_lookup (tree, path) != NULL;
++  if (!found && tree->journal)
++    {
++      char *unmatched = meta_journal_iterate (tree->journal, path,
++                                              subtree_key, subtree_copy, NULL);
++      found = unmatched == NULL;
++      g_free (unmatched);
++    }
++  g_rw_lock_reader_unlock (&metatree_lock);
++  return found;
+ }
+ 
+ typedef struct {
+@@ -2854,43 +2896,70 @@
+ 
+   dev_t last_device;
+   char *last_device_tree;
++  gboolean listing;
++  char *missing_tree;
+ };
+ 
+ 
++/* Resolve st_dev in the caller's namespace, even if the session daemon
++ * has a different view. devfs returns metadata only. A duplicate UUID has
++ * no by-uuid link, so clones never silently share an annotation tree. */
++static char *
++tunix_tree_name (dev_t device)
++{
++  const struct tunix_mount_request request = {
++    .version = TU_MOUNT_VERSION, .bytes = sizeof request,
++    .operation = TU_MOUNT_SNAPSHOT, .handle = -1
++  };
++  struct tunix_mount_record row;
++  struct tunix_device_record part, alias;
++  g_autofree char *node = NULL;
++  g_autofree char *link = NULL;
++  int fd = tunix_mount_control (&request);
++  ssize_t n;
++
++  if (fd < 0)
++    return NULL;
++  do
++    {
++      do
++        n = read (fd, &row, sizeof row);
++      while (n < 0 && errno == EINTR);
++    }
++  while (n == sizeof row && row.filesystem != device);
++  close (fd);
++  if (n != sizeof row || !strcmp (row.target, "/") ||
++      !g_str_has_prefix (row.source, "disk") || strchr (row.source, '/'))
++    return NULL;
++
++  node = g_build_filename ("/dev", row.source, NULL);
++  fd = open (node, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++  if (fd < 0)
++    return NULL;
++  int result = tunix_device_from_fd (fd, &part);
++  close (fd);
++  if (result || part.kind != TU_DEV_PARTITION || !*part.uuid)
++    return NULL;
++
++  link = g_build_filename ("/dev/disk/by-uuid", part.uuid, NULL);
++  fd = open (link, O_RDONLY | O_CLOEXEC);
++  if (fd < 0)
++    return NULL;
++  result = tunix_device_from_fd (fd, &alias);
++  close (fd);
++  return !result && alias.id == part.id ? g_strconcat ("uuid-", part.uuid, NULL) : NULL;
++}
++
+ static const char *
+-get_tree_for_device (MetaLookupCache *cache,
+-		     dev_t device)
+-{
+-  gchar *res = NULL;
+-
++get_tree_for_device (MetaLookupCache *cache, dev_t device)
++{
++  /* One lookup per filesystem in a directory walk, no per-file bus RPC. */
+   if (device != cache->last_device)
+     {
+-      GError *error = NULL;
+-      GVfsMetadata *metadata_proxy;
+-
+-      metadata_proxy = meta_tree_get_metadata_proxy ();
+-      if (metadata_proxy != NULL)
+-        gvfs_metadata_call_get_tree_from_device_sync (metadata_proxy,
+-                                                      major (device),
+-                                                      minor (device),
+-                                                      &res,
+-                                                      NULL,
+-                                                      &error);
+-
+-      if (error)
+-        {
+-	  if (!g_error_matches (error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD))
+-	    g_warning ("Error: %s\n", error->message);
+-          g_error_free (error);
+-        }
+-
+-      if (res && res[0] == '\0')
+-        g_clear_pointer (&res, g_free);
++      g_free (cache->last_device_tree);
++      cache->last_device_tree = tunix_tree_name (device);
+       cache->last_device = device;
+-      g_free (cache->last_device_tree);
+-      cache->last_device_tree = res;
+-    }
+-
++    }
+   return cache->last_device_tree;
+ }
+ 
+@@ -3260,9 +3329,21 @@
+   return cache;
+ }
+ 
++/* GLocalParentFileInfo is private to a query or a directory enumerator.
++ * Keep a negative result there, never in the shared tree or a cache used
++ * to move, delete or write annotations. */
++MetaLookupCache *
++meta_lookup_cache_new_for_listing (void)
++{
++  MetaLookupCache *cache = meta_lookup_cache_new ();
++  cache->listing = TRUE;
++  return cache;
++}
++
+ void
+ meta_lookup_cache_free (MetaLookupCache *cache)
+ {
++  g_free (cache->missing_tree);
+   g_free (cache->last_parent);
+   g_free (cache->last_parent_expanded);
+   g_free (cache->last_parent_mountpoint);
+@@ -3416,9 +3497,26 @@
+ 
+  found:
+   g_free (expanded);
++  if (!for_write && cache->missing_tree && !strcmp (cache->missing_tree, treename))
++    {
++      g_free (prefix);
++      return NULL;
++    }
++
+   tree = meta_tree_lookup_by_name (treename, for_write);
+   if (tree)
+     {
++      /* A successful read-only lookup without a backing file means
++       * ENOENT. Do not cache other failures or skip journal refreshes. */
++      if (cache->listing && !for_write)
++        {
++          gboolean missing;
++          g_rw_lock_reader_lock (&metatree_lock);
++          missing = !meta_tree_exists (tree);
++          g_rw_lock_reader_unlock (&metatree_lock);
++          if (missing)
++            g_set_str (&cache->missing_tree, treename);
++        }
+       *tree_path = prefix;
+       return tree;
+     }
+--- a/metadata/metatree.h
++++ b/metadata/metatree.h
+@@ -50,6 +50,7 @@
+ 
+ /* MetaLookupCache is not threadsafe */
+ MetaLookupCache *meta_lookup_cache_new         (void);
++MetaLookupCache *meta_lookup_cache_new_for_listing (void);
+ void             meta_lookup_cache_free        (MetaLookupCache *cache);
+ MetaTree        *meta_lookup_cache_lookup_path (MetaLookupCache *cache,
+ 						const char *filename,
+@@ -67,6 +68,8 @@
+ gboolean    meta_tree_refresh        (MetaTree   *tree);
+ const char *meta_tree_get_filename   (MetaTree   *tree);
+ gboolean    meta_tree_exists         (MetaTree   *tree);
++gboolean    meta_tree_has_subtree    (MetaTree   *tree,
++                                      const char *path);
+ gboolean    meta_tree_is_on_nfs      (MetaTree   *tree);
+ 
+ MetaKeyType meta_tree_lookup_key_type  (MetaTree                         *tree,

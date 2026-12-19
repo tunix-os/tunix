@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "name": "shared-mime-info",
+  "package_version": "2.4",
+  "source": {
+    "kind": "archive",
+    "url": "https://deb.debian.org/debian/pool/main/s/shared-mime-info/shared-mime-info_2.4.orig.tar.bz2",
+    "sha256": "32dc32ae39ff1c1bf8434dd3b36770b48538a1772bc0298509d034f057005992"
+  },
+  "build_system": "data",
+  "host_tools": [
+    "update-mime-database"
+  ],
+  "install_files": [
+    {
+      "from": "data/freedesktop.org.xml.in",
+      "source": true,
+      "to": "usr/share/mime/packages/freedesktop.org.xml"
+    },
+    {
+      "from": "COPYING",
+      "source": true,
+      "to": "usr/share/licenses/shared-mime-info/COPYING"
+    }
+  ],
+  "install_commands": [
+    [
+      "update-mime-database",
+      "{destdir}/usr/share/mime"
+    ]
+  ]
+}

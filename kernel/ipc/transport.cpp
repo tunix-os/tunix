@@ -10,6 +10,7 @@
 #include <kernel/tuning.hpp>
 #include <kernel/usb/seat.hpp>
 #include "../proc/user_internal.hpp"
+#include <tunix/socket_pair.h>
 #include <new>
 
 namespace kernel::ipc {
@@ -1143,16 +1144,16 @@ long deliver_message(vfs::Transfer& transfer, const Payload& payload, SocketRigh
 }
 
 const vfs::Operations operations{read, write, nullptr, release, ready, source, stat, true};
-// A pipe can carry bytes only. Its page queue cannot own a descriptor,
-// so passing one end (e.g. a Wayland clipboard sink) cannot form a cycle.
-// Keep sockets and service channels on their separate, nontransferable ops.
-const vfs::Operations pipe_operations{read, write, nullptr, release, ready, source, stat, true, true};
+// Pipes and explicitly byte-only socket pairs are leaves in the descriptor
+// graph. Both ends are immutable leaves before publication. sendmsg checks
+// this same operations identity before admitting any ancillary references.
+const vfs::Operations leaf_operations{read, write, nullptr, release, ready, source, stat, true, true};
 const vfs::Operations service_operations{read, write, nullptr, release, ready, source,
                                          stat, true,  false,   nullptr, true};
 
 bool transport_file(const vfs::File& file) {
     return file.operations == &operations || file.operations == &service_operations ||
-           file.operations == &pipe_operations;
+           file.operations == &leaf_operations;
 }
 }
 
@@ -1526,7 +1527,7 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
         if (!buffer)
             break;
         files[i] = new (buffer) vfs::File{};
-        files[i]->operations = pipe ? &pipe_operations : &operations;
+        files[i]->operations = pipe ? &leaf_operations : &operations;
         files[i]->context = &transport.endpoints[i];
         files[i]->flags =
             (flags & TU_O_NONBLOCK) | (pipe ? (i ? TU_O_WRONLY : TU_O_RDONLY) : TU_O_RDWR);
@@ -1620,9 +1621,14 @@ void set_service_peer(vfs::File& file, const tunix_service_peer& peer, uint64_t 
 
 long create_pair(uintptr_t address, unsigned flags, TransportKind kind) {
     vfs::File* files[2];
+    const bool data_only = kind == TransportKind::stream && (flags & TU_SOCK_DATA_ONLY);
+    if (data_only)
+        flags &= ~TU_SOCK_DATA_ONLY;
     const auto error = create_transport(flags, kind, files);
     if (error)
         return error;
+    if (data_only)
+        files[0]->operations = files[1]->operations = &leaf_operations;
 
     struct Output {
         user::Space* space;
@@ -1647,8 +1653,9 @@ long create_pair(uintptr_t address, unsigned flags, TransportKind kind) {
 long socket_pair(int domain, int type, int protocol, uintptr_t address) {
     if (domain != TU_AF_UNIX)
         return -TU_EAFNOSUPPORT;
-    const unsigned flags = unsigned(type) & (TU_O_NONBLOCK | TU_O_CLOEXEC);
-    const auto kind = unsigned(type) & ~(TU_O_NONBLOCK | TU_O_CLOEXEC);
+    constexpr unsigned options = TU_O_NONBLOCK | TU_O_CLOEXEC | TU_SOCK_DATA_ONLY;
+    const unsigned flags = unsigned(type) & options;
+    const auto kind = unsigned(type) & ~options;
     if ((kind != TU_SOCK_STREAM && kind != TU_SOCK_SEQPACKET && kind != TU_SOCK_DGRAM) || protocol)
         return -TU_EPROTONOSUPPORT;
     return create_pair(address, flags,
@@ -2082,6 +2089,10 @@ long message_header(int descriptor, vfs::File* transport_file_override, uintptr_
         if (!socket(transport))
             break;
         if (sending && header.controllen) {
+            if (file->operations == &leaf_operations) {
+                result = -TU_ENOTSUP;
+                break;
+            }
             result = collect_socket_rights(process, header.control, header.controllen, control);
             if (result)
                 break;

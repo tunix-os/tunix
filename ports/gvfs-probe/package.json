@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "name": "gvfs-probe",
+  "package_version": "1",
+  "source": {"kind": "local", "path": "tests/gvfs"},
+  "build_system": "make",
+  "host_tools": ["make", "pkg-config", "install"],
+  "build_dependencies": ["libglib2.0-dev", "libarchive-dev"],
+  "runtime_dependencies": [
+    "gvfs-backends",
+    "dconf-gsettings-backend",
+    "dconf-cli",
+    "xdg-user-dirs",
+    "desktop-file-utils",
+    "adwaita-icon-theme",
+    "gvfs-tunix-volume-monitor",
+    "tar", "gzip", "xz-utils", "libarchive13t64"
+  ]
+}

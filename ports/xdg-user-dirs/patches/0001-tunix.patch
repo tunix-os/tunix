@@ -1,0 +1,32 @@
+--- a/data/meson.build
++++ b/data/meson.build
+@@ -8,18 +8,3 @@
+ install_data('xdg-user-dirs.desktop',
+   install_dir: xdg_autostart_dir
+ )
+-
+-if systemd_dep.found()
+-  systemd_user_unit_dir = systemd_dep.get_variable(pkgconfig: 'systemduserunitdir')
+-else
+-  systemd_user_unit_dir = get_option('prefix') / 'lib' / 'systemd' / 'user'
+-endif
+-
+-configure_file(
+-  input: 'xdg-user-dirs.service.in',
+-  output: '@BASENAME@',
+-  configuration: {
+-    'bindir': get_option('prefix') / get_option('bindir'),
+-  },
+-  install_dir: systemd_user_unit_dir,
+-)
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -2,7 +2,7 @@
+ xdg_user_dirs_update = executable('xdg-user-dirs-update',
+   'xdg-user-dirs-update.c',
+   include_directories: config_inc,
+-  dependencies: [libintl_dep],
++  dependencies: [libintl_dep, cc.find_library('iconv')],
+   install: true
+ )
+ 

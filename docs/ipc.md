@@ -311,6 +311,23 @@ signals readability. The inner wait revalidates the source, so a wake may
 produce an empty result. Sources must support native readiness notifications.
 Nested persistent sets, RDHUP and a kqueue wrapper remain follow-up work.
 
+### Event counters
+
+`<sys/eventfd.h>` exposes `eventfd`, `eventfd_read` and `eventfd_write`.
+[GLib](gvfs.md) uses a single counter for a main-context wakeup or a
+cancellation source. Duplicates and inherited descriptors share the counter.
+
+| Operation | Result |
+| --- | --- |
+| Create | Initialize from an unsigned integer. Combine `EFD_CLOEXEC`, `EFD_NONBLOCK` and `EFD_SEMAPHORE` as needed. |
+| Write | Add one eight-byte value. A value of `UINT64_MAX` or a different size returns `EINVAL`. |
+| Read | Return eight bytes and reset the counter. In semaphore mode, return one and decrement by one. A shorter buffer returns `EINVAL`. |
+| Wait | Reading zero or overflowing the maximum of `UINT64_MAX - 1` blocks. Nonblocking operations return `EAGAIN`. |
+| Poll | Readable when nonzero. Writable when at least one can be added. |
+
+The update commits before read copyout. A fault at that point consumes
+the value. Counter storage is charged to the creating task.
+
 ### Vectored I/O
 
 `readv`/`writev` submit at most IOV_MAX=1024 elements as one logical backend
@@ -407,12 +424,17 @@ with MSG_CMSG_CLOEXEC available; shared open-file flags/offsets remain shared.
 
 ### Descriptor receive outcomes
 
-Namespace-backed files, [PTY endpoints](pty.md), anonymous pipes, shared memory,
-Internet sockets and other reviewed leaf descriptions can travel through
-`SCM_RIGHTS`. Pipe queues can hold bytes only. A clipboard recipient can
-therefore send a writer to the source and read until the last copy closes.
-Local sockets, listeners and scope FDs return `ENOTSUP` to prevent
-reference cycles. Shared-memory objects hold no outgoing file references.
+Namespace-backed files, [PTY endpoints](pty.md), pipes, event counters,
+shared memory and Internet sockets can travel through `SCM_RIGHTS`.
+Ordinary local sockets, listeners and scope FDs return `ENOTSUP` to prevent
+reference cycles.
+
+For a transferable bidirectional stream, include `<tunix/socket_pair.h>` and
+use `socketpair(AF_UNIX, SOCK_STREAM | TU_SOCK_DATA_ONLY, 0, pair)`.
+Neither endpoint can queue descriptors. Sending ancillary data through
+either endpoint returns `ENOTSUP`, including after duplication or transfer.
+[GVfs](gvfs.md) passes one end over D-Bus, then streams file bytes directly
+between the two endpoints.
 
 | Receive or teardown | What happens to queued references |
 | --- | --- |

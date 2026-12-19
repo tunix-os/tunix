@@ -1,0 +1,108 @@
+--- a/gio/gdesktopappinfo.c
++++ b/gio/gdesktopappinfo.c
+@@ -150,6 +150,7 @@
+   GFileMonitor               *monitor;
+   GHashTable                 *app_names;
+   GHashTable                 *mime_tweaks;
++  gboolean                    need_mime_index;
+   GHashTable                 *memory_index;
+   GHashTable                 *memory_implementations;
+ } DesktopFileDir;
+@@ -1038,7 +1039,18 @@
+    * would find in the MimeTypes= lines of all of the desktop files.
+    */
+   filename = g_strdup_printf ("%s/mimeinfo.cache", dir->path);
+-  desktop_file_dir_unindexed_read_mimeapps_list (dir, filename, MIME_CACHE_GROUP, TRUE);
++  /* Each tpkg owns its desktop file. A shared mimeinfo.cache is optional
++   * and can predate a package install. Index on the first MIME lookup only
++   * and let the usual directory monitor invalidate this view. */
++  GStatBuf cache, directory;
++  dir->need_mime_index = dir->app_names &&
++                         (g_stat (filename, &cache) < 0 ||
++                          (g_stat (dir->path, &directory) == 0 &&
++                           (directory.st_mtime > cache.st_mtime ||
++                            (directory.st_mtime == cache.st_mtime &&
++                             directory.st_mtim.tv_nsec > cache.st_mtim.tv_nsec))));
++  if (!dir->need_mime_index)
++    desktop_file_dir_unindexed_read_mimeapps_list (dir, filename, MIME_CACHE_GROUP, TRUE);
+   g_free (filename);
+ }
+ 
+@@ -1309,6 +1321,59 @@
+   return FALSE;
+ }
+ 
++/* Called under desktop_file_dir_lock. Build the missing cache in memory,
++ * below explicit mimeapps.list preferences. Never write into the directory.
++ * Group by type first to avoid repeatedly growing large association lists. */
++static void
++desktop_file_dir_build_mime_index (DesktopFileDir *dir)
++{
++  const char *group = G_KEY_FILE_DESKTOP_GROUP;
++  g_autoptr(GHashTable) index = g_hash_table_new_full (g_str_hash, g_str_equal,
++                                                        g_free, (GDestroyNotify) g_ptr_array_unref);
++  g_autoptr(GList) ids = g_list_sort (g_hash_table_get_keys (dir->app_names), (GCompareFunc) strcmp);
++  GHashTableIter iter;
++  gpointer mime, names;
++
++  for (GList *l = ids; l; l = l->next)
++    {
++      const char *file = g_hash_table_lookup (dir->app_names, l->data);
++      g_autoptr(GKeyFile) entry = g_key_file_new ();
++      if (!g_file_test (file, G_FILE_TEST_IS_REGULAR) ||
++          !g_key_file_load_from_file (entry, file, G_KEY_FILE_NONE, NULL) ||
++          g_key_file_get_boolean (entry, group, G_KEY_FILE_DESKTOP_KEY_HIDDEN, NULL))
++        continue;
++      g_autofree char *type = g_key_file_get_string (entry, group, G_KEY_FILE_DESKTOP_KEY_TYPE, NULL);
++      if (g_strcmp0 (type, G_KEY_FILE_DESKTOP_TYPE_APPLICATION) != 0)
++        continue;
++
++      g_auto(GStrv) types = g_key_file_get_string_list (entry, group, "MimeType", NULL, NULL);
++      for (guint i = 0; types && types[i]; ++i)
++        {
++          if (!strchr (types[i], '/'))
++            continue;
++          GPtrArray *apps = g_hash_table_lookup (index, types[i]);
++          if (!apps)
++            {
++              apps = g_ptr_array_new_null_terminated (0, g_free, TRUE);
++              g_hash_table_insert (index, g_strdup (types[i]), apps);
++            }
++          g_ptr_array_add (apps, g_strdup (l->data));
++        }
++    }
++
++  g_hash_table_iter_init (&iter, index);
++  while (g_hash_table_iter_next (&iter, &mime, &names))
++    {
++      UnindexedMimeTweaks *tweaks = desktop_file_dir_unindexed_get_tweaks (dir, mime);
++      /* expand_strv adopts its first input verbatim. Force filtering
++       * for a directory containing only explicit removals. */
++      if (tweaks->removals && !tweaks->additions)
++        tweaks->additions = g_new0 (char *, 1);
++      expand_strv (&tweaks->additions, (char **) g_ptr_array_steal (names, NULL), tweaks->removals);
++    }
++  dir->need_mime_index = FALSE;
++}
++
+ static void
+ desktop_file_dir_unindexed_mime_lookup (DesktopFileDir *dir,
+                                         const gchar    *mime_type,
+@@ -1317,6 +1382,9 @@
+ {
+   UnindexedMimeTweaks *tweaks;
+   gint i;
++
++  if (dir->need_mime_index)
++    desktop_file_dir_build_mime_index (dir);
+ 
+   tweaks = g_hash_table_lookup (dir->mime_tweaks, mime_type);
+ 
+@@ -2720,6 +2788,7 @@
+     const char *exec_arg;
+   } known_terminals[] = {
+     { "xdg-terminal-exec", NULL },
++    { "tvvtt", "-e" },
+     { "kgx", "-e" },
+     { "gnome-terminal", "--" },
+     { "mate-terminal", "-x" },

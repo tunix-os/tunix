@@ -19,6 +19,7 @@
 #include <tunix/ipc.h>
 #include <tunix/ipc_stats.h>
 #include <tunix/service_io.h>
+#include <tunix/socket_pair.h>
 #include <tunix/stack.h>
 #include <tunix/sysctl.h>
 #include <tunix/ring.h>
@@ -196,6 +197,35 @@ static int received_descriptor(struct msghdr *message) {
     int descriptor;
     memcpy(&descriptor, CMSG_DATA(header), sizeof(descriptor));
     return descriptor;
+}
+
+// An endpoint can travel only when *both* queues reject descriptor batches.
+// Test both directions, including re-export of the received file description.
+static void byte_stream_pair(void) {
+    int bus[2], stream[2];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, bus) == 0);
+    CHECK(socketpair(AF_UNIX, SOCK_DGRAM | TU_SOCK_DATA_ONLY, 0, stream) == -1 &&
+          errno == EINVAL);
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | TU_SOCK_DATA_ONLY, 0, stream) == 0);
+    CHECK(send_descriptor(bus[0], bus[1], 'n', 0) == -1 && errno == ENOTSUP);
+    for (unsigned i = 0; i < 2; ++i) {
+        CHECK(send_descriptor(stream[i], stream[1 - i], 'n', 0) == -1 && errno == ENOTSUP);
+        CHECK(send_descriptor(bus[0], stream[1], 's', 0) == 1);
+        CHECK(close(stream[1]) == 0);
+        char byte;
+        struct iovec vector = {&byte, 1};
+        union control_buffer control = {0};
+        struct msghdr message = {
+            .msg_iov = &vector, .msg_iovlen = 1,
+            .msg_control = control.bytes, .msg_controllen = sizeof(control.bytes)
+        };
+        CHECK(recvmsg(bus[1], &message, MSG_CMSG_CLOEXEC) == 1 && byte == 's');
+        stream[1] = received_descriptor(&message);
+        CHECK(fcntl(stream[1], F_GETFD) == FD_CLOEXEC);
+        CHECK(write(stream[i], "t", 1) == 1 && read(stream[1 - i], &byte, 1) == 1 && byte == 't');
+    }
+    CHECK(close(stream[0]) == 0 && close(stream[1]) == 0);
+    CHECK(close(bus[0]) == 0 && close(bus[1]) == 0);
 }
 
 static void stream_capacity(int receiver, int sender) {
@@ -1276,6 +1306,7 @@ int main(int argc, char **argv) {
     CHECK(connect(sender, address(&service), sizeof(service)) == -1 && errno == ECONNREFUSED);
     CHECK(close(sender) == 0);
     CHECK(unlink(service.sun_path) == 0 && unlink(client.sun_path) == 0);
+    byte_stream_pair();
     stream_or_packet(SOCK_STREAM);
     stream_or_packet(SOCK_SEQPACKET);
     direct_exchange();

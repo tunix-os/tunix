@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "udisks2",
-  "package_version": "1.0+tunix1",
+  "package_version": "1.0+tunix2",
   "source": {"kind": "local", "path": "userspace/compat/udisks"},
   "host_tools": ["make", "pkg-config", "gdbus-codegen", "install", "ln"],
   "build_system": "make",

@@ -1,4 +1,5 @@
 #pragma once
+#include <kernel/mounted_partition.hpp>
 #include <kernel/block_device.hpp>
 #include <kernel/partition.hpp>
 #include <kernel/stable_index.hpp>
@@ -118,13 +119,13 @@ public:
         return true;
     }
 
-    bool filesystem(uint64_t id, unsigned type, uint64_t device) {
+    MountedPartition filesystem(uint64_t id, unsigned type, uint64_t device) {
         auto* entry = find(id);
         if (!entry || !(entry->flags & TU_PART_SELECTED) || !advance())
-            return false;
+            return {};
         entry->filesystem = type;
         entry->mount_device = device;
-        return true;
+        return {id, uint32_t(entry->disk - 1), entry->number};
     }
 
     bool mounted(uint64_t id, bool attached, bool root) {
@@ -250,9 +251,9 @@ uint64_t publish(const Device&, const partition::Catalog&, bool writable = true)
 bool retain(uint64_t lease);
 void withdraw(uint64_t lease);
 uint64_t select(uint64_t lease, const partition::Entry&);
-void filesystem(uint64_t id, unsigned type, uint64_t mount_device);
+MountedPartition filesystem(uint64_t id, unsigned type, uint64_t mount_device);
 void unselect(uint64_t id);
-void mounted(uint64_t id, bool attached, bool root = false);
+void mounted(MountedPartition source, bool attached, bool root = false);
 void failed(uint64_t lease);
 void disconnect(const Device&);
 long query(struct tunix_hardware_query&);

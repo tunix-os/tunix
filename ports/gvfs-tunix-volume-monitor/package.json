@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "gvfs-tunix-volume-monitor",
+  "package_version": "1.0",
+  "source": {"kind": "local", "path": "userspace/compat/gvfs"},
+  "host_tools": ["make", "pkg-config", "install"],
+  "build_system": "make",
+  "build_dependencies": ["libglib2.0-dev"],
+  "runtime_dependencies": ["libglib2.0-0t64>=0:2.86.4-3", "udisks2>=1.0+tunix2"]
+}

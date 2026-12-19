@@ -338,7 +338,8 @@ const vfs::Operations snapshot_operations{.read = read_snapshot,
                                           .stat = snapshot_stat,
                                           .mandatory_cloexec = true};
 
-long publish(void* context, const vfs::Operations& operations, uint64_t rights) {
+long publish(void* context, const vfs::Operations& operations, uint64_t rights,
+             unsigned flags = TU_O_RDONLY) {
     auto* file = make<vfs::File>();
     if (!file) {
         vfs::File temporary{};
@@ -347,6 +348,7 @@ long publish(void* context, const vfs::Operations& operations, uint64_t rights) 
         return -TU_ENOMEM;
     }
     file->context = context;
+    file->flags = flags;
     file->operations = &operations;
     auto& files = *current_task()->process->files;
     vfs::Reservation reservation;
@@ -381,6 +383,77 @@ char* reserve_table(void* context, size_t bytes) {
     return snapshot.fstab.data;
 }
 
+// A change cursor is independent of the more expensive immutable row
+// snapshot. It holds no path pins and never grants access to a mount handle.
+struct MountWatch {
+    task_resource::Ticket charge;
+    vfs::MountNamespace* space = nullptr;
+    uint64_t seen = 0;
+
+    ~MountWatch() {
+        vfs::release(space);
+    }
+};
+
+MountWatch& watch_of(vfs::File& file) {
+    return *static_cast<MountWatch*>(file.context);
+}
+
+long read_watch(vfs::File& file, vfs::Transfer& transfer, size_t bytes) {
+    if (bytes < sizeof(uint64_t))
+        return -TU_EINVAL;
+    auto& watch = watch_of(file);
+    for (;;) {
+        auto before = __atomic_load_n(&watch.seen, __ATOMIC_ACQUIRE);
+        const auto current = vfs::namespace_revision(*watch.space);
+        if (current == before)
+            return -TU_EAGAIN;
+        if (!transfer.out(transfer.context, 0, &current, sizeof(current)))
+            return -TU_EFAULT;
+        // A concurrent dup reader may already have acknowledged a newer
+        // revision. Never move the cursor back or consume a change on fault.
+        if (__atomic_compare_exchange_n(&watch.seen, &before, current, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return sizeof(current);
+    }
+}
+
+const vfs::Operations watch_operations{
+    .read = read_watch,
+    .write = nullptr,
+    .ioctl = nullptr,
+    .release = [](vfs::File& f) { destroy(&watch_of(f)); },
+    .ready = [](vfs::File& f) {
+        auto& watch = watch_of(f);
+        const auto seen = __atomic_load_n(&watch.seen, __ATOMIC_ACQUIRE);
+        return seen != vfs::namespace_revision(*watch.space) ? unsigned(TU_POLLIN) : 0u;
+    },
+    .source = [](vfs::File& f) { return &vfs::namespace_changes(*watch_of(f).space); },
+    .stat = [](vfs::File& f, tunix_stat& out) {
+        out.st_ino = watch_of(f).charge.identity();
+        out.st_nlink = 1;
+        out.st_mode = 0400;
+    },
+    .mandatory_cloexec = true,
+    .read_empty = true,
+};
+
+long open_watch(vfs::MountNamespace& space) {
+    auto* watch = make<MountWatch>();
+    if (!watch)
+        return -TU_ENOMEM;
+    if (!charge(watch->charge, sizeof(*watch))) {
+        destroy(watch);
+        return -TU_ENOMEM;
+    }
+    watch->charge.commit();
+    vfs::retain(space);
+    watch->space = &space;
+    watch->seen = vfs::namespace_revision(space);
+    return publish(watch, watch_operations, TU_RIGHT_READ | TU_RIGHT_POLL | TU_RIGHT_STAT,
+                   TU_O_RDONLY | TU_O_NONBLOCK);
+}
+
 long snapshot(FsContext& fs) {
     unsigned capacity;
     if (auto error = vfs::namespace_snapshot(*fs.mounts, nullptr, 0, capacity))
@@ -404,26 +477,6 @@ long snapshot(FsContext& fs) {
             return error;
         capacity = count;
     }
-    // Catalog observations are separately revisioned. Source labels may be
-    // unavailable after concurrent retirement; filesystem identity stays exact.
-    auto* query = make<struct tunix_hardware_query>();
-    if (!query) {
-        destroy(data);
-        return -TU_ENOMEM;
-    }
-    query->version = TU_HARDWARE_VERSION;
-    query->bytes = sizeof(*query);
-    query->kind = TU_HARDWARE_PARTITION;
-    do {
-        if (block::observation::query(*query))
-            break;
-        for (unsigned p = 0; p < query->count; ++p)
-            for (unsigned i = 0; i < count; ++i)
-                if (query->records.partitions[p].mount_device == data->rows[i].filesystem)
-                    volume_name(data->rows[i].source, query->records.partitions[p].disk - 1,
-                                query->records.partitions[p].number);
-    } while (query->count);
-    destroy(query);
     for (unsigned i = 0; i < count; ++i)
         if (!data->rows[i].source[0])
             text(data->rows[i].source, data->rows[i].type, sizeof(data->rows[i].source));
@@ -562,7 +615,7 @@ long mount_control(uintptr_t address) {
     if (!copy_from(*process.space, &request, address, sizeof(request)))
         return -TU_EFAULT;
     if (request.version != TU_MOUNT_VERSION || request.bytes != sizeof(request) ||
-        request.reserved || request.operation > TU_MOUNT_MEDIA ||
+        request.reserved || request.operation > TU_MOUNT_WATCH ||
         request.rights & ~TU_MOUNT_RIGHTS ||
         (request.operation != TU_MOUNT_CHECK &&
          (request.allowed_options & ~(unsigned(TU_MOUNT_OPTIONS) | TU_MOUNT_ALLOW_JOURNAL))) ||
@@ -578,8 +631,8 @@ long mount_control(uintptr_t address) {
         }
     } drop{pin};
 
-    if (request.operation == TU_MOUNT_SNAPSHOT || request.operation == TU_MOUNT_SYNC ||
-        request.operation == TU_MOUNT_SYNCFS) {
+    if (request.operation == TU_MOUNT_SNAPSHOT || request.operation == TU_MOUNT_WATCH ||
+        request.operation == TU_MOUNT_SYNC || request.operation == TU_MOUNT_SYNCFS) {
         if (request.rights || request.allowed_options || request.options || request.source[0] ||
             request.type[0] || request.target[0])
             return -TU_EINVAL;
@@ -604,6 +657,8 @@ long mount_control(uintptr_t address) {
         if (request.operation == TU_MOUNT_SYNC)
             return capability_mode(process) ? -TU_EPERM
                                             : vfs::namespace_sync(*process.filesystem->mounts);
+        if (request.operation == TU_MOUNT_WATCH)
+            return open_watch(*process.filesystem->mounts);
         return snapshot(*process.filesystem);
     }
     Guard administrative;

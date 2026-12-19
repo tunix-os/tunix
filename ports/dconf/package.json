@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "name": "dconf",
+  "package_version": "51.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://download.gnome.org/sources/dconf/51/dconf-51.0.tar.xz",
+    "sha256": "e65c1b7867f836faad9f9ee04acf5c5a6cae2bbc784833fe093207e0cb590248"
+  },
+  "host_tools": [
+    "meson",
+    "ninja",
+    "pkg-config",
+    "install",
+    "python3",
+    "patch",
+    "gdbus-codegen"
+  ],
+  "build_system": "meson",
+  "build_dependencies": [
+    "libglib2.0-dev"
+  ],
+  "runtime_dependencies": [
+    "libglib2.0-0t64>=0:2.86.4-3",
+    "dbus-user-session"
+  ],
+  "configure_args": [
+    "--buildtype=release",
+    "--sysconfdir=/etc",
+    "-Dauto_features=disabled",
+    "-Dman=false",
+    "-Dvapi=false",
+    "-Dbash_completion=false"
+  ],
+  "package_name": "dconf-service",
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{source}/COPYING",
+      "{destdir}/usr/share/licenses/dconf-service/COPYING"
+    ],
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/libdconfsettings.so.gio",
+      "{destdir}/usr/lib/gio/modules/libdconfsettings.so.gio"
+    ]
+  ],
+  "subpackages": {
+    "libdconf1": {
+      "runtime_dependencies": [
+        "libglib2.0-0t64>=0:2.86.4-3"
+      ],
+      "globs": [
+        "usr/lib/libdconf.so.*"
+      ]
+    },
+    "dconf-cli": {
+      "runtime_dependencies": [
+        "libglib2.0-0t64>=0:2.86.4-3",
+        "libdconf1=51.0",
+        "dconf-service=51.0"
+      ],
+      "paths": [
+        "usr/bin"
+      ]
+    },
+    "dconf-gsettings-backend": {
+      "runtime_dependencies": [
+        "dconf-service=51.0",
+        "libglib2.0-0t64>=0:2.86.4-3"
+      ],
+      "paths": [
+        "usr/lib/gio"
+      ]
+    },
+    "libdconf-dev": {
+      "runtime_dependencies": [
+        "libdconf1=51.0",
+        "libglib2.0-dev"
+      ],
+      "paths": [
+        "usr/include",
+        "usr/lib/libdconf.so",
+        "usr/lib/pkgconfig"
+      ]
+    }
+  }
+}

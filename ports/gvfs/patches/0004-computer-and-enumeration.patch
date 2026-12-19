@@ -1,0 +1,300 @@
+--- a/daemon/gvfsbackendcomputer.c
++++ b/daemon/gvfsbackendcomputer.c
+@@ -90,6 +90,7 @@
+   GWeakRef root_monitor;
+   
+   GList *files;
++  GHashTable *by_name; /* Borrowed keys and values owned by files. */
+   
+   guint recompute_idle_tag;
+   
+@@ -183,6 +184,8 @@
+       backend->recompute_idle_tag = 0;
+     }
+ 
++  g_clear_pointer (&backend->by_name, g_hash_table_unref);
++  g_list_free_full (backend->files, (GDestroyNotify) computer_file_free);
+   g_weak_ref_clear (&backend->root_monitor);
+ 
+   if (G_OBJECT_CLASS (g_vfs_backend_computer_parent_class)->finalize)
+@@ -205,26 +208,6 @@
+   mount_spec = g_mount_spec_new ("computer");
+   g_vfs_backend_set_mount_spec (backend, mount_spec);
+   computer_backend->mount_spec = mount_spec;
+-}
+-
+-static gboolean
+-filename_is_used (GList *files, const char *filename)
+-{
+-  ComputerFile *file;
+-
+-  while (files != NULL)
+-    {
+-      file = files->data;
+-      
+-      if (file->filename == NULL)
+-        return FALSE;
+-      
+-      if (strcmp (file->filename, filename) == 0)
+-        return TRUE;
+-
+-      files = files->next;
+-    }
+-  return FALSE;
+ }
+ 
+ static int
+@@ -324,7 +307,7 @@
+   g_object_unref (monitor);
+ 
+  out:
+-  g_list_foreach (old_files, (GFunc)computer_file_free, NULL);
++  g_list_free_full (old_files, (GDestroyNotify) computer_file_free);
+ }
+ 
+ static void
+@@ -344,6 +327,10 @@
+   gchar *display_name;
+   gchar *drive_name;
+ 
++  /* Build the next name index privately. A scan for every unique
++   * filename makes a batch of hotplug changes quadratic. Keep the sorted
++   * list for ordered enumeration and the linear change notification diff. */
++  GHashTable *names = g_hash_table_new (g_str_hash, g_str_equal);
+   volume_monitor = backend->volume_monitor;
+ 
+   files = NULL;
+@@ -426,7 +413,7 @@
+ 
+           files = g_list_prepend (files, file);
+         }
+-      else
++      else if (volume)
+         g_object_unref (volume);
+       
+       g_object_unref (mount);
+@@ -507,8 +494,21 @@
+           file->start_stop_type = g_drive_get_start_stop_type (file->drive);
+           if (file->can_start)
+             file->can_mount = FALSE;
+-          basename = g_drive_get_name (file->drive);
+-          extension = ".drive";
++          /* One GDrive may own several partitions. Name a child by its
++           * device, not the enumeration order of its siblings. The display
++           * name remains human readable and can change across mounts. */
++          if (file->volume)
++            {
++              basename = file->unix_device_file
++                ? g_path_get_basename (file->unix_device_file)
++                : g_volume_get_name (file->volume);
++              extension = ".volume";
++            }
++          else
++            {
++              basename = g_drive_get_name (file->drive);
++              extension = ".drive";
++            }
+         }
+       else if (file->volume)
+         {
+@@ -524,7 +524,7 @@
+       convert_slashes (basename); /* No slashes in filenames */
+       uniq = 1;
+       filename = g_strconcat (basename, extension, NULL);
+-      while (filename_is_used (files, filename))
++      while (g_hash_table_contains (names, filename))
+         {
+           g_free (filename);
+           filename = g_strdup_printf ("%s-%d%s",
+@@ -535,6 +535,7 @@
+       
+       g_free (basename);
+       file->filename = filename;
++      g_hash_table_insert (names, filename, file);
+     }
+   
+   file = g_slice_new0 (ComputerFile);
+@@ -549,6 +550,9 @@
+ 
+   files = g_list_sort (files, (GCompareFunc)sort_file_by_filename);
+ 
++  g_hash_table_insert (names, file->filename, file);
++  g_clear_pointer (&backend->by_name, g_hash_table_unref);
++  backend->by_name = names;
+   update_from_files (backend, files);
+ }
+ 
+@@ -620,7 +624,6 @@
+         GVfsJob *job,
+         const char *filename)
+ {
+-  GList *l;
+   ComputerFile *file;
+ 
+   if (*filename != '/')
+@@ -635,13 +638,9 @@
+   if (strchr (filename, '/') != NULL)
+     goto out;
+   
+-  for (l = backend->files; l != NULL; l = l->next)
+-    {
+-      file = l->data;
+-
+-      if (strcmp (file->filename, filename) == 0)
+-        return file;
+-    }
++  file = g_hash_table_lookup (backend->by_name, filename);
++  if (file)
++    return file;
+ 
+  out:
+   g_vfs_job_failed (job, G_IO_ERROR,
+--- a/daemon/gvfsjobenumerate.c
++++ b/daemon/gvfsjobenumerate.c
+@@ -101,8 +101,11 @@
+   job->object_path = g_strdup (arg_obj_path);
+   job->filename = g_strdup (arg_path_data);
+   job->backend = backend;
+-  job->attributes = g_strdup (arg_attributes);
+-  job->attribute_matcher = g_file_attribute_matcher_new (arg_attributes);
++  /* URI construction and per-child metadata lookup need a real name
++   * even for clients requesting only a display name (gio list -d).
++   * Backends such as recent apply this mask while creating the info. */
++  job->attributes = g_strconcat (G_FILE_ATTRIBUTE_STANDARD_NAME, ",", arg_attributes, NULL);
++  job->attribute_matcher = g_file_attribute_matcher_new (job->attributes);
+   job->flags = arg_flags;
+   job->uri = g_strdup (arg_uri);
+ 
+--- a/daemon/gvfsmonitor.c
++++ b/daemon/gvfsmonitor.c
+@@ -302,102 +302,37 @@
+   return monitor->priv->object_path;
+ }
+ 
+-
+-typedef struct {
+-  GVfsMonitor *monitor;
+-  GFileMonitorEvent event_type;
+-  gchar *file_path;
+-  gchar *other_file_path;
+-} EmitEventData;
+-
+-static void
+-emit_event_data_free (EmitEventData *data)
+-{
+-  g_object_unref (data->monitor);
+-  g_free (data->file_path);
+-  g_free (data->other_file_path);
+-  g_free (data);
+-}
+-
+-static void
+-changed_cb (GVfsDBusMonitorClient *proxy,
+-            GAsyncResult *res,
+-            EmitEventData *data)
+-{
+-  GError *error = NULL;
+-
+-  if (! gvfs_dbus_monitor_client_call_changed_finish (proxy, res, &error))
+-    {
+-      g_dbus_error_strip_remote_error (error);
+-      g_printerr ("Error calling org.gtk.vfs.MonitorClient.Changed(): %s (%s, %d)\n",
+-                  error->message, g_quark_to_string (error->domain), error->code);
+-      g_error_free (error);
+-    }
+-  
+-  emit_event_data_free (data);
+-}
+-
+-static void
+-got_proxy_cb (GObject *source_object,
+-              GAsyncResult *res,
+-              EmitEventData *data)
+-{
+-  GError *error = NULL;
+-  GVfsDBusMonitorClient *proxy;
+-  
+-  proxy = gvfs_dbus_monitor_client_proxy_new_finish (res, &error);
+-  if (proxy == NULL)
+-    {
+-      g_printerr ("Error creating proxy: %s (%s, %d)\n",
+-                  error->message, g_quark_to_string (error->domain), error->code);
+-      g_error_free (error);
+-      emit_event_data_free (data);
+-      return;
+-    }
+-  
+-  gvfs_dbus_monitor_client_call_changed (proxy,
+-                                         data->event_type,
+-                                         g_mount_spec_to_dbus (data->monitor->priv->mount_spec),
+-                                         data->file_path,
+-                                         g_mount_spec_to_dbus (data->monitor->priv->mount_spec),
+-                                         data->other_file_path ? data->other_file_path : "",
+-                                         NULL,
+-                                         (GAsyncReadyCallback) changed_cb,
+-                                         data);
+-  g_object_unref (proxy);
+-}
+-
+ void
+ g_vfs_monitor_emit_event (GVfsMonitor       *monitor,
+ 			  GFileMonitorEvent  event_type,
+ 			  const char        *file_path,
+ 			  const char        *other_file_path)
+ {
+-  GList *l;
+-  Subscriber *subscriber;
+-
+-  g_mutex_lock (&monitor->priv->subscribers_lock);
+-
+-  for (l = monitor->priv->subscribers; l != NULL; l = l->next)
+-    {
+-      EmitEventData *data;
+-      
+-      subscriber = l->data;
+-
+-      data = g_new0 (EmitEventData, 1);
+-      data->monitor = g_object_ref (monitor);
+-      data->event_type = event_type;
+-      data->file_path = g_strdup (file_path);
+-      data->other_file_path = g_strdup (other_file_path);
+-
+-      gvfs_dbus_monitor_client_proxy_new (subscriber->connection,
+-                                          G_DBUS_PROXY_FLAGS_DO_NOT_LOAD_PROPERTIES | G_DBUS_PROXY_FLAGS_DO_NOT_CONNECT_SIGNALS,
+-                                          subscriber->id,
+-                                          subscriber->object_path,
+-                                          NULL,
+-                                          (GAsyncReadyCallback) got_proxy_cb,
+-                                          data);
+-    }
+-
+-  g_mutex_unlock (&monitor->priv->subscribers_lock);
+-}
++  g_autoptr(GVariant) body = NULL;
++
++  /* Changed has no output arguments. Queue it directly on the subscribed
++   * connection in event order. Creating a proxy per change delayed delivery
++   * beyond Unsubscribe, then tried to collect replies from retired clients.
++   * Match the generated signature in common/org.gtk.vfs.xml. */
++  g_mutex_lock (&monitor->priv->subscribers_lock);
++  for (GList *l = monitor->priv->subscribers; l; l = l->next)
++    {
++      Subscriber *subscriber = l->data;
++
++      if (!body)
++        body = g_variant_ref_sink (g_variant_new ("(u@(aya{sv})^ay@(aya{sv})^ay)",
++                                                 (guint) event_type,
++                                                 g_mount_spec_to_dbus (monitor->priv->mount_spec),
++                                                 file_path,
++                                                 g_mount_spec_to_dbus (monitor->priv->mount_spec),
++                                                 other_file_path ? other_file_path : ""));
++
++      /* A NULL callback requests no reply. The connection takes its own
++       * reference to this immutable body. No synchronous call under lock. */
++      g_dbus_connection_call (subscriber->connection, subscriber->id,
++                              subscriber->object_path, "org.gtk.vfs.MonitorClient",
++                              "Changed", body, NULL, G_DBUS_CALL_FLAGS_NO_AUTO_START,
++                              -1, NULL, NULL, NULL);
++    }
++  g_mutex_unlock (&monitor->priv->subscribers_lock);
++}

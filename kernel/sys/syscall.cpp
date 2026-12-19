@@ -1,5 +1,6 @@
 #include <tunix/scheduling.h>
 #include <tunix/inotify.h>
+#include <tunix/eventfd.h>
 #include <tunix/file_attributes.h>
 #include <tunix/xattr.h>
 #include <tunix_build_version.h>
@@ -572,6 +573,8 @@ long dispatch(x86::InterruptFrame& frame) {
         }
         return memory_lock(*p.space, a, b, c, limit);
     }
+    case TU_EVENTFD:
+    case TU_EVENTFD2:
     case TU_INOTIFY_INIT:
     case TU_INOTIFY_INIT1:
     case TU_INOTIFY_ADD_WATCH:

@@ -253,6 +253,25 @@ static gboolean rescan(int fd) {
     return TRUE;
 }
 
+// Mount changes also arrive from other tools and from propagated views.
+// Acknowledge before rescanning so a racing change stays readable.
+static gboolean topology_changed(int fd, GIOCondition condition, gpointer data) {
+    uint64_t revision;
+    ssize_t n;
+    do
+        n = read(fd, &revision, sizeof revision);
+    while (n < 0 && errno == EINTR);
+    if (n < 0 && errno == EAGAIN && !(condition & (G_IO_HUP | G_IO_ERR | G_IO_NVAL)))
+        return G_SOURCE_CONTINUE;
+    GArray *state = n == sizeof revision ? mounts_for(NULL) : NULL;
+    if (!state) {
+        g_main_loop_quit(data);
+        return G_SOURCE_REMOVE;
+    }
+    g_array_unref(state);
+    return G_SOURCE_CONTINUE;
+}
+
 static gboolean events(int fd, GIOCondition condition, gpointer data) {
     gboolean refresh = FALSE;
     if (condition & (G_IO_HUP | G_IO_NVAL))
@@ -331,8 +350,15 @@ int main(void) {
         getgid() != gid || getegid() != gid || getgroups(0, NULL) != 0)
         return 1;
 
+    // Arm both streams before the initial snapshots. Neither descriptor
+    // authorizes access to storage or to the compositor's media tickets.
+    const struct tunix_mount_request request = {
+        .version = TU_MOUNT_VERSION, .bytes = sizeof request,
+        .operation = TU_MOUNT_WATCH, .handle = -1,
+    };
+    int mount_fd = tunix_mount_control(&request);
     int fd = tunix_device_watch(0, O_NONBLOCK);
-    if (fd < 0)
+    if (fd < 0 || mount_fd < 0)
         return 1;
     GMainLoop *loop = g_main_loop_new(NULL, FALSE);
     GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, NULL);
@@ -361,6 +387,7 @@ int main(void) {
         return 1;
     g_array_unref(state);
     g_unix_fd_add(fd, G_IO_IN | G_IO_ERR | G_IO_HUP, events, loop);
+    g_unix_fd_add(mount_fd, G_IO_IN | G_IO_ERR | G_IO_HUP, topology_changed, loop);
     g_dbus_object_manager_server_set_connection(server, bus);
     g_bus_own_name_on_connection(bus, BUS, G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE,
                                  NULL, lost_name, loop, NULL);
