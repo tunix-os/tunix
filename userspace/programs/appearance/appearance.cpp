@@ -376,7 +376,7 @@ public:
                {"Follow shell", "Papirus", "Papirus Dark", "Adwaita"});
         choice(desktop, "M&ouse pointer", pointer, {"Vimix-cursors", "Vimix-white-cursors"},
                {"Vimix Dark", "Vimix Light"});
-        // The mapped Papirus sets have no directory. Add installed icon
+        // Add installed icon
         // trees and Xcursor themes without exposing hicolor as a style.
         QStringList roots{QDir::homePath() + "/.icons"};
         for (const auto& path :

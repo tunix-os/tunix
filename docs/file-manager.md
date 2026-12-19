@@ -46,7 +46,7 @@ also select hidden files.
 | Component | Contract |
 | --- | --- |
 | `tunix-qt-theme` | A Qt platform theme supplies the TVVT palette, fonts and Papirus icons. It observes atomic configuration replacements. |
-| `papirus-icon-theme` | Qt maps the packaged icon resource. Aliases share image data. Light and dark layouts select their own theme. |
+| `papirus-icon-theme` | Qt and GTK share scalable SVGs, relative aliases and lookup caches. Papirus Dark inherits common artwork from Papirus. |
 | `libfm-qt6-18` | [libfm-qt](https://github.com/lxqt/libfm-qt/releases/tag/2.5.0) uses Qt's Wayland clipboard and drag-and-drop. GIO provides file operations and the volume model. |
 | `libfm-qt6-dev`, `libexif-dev`, `lxqt2-build-tools` | Headers and build support for native consumers |
 | `qt6-l10n-tools` | Native translation tools. Cross builds compile a separate pinned host `lrelease`. |

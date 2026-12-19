@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "name": "gdk-pixbuf-svg",
+  "package_version": "3.5.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/sammycage/lunasvg/tar.gz/refs/tags/v3.5.0",
+    "sha256": "1abf1472ee6c4d19797916e8cc3c2e4b628e0d81178ffac60bdb0d457e32c690"
+  },
+  "build_system": "cmake-ninja",
+  "host_tools": [
+    "cmake",
+    "ninja",
+    "pkg-config",
+    "patch",
+    "install"
+  ],
+  "build_dependencies": [
+    "libgdk-pixbuf-2.0-dev",
+    "libglib2.0-dev",
+    "libm-dev",
+    "libstdc++-15-dev"
+  ],
+  "runtime_dependencies": [
+    "libgdk-pixbuf-2.0-0",
+    "libglib2.0-0t64",
+    "libm",
+    "libstdc++6",
+    "libgcc-s1"
+  ],
+  "cxx": true,
+  "configure_args": [
+    "-DCMAKE_BUILD_TYPE=Release",
+    "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG",
+    "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE -shared-libgcc -D_GLIBCXX_USE_C99_STDIO=1",
+    "-DCMAKE_C_FLAGS=-D_GNU_SOURCE",
+    "-DCMAKE_SKIP_RPATH=ON",
+    "-DCMAKE_POSITION_INDEPENDENT_CODE=ON",
+    "-DBUILD_SHARED_LIBS=OFF",
+    "-DLUNASVG_DISABLE_LOAD_SYSTEM_FONTS=ON",
+    "-DLUNASVG_BUILD_EXAMPLES=OFF"
+  ],
+  "install_files": [
+    {
+      "from": "libpixbufloader-svg.so",
+      "to": "usr/lib/gdk-pixbuf-2.0/2.10.0/loaders/libpixbufloader-svg.so"
+    },
+    {
+      "source": true,
+      "from": "LICENSE",
+      "to": "usr/share/licenses/gdk-pixbuf-svg/LICENSE"
+    },
+    {
+      "source": true,
+      "from": "plutovg/LICENSE",
+      "to": "usr/share/licenses/gdk-pixbuf-svg/plutovg/LICENSE"
+    }
+  ],
+  "install_commands": [
+    [
+      "install",
+      "-Dm644",
+      "{recipe}/loaders.cache",
+      "{destdir}/usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"
+    ]
+  ]
+}

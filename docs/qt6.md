@@ -57,7 +57,10 @@ For CMake translation catalogs set `qt_linguist` to true alongside `qt_host_tool
 The recipe receives the absolute path in `TUNIX_LRELEASE`. A separate
 cache key covers the Qt Tools source, patches, host Qt and generator helper.
 For resource-only data recipes use `qt_host_tools` with `{qt_host}/libexec/rcc`
-in the install command. See `ports/papirus-icon-theme` for a mapped icon set.
+in the install command. Desktop icons use freedesktop theme directories instead.
+The host runs `gtk-update-icon-cache` during packaging to index the SVG
+files. Qt SVG and GTK’s LunaSVG pixbuf loader rasterize the same artwork
+at the requested size.
 
 Runtime recipes must include the QPA plugin (`qt6-wayland`), QML imports
 and dynamically discovered plugins they use. ELF dependencies alone cannot

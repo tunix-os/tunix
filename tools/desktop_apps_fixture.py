@@ -50,8 +50,8 @@ def files_media(d):
         _, _, pixels = d.frame()
         def new_icon(y):
             pos = (y * width + left + 20) * 3
-            return (pixels[pos:pos + 48] == bytes((142, 142, 142)) * 16 and
-                    frame[pos:pos + 48] != pixels[pos:pos + 48])
+            # Artwork and transparency depend on the selected icon theme.
+            return sum(pixels[x:x + 3] != frame[x:x + 3] for x in range(pos, pos + 48, 3)) >= 8
         row = next((y for y in range(top + 240, height) if new_icon(y)), None)
         if row:
             break
@@ -131,8 +131,8 @@ def files_drag(d):
 def files(d):
     k = d.keyboard
     benchmark = d.suite == 'files-benchmark'
-    k.type_text('files-probe' + (' --benchmark' if benchmark else '') +
-                ' > ~/.apps 2>&1; echo probe:$? >> ~/.apps; ' + marker(148) + '\n')
+    k.type_text('gtk-icons-probe > ~/.apps 2>&1; files-probe' + (' --benchmark' if benchmark else '') +
+                ' >> ~/.apps 2>&1; echo probe:$? >> ~/.apps; ' + marker(148) + '\n')
     d.expect((18, 201, 148), timeout=300 if benchmark else 45, minimum=200)
     if benchmark:
         return
@@ -226,7 +226,7 @@ def collect(desktop):
         import launcher_fixture
         launcher_fixture.collect(desktop, report)
         return
-    required = ['FILES PASS live create move delete jpeg png', 'FILES PASS trash restore',
+    required = ['GTK PASS shared SVG icons', 'FILES PASS live create move delete jpeg png', 'FILES PASS trash restore',
                 'FILES PASS churn', 'FILES PASS copy batch', 'FILES PASS complete', 'probe:0']
     if desktop.suite == 'files-benchmark':
         required += ['FILES PASS cancel and copy over 2 GiB', 'FILES enumerate count=100000',

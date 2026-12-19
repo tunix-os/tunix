@@ -58,11 +58,11 @@ index 22b1420..6e9dce7 100644
 +    }
 +  g_key_file_unref (file);
 +  gboolean light = g_strcmp0 (layout, "bloom") == 0;
-+  /* Papirus is a Qt resource. GTK uses its installed filesystem themes. */
++  /* Choose the same freedesktop theme as the Qt platform plugin. */
 +  g_object_set (settings,
 +                "gtk-application-prefer-dark-theme", !light,
 +                "gtk-font-name", !layout || !strcmp (layout, "vector") ? "Fira Code 14px" : "Inter Variable 14px",
-+                "gtk-icon-theme-name", icons && *icons && !g_str_has_prefix (icons, "Papirus") ? icons : "Adwaita",
++                "gtk-icon-theme-name", icons && *icons ? icons : (light ? "Papirus" : "Papirus-Dark"),
 +                "gtk-cursor-theme-name", cursor && *cursor ? cursor : "Vimix-cursors", NULL);
 +  g_free (icons);
 +  g_free (cursor);

@@ -2,7 +2,7 @@
   "version": 1,
   "name": "tunix-qt-theme",
   "package_version": "1.0",
-  "package_revision": 2,
+  "package_revision": 3,
   "source": {
     "kind": "local",
     "path": "userspace/programs/tunix-qt-theme",
@@ -36,7 +36,7 @@
     "libqt6core6t64>=0:6.11.3-3",
     "libqt6gui6=6.11.3",
     "libqt6svg6=6.11.3",
-    "papirus-icon-theme",
+    "papirus-icon-theme>=0:20260801-2",
     "fonts-firacode",
     "fonts-inter-variable",
     "hicolor-icon-theme"

@@ -91,12 +91,16 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
 
     # lrelease is an opt-in host tool. Editing its patch changes the key for
     # translated CMake projects without invalidating rcc-only icon packages.
-    for name in ('papirus-icon-theme', 'qt6-l10n-tools'):
+    for name in ('papirus-icon-theme', 'hicolor-icon-theme', 'qt6-l10n-tools'):
         shutil.copytree(ROOT / 'ports' / name, generators / name)
     tool_manifest = generators / 'qt6-l10n-tools/package.json'
     translated = generators / 'translated/package.json'
     translated.parent.mkdir()
     definition = json.loads((generators / 'papirus-icon-theme/package.json').read_text())
+    resource = generators / 'resource/package.json'
+    resource.parent.mkdir()
+    definition.update(name='resource', qt_host_tools='qt6-base')
+    resource.write_text(json.dumps(definition))
     definition.update(name='translated', build_system='cmake-ninja', qt_linguist=True)
     translated.write_text(json.dumps(definition))
 
@@ -107,7 +111,8 @@ with tempfile.TemporaryDirectory(prefix='ports-test-', dir=ROOT / 'build') as te
 
     icons = planned('papirus-icon-theme')
     translation = planned('translated')
-    assert 'qt_linguist' not in icons and icons['qt_generators'] == core_pin
+    assert 'qt_linguist' not in icons and 'qt_generators' not in icons
+    assert planned('resource')['qt_generators'] == core_pin
     patch = next((generators / 'qt6-l10n-tools/patches').glob('*.patch'))
     patch.write_bytes(patch.read_bytes() + b'\n')
     assert planned('translated')['qt_linguist'] != translation['qt_linguist']

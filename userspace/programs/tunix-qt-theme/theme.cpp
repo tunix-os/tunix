@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <QDir>
 #include <QFileSystemWatcher>
-#include <QResource>
 #include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
@@ -22,7 +21,6 @@ class TunixTheme final : public QObject, public QPlatformTheme {
     const QString base_ = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation);
     const QString panel_ = base_ + "/tvvt-shell/settings.ini";
     const QString desktop_ = base_ + "/tunix-desktop/appearance.conf";
-    const bool icons_ = QResource::registerResource("/usr/share/tvvt/papirus.rcc");
     QPalette palette_;
     QFont ui_, fixed_;
     QString layout_, iconTheme_, cursorTheme_;
@@ -104,11 +102,6 @@ public:
         });
     }
 
-    ~TunixTheme() override {
-        if (icons_)
-            QResource::unregisterResource("/usr/share/tvvt/papirus.rcc");
-    }
-
     Qt::ColorScheme colorScheme() const override {
         return layout_ == "bloom" ? Qt::ColorScheme::Light : Qt::ColorScheme::Dark;
     }
@@ -126,8 +119,6 @@ public:
     QVariant themeHint(ThemeHint hint) const override {
         switch (hint) {
         case SystemIconThemeName:
-            if (!icons_)
-                return QStringLiteral("Adwaita");
             return iconTheme_;
         case SystemIconFallbackThemeName:
             return QStringLiteral("hicolor");

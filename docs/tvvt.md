@@ -99,8 +99,10 @@ the dark palettes.
 
 GTK 3 reads the same palette roles, font choice and pointer selection
 when the compositor publishes an update. Application and user CSS can
-override these roles. GTK uses Adwaita for icons when Qt selects its
-embedded Papirus resource. Select Adwaita for a common filesystem theme.
+override these roles. Qt, Quickshell and GTK use the same icon theme
+under `/usr/share/icons`. GTK loads the SVG renderer on demand. Themes
+can inherit icons from their parent and applications can bundle their
+own artwork.
 Applications that supply their own cursor images may need a restart.
 
 The accent colors active window outlines, both panels, and GTK 3

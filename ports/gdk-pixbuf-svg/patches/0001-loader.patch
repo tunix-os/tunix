@@ -1,0 +1,103 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -153,3 +153,9 @@
+ if(LUNASVG_BUILD_EXAMPLES)
+     add_subdirectory(examples)
+ endif()
++
++find_package(PkgConfig REQUIRED)
++pkg_check_modules(GDK REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
++add_library(pixbufloader-svg MODULE loader.cpp)
++target_include_directories(pixbufloader-svg PRIVATE ${GDK_INCLUDE_DIRS})
++target_link_libraries(pixbufloader-svg PRIVATE lunasvg ${GDK_LIBRARIES})
+--- a/source/svgelement.cpp
++++ b/source/svgelement.cpp
+@@ -908,7 +908,7 @@
+         return plutovg_surface_load_from_image_base64(input.data(), input.length());
+     }
+ 
+-    return plutovg_surface_load_from_image_file(href.data());
++    return Bitmap(); // Never follow external image paths from an SVG.
+ }
+ 
+ void SVGImageElement::parseAttribute(PropertyID id, const std::string& value)
+--- /dev/null
++++ b/loader.cpp
+@@ -0,0 +1,77 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++#define GDK_PIXBUF_ENABLE_BACKEND
++#include <gdk-pixbuf/gdk-pixbuf.h>
++#include <lunasvg.h>
++#include <cmath>
++#include <memory>
++
++namespace {
++struct Stream {
++    GdkPixbufModuleSizeFunc size;
++    GdkPixbufModulePreparedFunc prepared;
++    GdkPixbufModuleUpdatedFunc updated;
++    gpointer client;
++    GByteArray* bytes = g_byte_array_new();
++    ~Stream() { g_byte_array_unref(bytes); }
++};
++
++gpointer begin(GdkPixbufModuleSizeFunc size, GdkPixbufModulePreparedFunc prepared,
++               GdkPixbufModuleUpdatedFunc updated, gpointer client, GError**) {
++    return new Stream{size, prepared, updated, client};
++}
++
++gboolean append(gpointer data, const guchar* bytes, guint length, GError** error) {
++    auto* stream = static_cast<Stream*>(data);
++    if (length > G_MAXUINT - stream->bytes->len) {
++        g_set_error_literal(error, GDK_PIXBUF_ERROR, GDK_PIXBUF_ERROR_INSUFFICIENT_MEMORY,
++                            "SVG exceeds GByteArray range");
++        return false;
++    }
++    g_byte_array_append(stream->bytes, bytes, length);
++    return true;
++}
++
++gboolean finish(gpointer data, GError** error) {
++    std::unique_ptr<Stream> stream(static_cast<Stream*>(data));
++    auto fail = [&](const char* reason) {
++        g_set_error_literal(error, GDK_PIXBUF_ERROR, GDK_PIXBUF_ERROR_CORRUPT_IMAGE, reason);
++        return FALSE;
++    };
++    try {
++        auto doc = lunasvg::Document::loadFromData(reinterpret_cast<char*>(stream->bytes->data),
++                                                  stream->bytes->len);
++        if (!doc || !(doc->width() > 0 && doc->width() <= INT_MAX &&
++                      doc->height() > 0 && doc->height() <= INT_MAX))
++            return fail("Invalid SVG dimensions");
++        int w = std::ceil(doc->width()), h = std::ceil(doc->height());
++        if (stream->size)
++            stream->size(&w, &h, stream->client);
++        if (!w || !h)
++            return true;
++        if (w < 0 || h < 0 || w > INT_MAX / 4 / h)
++            return fail("SVG raster exceeds renderer range");
++        // Let GTK choose the raster size, then render directly into its storage.
++        auto* image = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, w, h);
++        if (!image)
++            return fail("Cannot allocate SVG raster");
++        std::unique_ptr<GdkPixbuf, decltype(&g_object_unref)> hold(image, g_object_unref);
++        gdk_pixbuf_fill(image, 0);
++        lunasvg::Bitmap pixels(gdk_pixbuf_get_pixels(image), w, h, gdk_pixbuf_get_rowstride(image));
++        doc->render(pixels, lunasvg::Matrix::scaled(w / doc->width(), h / doc->height()));
++        pixels.convertToRGBA();
++        if (stream->prepared)
++            stream->prepared(image, nullptr, stream->client);
++        if (stream->updated)
++            stream->updated(image, 0, 0, w, h, stream->client);
++        return true;
++    } catch (...) {
++        return fail("Cannot render SVG");
++    }
++}
++}
++
++extern "C" G_MODULE_EXPORT void fill_vtable(GdkPixbufModule* module) {
++    module->begin_load = begin;
++    module->load_increment = append;
++    module->stop_load = finish;
++}
