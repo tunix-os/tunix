@@ -9,6 +9,7 @@ backing.
 - @subpage md_docs_2vfs-foundations "VFS ownership and cache foundations"
 - @subpage md_docs_2mount-filesystems "Mount administration, fstab and disk space"
 - @subpage md_docs_2mount-namespaces "Process mount namespaces"
+- @subpage userfs "Userspace filesystems and libfuse"
 - @subpage storage_capabilities "Scoped storage authority"
 - @subpage md_docs_2userspace-io "Userspace file I/O and mount views"
 - @subpage filesystem_notifications "File and directory notifications"

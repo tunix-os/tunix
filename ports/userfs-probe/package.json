@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "name": "userfs-probe",
+  "package_version": "1",
+  "source": {"kind": "local", "path": "tests/userfs"},
+  "build_system": "make",
+  "host_tools": ["make", "pkg-config", "install"],
+  "build_dependencies": ["libfuse3-dev"],
+  "runtime_dependencies": ["libfuse3-4", "fuse3", "coreutils", "fuse-archive", "tar"]
+}

@@ -28,6 +28,23 @@ stop_session_bus() {
     /usr/bin/sv -w 2 force-shutdown "$bus_dir" >/dev/null 2>&1 ||
         kill -TERM "$bus_supervisor" 2>/dev/null || :
     wait "$bus_supervisor" || :
+    # Inspect only the parent and remove the mountpoint with rmdir. A
+    # stat or recursive traversal could wait on a dead remote filesystem.
+    for projection in "$XDG_RUNTIME_DIR"/gvf[s]; do
+        [ "$projection" = "$XDG_RUNTIME_DIR/gvfs" ] || continue
+        retries=50
+        until rmdir "$projection" 2>/dev/null; do
+            if [ "$retries" -eq 0 ]; then
+                # The login has ended. Retire a stalled projection as its
+                # owner, leaving any nonempty underlying directory untouched.
+                fusermount3 -uqf "$projection" 2>/dev/null &&
+                    rmdir "$projection" 2>/dev/null || :
+                break
+            fi
+            retries=$((retries - 1))
+            sleep 0.02 || break
+        done
+    done
     rm -f -- "$XDG_RUNTIME_DIR/bus"
     # Upstream creates the activation search directory even when empty.
     rm -rf -- "$bus_dir" "$XDG_RUNTIME_DIR/dbus-1"

@@ -16,14 +16,16 @@ Only its file manager runs. TVVT still owns the desktop, outputs and session.
 | Copy between windows | Drag the selection to the destination and choose Copy here |
 | Recover a deleted file | Open Trash and choose Restore. Permanent deletion bypasses Trash. |
 | Browse an archive | Open a supported local archive with Browse Archive. The GVfs mount is read-only. |
+| Browse an SSH server | Enter `sftp://user@host/path` in the location bar. The SFTP backend uses OpenSSH. |
 | Attach a volume | Select it in Places and approve the compositor prompt on the physical seat |
 | Release it | Click the eject button and approve the unmount. A busy volume remains mounted. |
 
 Places follows GIO volume changes. The desktop storage service resolves the
 partition and mount identities again when it performs the operation.
 A sidebar row grants no disk access. After removal the view can return home.
-The session offers local media, recent items, Trash and archives. SMB, WebDAV,
-SFTP and FUSE are outside this port.
+The session also offers recent items and Trash. Programs that need an
+ordinary filename can use [the GVfs projection](gvfs.md). SMB and WebDAV
+remain outside this port.
 
 ## Application interfaces
 

@@ -9,7 +9,7 @@ namespace kernel::vfs {
 namespace {
 long parent(const Path& base, const char* name, const security::Credentials& credentials,
             bool confined, Path& directory, char* leaf, bool& trailing, MountNamespace* space,
-            bool creating = false) {
+            Walk& walk, bool creating = false) {
     size_t length = 0;
     while (length < TU_PATH_MAX && name[length])
         ++length;
@@ -35,7 +35,7 @@ long parent(const Path& base, const char* name, const security::Credentials& cre
         // Resolve them normally so missing ancestors, search rights and
         // capability-mode restrictions take precedence over EEXIST.
         const auto error = resolve_locked(base, name, directory, &credentials, confined, true,
-                                          nullptr, nullptr, false, space);
+                                          nullptr, nullptr, false, space, &walk);
         return error ? error : -TU_EEXIST;
     }
     char path[TU_PATH_MAX];
@@ -48,7 +48,7 @@ long parent(const Path& base, const char* name, const security::Credentials& cre
         path[start] = 0;
     }
     auto error = resolve_locked(base, path, directory, &credentials, confined, true, nullptr,
-                                nullptr, false, space);
+                                nullptr, false, space, &walk);
     if (error)
         return error;
     if (!vfs::directory(*directory))
@@ -69,24 +69,32 @@ long writable(const Path& directory, const security::Credentials& credentials) {
     return status.st_nlink ? 0 : -TU_ENOENT;
 }
 
-long removable(const Path& directory, const Path& victim,
+long removable(Walk& walk, const Path& directory, const Path& victim,
                const security::Credentials& credentials) {
     if (mountpoint(*victim) || victim.get() == victim->node->mount->root)
         return -TU_EBUSY;
     if (auto error = writable(directory, credentials))
         return error;
-    tunix_stat p, v;
+    const auto uid = credentials.user.effective;
+    if (!uid)
+        return 0;
+    tunix_stat p;
     stat(*directory, p);
+    if (!(p.st_mode & 01000) || uid == p.st_uid)
+        return 0;
+    // A cached name may outlive its owner's attributes. Refresh only when
+    // the sticky-bit decision actually depends on the victim's current UID.
+    if (auto error = walk.refresh(victim))
+        return error;
+    tunix_stat v;
     stat(*victim, v);
-    if ((p.st_mode & 01000) && credentials.user.effective &&
-        credentials.user.effective != p.st_uid && credentials.user.effective != v.st_uid)
-        return -TU_EPERM;
-    return 0;
+    return uid == v.st_uid ? 0 : -TU_EPERM;
 }
 }
 
 long create_node_locked(const Path& parent, const char* name, uint32_t mode, unsigned mask,
-                        const char* target, const security::Credentials& credentials, Path& out) {
+                        const char* target, const security::Credentials& credentials, Path& out,
+                        Walk& walk, File* opening, unsigned flags) {
     if (auto error = writable(parent, credentials))
         return error;
     tunix_stat p;
@@ -96,10 +104,23 @@ long create_node_locked(const Path& parent, const char* name, uint32_t mode, uns
         mode |= 02000;
     if (credentials.user.effective && !credentials.member(gid) && (mode & TU_S_IFMT) != TU_S_IFDIR)
         mode &= ~02000u;
-    if (!parent->node->mount->filesystem->mutations->create)
+    const auto& fs = *parent->node->mount->filesystem;
+    long error;
+    if (fs.deferred && fs.deferred->change) {
+        Change change{Change::create, parent, name};
+        change.result = &out;
+        change.opening = opening;
+        change.flags = flags;
+        change.mode = mode;
+        change.mask = mask;
+        change.target = target;
+        error = fs.deferred->change(walk, change, credentials);
+    } else if (fs.mutations->create) {
+        error = fs.mutations->create(*parent, name, mode, credentials.user.effective, gid, mask,
+                                     target, out);
+    } else {
         return -TU_ENOTSUP;
-    const auto error = parent->node->mount->filesystem->mutations->create(
-        *parent, name, mode, credentials.user.effective, gid, mask, target, out);
+    }
     if (!error) {
         if (parent.view())
             out = parent.within(out.get());
@@ -112,23 +133,27 @@ long create_node_locked(const Path& parent, const char* name, uint32_t mode, uns
 long create_at(const Path& base, const char* name, uint32_t mode, unsigned mask, const char* target,
                const security::Credentials& credentials, bool confined, MountNamespace* space,
                Path* created) {
-    NamespaceWrite topology(space, base);
-    Path p, existing, made;
-    char leaf[TU_NAME_MAX + 1];
-    bool trailing;
-    if (auto error = parent(base, name, credentials, confined, p, leaf, trailing, space, true))
-        return error;
-    if (trailing && (mode & TU_S_IFMT) != TU_S_IFDIR)
-        return -TU_ENOENT;
-    const auto found = p->node->mount->filesystem->lookup(*p, leaf, existing);
-    if (!found)
-        return -TU_EEXIST;
-    if (found != -TU_ENOENT)
-        return found;
-    const auto result = create_node_locked(p, leaf, mode, mask, target, credentials, made);
-    if (!result && created)
-        created->swap(made);
-    return result;
+    Walk walk(&credentials);
+    return walk.run(true, space, base, {}, [&]() -> long {
+        Path p, existing, made;
+        char leaf[TU_NAME_MAX + 1];
+        bool trailing;
+        if (auto error =
+                parent(base, name, credentials, confined, p, leaf, trailing, space, walk, true))
+            return error;
+        if (trailing && (mode & TU_S_IFMT) != TU_S_IFDIR)
+            return -TU_ENOENT;
+        const auto found = walk.lookup(p, leaf, existing);
+        if (!found)
+            return -TU_EEXIST;
+        if (found != -TU_ENOENT)
+            return found;
+        const auto result =
+            create_node_locked(p, leaf, mode, mask, target, credentials, made, walk);
+        if (!result && created)
+            created->swap(made);
+        return result;
+    });
 }
 
 long remove_at(const Path& base, const char* name, bool directory,
@@ -136,74 +161,94 @@ long remove_at(const Path& base, const char* name, bool directory,
 #if !__STDC_HOSTED__
     storage_profile::Scope profile(storage_profile::Phase::vfs_unlink);
 #endif
-    NamespaceWrite topology(space, base);
-    Path p, victim;
-    char leaf[TU_NAME_MAX + 1];
-    bool trailing;
-    if (auto error = parent(base, name, credentials, confined, p, leaf, trailing, space))
-        return error;
-    if (auto error = p->node->mount->filesystem->lookup(*p, leaf, victim))
-        return error;
-    if (trailing && !vfs::directory(*victim))
-        return -TU_ENOTDIR;
-    if (auto error = removable(p, victim, credentials))
-        return error;
-    auto operation = p->node->mount->filesystem->mutations->remove;
-    if (!operation)
-        return -TU_ENOTSUP;
-    if (auto error = operation(*p, *victim, directory))
-        return error;
-    if (!directory)
-        fsnotify::inode(*victim->node, TU_IN_ATTRIB);
-    // Preserve the canonical directory spelling even for folded FAT lookups.
-    if (fsnotify::interested(*p->node, TU_IN_DELETE)) {
-        for (unsigned i = 0; (leaf[i] = victim->name[i]); ++i) {
+    Walk walk(&credentials);
+    return walk.run(true, space, base, {}, [&]() -> long {
+        Path p, victim;
+        char leaf[TU_NAME_MAX + 1];
+        bool trailing;
+        if (auto error = parent(base, name, credentials, confined, p, leaf, trailing, space, walk))
+            return error;
+        if (auto error = walk.lookup(p, leaf, victim))
+            return error;
+        if (trailing && !vfs::directory(*victim))
+            return -TU_ENOTDIR;
+        if (auto error = removable(walk, p, victim, credentials))
+            return error;
+        const auto& fs = *p->node->mount->filesystem;
+        if (fs.deferred && fs.deferred->change) {
+            if (vfs::directory(*victim) != directory)
+                return directory ? -TU_ENOTDIR : -TU_EISDIR;
+            if (auto error =
+                    fs.deferred->change(walk, {Change::remove, p, leaf, &victim}, credentials))
+                return error;
+        } else {
+            if (!fs.mutations->remove)
+                return -TU_ENOTSUP;
+            if (auto error = fs.mutations->remove(*p, *victim, directory))
+                return error;
         }
-        victim.reset(); // Final unlink can publish DELETE_SELF before the parent event.
-        fsnotify::child(*p->node, leaf, TU_IN_DELETE | (directory ? TU_IN_ISDIR : 0));
-    }
-    return 0;
+        if (!directory)
+            fsnotify::inode(*victim->node, TU_IN_ATTRIB);
+        // Preserve the canonical directory spelling even for folded FAT lookups.
+        if (fsnotify::interested(*p->node, TU_IN_DELETE)) {
+            for (unsigned i = 0; (leaf[i] = victim->name[i]); ++i) {
+            }
+            victim.reset(); // Final unlink can publish DELETE_SELF before the parent event.
+            fsnotify::child(*p->node, leaf, TU_IN_DELETE | (directory ? TU_IN_ISDIR : 0));
+        }
+        return 0;
+    });
 }
 
 long link_at(const Path& base, const char* name, const Path& new_base, const char* new_name,
              bool follow, const security::Credentials& credentials, bool confined,
              MountNamespace* space) {
-    NamespaceWrite topology(space, base, new_base);
-    Path source, p, victim, made;
-    char leaf[TU_NAME_MAX + 1];
-    bool trailing;
-    if (auto error = resolve_locked(base, name, source, &credentials, confined, follow, nullptr,
-                                    nullptr, false, space))
-        return error;
-    if (vfs::directory(*source))
-        return -TU_EPERM;
-    if (auto error = parent(new_base, new_name, credentials, confined, p, leaf, trailing, space))
-        return error;
-    if (trailing)
-        return -TU_ENOENT;
-    if (source->node->mount != p->node->mount || source.view() != p.view())
-        return -TU_EXDEV;
-    if (auto error = writable(p, credentials))
-        return error;
-    const auto found = p->node->mount->filesystem->lookup(*p, leaf, victim);
-    if (!found)
-        return -TU_EEXIST;
-    if (found != -TU_ENOENT)
-        return found;
-    // Protect privileged executables from unprivileged hard-link attacks.
-    tunix_stat status;
-    stat(*source, status);
-    if (credentials.user.effective && credentials.user.effective != status.st_uid &&
-        ((status.st_mode & 06000) || !permitted(*source->node, credentials, 6)))
-        return -TU_EPERM;
-    const auto operation = p->node->mount->filesystem->mutations->link;
-    if (!operation)
-        return -TU_ENOTSUP;
-    if (auto error = operation(*p, leaf, *source->node, made))
-        return error;
-    fsnotify::inode(*source->node, TU_IN_ATTRIB);
-    fsnotify::child(*p->node, made->name, TU_IN_CREATE);
-    return 0;
+    Walk walk(&credentials);
+    return walk.run(true, space, base, new_base, [&]() -> long {
+        Path source, p, victim, made;
+        char leaf[TU_NAME_MAX + 1];
+        bool trailing;
+        if (auto error = resolve_locked(base, name, source, &credentials, confined, follow, nullptr,
+                                        nullptr, false, space, &walk))
+            return error;
+        if (vfs::directory(*source))
+            return -TU_EPERM;
+        if (auto error =
+                parent(new_base, new_name, credentials, confined, p, leaf, trailing, space, walk))
+            return error;
+        if (trailing)
+            return -TU_ENOENT;
+        if (source->node->mount != p->node->mount || source.view() != p.view())
+            return -TU_EXDEV;
+        if (auto error = writable(p, credentials))
+            return error;
+        const auto found = walk.lookup(p, leaf, victim);
+        if (!found)
+            return -TU_EEXIST;
+        if (found != -TU_ENOENT)
+            return found;
+        // Protect privileged executables from unprivileged hard-link attacks.
+        tunix_stat status;
+        stat(*source, status);
+        if (credentials.user.effective && credentials.user.effective != status.st_uid &&
+            ((status.st_mode & 06000) || !permitted(*source->node, credentials, 6)))
+            return -TU_EPERM;
+        const auto& fs = *p->node->mount->filesystem;
+        if (fs.deferred && fs.deferred->change) {
+            Change change{Change::link, p, leaf, &source};
+            change.result = &made;
+            if (auto error = fs.deferred->change(walk, change, credentials))
+                return error;
+        } else {
+            if (!fs.mutations->link)
+                return -TU_ENOTSUP;
+            if (auto error = fs.mutations->link(*p, leaf, *source->node, made))
+                return error;
+        }
+        fsnotify::inode(*source->node, TU_IN_ATTRIB);
+        fsnotify::child(*p->node, made->name, TU_IN_CREATE);
+        return 0;
+    });
 }
 
 long rename_at(const Path& base, const char* name, const Path& new_base, const char* new_name,
@@ -211,53 +256,63 @@ long rename_at(const Path& base, const char* name, const Path& new_base, const c
 #if !__STDC_HOSTED__
     storage_profile::Scope profile(storage_profile::Phase::vfs_rename);
 #endif
-    NamespaceWrite topology(space, base, new_base);
-    Path from, to, source, victim;
-    char old_leaf[TU_NAME_MAX + 1], new_leaf[TU_NAME_MAX + 1];
-    bool old_slash, new_slash;
-    if (auto error = parent(base, name, credentials, confined, from, old_leaf, old_slash, space))
-        return error;
-    if (auto error =
-            parent(new_base, new_name, credentials, confined, to, new_leaf, new_slash, space))
-        return error;
-    if (from->node->mount != to->node->mount || from.view() != to.view())
-        return -TU_EXDEV;
-    if (auto error = from->node->mount->filesystem->lookup(*from, old_leaf, source))
-        return error;
-    if ((old_slash || new_slash) && !vfs::directory(*source))
-        return -TU_ENOTDIR;
-    if (auto error = removable(from, source, credentials))
-        return error;
-    if (auto error = writable(to, credentials))
-        return error;
-    const auto found = to->node->mount->filesystem->lookup(*to, new_leaf, victim);
-    if (found && found != -TU_ENOENT)
-        return found;
-    if (victim)
-        if (auto error = removable(to, victim, credentials))
+    Walk walk(&credentials);
+    return walk.run(true, space, base, new_base, [&]() -> long {
+        Path from, to, source, victim;
+        char old_leaf[TU_NAME_MAX + 1], new_leaf[TU_NAME_MAX + 1];
+        bool old_slash, new_slash;
+        if (auto error =
+                parent(base, name, credentials, confined, from, old_leaf, old_slash, space, walk))
             return error;
-    auto operation = from->node->mount->filesystem->mutations->rename;
-    if (!operation)
-        return -TU_ENOTSUP;
-    // The backend edits the retained dentry in place. Save its old alias before
-    // commit and distinguish no-op hard-link renames from case-only moves.
-    for (unsigned i = 0; (old_leaf[i] = source->name[i]); ++i) {
-    }
-    if (auto error = operation(*source, *to, new_leaf, victim.get()))
-        return error;
-    if (victim && victim->node == source->node) {
-        size_t i = 0;
-        while (old_leaf[i] && old_leaf[i] == source->name[i])
-            ++i;
-        if (old_leaf[i] == source->name[i])
-            return 0;
-    }
-    fsnotify::moved(*from->node, old_leaf, *to->node, *source, victim.get());
-    return 0;
+        if (auto error = parent(new_base, new_name, credentials, confined, to, new_leaf, new_slash,
+                                space, walk))
+            return error;
+        if (from->node->mount != to->node->mount || from.view() != to.view())
+            return -TU_EXDEV;
+        if (auto error = walk.lookup(from, old_leaf, source))
+            return error;
+        if ((old_slash || new_slash) && !vfs::directory(*source))
+            return -TU_ENOTDIR;
+        if (auto error = removable(walk, from, source, credentials))
+            return error;
+        if (auto error = writable(to, credentials))
+            return error;
+        const auto found = walk.lookup(to, new_leaf, victim);
+        if (found && found != -TU_ENOENT)
+            return found;
+        if (victim)
+            if (auto error = removable(walk, to, victim, credentials))
+                return error;
+        const auto& fs = *from->node->mount->filesystem;
+        // The backend edits the retained dentry in place. Save its old alias before
+        // commit and distinguish no-op hard-link renames from case-only moves.
+        for (unsigned i = 0; (old_leaf[i] = source->name[i]); ++i) {
+        }
+        if (fs.deferred && fs.deferred->change) {
+            Change change{
+                Change::rename, from, old_leaf, &source, &to, new_leaf, victim ? &victim : nullptr};
+            if (auto error = fs.deferred->change(walk, change, credentials))
+                return error;
+        } else {
+            if (!fs.mutations->rename)
+                return -TU_ENOTSUP;
+            if (auto error = fs.mutations->rename(*source, *to, new_leaf, victim.get()))
+                return error;
+        }
+        if (victim && victim->node == source->node) {
+            size_t i = 0;
+            while (old_leaf[i] && old_leaf[i] == source->name[i])
+                ++i;
+            if (old_leaf[i] == source->name[i])
+                return 0;
+        }
+        fsnotify::moved(*from->node, old_leaf, *to->node, *source, victim.get());
+        return 0;
+    });
 }
 
-long attributes_node(Node& node, const Attributes& value, const security::Credentials& credentials,
-                     const Path& alias) {
+static long edit_attributes(Walk& walk, Node& node, const Attributes& value,
+                            const security::Credentials& credentials, const Path& alias) {
     if (node.mount->read_only || !node.mount->filesystem->mutations)
         return -TU_EROFS;
     tunix_stat status;
@@ -280,7 +335,8 @@ long attributes_node(Node& node, const Attributes& value, const security::Creden
     const auto operation = node.mount->filesystem->mutations->attributes;
     if (!operation)
         return -TU_ENOTSUP;
-    if (auto error = operation(node, requested))
+    auto call = [&] { return operation(node, requested); };
+    if (auto error = node.mount->filesystem->deferred ? walk.outside(call) : call())
         return error;
     // Linux reports an isolated atime or mtime change as access or modify.
     uint32_t event = TU_IN_ATTRIB;
@@ -295,17 +351,32 @@ long attributes_node(Node& node, const Attributes& value, const security::Creden
     return 0;
 }
 
+long attributes_node(Node& node, const Attributes& value, const security::Credentials& credentials,
+                     const Path& alias, MountNamespace* space) {
+    Walk walk(&credentials);
+    return walk.run(true, space, alias, {}, [&]() -> long {
+        if (alias && (mount_restrictions(alias) & mount_readonly))
+            return -TU_EROFS;
+        if (alias)
+            if (auto error = walk.refresh(alias))
+                return error;
+        return edit_attributes(walk, node, value, credentials, alias);
+    });
+}
+
 long attributes_at(const Path& base, const char* name, const Attributes& value,
                    const security::Credentials& credentials, bool confined, bool follow,
                    MountNamespace* space) {
-    NamespaceWrite topology(space, base);
-    Path node;
-    if (auto error = resolve_locked(base, name, node, &credentials, confined, follow, nullptr,
-                                    nullptr, false, space))
-        return error;
-    if (mount_restrictions(node) & mount_readonly)
-        return -TU_EROFS;
-    return attributes_node(*node->node, value, credentials, node);
+    Walk walk(&credentials);
+    return walk.run(true, space, base, {}, [&]() -> long {
+        Path node;
+        if (auto error = resolve_locked(base, name, node, &credentials, confined, follow, nullptr,
+                                        nullptr, false, space, &walk))
+            return error;
+        if (mount_restrictions(node) & mount_readonly)
+            return -TU_EROFS;
+        return edit_attributes(walk, *node->node, value, credentials, node);
+    });
 }
 
 long truncate_path(const Path& base, const char* name, uint64_t size,
@@ -315,10 +386,10 @@ long truncate_path(const Path& base, const char* name, uint64_t size,
     // open(2). The private description then pins both the path and writer
     // lease while truncation runs without holding namespace locks.
     File file;
-    {
-        NamespaceRead topology(space, base);
+    Walk walk(&credentials);
+    const auto status = walk.run(false, space, base, {}, [&]() -> long {
         if (auto error = resolve_locked(base, name, file.entry, &credentials, false, true, nullptr,
-                                        nullptr, false, space))
+                                        nullptr, false, space, &walk))
             return error;
         file.node = file.entry->node;
         if (directory(*file.node))
@@ -334,8 +405,15 @@ long truncate_path(const Path& base, const char* name, uint64_t size,
         if (file.operations->open)
             if (auto error = file.operations->open(file, file.flags))
                 return error;
-    }
-    const auto error = truncate(file, size, limit);
+        return 0;
+    });
+    if (status)
+        return status;
+    long error = 0;
+    if (file.operations->open_unlocked)
+        error = file.operations->open_unlocked(file, file.flags, credentials);
+    if (!error)
+        error = truncate(file, size, limit);
     if (file.operations->release)
         file.operations->release(file);
     if (!error)

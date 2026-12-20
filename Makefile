@@ -32,6 +32,11 @@ help:
 	  'make live-usb         Build a standalone UEFI USB image with the demo userland' \
 	  'make test-sdk[-uefi]   Test SDK programs, shared libc and plugins in Tunix' \
 	  'make test-gvfs[-uefi]      Exercise GLib, dconf, GVfs and Tunix volume monitoring' \
+	  'make test-userfs[-uefi]    Exercise libfuse, archive mounts, mutations and provider recovery' \
+	  'make test-userfs-pressure  Run the same suite with constrained cache and dirty budgets' \
+	  'make test-userfs-ssh[-uefi]  Verify SSHFS and GVfs SFTP with an authenticated OpenSSH peer' \
+	  'make test-userfs-linux     Run the portable FUSE reference and async clients on Linux' \
+	  'make benchmark-userfs      Compare cached and direct reads across worker counts' \
 	  'make benchmark-gvfs         Measure native notifications, lookup and desktop file operations' \
 	  'make test-inotify[-uefi]   Check file notifications, inotify-tools, GIO and Qt' \
 	  'make test-inotify-linux    Run the common file notification suite on Linux' \

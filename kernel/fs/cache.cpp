@@ -925,7 +925,7 @@ long ResidentBatch::dirty_all() {
     auto& object = *entries_[0]->object;
     if (auto error = failure(object))
         return error;
-    if (!object.writable || !object.write || __atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE))
+    if (!object.accepts_writes() || __atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE))
         return -TU_EROFS;
     for (unsigned i = 0; i < count_; ++i)
         if (entries_[i]->version == UINT64_MAX) {
@@ -1227,7 +1227,8 @@ bool WritebackBatch::dense_window(Object& object, uint64_t& first) {
     return true;
 }
 
-long WritebackBatch::claim(Object& object, unsigned maximum_pages, uint64_t* cursor) {
+long WritebackBatch::claim(Object& object, unsigned maximum_pages, uint64_t* cursor,
+                           bool contiguous) {
     if (count_ || !maximum_pages || maximum_pages > maximum || !object.managed)
         return -TU_EINVAL;
     if (const auto error = failure(object))
@@ -1246,6 +1247,14 @@ long WritebackBatch::claim(Object& object, unsigned maximum_pages, uint64_t* cur
                 const auto page = (*cursor)++;
                 if (auto* e = find_entry(object, page); e && dirty(*e))
                     take(e);
+            }
+        } else if (contiguous && object.dirty_head) {
+            const auto start = object.dirty_head->page;
+            for (unsigned i = 0; i < maximum_pages; ++i) {
+                auto* entry = find_entry(object, start + i);
+                if (!entry || !dirty(*entry) || entry->write_pending || entry->pins == UINT32_MAX)
+                    break;
+                take(entry);
             }
         } else {
             for (auto* entry = object.dirty_head; entry && count_ < maximum_pages;
@@ -1448,8 +1457,8 @@ long publish_replacements(Object& object, ReplacementPin* const* pins, const voi
         }
     if (!error) {
         error = failure(object);
-        if (!error && (!object.writable || !object.write ||
-                       __atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE)))
+        if (!error &&
+            (!object.accepts_writes() || __atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE)))
             error = -TU_EROFS;
         for (unsigned i = 0; i < count && !error; ++i)
             if (ordered[i]->version == UINT64_MAX) {
@@ -1552,7 +1561,7 @@ uint8_t* Lease::writable() {
     if (!entry_)
         return nullptr;
     auto& entry = *static_cast<Entry*>(entry_);
-    if (!entry.object->writable || !entry.object->write || failure(*entry.object) ||
+    if (!entry.object->accepts_writes() || failure(*entry.object) ||
         __atomic_load_n(&entry.object->frozen, __ATOMIC_ACQUIRE))
         return nullptr;
     if (entry.version == UINT64_MAX) {
@@ -1684,7 +1693,9 @@ long invalidate(Object& object, uint64_t first, uint64_t count, uint64_t owner,
         IndexGuard guard(index_lock, mask);
         if (object.exclusive != owner || object.frozen || object.reserved_dirty)
             return -TU_EBUSY;
-        if (const auto error = failure(object))
+        // After a managed owner has permanently retired the range even
+        // a failed writeback must be able to return its frames.
+        if (const auto error = failure(object); error && !(abandon_dirty && object.queue_writeback))
             return error;
         auto retire = [&](Entry& entry) {
             if (dirty(entry))
@@ -1733,6 +1744,8 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
                        bool persist = true, unsigned maximum = UINT32_MAX,
                        unsigned* completed = nullptr) {
     kernel::storage_profile::Scope profile(kernel::storage_profile::Phase::cache_flush, 0);
+    if (object.queue_writeback)
+        return -TU_EAGAIN; // The owner supplies its own sync and completion fence.
     if (!held && object.enter_flush)
         if (auto error = object.enter_flush(object.context, background))
             return error;
@@ -2991,6 +3004,11 @@ bool writeback_step(bool pressure) {
             for (auto* object = d->members_head; object; object = object->member_next) {
                 if (failure(*object) || __atomic_load_n(&object->frozen, __ATOMIC_ACQUIRE))
                     continue;
+                // An async owner drains a contiguous prefix starting at
+                // dirty_head. An outstanding snapshot cannot make new
+                // progress until its provider replies. Try the next file.
+                if (object->queue_writeback && object->dirty_head->write_pending)
+                    continue;
                 // A concurrent writer can publish after our clock sample.
                 const auto since = object->dirty_head->dirty_since;
                 if (!urgent && (now < since || now - since < age))
@@ -3017,7 +3035,10 @@ bool writeback_step(bool pressure) {
     }
     if (!selected)
         return false;
-    (void)flush_impl(*selected, owner, true, false, 0, UINT64_MAX / page_size + 1, false);
+    if (selected->queue_writeback)
+        selected->queue_writeback(selected->context);
+    else
+        (void)flush_impl(*selected, owner, true, false, 0, UINT64_MAX / page_size + 1, false);
     {
         LockedIrq guard(index_lock);
         selected_device->background_busy = false;

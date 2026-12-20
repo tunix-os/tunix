@@ -10,6 +10,7 @@ DEMO_PORTS += inotify-tools libinotifytools0-dev
 DEMO_PORTS += chocolate-doom dbus dbus-user-session libdbus-1-dev udisks2 libudev-dev
 DEMO_PORTS += xdg-user-dirs desktop-file-utils shared-mime-info adwaita-icon-theme gsettings-desktop-schemas-dev
 DEMO_PORTS += libdconf-dev dconf-cli dconf-gsettings-backend gvfs gvfs-backends gvfs-tunix-volume-monitor
+DEMO_PORTS += gvfs-sftp fuse3 libfuse3-dev fuse-archive sshfs
 DEMO_PORTS += pcmanfm-qt pcmanfm-qt-l10n tvvt-menu geany tunix-xdg-utils tunix-qt-theme
 DEMO_PORTS += libfm-qt6-dev libexif-dev qt6-l10n-tools lxqt2-build-tools
 # Repackage saved guest-built tools when the demo uses a different LTO profile.

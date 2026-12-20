@@ -110,15 +110,12 @@ before user copyout.
 file `Operations` are separate backend interfaces. A bootstrap device registry
 associates names and major/minor identifiers with character-device operations.
 
-Future userspace device adapters need IPC, authenticated service handles,
-cancellation and server-death handling. Filesystems and the page cache remain
-kernel-owned under the [hybrid architecture](userspace-kernelspace-split.md). The interfaces can block and
-return errors, and no descriptor-table spinlock spans a backend call. They do
-not implement general remote filesystem/device adapters; the terminal uses its
-own authenticated userspace broker.
+For [userspace filesystems](userfs.md), VFS resolves cache hits locally. A
+miss pins the parent, drops the namespace lease and asks the provider for
+the missing entry or attributes. A fresh walk checks topology and permissions
+before use. An edit reserves the affected directories and sends one request.
+No descriptor-table lock spans a backend call.
 
-Trusted kernel APIs now provide bounded
-mutable namespaces, directory revisions, link/unlink/rename and mount publication.
 Applications cannot create, remove or rename entries in the embedded root or devfs.
 
 ### Descriptor paths and named FIFOs

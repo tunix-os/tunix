@@ -65,6 +65,9 @@ extern "C" const uint8_t tunix_compat_start[], tunix_compat_end[];
 extern "C" const uint8_t tunix_compat_run_start[], tunix_compat_run_end[];
 
 namespace kernel::vfs {
+void retain_file(File& file) {
+    __atomic_add_fetch(&file.references, 1u, __ATOMIC_RELAXED);
+}
 
 namespace {
 // Bootstrap nodes are published once, before init starts. Their table is
@@ -175,10 +178,6 @@ void copy_slot(File& file) {
     if (!add_slot(file)) {
         debug::panic("vfs", "copying a closed descriptor");
     }
-}
-
-void retain_file(File& file) {
-    __atomic_add_fetch(&file.references, 1u, __ATOMIC_RELAXED);
 }
 
 long regular_read(File& file, Transfer& transfer, size_t bytes) {
@@ -845,18 +844,54 @@ bool permitted(const Node& node, const security::Credentials& credentials, unsig
     return credentials.allows(metadata.st_mode, metadata.st_uid, metadata.st_gid, access);
 }
 
+long Walk::fetch(const Path& path) {
+    return path->node->mount->filesystem->deferred->fetch(path, *component_ ? component_ : nullptr,
+                                                          *authority_, handle_);
+}
+
+long Walk::probe(const Path& path, const char* name, Path* result) {
+    if (!authority_)
+        return -TU_EACCES;
+    const auto& ops = *path->node->mount->filesystem->deferred;
+    const auto error = ops.probe(path, name, result, *authority_, epoch_);
+    if (error == -TU_EAGAIN) {
+        pending_ = path;
+        if (name) {
+            for (size_t i = 0; (component_[i] = name[i]); ++i) {
+            }
+        } else {
+            *component_ = 0;
+        }
+    }
+    return error;
+}
+
+long Walk::lookup(const Path& directory, const char* name, Path& child) {
+    const auto& fs = *directory->node->mount->filesystem;
+    return fs.deferred ? probe(directory, name, &child) : fs.lookup(*directory, name, child);
+}
+
+long Walk::refresh(const Path& path, File* file) {
+    if (!path->node->mount->filesystem->deferred)
+        return 0;
+    handle_ = file;
+    return probe(path, nullptr, nullptr);
+}
+
 long resolve(const Path& base, const char* name, Path& result,
              const security::Credentials* credentials, bool confined, bool follow_final,
              MountNamespace* space) {
-    NamespaceRead topology(space, base);
-    return resolve_locked(base, name, result, credentials, confined, follow_final, nullptr, nullptr,
-                          false, space);
+    Walk walk(credentials);
+    return walk.run(false, space, base, {}, [&] {
+        return resolve_locked(base, name, result, credentials, confined, follow_final, nullptr,
+                              nullptr, false, space, &walk);
+    });
 }
 
 static long resolve_view_locked(const MountTopology* views, const Path& base, const char* name,
                                 Path& result, const security::Credentials* credentials,
-                                bool confined, bool follow_final, Path* missing_parent,
-                                char* leaf, bool secure) {
+                                bool confined, bool follow_final, Path* missing_parent, char* leaf,
+                                bool secure, Walk* walk = nullptr) {
     // Never silently reinterpret attachment identity using global cover links.
     if (bool(base.view()) != bool(views))
         return -TU_ENOTSUP;
@@ -954,6 +989,19 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
     if (!node)
         return -TU_ENOENT;
     for (;;) {
+        if (node->node->mount->filesystem->deferred) {
+            // Trusted executable and profile walks must never ask a user
+            // provider whether a root-owned component is trustworthy.
+            // Administrative removal has to find the mountpoint even if
+            // the server is gone or has not yet answered INIT.
+            if (!walk && !secure && !*name && !expansion.current &&
+                node.get() == node->node->mount->root)
+                break;
+            if (secure || !walk)
+                return -TU_EACCES;
+            if (auto error = walk->refresh(node))
+                return error;
+        }
         if (name && !*name && expansion.current)
             name = expansion.pop();
         if (!name || !*name)
@@ -987,7 +1035,8 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
             continue;
         }
         Path child;
-        const auto error = node->node->mount->filesystem->lookup(*node, component, child);
+        const auto error = walk ? walk->lookup(node, component, child)
+                                : node->node->mount->filesystem->lookup(*node, component, child);
         if (error) {
             if (error == -TU_ENOENT && !*name && !expansion.has_remainder() &&
                 missing_parent && leaf) {
@@ -1035,10 +1084,11 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
 
 long resolve_locked(const Path& base, const char* name, Path& result,
                     const security::Credentials* credentials, bool confined, bool follow_final,
-                    Path* missing_parent, char* leaf, bool secure, MountNamespace* space) {
+                    Path* missing_parent, char* leaf, bool secure, MountNamespace* space,
+                    Walk* walk) {
     return resolve_view_locked(space ? &namespace_topology_locked(*space) : nullptr, base, name,
                                result, credentials, confined, follow_final, missing_parent, leaf,
-                               secure);
+                               secure, walk);
 }
 
 long resolve_scoped_locked(const MountTopology& views, const Path& base, const char* name,
@@ -1642,15 +1692,16 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     const auto& authority = credentials ? *credentials : trusted;
     int alias = -1;
     bool retry_creation = false, truncated = false;
+    Walk walk(credentials);
     auto prepare = [&](bool allow_create) -> long {
         Path node, parent;
         char leaf[TU_NAME_MAX + 1];
         bool created = false;
         const bool exclusive = (flags & (TU_O_CREAT | TU_O_EXCL)) == (TU_O_CREAT | TU_O_EXCL);
-        auto error = resolve_locked(base, name, node, credentials, confined,
-                                    !exclusive && !(flags & TU_O_NOFOLLOW),
-                                    flags & TU_O_CREAT ? &parent : nullptr, leaf,
-                                    secure && (flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE)), space);
+        auto error = resolve_locked(
+            base, name, node, credentials, confined, !exclusive && !(flags & TU_O_NOFOLLOW),
+            flags & TU_O_CREAT ? &parent : nullptr, leaf,
+            secure && (flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE)), space, &walk);
         if (error) {
             if (error != -TU_ENOENT || !(flags & TU_O_CREAT) || !parent)
                 return error;
@@ -1658,8 +1709,11 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
                 retry_creation = true;
                 return -TU_ENOENT;
             }
+            if ((flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE | TU_O_EXEC)) &&
+                parent->node->mount->filesystem->deferred)
+                return -TU_EACCES;
             error = create_node_locked(parent, leaf, TU_S_IFREG | (creation_mode & 07777), mask,
-                                       nullptr, authority, node);
+                                       nullptr, authority, node, walk, file, flags);
             if (error)
                 return error;
             created = true;
@@ -1709,9 +1763,12 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
             if (auto error = file->operations->open(*file, flags))
                 return error;
         if (!created && (flags & TU_O_TRUNC) && (node->node->mode & TU_S_IFMT) == TU_S_IFREG) {
-            FileSizeLimit limit;
-            if (auto error = truncate(*file, 0, limit))
-                return error;
+            // A deferred provider receives O_TRUNC in the single OPEN request.
+            if (!node->node->mount->filesystem->deferred) {
+                FileSizeLimit limit;
+                if (auto error = truncate(*file, 0, limit))
+                    return error;
+            }
             truncated = true;
         }
         if (flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE)) {
@@ -1739,17 +1796,14 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     if ((flags & (TU_O_CREAT | TU_O_EXCL)) == (TU_O_CREAT | TU_O_EXCL)) {
         // Only a creation can succeed. Acquire the namespace writer once,
         // avoiding a second walk of the same miss and its credentials.
-        NamespaceWrite topology(space, base);
-        error = prepare(true);
+        error = walk.run(true, space, base, {}, [&] { return prepare(true); });
     } else {
-        NamespaceRead topology(space, base);
-        error = prepare(false);
+        error = walk.run(false, space, base, {}, [&] { return prepare(false); });
     }
     if (retry_creation) {
         // A competing creator/rename can win between leases. Rewalk and
         // recheck all credentials and flags before the sole mutating attempt.
-        NamespaceWrite topology(space, base);
-        error = prepare(true);
+        error = walk.run(true, space, base, {}, [&] { return prepare(true); });
     }
     if (!error && alias >= 0) {
         error = publish_alias(files, alias, flags, reservation);
@@ -1782,6 +1836,15 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
     return error ? error : fd;
 }
 
+// A provider may commit a replacement in FLUSH. Wait only after removing
+// the descriptor and releasing both gates. The final reference drop can
+// enqueue RELEASE, which by itself supplies no completion or error status.
+static long finish_close(File* file) {
+    const auto error = file->operations->flush ? file->operations->flush(*file) : 0;
+    put(file);
+    return error;
+}
+
 long close(Files& files, int fd) {
 #if !__STDC_HOSTED__
     storage_profile::Scope profile(storage_profile::Phase::vfs_close);
@@ -1806,8 +1869,7 @@ long close(Files& files, int fd) {
     enrollment.release();
     if (notify)
         record_notify();
-    put(old); // Final release may block; both descriptor gates are unlocked.
-    return 0;
+    return finish_close(old);
 }
 
 void close_range(Files& files, unsigned first, unsigned last) {
@@ -1938,7 +2000,10 @@ long duplicate(Files& files, int fd, int minimum, int target, bool cloexec, bool
             enrollment.release();
             if (notify)
                 record_notify();
-            put(retired);
+            // dup2 already committed the new fd and suppresses close errors,
+            // but the old descriptor still owes its provider a close.
+            if (retired)
+                (void)finish_close(retired);
             return selected;
         }
         if (const auto error = prepare_slot(files, files.overflow, unsigned(selected)))
@@ -2157,7 +2222,7 @@ static long visible_entry(File& file, tunix_dirent& entry) {
         visible = file.entry;
     else if (equal(entry.d_name, ".."))
         visible = parent_published(file.entry);
-    else if (file.entry.get() != &dentries[fd_directory] &&
+    else if (!fs.deferred && file.entry.get() != &dentries[fd_directory] &&
              (!fs.entry_identity ||
               (topology && topology->may_cover_child(file.entry, entry.d_ino)))) {
         const auto error = fs.lookup(*file.entry, entry.d_name, visible);
@@ -2175,13 +2240,25 @@ static long visible_entry(File& file, tunix_dirent& entry) {
 
 static long prepare_entries(File& file, int64_t position, tunix_dirent* records, size_t capacity,
                             MountNamespace* space) {
-    NamespaceRead topology(space, file.entry);
     const auto& fs = *file.node->mount->filesystem;
-    if (!fs.entry_batch)
-        capacity = 1;
-    __builtin_memset(records, 0, sizeof(*records) * capacity);
-    const long count = fs.entry_batch ? fs.entry_batch(file, position, records, capacity)
-                                      : fs.entry(file, position, records[0]);
+    // User providers cannot host submounts. Only dot and dot-dot need
+    // topology translation, after the provider has filled the batch.
+    long supplied = 0;
+    if (fs.deferred) {
+        __builtin_memset(records, 0, sizeof(*records) * capacity);
+        supplied = fs.deferred->entries(file, position, records, capacity);
+        if (supplied <= 0)
+            return supplied;
+    }
+    NamespaceRead topology(space, file.entry);
+    if (!fs.deferred) {
+        if (!fs.entry_batch)
+            capacity = 1;
+        __builtin_memset(records, 0, sizeof(*records) * capacity);
+    }
+    const long count = fs.deferred      ? supplied
+                       : fs.entry_batch ? fs.entry_batch(file, position, records, capacity)
+                                        : fs.entry(file, position, records[0]);
     if (count <= 0)
         return count;
     if (size_t(count) > capacity)
@@ -2195,7 +2272,8 @@ static long prepare_entries(File& file, int64_t position, tunix_dirent* records,
                 break;
             }
         }
-        if (!terminated || entry.d_reclen != sizeof(entry) || entry.d_off <= position)
+        if (!terminated || entry.d_reclen != sizeof(entry) ||
+            (fs.deferred ? entry.d_off <= 0 || entry.d_off == position : entry.d_off <= position))
             return i ? i : -TU_EIO;
         if (space && file.entry.view()) {
             if (auto error = visible_entry(file, entry))

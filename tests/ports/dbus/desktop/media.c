@@ -241,6 +241,20 @@ static void desktop_session(void) {
     g_autoptr(GFileInfo) info = g_file_query_info(file, "metadata::annotation", 0, NULL, NULL);
     CHECK(info && !g_strcmp0(g_file_info_get_attribute_string(info, "metadata::annotation"), "tvvt"));
 
+    // A real unprivileged login must be able to attach the projection in
+    // its own runtime directory. Seeing the empty mountpoint is insufficient.
+    const char *runtime = g_get_user_runtime_dir();
+    g_autofree char *projection = g_build_filename(runtime, "gvfs", NULL);
+    struct stat parent, mounted;
+    CHECK(getuid() != 0 && stat(runtime, &parent) == 0 && parent.st_uid == getuid());
+    gboolean projected = FALSE;
+    for (unsigned i = 0; i < 500 && !projected; ++i) {
+        projected = !stat(projection, &mounted) && mounted.st_dev != parent.st_dev;
+        if (!projected)
+            g_usleep(10000);
+    }
+    CHECK(projected && S_ISDIR(mounted.st_mode) && mounted.st_uid == getuid());
+
     // Exercise the Terminal=true desktop entry path under the actual compositor.
     // The process in the new PTY checks its terminal and the literal argument.
     g_autoptr(GKeyFile) entry = g_key_file_new();

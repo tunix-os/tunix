@@ -12,7 +12,8 @@ export XDG_RUNTIME_DIR=$(mktemp -d /tmp/gvfs.XXXXXXXX)
 cleanup() {
     status=$?
     stop_session_bus
-    rm -rf -- "$XDG_RUNTIME_DIR"
+    # Do not recursively delete a virtual mount if session cleanup failed.
+    if [ ! -d "$XDG_RUNTIME_DIR/gvfs" ]; then rm -rf -- "$XDG_RUNTIME_DIR"; fi
     if [ "$status" != 0 ]; then echo "GVfs failure in $step status=$status"; fi
 }
 trap cleanup EXIT
@@ -94,6 +95,9 @@ for format in tar.gz tar.xz; do
     gio mount "$uri"
     gio list "$uri" | grep -Fx sample.txt
     test "$(gio cat "${uri}sample.txt")" = tunix
+    projected=$(gvfs-probe path "${uri}sample.txt")
+    test "$(cat "$projected")" = tunix
+    echo "GVfs POSIX archive read passed"
     if gio copy sample.txt "${uri}other" 2>/dev/null; then exit 1; fi
     gio mount -u "$uri"
 done
@@ -131,6 +135,7 @@ step=relogin
 mkdir -p "$HOME/Personal Documents"
 xdg-user-dirs-update --set DOCUMENTS "$HOME/Personal Documents"
 stop_session_bus
+test ! -d "$XDG_RUNTIME_DIR/gvfs"
 rm -rf -- "$XDG_RUNTIME_DIR"
 export XDG_RUNTIME_DIR=$(mktemp -d /tmp/gvfs.XXXXXXXX)
 xdg-user-dirs-update
@@ -153,6 +158,29 @@ metadata=$!
 gdbus wait --session --timeout 5 org.gtk.vfs.Metadata
 gio set retained.txt metadata::annotation after-crash
 gio list computer:/// | grep -F root.link
+# Kill only the projection owned by the explicit fixture daemon. GIO
+# must keep working, and the same archive must get a fresh POSIX path.
+uri="${base}sample.tar.gz/"
+gio mount "$uri"
+projected=$(gvfs-probe path "${uri}sample.txt")
+test "$(cat "$projected")" = tunix
+ps -A -o pid= -o ppid= -o comm= >projection-processes
+projection_pid=
+while read -r pid parent name; do
+    if [ "$parent" = "$daemon" ] && [ "${name##*/}" = gvfsd-fuse ]; then
+        projection_pid=$pid
+    fi
+done <projection-processes
+test -n "$projection_pid"
+kill -KILL "$projection_pid"
+test "$(gio cat "${uri}sample.txt")" = tunix
+for n in $(seq 1 100); do
+    if [ "$(cat "$projected" 2>/dev/null || :)" = tunix ]; then break; fi
+    sleep .05
+done
+test "$(cat "$projected")" = tunix
+gio mount -u "$uri"
+echo 'GVfs isolated projection restart passed'
 kill -KILL "$metadata" "$daemon"
 wait "$metadata" || :
 wait "$daemon" || :

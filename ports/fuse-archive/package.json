@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "fuse-archive",
+  "package_version": "1.24",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/google/fuse-archive/tar.gz/refs/tags/v1.24",
+    "sha256": "2c4bd35b43391a7e736faf44e0e7a7090eab61c16fcf69f63997a454a8700a2b"
+  },
+  "build_system": "make",
+  "cxx": true,
+  "host_tools": ["make", "pkg-config", "patch"],
+  "build_dependencies": ["libfuse3-dev", "libarchive-dev", "libboost1.90-dev"],
+  "runtime_dependencies": ["libfuse3-4", "fuse3", "libarchive13t64", "libstdcxx"],
+  "install_files": [
+    {"from":"out/fuse-archive", "to":"usr/bin/fuse-archive", "mode":"755"},
+    {"from":"LICENSE", "to":"usr/share/licenses/fuse-archive/LICENSE"},
+    {"from":"fuse-archive.1", "to":"usr/share/man/man1/fuse-archive.1"}
+  ]
+}

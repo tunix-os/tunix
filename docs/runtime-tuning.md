@@ -45,6 +45,7 @@ A restarted provider uses its service defaults until an authorized caller reappl
 | `vm.cache_frames`, `vm.cache_dirty` | Read-only pages | Allocated payload frames and dirty cache pages |
 | `vm.cache_reads`, `vm.cache_writes` | Read-only requests | Cache read and write request counters; a request can transfer several pages |
 | `vm.readahead_pages` | 64; 0–64 pages | New logical-file and physical-object speculative windows; zero disables new automatic windows |
+| `vm.fault_around_pages` | 16, range 1–512 pages | Read faults may install nearby resident file pages within this window. One selects only the faulting page. |
 | `vm.read_ahead_windows` | 4; 0–4 windows | Persistent canonical read windows; zero selects the existing worker path for comparison |
 | `vm.read_zero_full` | 0; 0–1 | Diagnostic comparison: clear entire read destinations instead of only sparse holes; successful I/O supplies allocated bytes in either mode |
 | `vm.write_ahead_windows` | 2; 0–2 windows | Versioned canonical write snapshots, up to 128 pages each; zero leaves writeback to existing background/pressure/sync paths |
@@ -67,7 +68,7 @@ A restarted provider uses its service defaults until an authorized caller reappl
 | `kern.sched.short_bursts` | 1 with workload groups, 0 with the flat control; boolean | Auto threads cap the next request at 1 ms after a sub-millisecond CPU burst followed by at least as much sleep, while the current burst is still under 1 ms. |
 | `kern.sched.wake_defer_ns` | 0; 0–50000 ns | Experiment: let a busy CPU use its imminent fair deadline for ordinary remote wakes. Requires a qualified common TSC. |
 | `kern.sched.input_wakeup` | 0, boolean | CPU-local EEVDF may prefer the signed input owner's eligible waiter on a physical report. Source and CPU budgets bound preferred dispatch. |
-| `kern.sched.idle_wake` | 0; 0–2 | 0 keeps ordinary wake placement. 1 allows off-stack untimed wakes to move from a busy home CPU to an allowed idle physical core in the same LLC. 2 also considers an idle home CPU whose SMT sibling has runnable work, with a 5 ms per-thread cooldown for those sibling-triggered moves. |
+| `kern.sched.idle_wake` | 0, range 0–2 | 0 keeps ordinary wake placement except for explicit [userspace filesystem](userfs.md) request and reply handoffs. These use mode 1. 1 allows off-stack untimed wakes to move from a busy home CPU to an allowed idle physical core in the same LLC. 2 also considers an idle home CPU whose SMT sibling has runnable work, with a 5 ms per-thread cooldown for those sibling-triggered moves. |
 | `kern.sched.smt` | 1; 0–2 | CPU-local EEVDF with LLC assistance. 0 uses ordinary peer ordering, 1 breaks idle push ties in favor of an empty physical core, and 2 also enables experimental idle-core reschedule requests. |
 | `kern.sched.smt_process` | 1; boolean | With topology-aware CPU-local EEVDF, LLC assistance and nonzero `kern.sched.smt`, prefer a running same-process sibling on an otherwise tied destination. Applies on future placement decisions. |
 

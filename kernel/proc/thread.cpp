@@ -1719,7 +1719,7 @@ static x86::CpuId idle_wake_target(const Thread& t) {
 
 // A wake can race parking before the old stack stops executing. Record
 // wake intent in that case; do not publish an active stack to another CPU.
-void wake_locked(Thread& t) {
+void wake_locked(Thread& t, [[maybe_unused]] WakePlacement placement) {
     if (__atomic_load_n(&t.state, __ATOMIC_ACQUIRE) != State::sleeping)
         debug::panic("wait", "wake of non-waiting thread");
 #if TUNIX_SCHED_WAKE_PROFILE
@@ -1733,8 +1733,13 @@ void wake_locked(Thread& t) {
 #if TUNIX_SCHED_WAKE_PROFILE || TUNIX_SCHED_EEVDF
     unsigned mode = 0;
 #if TUNIX_SCHED_EEVDF
-    if (!t.timed_park && !t.realtime.priority())
+    if (!t.timed_park && !t.realtime.priority()) {
         mode = tuning::get(tuning::scheduler_idle_wake);
+        // RPC clients and workers may otherwise keep exchanging the same
+        // occupied CPU while idle peers have nothing runnable to steal.
+        if (!mode && placement == WakePlacement::handoff)
+            mode = 1;
+    }
 #endif
     if (TUNIX_SCHED_WAKE_PROFILE || mode) {
         const bool movable = !t.on_cpu && t.migration_pins == 1;

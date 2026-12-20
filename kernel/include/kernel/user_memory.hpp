@@ -148,6 +148,10 @@ uintptr_t reserve_stream_pages(Space&, const uint64_t* frames, size_t count, voi
 /// and shootdown. An invalid owner or base fails before mutation. No allocation.
 bool close_stream_mappings(Space&, const uintptr_t* bases, size_t count, void* owner);
 bool activate_service_mapping(Space&, uintptr_t address, void* owner, unsigned permissions);
+/** Activate private wired payload RAM for ordinary checked read/write buffers.
+ * Only use for a process's own data pages, never peer-owned control records,
+ * MMIO or DMA. Inherited and retired addresses cannot be used for copies. */
+bool activate_service_buffer(Space&, uintptr_t address, void* owner);
 /**
  * Swap live backing for adapter-prepared inert backing without creating a fault
  * window for a racing client. The service must first close admission and drain

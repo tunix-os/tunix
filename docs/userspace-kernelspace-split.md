@@ -64,10 +64,16 @@ or platform-wide controls.
 
 ## Storage and memory management
 
-VFS, the page cache, filesystems, and block drivers stay together in the kernel.
+VFS, the page cache, disk filesystems and block drivers stay together in the kernel.
 This provides kernel-local file-backed fault resolution and lets reclaim,
 writeback, and filesystem metadata coordinate through ordinary kernel interfaces.
 It avoids a mandatory userspace service round trip on the storage path.
+
+For optional [userspace filesystems](userfs.md), a process supplies names,
+metadata and file contents. The kernel still owns namespace admission,
+descriptors, cached pages, mappings and writeback. A provider needs no raw
+disk grant. The desktop uses this boundary to give ordinary programs access
+to [GVfs locations](gvfs.md).
 
 Regular-file mmap and demand-paged executable backing integrate with canonical
 file pages and writeback; see [VM/cache contracts](vm-cache.md) and

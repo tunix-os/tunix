@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "name": "sshfs",
+  "package_version": "3.7.7",
+  "source": {
+    "kind": "archive",
+    "url": "https://codeload.github.com/libfuse/sshfs/tar.gz/refs/tags/sshfs-3.7.7",
+    "sha256": "3f2873a2b7e7bdd3179ce2a5ee00d219a043cbd75d5be42ccb9707123a90418f"
+  },
+  "build_system": "meson",
+  "host_tools": ["meson", "ninja", "pkg-config", "install", "patch", "python3"],
+  "configure_args": ["--buildtype=release"],
+  "install_commands": [
+    ["install", "-Dm644", "{source}/COPYING", "{destdir}/usr/share/licenses/sshfs/COPYING"]
+  ],
+  "build_dependencies": ["libfuse3-dev", "libglib2.0-dev"],
+  "runtime_dependencies": ["fuse3", "libfuse3-4", "libglib2.0-0t64", "openssh"]
+}

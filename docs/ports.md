@@ -360,6 +360,11 @@ host `gdbus-codegen`, `glib-mkenums`, `glib-compile-schemas`, `msgfmt`,
 `update-mime-database` and `gtk-update-icon-cache`. Target GIO module
 declarations are checked in a running guest.
 
+For [userspace filesystem providers](userfs.md), build against
+`libfuse3-dev` with `pkg-config fuse3`. The target library uses the native
+mount endpoint. The demo includes `fuse3`, `fuse-archive`, `sshfs`, the
+development files and GVfs support for SFTP and POSIX paths.
+
 The alternative `waybar` package brings in GTK 3, gtkmm, and gtk-layer-shell. A fresh source
 build also needs host `gperf`, `sassc`, `msgfmt`, `glib-compile-resources`,
 `glib-mkenums`, and `glib-genmarshal` on PATH. Tunix packages reuse the usual

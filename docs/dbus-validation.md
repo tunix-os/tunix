@@ -260,7 +260,7 @@ notification and tray names. The system bus and the login bus were separate.
 
 ## Desktop file services
 
-The [GIO and GVfs](gvfs.md) suite checks 22 target ELF images, then runs
+The [GIO and GVfs](gvfs.md) suite checks 26 target ELF images, then runs
 the applications and activated daemons in a production guest. It passed on
 BIOS with AMD-Vi and ext4, and on UEFI with VT-d and both ext4 and ext2.
 The second drive holds a disposable FAT32 partition. Host checks run after
@@ -271,6 +271,7 @@ the guest powers off.
 | Missing session bus | Local GIO works without a broker |
 | Restart the login bus | The configured folder, file association, settings and annotations persist |
 | Kill the GVfs manager and metadata writer | Fresh clients can browse and read the last acknowledged note, then update it |
+| Kill the projection helper | GIO stays usable. A restarted helper exports the archive through a fresh POSIX path. |
 | Same-timestamp trash and restore | Both subscribers receive events. Cancelling one leaves the other live. Restored bytes match. |
 | Remount or replace | A note follows its FAT32 volume. A replaced archive at the same path cannot serve the old index. |
 | Graphical login | A terminal handler preserves literal filenames. The USB tests exercise cancellation, confirmation, busy mounts and stale handles. |

@@ -33,18 +33,19 @@ void WaitQueue::remove(Thread& t) {
 
 // The queue lock is already held. Remove membership before taking the
 // thread lock, preserving queue -> thread -> run-queue lock ordering.
-void WaitQueue::wake(Thread& t, WaitResult result, sched::WakeTicket ticket) {
+void WaitQueue::wake(Thread& t, WaitResult result, sched::WakeTicket ticket,
+                     WakePlacement placement) {
     remove(t);
     LockedIrq guard(t.lock);
     t.wait_result = result;
     t.wake_ticket = ticket;
-    wake_locked(t);
+    wake_locked(t, placement);
 }
 
-void WaitQueue::wake_one() {
+void WaitQueue::wake_one(WakePlacement placement) {
     LockedIrq guard(lock_);
     if (head_)
-        wake(*head_, WaitResult::ready);
+        wake(*head_, WaitResult::ready, {}, placement);
 }
 
 void WaitQueue::wake_all() {
@@ -75,7 +76,7 @@ void WaitQueue::recheck(Thread& thread) {
         return;
     remove(thread);
     thread.wait_result = WaitResult::ready;
-    wake_locked(thread);
+    wake_locked(thread, WakePlacement::ordinary);
 }
 
 // Checking the predicate and publishing the waiter share one queue lock.

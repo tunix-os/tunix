@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "name": "boost",
+  "package_name": "libboost1.90-dev",
+  "package_version": "1.90.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://archives.boost.io/release/1.90.0/source/boost_1_90_0.tar.bz2",
+    "sha256": "49551aff3b22cbc5c5a9ed3dbc92f0e23ea50a0f7325b0d198b705e8ee3fc305"
+  },
+  "host_tools": ["mkdir", "cp"],
+  "build_system": "data",
+  "install_files": [
+    {"from": "LICENSE_1_0.txt", "source": true, "to": "usr/share/licenses/libboost1.90-dev/LICENSE_1_0.txt"}
+  ],
+  "install_commands": [
+    ["mkdir", "-p", "{destdir}/usr/include"],
+    ["cp", "-R", "{source}/boost", "{destdir}/usr/include/"]
+  ]
+}

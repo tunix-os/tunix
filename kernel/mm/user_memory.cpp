@@ -143,6 +143,7 @@ struct Backing {
     memory::Cache device_cache = memory::Cache::write_back;
     bool device_ram = false; // Trusted provider declaration; cache type is not RAM evidence.
     bool service_retired = false;
+    bool service_buffer = false;        ///< Private payload RAM. Never inherited or transferable.
     bool stream_sink = false;           ///< Stream policy: retirement and fork use per-space sinks.
     uint64_t* service_closed = nullptr; // Prepared owned frames, until close commits.
 };
@@ -1133,10 +1134,18 @@ bool cow_locked(Space& space, uintptr_t address) {
     return false; // Shared COW preparation must run outside VM locks.
 }
 
+// A private worker buffer is also stable under the topology reader. Only
+// its owner can withdraw it, using the exclusive side and a TLB shootdown.
+// Neither ordinary service control pages nor a fork child's inert VA qualify.
+static bool service_buffer(const Region& region) {
+    return region.kind == RegionKind::service && region.backing->service_buffer &&
+           !region.backing->service_retired;
+}
+
 // Caller owns topology shared/exclusive plus this page's domain. Permission
 // validation uses reservations, including pages with no resident PTE yet.
 bool populate_locked(Space& space, uintptr_t address, bool output, bool instruction = false,
-                     FaultResult* failure = nullptr) {
+                     FaultResult* failure = nullptr, bool checked_copy = false) {
     const auto* region = space.regions.find(address);
     if (failure)
         *failure = region ? FaultResult::protection : FaultResult::unmapped;
@@ -1144,7 +1153,13 @@ bool populate_locked(Space& space, uintptr_t address, bool output, bool instruct
         (instruction && !(region->permissions & execute)))
         return false;
     if (region->kind == RegionKind::device || region->kind == RegionKind::service) {
-        return false; // Only the trusted adapter installs borrowed PTEs.
+        if (!checked_copy || !service_buffer(*region))
+            return false;
+        // Only the trusted adapter installs borrowed PTEs. A checked copy
+        // may use a live payload but can never fault it back in.
+        const auto* pte = leaf(space, address);
+        const auto flags = present | user | borrowed | (output ? writable : 0);
+        return pte && (*pte & flags) == flags;
     }
     if (region->kind == RegionKind::shadow_stack) {
         const auto* entry = leaf(space, address);
@@ -1308,7 +1323,9 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
             if (e && (*e & present) && (!output || !r->backing->file_shared || (*e & writable)))
                 return locked_fault_result(space, address, output, instruction);
             b = r->backing;
-            if (!output && b->file_source->enter)
+            // The logical pager holds its gate through neighbour installation
+            // even on a read-only mount with no write admission callback.
+            if (!output && (b->file_source->enter || b->file_source->pager))
                 neighbours.plan(*r, address);
             if (output && b->file_shared && r->memory_lock == MemoryLock::unlocked &&
                 b->file_source->admit_overwrite) {
@@ -1326,12 +1343,13 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
             generation = space.generation;
         }
         auto& source = *b->file_source;
-        auto& domain = *source.domain;
+        auto* domain = source.domain;
+        auto* pager = source.pager;
         const bool writer = output && b->file_shared;
         vm::pager::prepare_allocation();
         uint64_t source_token = 0;
         if (source.enter ? source.enter(source.context, writer, source_token) != 0
-                         : writer && !domain.mutations->lock()) {
+                         : writer && domain && !domain->mutations->lock()) {
             release_backing(*b);
             return FaultResult::backing_allocation;
         }
@@ -1339,11 +1357,32 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
         bool shared_domain = false;
         long error = -TU_EAGAIN;
         cache::FramePin pin;
-        auto* pins = writer ? domain.fault_pins : &pin;
+        auto* pins = writer && domain ? domain->fault_pins : &pin;
         unsigned count = 1;
-        if (!writer && source.enter) {
+        bool retry = false;
+        if (pager) {
+            // A provider can fault its own ordinary pages or make a nested
+            // syscall. Do not keep VM topology or an inode gate across it.
+            const auto index = offset / cache::page_size;
+            error = pager->populate(*b->file, index);
+            pager->gate.lock();
+            const bool populated = !error;
+            if (!error && offset >= source.size)
+                error = -TU_ENXIO;
+            if (!error && writer)
+                error = pager->dirty ? pager->dirty(*b->file, index, pin) : -TU_EACCES;
+            else if (!error) {
+                cache::Lease page;
+                error = cache::acquire_resident(source.cache, index, page);
+                if (!error && !page.pin_frame(pin))
+                    error = -TU_ENOMEM;
+            }
+            // Retry only a local race to pin or dirty the page. A refusal
+            // from the backing provider must not spin on its endpoint.
+            retry = populated && error == -TU_EAGAIN;
+        } else if (!writer && source.enter) {
             error = source.warm_demand(offset / 4096);
-            domain.lock_shared(domain_token);
+            domain->lock_shared(domain_token);
             shared_domain = true;
             if (!error) {
                 cache::Lease lease;
@@ -1352,11 +1391,11 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
                     error = -TU_ENOMEM;
             }
         }
-        if (error == -TU_EAGAIN) {
+        if (!pager && error == -TU_EAGAIN) {
             if (shared_domain)
-                domain.unlock_shared(domain_token);
+                domain->unlock_shared(domain_token);
             shared_domain = false;
-            domain.lock();
+            domain->lock();
             if (offset >= source.size)
                 error = -TU_ENXIO;
             else if (writer) {
@@ -1382,7 +1421,6 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
             frames[i] = adopt_file_frame(static_cast<cache::FramePin&&>(pins[i]));
             pins[i].reset();
         }
-        bool retry = false;
         auto result = error == -TU_ENXIO              ? FaultResult::backing_eof
                       : error == -TU_ENOMEM || !error ? FaultResult::allocation
                                                       : FaultResult::backing_allocation;
@@ -1451,14 +1489,16 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
         pin.reset();
         if (result == FaultResult::resolved && !retry && neighbours.first < neighbours.end)
             neighbours.install(space, *b, generation, address);
-        if (shared_domain)
-            domain.unlock_shared(domain_token);
+        if (pager)
+            pager->gate.unlock();
+        else if (shared_domain)
+            domain->unlock_shared(domain_token);
         else
-            domain.unlock();
+            domain->unlock();
         if (source.leave)
             source.leave(source.context, writer, source_token);
-        else if (writer)
-            domain.mutations->unlock();
+        else if (writer && domain)
+            domain->mutations->unlock();
         release_backing(*b);
         if (!retry && result == FaultResult::allocation && allocation_retries < 2 &&
             vm::pager::recover()) {
@@ -2135,13 +2175,14 @@ long transfer_resident(Space& space, uintptr_t address, const vfs::ResidentIo& i
     if (__atomic_load_n(&space.resize_blocks, __ATOMIC_ACQUIRE))
         return -TU_EAGAIN;
     const auto* region = space.regions.find(address);
-    if (!region || address + io.bytes > region->end || region->kind != RegionKind::ordinary ||
+    if (!region || address + io.bytes > region->end ||
+        (region->kind != RegionKind::ordinary && !service_buffer(*region)) ||
         region->permissions != (read | write) || region->protection_key ||
         region->code != CodeState::none || !region->backing)
         return -TU_EAGAIN;
     const auto& backing = *region->backing;
     if (backing.shared || backing.file_source || backing.page_cache || backing.image.size() ||
-        backing.data || backing.device_owner)
+        backing.data || (backing.device_owner && !service_buffer(*region)))
         return -TU_EAGAIN;
 
     // The transfer window can straddle one extra page at an unaligned VA.
@@ -2155,7 +2196,8 @@ long transfer_resident(Space& space, uintptr_t address, const vfs::ResidentIo& i
         auto* entry = leaf(space, (first + i) * page);
         const auto value = entry ? __atomic_load_n(entry, __ATOMIC_ACQUIRE) : 0;
         constexpr auto required = present | user | writable;
-        if ((value & (required | cow | borrowed)) != required) {
+        const auto expected = required | (service_buffer(*region) ? borrowed : 0);
+        if ((value & (required | cow | borrowed)) != expected) {
             lock.unlock();
             return -TU_EAGAIN;
         }
@@ -2209,7 +2251,8 @@ bool transfer(Space& space, uintptr_t address, void* buffer, size_t bytes, bool 
                     missing = at;
                     break;
                 }
-                if (region->kind == RegionKind::device || region->kind == RegionKind::service ||
+                if (region->kind == RegionKind::device ||
+                    (region->kind == RegionKind::service && !service_buffer(*region)) ||
                     !region->permissions || (output && !(region->permissions & write)))
                     return false;
                 {
@@ -2228,9 +2271,10 @@ bool transfer(Space& space, uintptr_t address, void* buffer, size_t bytes, bool 
                 auto* cursor = static_cast<uint8_t*>(buffer);
                 for (size_t offset = 0; offset < bytes;) {
                     PageGuard page(space, address + offset);
-                    if (!populate_locked(space, address + offset, output))
+                    const auto at = address + offset;
+                    if (!populate_locked(space, at, output, false, nullptr, true))
                         return false;
-                    const auto* entry = leaf(space, address + offset);
+                    const auto* entry = leaf(space, at);
                     auto* alias = reinterpret_cast<uint8_t*>(table(*entry & address_mask)) +
                                   ((address + offset) & 4095);
                     auto chunk = size_t(4096 - ((address + offset) & 4095));
@@ -2631,7 +2675,7 @@ static uintptr_t reserve_borrowed(Space& space, uint64_t physical, size_t bytes,
 }
 
 static bool activate_borrowed(Space& space, uintptr_t address, void* owner, RegionKind kind,
-                              unsigned permissions) {
+                              unsigned permissions, bool user_buffer = false) {
     Guard guard(space);
     auto* region = space.regions.find(address);
     if (!owner || !region || region->begin != address || region->kind != kind ||
@@ -2643,6 +2687,14 @@ static bool activate_borrowed(Space& space, uintptr_t address, void* owner, Regi
         (__atomic_load_n(&space.process_owners, __ATOMIC_ACQUIRE) != 1 || !(permissions & read) ||
          (permissions & ~(read | write))))
         return false;
+    if (user_buffer) {
+        auto& b = *region->backing;
+        // Fork's discard policy is independent of checked copies through
+        // the live owner. Closed regions never inherit service_buffer.
+        if (kind != RegionKind::service || !b.device_frames || !b.device_ram)
+            return false;
+        b.service_buffer = true;
+    }
     const auto cache = region->backing->device_cache == memory::Cache::uncached ? 0x18u : 0;
     for (auto cursor = address; cursor < region->end; cursor += 4096) {
         auto* entry = leaf(space, cursor);
@@ -2750,6 +2802,10 @@ size_t service_mapping_pages() {
 
 bool activate_service_mapping(Space& space, uintptr_t address, void* owner, unsigned permissions) {
     return activate_borrowed(space, address, owner, RegionKind::service, permissions);
+}
+
+bool activate_service_buffer(Space& space, uintptr_t address, void* owner) {
+    return activate_borrowed(space, address, owner, RegionKind::service, read | write, true);
 }
 
 bool retire_service_mapping(Space& space, uintptr_t address, void* owner, uint64_t inert_physical) {
@@ -4055,15 +4111,21 @@ static long map_file_attempt(Space& space, uintptr_t hint, size_t bytes, unsigne
     if (!start_file_reaper())
         return -TU_ENOMEM;
     bytes = (bytes + 4095) & ~size_t(4095);
-    source.domain->lock();
+    if (source.pager)
+        source.pager->gate.lock();
+    else
+        source.domain->lock();
 
     struct Unlock {
-        file_pages::Domain& d;
+        file_pages::Source& source;
 
         ~Unlock() {
-            d.unlock();
+            if (source.pager)
+                source.pager->gate.unlock();
+            else
+                source.domain->unlock();
         }
-    } unlock{*source.domain};
+    } unlock{source};
 
     Guard lock(space);
     if (space.lock_policy_edit) {
@@ -4151,7 +4213,8 @@ long advise_range(Space& space, uintptr_t address, size_t bytes, unsigned advice
             }
         }
         if (backing) {
-            backing->file_source->request_prefetch(offset, at - start);
+            if (!backing->file_source->pager)
+                backing->file_source->request_prefetch(offset, at - start);
             release_backing(*backing);
         }
     }
@@ -5645,6 +5708,14 @@ bool service_mapping_self_test() {
          close_service_mapping(*space, scatter, &owner) &&
          !(root_mapping(space->root, scatter) & borrowed) &&
          !(root_mapping(space->root, scatter + 4096) & borrowed);
+
+    const auto payload = reserve_service_pages(*space, frames, 2, &owner);
+    unsigned char pattern[] = {19, 43}, returned[2]{};
+    ok = ok && payload && activate_service_buffer(*space, payload, &owner) &&
+         copy_to(*space, payload + 4095, pattern, 2) &&
+         copy_from(*space, returned, payload + 4095, 2) && returned[0] == 19 && returned[1] == 43 &&
+         !copy_from(*space, returned, scatter, 1) &&
+         revoke_service_mapping(*space, payload, &owner);
 
     // Closing stream mappings must be allocation-free and preserve each
     // leaf's protection even after compacting adjacent history. Four VAs

@@ -4,7 +4,7 @@
 # absolute path and a developer later invokes Make with its relative spelling.
 kernel_dep_target = -MT '$$(BUILD_DIR)/$(patsubst $(BUILD_DIR)/%,%,$@)'
 kernel_subtree = $(wildcard $(1)/*.cpp) $(foreach d,$(wildcard $(1)/*/),$(call kernel_subtree,$(patsubst %/,%,$(d))))
-KERNEL_CPP := $(sort $(wildcard kernel/*.cpp kernel/*/*.cpp kernel/arch/$(ARCH)/*.cpp) $(call kernel_subtree,kernel/drivers))
+KERNEL_CPP := $(sort $(wildcard kernel/*.cpp kernel/*/*.cpp kernel/arch/$(ARCH)/*.cpp) $(call kernel_subtree,kernel/drivers) $(call kernel_subtree,kernel/fs/userfs))
 ifneq ($(SCHED_WORKLOAD_GROUPS),1)
 KERNEL_CPP := $(filter-out kernel/proc/fair_hierarchy.cpp,$(KERNEL_CPP))
 endif

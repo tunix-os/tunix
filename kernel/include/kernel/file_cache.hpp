@@ -149,6 +149,13 @@ struct Object {
     long (*enter_read_ahead)(void*, uint64_t generation, uint64_t first, unsigned count,
                              uint64_t& token) = nullptr;
     void (*leave_read_ahead)(void*, uint64_t token) = nullptr;
+    /// Optional asynchronous owner of logical dirty pages. Called with an
+    /// object pin and no cache locks. Must never wait for a provider reply.
+    void (*queue_writeback)(void*) = nullptr;
+
+    bool accepts_writes() const {
+        return writable && (write || queue_writeback);
+    }
     Mappings mappings{}; ///< Common VM reverse mappings; cold for ordinary buffered I/O.
 };
 
@@ -298,8 +305,11 @@ public:
     /** Reserve up to maximum_pages dirty entries, excluding other flights.
      * Hold backend layout admission. With cursor, advance through at most
      * maximum_pages logical keys. Otherwise take the oldest dirty pages.
+     * Contiguous claims start with the oldest dirty page and stop at the
+     * first gap. A single range backend can complete each claim independently.
      * EAGAIN means no selection. Any claim requires finish, even on abort. */
-    long claim(Object&, unsigned maximum_pages, uint64_t* cursor = nullptr);
+    long claim(Object&, unsigned maximum_pages, uint64_t* cursor = nullptr,
+               bool contiguous = false);
     /** Claim multiple small dirty files that share a foreground fence.
      * The caller holds exclusive domain admission through completion and
      * revokes mappings first. False leaves all ownership with the caller.
@@ -407,7 +417,8 @@ bool has_dirty(Object&, uint64_t first, unsigned pages);
 /// abandon_dirty requires trusted ownership proof: an irreversibly dead managed
 /// range or an unpublished duplicate. Physical shadows never use this option.
 /// Exclude observers and reuse until return.
-/// It never bypasses pins, failure, freeze, publication or writeback admission.
+/// Only final asynchronous provider retirement may discard failed snapshots.
+/// It never bypasses pins, freeze, publication or writeback admission.
 /// wait_serialization lets sleepable owners wait for publication/writeback locks;
 /// the caller must hold no contents lease or lock needed by that I/O. Pinned or
 /// dirty pages still return EBUSY. Nonblocking reclaim keeps the default false.

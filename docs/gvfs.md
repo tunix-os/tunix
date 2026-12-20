@@ -47,13 +47,15 @@ Restore with `gio trash --restore trash:///NAME`. Then run
 | `recent:///` | `gvfsd-recent` | Bookmarks recorded by applications in the user's XBEL history |
 | `computer:///` | `gvfsd-computer` | Filesystem root, devices, volumes and current mount targets |
 | `archive://` | `gvfsd-archive` and libarchive | Read-only traversal and streaming of individual regular files |
+| `sftp://user@host/path` | `gvfsd-sftp` and OpenSSH | Remote files over an authenticated SSH connection |
+| `$XDG_RUNTIME_DIR/gvfs` | `gvfsd-fuse` | POSIX paths for locations exported by the login's GVfs mounts |
 | `metadata::*` | `gvfsd-metadata` | Per-user annotations outside the selected filesystem |
 | `xattr::*` | Local VFS | Filesystem extended attributes when supported |
 
 The desktop uses [GVfs 1.62](https://download.gnome.org/sources/gvfs/1.62/).
 D-Bus activates the manager and metadata writer on demand. The manager
 starts backends for requested locations. They run as the login user and
-need neither raw disk access nor a kernel GVfs mount.
+need no raw disk access.
 
 The trash backend monitors its directories with inotify. It checks pending
 changes before reusing a listing, including on filesystems where a trash
@@ -78,8 +80,37 @@ the backing file against the mounted version. Remount after replacing the
 archive. An open reads the member through libarchive, so seeking far into
 a compressed stream may still require decoding earlier data.
 
-Virtual locations require a GIO client. This build omits FUSE, remote
-filesystems, network discovery, cameras and mobile-device backends.
+## Opening a virtual file from another application
+
+GIO clients should keep using their `GFile`. To pass a filename to a
+POSIX-only application, call `g_file_get_path()` on the mounted file.
+Check for a null result. Some virtual items have no local representation.
+The returned path belongs to the login and can disappear on unmount or
+logout. Store the URI for later use.
+
+For example, replace the account and server below with a reachable SSH
+account. OpenSSH applies the user's keys, agent and host-key checks.
+
+```sh
+gio mount sftp://user@host/
+gio list sftp://user@host/
+ls "$XDG_RUNTIME_DIR/gvfs"
+gio mount -u sftp://user@host/
+```
+
+The manager starts `gvfsd-fuse` in the private runtime directory. A crash
+withdraws the old [userspace mount](userfs.md). The manager restarts a
+previously registered projection. GIO remains available during that gap.
+Reopen any POSIX descriptors against the new mount. A deliberate unmount
+or a helper that never registered does not trigger a restart loop.
+
+Some backends write to a temporary file and publish its replacement when
+the GIO output stream closes. The projection closes that stream during
+FLUSH or FSYNC so an immediate reader can see the new contents. Check
+the result of `close` or `fsync` to observe remote commit errors.
+
+For a mount outside the desktop, use [SSHFS](userfs.md). This build omits
+SMB, WebDAV, network discovery, cameras and mobile-device backends.
 
 ## Login state and applications
 
@@ -170,6 +201,8 @@ data caches and keep target binaries out of host probes.
 | `gvfs`, `gvfs-common`, `gvfs-libs`, `gvfs-daemons` | GIO client, data, common libraries and session services |
 | `gvfs-tunix-volume-monitor`, `udisks2` | Native GIO objects and the Tunix system-bus adapter |
 | `gvfs-backends`, `libarchive13t64` | Archive support |
+| `gvfs-fuse`, `libfuse3-4`, `fuse3` | Per-login projection and the unmount tool |
+| `gvfs-sftp`, `openssh` | SFTP through GIO |
 | `dconf-gsettings-backend`, `dconf-service`, `dconf-cli`, `gsettings-desktop-schemas` | Settings and tools |
 | `xdg-user-dirs`, `desktop-file-utils`, `shared-mime-info`, `adwaita-icon-theme` | User directories, launchers, type detection and icons |
 
@@ -183,6 +216,7 @@ The guest checks each declaration against `gio-querymodules`.
 | `test-gvfs-linux` | Run the event counter contract on Linux for comparison. |
 | `test-gvfs`, `test-gvfs-uefi` | Counter and watch semantics, FAT32 remount, settings, associations, metadata, trash, recent files, archives and daemon recovery. Select `ROOT_FS=ext2` or `ext4`. |
 | `test-gvfs-desktop` | Full TVVT login, terminal launch, USB confirmation, stale handles, hot removal and bus restart. Select `TVVT_NATIVE_RENDERER=pixman` or `egl`. |
+| `test-userfs-ssh`, `test-userfs-ssh-uefi` | SSHFS, GIO SFTP and projected access to the same authenticated account |
 | `benchmark-gvfs` | Cross-thread dispatch, cached volume and settings reads, directory listing and archive scaling. Retains timing and placement reports. |
 
 See the [desktop qualification results](dbus-validation.md#desktop-file-services)

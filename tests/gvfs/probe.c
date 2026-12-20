@@ -412,6 +412,14 @@ static void settings(void) {
 int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "receive"))
         return !g_file_set_contents("opened", argv[2], -1, NULL);
+    if (argc == 3 && !strcmp(argv[1], "path")) {
+        g_autoptr(GFile) file = g_file_new_for_uri(argv[2]);
+        g_autofree char *path = g_file_get_path(file);
+        g_autofree char *prefix = g_build_filename(g_get_user_runtime_dir(), "gvfs", NULL);
+        CHECK(path && g_str_has_prefix(path, prefix) && path[strlen(prefix)] == '/');
+        puts(path);
+        return 0;
+    }
     CHECK(argc == 2);
     if (!strcmp(argv[1], "topology"))
         topology_checks();

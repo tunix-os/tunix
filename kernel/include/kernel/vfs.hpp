@@ -43,8 +43,9 @@ struct Attributes {
 };
 
 /**
- * Caller holds the topology writer. Backends prepare all objects before disk
- * publication and atomically update cached ancestry/metadata on success.
+ * Local backends hold the topology writer through publication. A deferred
+ * backend uses Deferred::change for names and runs attributes on a pinned
+ * inode outside the topology lease. See Walk for the reservation rules.
  */
 struct Mutations {
     long (*create)(Dentry&, const char*, uint32_t mode, uint32_t uid, uint32_t gid, unsigned mask,
@@ -56,8 +57,8 @@ struct Mutations {
 };
 
 /**
- * Namespace operations may block and return backend errors. Future service
- * adapters can provide these operations without changing pathname semantics.
+ * Namespace operations may block and return backend errors. Use deferred
+ * hooks for providers that must drop the topology lease before blocking.
  */
 struct Filesystem {
     const char* name;
@@ -89,8 +90,9 @@ struct Filesystem {
      * May sleep; no descriptor/namespace locks are held. Missing means ENOTSUP.
      * VFS adds the selected attachment's restrictions after the callback. */
     long (*information)(const Node&, tunix_fs_info&) = nullptr;
-    /// Explicit backing synchronization; no topology or descriptor locks held.
-    long (*sync_backing)(const Node&) = nullptr;
+    /// Sync the backing with no topology or descriptor locks held. The optional
+    /// open description carries the caller's error cursor for syncfs(2).
+    long (*sync_backing)(const Node&, File*) = nullptr;
     /// Nonblocking final-attachment admission under ancestry exclusion. No IO,
     /// allocation or waits: EBUSY permits retry after orphan/VM retirement.
     long (*can_unmount)(const Node&) = nullptr;
@@ -109,6 +111,8 @@ struct Filesystem {
      * Release backend locks before return. Only VFS commits the shared offset
      * after checked copies. Neither the array nor any cursor survives a call. */
     long (*entry_batch)(File&, int64_t cookie, tunix_dirent*, size_t capacity) = nullptr;
+    /// Optional refreshable namespace. Lookup and stat are cache-only under topology.
+    const struct Deferred* deferred = nullptr;
 };
 
 /// Submission-time file size ceiling, checked under the backend write reservation.
@@ -207,6 +211,8 @@ struct Operations {
     /// Snapshot one bounded run of file mappings. No user memory accesses.
     /// Success advances the cursor or completes it. Negative errno on failure.
     long (*extents)(File&, FileExtents&) = nullptr;
+    /// Per-descriptor close, after withdrawal. Can fail without resurrecting the slot.
+    long (*flush)(File&) = nullptr;
     bool read_empty = false; ///< Fixed-record descriptors may reject short reads, including zero.
 };
 
@@ -220,6 +226,7 @@ struct File {
     /// Set before publication for append-only write descriptions. VMA
     /// references retain the description (and writer lease) across close.
     bool append_only = false;
+    bool direct_io = false; ///< Handle bypasses cached data and cannot establish a file VMA.
     uint8_t flock_mode = 0; ///< Protected by the inode's flock shard.
     unsigned flock_waiters = 0; ///< Conflict callers that may still be parked on this description.
 
@@ -385,6 +392,9 @@ bool terminal_file(const File&);
 long rights_get(Files& files, int descriptor, uint64_t& result);
 long rights_limit(Files& files, int descriptor, uint64_t rights);
 void put(File* file);
+/// Take another reference to an already pinned description. This neither
+/// grants descriptor rights nor keeps a last-slot notification from firing.
+void retain_file(File&);
 long open(Files& files, const Path& base, const char* path, unsigned flags,
           const security::Credentials* credentials = nullptr, bool confined = false,
           unsigned mode = 0666, unsigned mask = 0022, bool secure = false,

@@ -1,5 +1,6 @@
 #include "mount_namespace_internal.hpp"
 #include <kernel/debug.hpp>
+#include <kernel/vfs_namespace.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/tuning.hpp>
 #include <new>
@@ -387,6 +388,15 @@ long attach(MountNamespace& source, const Path& covered, const Path& root, Path&
             return error;
         if (boundary && !source.topology.beneath(boundary, covered))
             return -TU_EPERM;
+        if (auto* backend = root->node->mount->filesystem->deferred) {
+            // A user mount must never publish into another namespace as a
+            // side effect of the propagation graph.
+            if (plan.count != 1 || covered.view()->propagation)
+                return -TU_EPERM;
+            if (backend->admit)
+                if (auto error = backend->admit(root, covered))
+                    return error;
+        }
         // Master IDs precede their slave IDs, so indexed order is commit order.
         for (auto* node = plan.group_index.lower_bound(0); node;
              node = plan.group_index.lower_bound(node->key + 1)) {

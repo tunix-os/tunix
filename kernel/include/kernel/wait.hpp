@@ -4,6 +4,10 @@
 #include <kernel/wake_source.hpp>
 
 namespace kernel::thread {
+/// Synchronous handoffs can use a spare same-LLC core when the old CPU is busy.
+/// This is a placement hint, with no priority or affinity change.
+enum class WakePlacement { ordinary, handoff };
+
 enum class WaitResult { ready, timed_out, invalid, interrupted, clock_unavailable };
 
 /**
@@ -26,7 +30,7 @@ public:
     /// Wake this thread only if its current wait belongs to this queue.
     void recheck(Thread&);
     /// Make one queued waiter runnable; caller does not acquire its execution budget.
-    void wake_one();
+    void wake_one(WakePlacement = WakePlacement::ordinary);
     /// Notify every currently queued waiter; predicates must still be rechecked.
     void wake_all();
     /// A physical event can expedite a waiter enrolled for its owner snapshot.
@@ -39,7 +43,8 @@ private:
     Thread* head_ = nullptr;
     Thread* tail_ = nullptr;
     void remove(Thread& thread);
-    void wake(Thread& thread, WaitResult result, sched::WakeTicket ticket = {});
+    void wake(Thread& thread, WaitResult result, sched::WakeTicket ticket = {},
+              WakePlacement = WakePlacement::ordinary);
 };
 
 /// Called after publishing a UTC anchor and before admitting another clock step.

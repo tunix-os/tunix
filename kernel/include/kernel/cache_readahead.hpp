@@ -46,6 +46,19 @@ struct Readahead {
         horizon = (range.first + range.pages) * page_bytes;
     }
 
+    /** Extra full pages to fold into a synchronous miss. For this policy
+     * only misses reach the predictor. Expect the next one after the whole
+     * transfer. A short fill simply restarts prediction at the next miss.
+     * Use a separate stream from callers of observe()/issued(). */
+    unsigned merge_miss(uint64_t start, uint64_t end, uint64_t limit, unsigned maximum_pages) {
+        const Range plan = observe(start, end, limit, maximum_pages);
+        if (plan.pages) {
+            issued(plan);
+            previous_end = horizon;
+        }
+        return plan.pages;
+    }
+
 private:
     uint64_t previous_end = 0, horizon = 0;
     unsigned window = 1;

@@ -24,6 +24,10 @@ def main():
         'lib/gio/modules/libdconfsettings.so': ['g_dbus_connection_call'],
         'libexec/gvfsd-computer': ['g_volume_monitor_get'],
         'libexec/gvfsd-trash': ['inotify_init1', 'inotify_add_watch', 'g_file_monitor_directory'],
+        'lib/libfuse3.so.4': ['tunix_userfs'],
+        'libexec/gvfsd-fuse': ['fuse_mount', 'fuse_loop'],
+        'libexec/gvfsd-sftp': ['g_spawn_sync'],
+        'bin/sshfs': ['fuse_mount'],
         'libexec/gvfsd-archive': ['archive_read_open2', 'archive_read_set_seek_callback'],
     }
     for name, symbols in required.items():

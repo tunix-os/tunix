@@ -871,7 +871,7 @@ long can_unmount(const vfs::Node& node) {
     return error;
 }
 
-long synchronize(const vfs::Node& node) {
+long synchronize(const vfs::Node& node, vfs::File*) {
     auto& s = state(node);
     Exclusive io(s);
     return s.writable ? s.mutator.sync() : 0;

@@ -1,5 +1,7 @@
 #include <tunix/scheduling.h>
 #include <tunix/inotify.h>
+#include <tunix/userfs.h>
+#include <kernel/userfs.hpp>
 #include <tunix/eventfd.h>
 #include <tunix/file_attributes.h>
 #include <tunix/xattr.h>
@@ -112,6 +114,10 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_MOUNT_CONTROL:
         if (b || c || d || e || frame.r9) return -TU_EINVAL;
         return mount_control(a);
+    case TU_USERFS:
+        if (a > UINT32_MAX || int64_t(b) < -1 || int64_t(b) > INT32_MAX || e || frame.r9)
+            return -TU_EINVAL;
+        return userfs::control(unsigned(a), int(b), c, d);
     case TU_NAMESPACE:
         if (e || frame.r9 || c > UINT32_MAX ||
             (int64_t(b) < -1 && !(a == TU_NS_COMPAT && int64_t(b) == TU_CAP_PROFILE_SCOPE)) ||
@@ -668,6 +674,10 @@ long dispatch(x86::InterruptFrame& frame) {
                 vfs::put(description.file);
                 return result;
             }
+            if (file.direct_io) {
+                vfs::put(description.file);
+                return -TU_ENOTSUP;
+            }
             if (file.node && file.node->file_source && file.operations == file.node->operations) {
                 const auto mode = __atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE;
                 const auto rights = description.rights;
@@ -681,6 +691,7 @@ long dispatch(x86::InterruptFrame& frame) {
                     // image-source path; mutable file aliases cannot grant execute.
                     if (d == TU_MAP_PRIVATE ||
                         (mode == TU_O_RDWR && !file.append_only && (rights & TU_RIGHT_WRITE) &&
+                         (!file.node->file_source->pager || file.node->file_source->pager->dirty) &&
                          (rights & TU_RIGHT_MAP_WRITE) && !(restrictions & vfs::mount_readonly)))
                         allowed |= user::write;
                 }

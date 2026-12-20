@@ -227,12 +227,14 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         // Admission and registration form one read-side transaction. An
         // unlink, replacement or final detach cannot slip between them.
         const auto authority = credentials(process);
-        vfs::NamespaceRead topology(mounts, base);
-        if (auto error = vfs::resolve_locked(base, name, target, &authority, capability,
-                                             !(events & TU_IN_DONT_FOLLOW), nullptr, nullptr,
-                                             false, mounts))
-            return error;
-        return vfs::inotify::watch(*pin.file, target, uint32_t(events), authority);
+        vfs::Walk walk(&authority);
+        return walk.run(false, mounts, base, {}, [&]() -> long {
+            if (auto error = vfs::resolve_locked(base, name, target, &authority, capability,
+                                                 !(events & TU_IN_DONT_FOLLOW), nullptr, nullptr,
+                                                 false, mounts, &walk))
+                return error;
+            return vfs::inotify::watch(*pin.file, target, uint32_t(events), authority);
+        });
     }
     if (operation == TU_IOCTL &&
         (b == TU_FS_IOC_GETFLAGS || b == TU_FS_IOC_SETFLAGS || b == TU_FS_IOC_GETVERSION)) {
@@ -537,11 +539,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
                 value.fields |= vfs::Attributes::times_now;
         }
         if (timestamp_file.file) {
-            vfs::NamespaceWrite topology(mounts, timestamp_file.file->entry);
-            if (vfs::mount_restrictions(timestamp_file.file->entry) & vfs::mount_readonly)
-                return -TU_EROFS;
             return vfs::attributes_node(*timestamp_file.file->node, value, authority,
-                                        timestamp_file.file->entry);
+                                        timestamp_file.file->entry, mounts);
         }
         return vfs::attributes_at(base, name, value, authority, capability,
                                   !(flags & TU_AT_SYMLINK_NOFOLLOW), mounts);
@@ -750,6 +749,18 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     pin.file = description.file;
     if (error)
         return error;
+    // Descriptor operations need no new pathname walk. They still observe
+    // expired metadata on a remote inode, including one unlinked since open.
+    if ((operation == TU_FSTAT || operation == TU_FCHDIR ||
+         (operation == TU_LSEEK && c == TU_SEEK_END)) &&
+        pin.file->entry && pin.file->node->mount->filesystem->deferred) {
+        auto authority = credentials(process);
+        vfs::Walk walk(&authority);
+        const auto& entry = pin.file->entry;
+        if (auto e =
+                walk.run(false, mounts, entry, {}, [&] { return walk.refresh(entry, pin.file); }))
+            return e;
+    }
     if (operation == TU_IOCTL && b == TU_PTY_OPEN_PEER)
         return terminal::pty::open_peer(*pin.file, unsigned(c), description.rights);
     Buffer buffer{*process.space, operation == TU_IOCTL ? c : b};
@@ -795,10 +806,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             value.uid = uint32_t(b);
             value.gid = uint32_t(c);
         }
-        vfs::NamespaceWrite topology(mounts, pin.file->entry);
-        if (vfs::mount_restrictions(pin.file->entry) & vfs::mount_readonly)
-            return -TU_EROFS;
-        return vfs::attributes_node(*pin.file->node, value, authority, pin.file->entry);
+        return vfs::attributes_node(*pin.file->node, value, authority, pin.file->entry, mounts);
     }
     case TU_READ:
         return vfs::read(*pin.file, transfer, c);

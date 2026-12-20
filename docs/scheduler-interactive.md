@@ -178,7 +178,10 @@ keyboard echo p95 stayed near 1.1 ms. Eight-worker decompression fell from
 
 The mixed results keep whole-core placement opt-in through
 `kern.sched.idle_wake=2`. Mode 1 retains the original logical-CPU experiment,
-and mode 0 is the default.
+and mode 0 is the default. [Userspace filesystem](userfs.md) request and
+reply queues explicitly request mode 1 placement in mode 0. This lets a
+waiting client and its provider use separate cores when the home CPU is
+busy. The hint grants neither priority nor affinity.
 
 ## Attribution
 

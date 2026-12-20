@@ -165,6 +165,7 @@ def main():
     parser.add_argument('--vendor', choices=('amd', 'intel'), required=True)
     parser.add_argument('--uefi', action='store_true')
     parser.add_argument('--benchmark', action='store_true')
+    parser.add_argument('--userfs', action='store_true', help='Exercise SSHFS and the GVfs projection')
     parser.add_argument('--nic', choices=('e1000e', 'virtio'), default='e1000e')
     parser.add_argument('--vcpu-pins', default='1,2')
     parser.add_argument('--helper-cpus', default='0,8,16,24')
@@ -172,7 +173,7 @@ def main():
     size = (256 if args.benchmark else 4) << 20
     expected = zero_hash(size)
     build = args.build_dir.resolve()
-    vm = build / 'ports-vm'
+    vm = (build / ('userfs-ssh' if args.userfs else 'ports-vm')).resolve()
     subprocess.run(['make', 'disk-uefi' if args.uefi else 'disk', 'root-programs', 'check-gpr', 'BUILD_DIR=' + str(vm),
                     'ROOT_DISK=1', 'ROOT_TRANSPORT=ahci', 'ROOT_BOOT_TEST=1', 'BUSYBOX=1',
                     'BASH=0', 'SELF_TESTS=0', 'SCHED_DEBUG=0'], check=True, close_fds=False)
@@ -180,6 +181,7 @@ def main():
     # guest profile, including the code that enrolls direct network mappings.
     # The transfer oracle runs the openssl executable in the guest as well.
     subprocess.run([sys.executable, 'tools/ports.py', 'stage', '--port', 'openssh', '--port', 'openssl',
+                    *(['--port', 'gvfs-probe'] if args.userfs else []),
                     '--build-dir', vm, '--sdk', vm / 'sdk'], check=True, close_fds=False)
     with tempfile.TemporaryDirectory(prefix='ssh-peer-', dir=vm) as temp:
         work = Path(temp)
@@ -297,7 +299,7 @@ echo 'SSH listener prepared'
         askpass = work / 'askpass'
         askpass.write_text("#!/bin/sh\necho fixture-passphrase\n")
         server_test = work / 'server-test'
-        server_test.write_text("""set -eu
+        scenario = """set -eu
 export SSH_ASKPASS=/tmp/askpass SSH_ASKPASS_REQUIRE=force DISPLAY=fixture
 opts='-F /dev/null -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/local-hosts -o NumberOfPasswordPrompts=1'
 if ! ssh $opts -n sshuser@127.0.0.1 'pwd; ps -p $$ -o uid=' >/tmp/session-result; then
@@ -324,14 +326,27 @@ if ssh $opts $keyopts -n sshuser@127.0.0.1 true; then exit 1; fi
 # Revocation prevents subsequent connection monitors from starting.
 capctl disable sshd-session
 if ssh $opts -n sshuser@127.0.0.1 true; then exit 1; fi
-echo 'native SSH session verified'
-""")
+"""
+        if args.userfs:
+            # A separate server scenario keeps the fixture within user-srv's
+            # normal per-UID authentication window. No policy overrides.
+            scenario = Path('tests/userfs/sftp.sh').read_text()
+        server_test.write_text(scenario + "\necho 'native SSH session verified'\n")
         bulk = work / 'bulk'
         with bulk.open("wb") as source:
             source.truncate(size)
+        if args.userfs:
+            # The SSH peer separately verifies its all-zero /tmp/ssh-bulk.
+            # Vary each SFTP page to catch missing or reordered writes.
+            payload = work / 'sftp-data'
+            pattern = bytes(range(256)) * 16
+            with payload.open('wb') as source:
+                for offset in range(0, size, len(pattern)):
+                    source.write(offset.to_bytes(8, 'little') + pattern[8:])
+            extra.append((payload, 'tmp/sftp-data', 0o644))
         root = work / 'root.img'
         root_image.create(root, vm / 'userspace', 'busybox', login='autologin', network='user',
-                          size_mb=1024 if args.benchmark else 512, packages=vm / 'ports-root', fixture_files=[*extra,
+                          size_mb=1024 if args.benchmark or args.userfs else 512, packages=vm / 'ports-root', fixture_files=[*extra,
                               (bulk, 'tmp/ssh-bulk', 0o644), (probe, 'usr/bin/ssh-identity-test', 0o755), (diag, 'tmp/ssh-diagnostics'), (setup, 'tmp/ssh-server-setup'), (server_test, 'tmp/ssh-server-test'),
                               (askpass, 'tmp/askpass', 0o700), (work/'guest', 'tmp/guest-key', 0o600), (work/'guest.pub', 'tmp/login.pub'), (hosts, 'tmp/test-hosts'),
                               (script, 'tmp/ssh-client-test')])

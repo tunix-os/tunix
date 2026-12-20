@@ -163,7 +163,7 @@ struct Thread {
 
 // Internal wait/scheduler boundary. Caller holds t.lock for wake_locked;
 // park_current requires IF clear, no held locks, and a prepared sleeping state.
-void wake_locked(Thread& t);
+void wake_locked(Thread& t, WakePlacement);
 void park_current();
 
 // Policy contains queue ordering only. State/lifetime/context switch stay in

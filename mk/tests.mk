@@ -3777,3 +3777,5 @@ test-device-manager test-device-manager-uefi: check-qemu test-device-catalog
 	$(PYTHON) tools/device_manager_test.py --build "$(BUILD_DIR)/device-manager" \
 	  --qemu "$(QEMU)" --vendor "$(IOMMU_TEST_VENDOR)" \
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
+
+include mk/userfs.mk

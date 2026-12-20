@@ -456,7 +456,7 @@ long namespace_sync(MountNamespace& space) {
                 continue;
             root = Path(*view, view->root); // Keep final-view retirement behind the flush.
         }
-        const auto error = root->node->mount->filesystem->sync_backing(*root->node);
+        const auto error = root->node->mount->filesystem->sync_backing(*root->node, nullptr);
         if (error && !first_error)
             first_error = error;
     }

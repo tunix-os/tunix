@@ -91,6 +91,12 @@ void NamespaceLease::collect(MountNamespace* space, const Path& first, const Pat
 NamespaceLease::NamespaceLease(bool writer, MountNamespace* space, const Path& first,
                                const Path& second)
     : writer_(writer) {
+    acquire(space, first, second);
+}
+
+void NamespaceLease::acquire(MountNamespace* space, const Path& first, const Path& second) {
+    global_ = true;
+    const bool writer = writer_;
     for (;;) {
         if (!(writer ? admission.lock() : admission.lock_shared(global_token_)))
             debug::panic("namespace", "invalid ancestry context");
@@ -144,6 +150,10 @@ void NamespaceLease::release_admission() {
 }
 
 NamespaceLease::~NamespaceLease() {
+    drop();
+}
+
+void NamespaceLease::drop() {
     // The topology leases still freeze the index and the two extra Paths are
     // retained by the caller. Rewalk in reverse rather than saving lock tokens.
     for (auto* mount = backing_at_boundary(UINTPTR_MAX, true); mount;

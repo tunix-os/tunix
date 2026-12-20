@@ -1,0 +1,311 @@
+--- a/client/gvfsfusedaemon.c
++++ b/client/gvfsfusedaemon.c
+@@ -249,9 +249,11 @@
+     }
+ }
+ 
+-static void
++static gint
+ file_handle_close_stream (FileHandle *file_handle)
+ {
++  GError *error = NULL;
++
+   g_debug ("file_handle_close_stream\n");
+   if (file_handle->stream)
+     {
+@@ -262,7 +264,7 @@
+           break;
+           
+         case FILE_OP_WRITE:
+-          g_output_stream_close (file_handle->stream, NULL, NULL);
++          g_output_stream_close (file_handle->stream, NULL, &error);
+           break;
+           
+         default:
+@@ -274,6 +276,13 @@
+       file_handle->op = FILE_OP_NONE;
+       file_handle->size = -1;
+     }
++  if (error)
++    {
++      gint result = -errno_from_error (error);
++      g_error_free (error);
++      return result;
++    }
++  return 0;
+ }
+ 
+ /* Called on hash table removal */
+@@ -1238,6 +1247,32 @@
+   g_debug ("vfs_create: -> %s\n", g_strerror (-result));
+ 
+   return result;
++}
++
++/* A GFile replacement can remain under a temporary name until stream
++ * close. RELEASE is asynchronous and cannot return a commit error to the
++ * client. Publish on FLUSH or FSYNC. A surviving alias transparently
++ * reopens for edit on its next write, without repeating O_TRUNC. */
++static gint
++vfs_flush (const gchar *path, struct fuse_file_info *fi)
++{
++  FileHandle *fh = get_file_handle_from_info (fi);
++  gint result = 0;
++
++  if (!fh)
++    return -EBADF;
++  g_mutex_lock (&fh->mutex);
++  if (fh->op == FILE_OP_WRITE)
++    result = file_handle_close_stream (fh);
++  g_mutex_unlock (&fh->mutex);
++  file_handle_unref (fh);
++  return result;
++}
++
++static gint
++vfs_fsync (const gchar *path, int datasync, struct fuse_file_info *fi)
++{
++  return vfs_flush (path, fi);
+ }
+ 
+ static gint
+@@ -2522,6 +2557,8 @@
+ 
+   .open        = vfs_open,
+   .create      = vfs_create,
++  .flush       = vfs_flush,
++  .fsync       = vfs_fsync,
+   .release     = vfs_release,
+ 
+   .read        = vfs_read,
+--- a/daemon/gvfsbackendsftp.c
++++ b/daemon/gvfsbackendsftp.c
+@@ -394,6 +394,7 @@
+     }
+ }
+ 
++#ifdef HAVE_KEYRING
+ static gchar*
+ read_dbus_string_dict_value (GVariant *args, const gchar *key)
+ {
+@@ -471,6 +472,8 @@
+   g_object_unref (conn);
+ }
+ 
++#endif
++
+ static char **
+ setup_ssh_commandline (GVfsBackend *backend, const gchar *control_path)
+ {
+@@ -491,7 +494,6 @@
+       args[last_arg++] = g_strdup ("-oPermitLocalCommand no");
+       args[last_arg++] = g_strdup ("-oClearAllForwardings yes");
+       args[last_arg++] = g_strdup ("-oProtocol 2");
+-      args[last_arg++] = g_strdup ("-oNoHostAuthenticationForLocalhost yes");
+ #ifndef USE_PTY
+       args[last_arg++] = g_strdup ("-oBatchMode yes");
+ #endif
+@@ -670,17 +672,18 @@
+ static gboolean
+ wait_for_reply (GVfsBackend *backend, int stdout_fd, GError **error)
+ {
+-  fd_set ifds;
+-  struct timeval tv;
++  GPollFD fd = { stdout_fd, G_IO_IN, 0 };
++  gint64 deadline = g_get_monotonic_time () + SFTP_READ_TIMEOUT * G_USEC_PER_SEC;
+   int ret;
+-  
+-  FD_ZERO (&ifds);
+-  FD_SET (stdout_fd, &ifds);
+-  
+-  tv.tv_sec = SFTP_READ_TIMEOUT;
+-  tv.tv_usec = 0;
+-      
+-  ret = select (stdout_fd+1, &ifds, NULL, NULL, &tv);
++
++  /* A busy login may inherit a high descriptor number. Keep the same
++   * deadline across signals without a fixed-size fd_set. */
++  do
++    {
++      gint64 left = MAX (deadline - g_get_monotonic_time (), 0);
++      ret = g_poll (&fd, 1, (left + 999) / 1000);
++    }
++  while (ret < 0 && errno == EINTR && g_get_monotonic_time () < deadline);
+ 
+   if (ret <= 0)
+     {
+@@ -2118,7 +2121,9 @@
+ {
+   GVfsBackendSftp *op_backend = G_VFS_BACKEND_SFTP (backend);
+ 
++#ifdef HAVE_KEYRING
+   setup_ssh_environment ();
++#endif
+ 
+   op_backend->password_save = G_PASSWORD_SAVE_NEVER;
+   do_mount (backend, job, mount_spec, mount_source, is_automount);
+--- a/daemon/main.c
++++ b/daemon/main.c
+@@ -31,6 +31,7 @@
+ #include <gvfsutils.h>
+ #include "mount.h"
+ #include <locale.h>
++#include <errno.h>
+ 
+ 
+ 
+@@ -67,6 +68,39 @@
+   g_main_loop_quit (loop);
+ }
+ 
++#ifdef HAVE_FUSE
++static gboolean start_projection (gpointer data);
++
++static void
++projection_exited (GPid pid, gint status, gpointer data)
++{
++  g_spawn_close_pid (pid);
++  /* Restart a working projection after a crash. Never loop on a missing
++   * helper or a failed mount, or reverse a deliberate clean unmount. */
++  if (mount_projection_lost () && !g_spawn_check_wait_status (status, NULL))
++    g_timeout_add_seconds (1, start_projection, NULL);
++}
++
++static gboolean
++start_projection (gpointer data)
++{
++  GPid child;
++  const gchar *runtime = g_getenv ("XDG_RUNTIME_DIR");
++  if (runtime && g_path_is_absolute (runtime))
++    {
++      /* Never place a per-login mount in the shared home directory. */
++      gchar *path = g_build_filename (runtime, "gvfs", NULL);
++      gchar *args[] = { LIBEXEC_DIR "/gvfsd-fuse", path, "-f", "-o", "auto_unmount", NULL };
++      if ((g_mkdir (path, 0700) == 0 || errno == EEXIST) &&
++          g_spawn_async (NULL, args, NULL, G_SPAWN_DO_NOT_REAP_CHILD,
++                         NULL, NULL, &child, NULL))
++        g_child_watch_add (child, projection_exited, NULL);
++      g_free (path);
++    }
++  return G_SOURCE_REMOVE;
++}
++#endif
++
+ static void
+ on_name_acquired (GDBusConnection *connection,
+                   const gchar     *name,
+@@ -75,42 +109,8 @@
+   already_acquired = TRUE;
+ 
+ #ifdef HAVE_FUSE
+-  gboolean no_fuse = GPOINTER_TO_UINT (user_data);
+-
+-  if (!no_fuse)
+-    {
+-      char *fuse_path;
+-      char *argv2[6];
+-      
+-      /* Use the old .gvfs location as fallback, not .cache/gvfs */
+-      if (g_strcmp0 (g_get_user_runtime_dir(), g_get_user_cache_dir ()) == 0)
+-        fuse_path = g_build_filename (g_get_home_dir(), ".gvfs", NULL);
+-      else
+-        fuse_path = g_build_filename (g_get_user_runtime_dir (), "gvfs", NULL);
+-      
+-      if (!g_file_test (fuse_path, G_FILE_TEST_EXISTS))
+-        g_mkdir (fuse_path, 0700);
+-      
+-      /* The -f (foreground) option prevent libfuse to call daemon(). */
+-      /* First, this is not required as g_spawn_async() already       */
+-      /* detach the process. Secondly, calling daemon() and then      */
+-      /* pthread_create() produce an undefined result accoring to     */
+-      /* Opengroup. On system with the uClibc library this will badly */
+-      /* hang the process.                                            */
+-      argv2[0] = LIBEXEC_DIR "/gvfsd-fuse";
+-      argv2[1] = fuse_path;
+-      argv2[2] = "-f";
+-      argv2[3] = NULL;
+-      
+-      g_spawn_async (NULL,
+-                     argv2,
+-                     NULL,
+-                     G_SPAWN_LEAVE_DESCRIPTORS_OPEN,
+-                     NULL, NULL,
+-                     NULL, NULL);
+-      
+-      g_free (fuse_path);
+-    }
++  if (!GPOINTER_TO_UINT (user_data))
++    start_projection (NULL);
+ #endif
+ }
+ 
+--- a/daemon/mount.c
++++ b/daemon/mount.c
+@@ -76,6 +76,14 @@
+ static GList *ongoing = NULL;
+ 
+ static gboolean fuse_available;
++
++gboolean
++mount_projection_lost (void)
++{
++  gboolean registered = fuse_available;
++  fuse_available = FALSE;
++  return registered;
++}
+ 
+ static GVfsDBusMountTracker *mount_tracker = NULL;
+ 
+--- a/daemon/mount.h
++++ b/daemon/mount.h
+@@ -29,6 +29,7 @@
+ 
+ G_BEGIN_DECLS
+ 
++gboolean   mount_projection_lost (void);
+ gboolean   mount_init             (void);
+ void       mount_finalize         (void);
+ 
+--- a/daemon/pty_open.c
++++ b/daemon/pty_open.c
+@@ -188,6 +188,9 @@
+ }
+ 
+ #ifdef HAVE_UNIX98_PTY
++/* One-way handshakes use ordinary Tunix pipes. SOCK_STREAM is an
++ * enum value here, not a feature test macro. */
++#undef HAVE_SOCKETPAIR
+ #ifdef HAVE_SOCKETPAIR
+ static int
+ _pty_pipe_open(int *a, int *b)
+@@ -420,7 +423,7 @@
+ 		      int *stdin_fd, int *stdout_fd, int *stderr_fd, int *slave_fd,
+ 		      pid_t *child, gboolean reapchild, gboolean login)
+ {
+-	int fd, i;
++	int fd;
+ 	char c;
+ 	int ready_a[2] = { 0, 0 };
+ 	int ready_b[2] = { 0, 0 };
+@@ -511,16 +514,11 @@
+ 			setpgid(0, 0);
+ 		}
+ 
+-		/* Close most descriptors. */
+-		for (i = 0; i < sysconf(_SC_OPEN_MAX); i++) {
+-			if ((i != ready_b[0]) && 
+-			    (i != ready_a[1]) &&
+-			    (i != stdin_pipe[0]) &&
+-			    (i != stdout_pipe[1]) &&
+-			    (i != stderr_pipe[1])) {
+-				close(i);
+-			}
+-		}
++		/* Avoid a syscall per possible descriptor. The handshakes
++		 * complete before exec, and dup2 clears the close-on-exec
++		 * bit on the three standard streams. */
++		if (close_range(3, UINT_MAX, CLOSE_RANGE_CLOEXEC))
++			_exit(1);
+ 
+ 		/* Set up stdin/out/err */
+ 		dup2(stdin_pipe[0], STDIN_FILENO);

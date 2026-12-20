@@ -1,3 +1,4 @@
+#include <tunix/userfs.h>
 #include <tunix/display_surface.h>
 #include <tunix/display_inventory.h>
 #include <tunix/device_launch.h>
@@ -2202,4 +2203,8 @@ extern "C" int tunix_login_inspect(tunix_login_query* query) {
 
 extern "C" int tunix_display_mapping(tunix_display_surface* request) {
     return int(call(TU_SERVICE_CONTROL, TU_SERVICE_DISPLAY_ATTACH, 0, pointer(request)));
+}
+
+extern "C" long tunix_userfs(unsigned op, int fd, uintptr_t argument, uint64_t size) {
+    return call(TU_USERFS, op, uintptr_t(intptr_t(fd)), argument, size);
 }

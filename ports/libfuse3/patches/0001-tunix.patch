@@ -1,0 +1,730 @@
+--- a/lib/fuse.c
++++ b/lib/fuse.c
+@@ -3299,6 +3299,21 @@
+ 	if (res == 0) {
+ 		struct fuse_intr_data d;
+ 
++		/* Ordinary read callbacks can fill the actual response area.
++		 * Custom I/O and read_buf keep their existing ownership rules. */
++		char *direct = f->fs->op.read && !f->fs->op.read_buf ?
++			tunix_read_buffer(req, size) : NULL;
++		if (direct) {
++			fuse_prepare_interrupt(f, req, &d);
++			res = fuse_fs_read(f->fs, path, direct, size, off, fi);
++			fuse_finish_interrupt(f, req, &d);
++			free_path(f, ino, path);
++			if (res >= 0 && (size_t)res <= size)
++				fuse_reply_buf(req, direct, res);
++			else
++				reply_err(req, res < 0 ? res : -EIO);
++			return;
++		}
+ 		fuse_prepare_interrupt(f, req, &d);
+ 		res = fuse_fs_read_buf(f->fs, path, &buf, size, off, fi);
+ 		fuse_finish_interrupt(f, req, &d);
+@@ -4589,6 +4604,7 @@
+ 		.fd = se->fd,
+ 		.events = POLLIN
+ 	};
++	struct tunix_buffer *input = NULL;
+ 	struct fuse_buf fbuf = {
+ 		.mem = NULL,
+ 	};
+@@ -4611,8 +4627,7 @@
+ 			else
+ 				break;
+ 		} else if (res > 0) {
+-			res = fuse_session_receive_buf_internal(se, &fbuf,
+-								NULL);
++			res = fuse_session_receive_buf_internal(se, &fbuf, NULL, &input);
+ 			if (res == -EINTR)
+ 				continue;
+ 			if (res <= 0)
+@@ -4626,7 +4641,7 @@
+ 		}
+ 	}
+ 
+-	fuse_buf_free(&fbuf);
++	tunix_free_input(se, &fbuf, input);
+ 	return res < 0 ? -1 : 0;
+ }
+ 
+--- a/lib/fuse_i.h
++++ b/lib/fuse_i.h
+@@ -28,9 +28,19 @@
+ })
+ 
+ struct mount_opts;
++struct tunix_buffer;
++ssize_t tunix_receive(struct fuse_session *, void *, size_t);
++ssize_t tunix_reply(struct fuse_session *, const struct iovec *, int, struct tunix_buffer *);
++char *tunix_read_buffer(fuse_req_t, size_t);
++void tunix_release_read(fuse_req_t);
++void tunix_stop(struct fuse_session *);
++void tunix_free_input(struct fuse_session *, struct fuse_buf *, struct tunix_buffer *);
++ssize_t tunix_receive_input(struct fuse_session *, struct fuse_buf *, struct tunix_buffer **);
++void tunix_free_buffers(struct fuse_session *);
+ struct fuse_ring_pool;
+ 
+ struct fuse_req {
++	struct tunix_buffer *response;
+ 	struct fuse_session *se;
+ 	uint64_t unique;
+ 	_Atomic int ref_cnt;
+@@ -75,6 +85,7 @@
+ 	int fd;
+ 	struct fuse_custom_io *io;
+ 	struct mount_opts *mo;
++	struct tunix_buffer *buffers;
+ 	int debug;
+ 	int deny_others;
+ 	struct fuse_lowlevel_ops op;
+@@ -232,7 +243,8 @@
+ 
+ int fuse_session_receive_buf_internal(struct fuse_session *se,
+ 				      struct fuse_buf *buf,
+-				      struct fuse_chan *ch);
++				      struct fuse_chan *ch,
++				      struct tunix_buffer **input);
+ void fuse_session_process_buf_internal(struct fuse_session *se,
+ 				       const struct fuse_buf *buf,
+ 				       struct fuse_chan *ch);
+--- a/lib/fuse_log.c
++++ b/lib/fuse_log.c
+@@ -12,19 +12,12 @@
+ 
+ #include <stdio.h>
+ #include <stdbool.h>
+-#include <syslog.h>
+ #include <stdarg.h>
+-
+-#define MAX_SYSLOG_LINE_LEN 512
+-
+-static bool to_syslog = false;
+ 
+ static void default_log_func(enum fuse_log_level level, const char *fmt, va_list ap)
+ {
+-	if (to_syslog)
+-		vsyslog(level, fmt, ap);
+-	else
+-		vfprintf(stderr, fmt, ap);
++	(void)level;
++	vfprintf(stderr, fmt, ap);
+ }
+ 
+ static fuse_log_func_t log_func = default_log_func;
+@@ -48,12 +41,12 @@
+ 
+ void fuse_log_enable_syslog(const char *ident, int option, int facility)
+ {
+-	to_syslog = true;
+-
+-	openlog(ident, option, facility);
++	(void)ident;
++	(void)option;
++	(void)facility;
++	/* Standard error is captured by the supervising session. */
+ }
+ 
+ void fuse_log_close_syslog(void)
+ {
+-	closelog();
+ }
+--- a/lib/fuse_loop.c
++++ b/lib/fuse_loop.c
+@@ -19,12 +19,13 @@
+ int fuse_session_loop(struct fuse_session *se)
+ {
+ 	int res = 0;
++	struct tunix_buffer *input = NULL;
+ 	struct fuse_buf fbuf = {
+ 		.mem = NULL,
+ 	};
+ 
+ 	while (!fuse_session_exited(se)) {
+-		res = fuse_session_receive_buf_internal(se, &fbuf, NULL);
++		res = fuse_session_receive_buf_internal(se, &fbuf, NULL, &input);
+ 
+ 		if (res == -EINTR)
+ 			continue;
+@@ -34,7 +35,7 @@
+ 		fuse_session_process_buf(se, &fbuf);
+ 	}
+ 
+-	fuse_buf_free(&fbuf);
++	tunix_free_input(se, &fbuf, input);
+ 	if(res > 0)
+ 		/* No error, just the length of the most recently read
+ 		   request */
+--- a/lib/fuse_loop_mt.c
++++ b/lib/fuse_loop_mt.c
+@@ -50,6 +50,7 @@
+ 	// We need to include fuse_buf so that we can properly free
+ 	// it when a thread is terminated by pthread_cancel().
+ 	struct fuse_buf fbuf;
++	struct tunix_buffer *input;
+ 	struct fuse_chan *ch;
+ 	struct fuse_mt *mt;
+ };
+@@ -139,7 +140,7 @@
+ 		int res;
+ 
+ 		pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+-		res = fuse_session_receive_buf_internal(se, &w->fbuf, w->ch);
++		res = fuse_session_receive_buf_internal(se, &w->fbuf, w->ch, &w->input);
+ 		pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
+ 		if (res == -EINTR)
+ 			continue;
+@@ -196,10 +197,11 @@
+ 			list_del_worker(w);
+ 			mt->numavail--;
+ 			mt->numworker--;
++			/* Do not touch the session after detaching from its list. */
++			tunix_free_input(se, &w->fbuf, w->input);
+ 			pthread_mutex_unlock(&se->mt_lock);
+ 
+ 			pthread_detach(w->thread_id);
+-			fuse_buf_free(&w->fbuf);
+ 			fuse_chan_put(w->ch);
+ 			free(w);
+ 			return NULL;
+@@ -258,39 +260,10 @@
+ 
+ static int fuse_clone_chan_fd_default(struct fuse_session *se)
+ {
+-	int res;
+-	int clonefd;
+-	uint32_t masterfd;
+-	const char *devname = "/dev/fuse";
+-
+-#ifndef O_CLOEXEC
+-#define O_CLOEXEC 0
+-#endif
+-	clonefd = open(devname, O_RDWR | O_CLOEXEC);
+-	if (clonefd == -1) {
+-		fuse_log(FUSE_LOG_ERR, "fuse: failed to open %s: %s\n", devname,
+-			strerror(errno));
+-		return -1;
+-	}
+-	if (!O_CLOEXEC) {
+-		res = fcntl(clonefd, F_SETFD, FD_CLOEXEC);
+-		if (res == -1) {
+-			fuse_log(FUSE_LOG_ERR, "fuse: failed to set CLOEXEC: %s\n",
+-				strerror(errno));
+-			close(clonefd);
+-			return -1;
+-		}
+-	}
+-
+-	masterfd = se->fd;
+-	res = ioctl(clonefd, FUSE_DEV_IOC_CLONE, &masterfd);
+-	if (res == -1) {
+-		fuse_log(FUSE_LOG_ERR, "fuse: failed to clone device fd: %s\n",
+-			strerror(errno));
+-		close(clonefd);
+-		return -1;
+-	}
+-	return clonefd;
++	(void)se;
++	errno = ENOTSUP;
++	return -1; /* Worker slots share the connection descriptor. */
++
+ }
+ 
+ static struct fuse_chan *fuse_clone_chan(struct fuse_mt *mt)
+@@ -360,7 +333,7 @@
+ 	pthread_mutex_lock(&mt->se->mt_lock);
+ 	list_del_worker(w);
+ 	pthread_mutex_unlock(&mt->se->mt_lock);
+-	fuse_buf_free(&w->fbuf);
++	tunix_free_input(mt->se, &w->fbuf, w->input);
+ 	fuse_chan_put(w->ch);
+ 	free(w);
+ }
+--- a/lib/fuse_lowlevel.c
++++ b/lib/fuse_lowlevel.c
+@@ -185,6 +185,9 @@
+ 	int ctr;
+ 	struct fuse_session *se = req->se;
+ 
++	if (req->response)
++		tunix_release_read(req);
++
+ 	/* XXX: for now no support for interrupts with io-uring
+ 	 *      It actually might work already, though. But then would add
+ 	 *      a lock across ring queues.
+@@ -228,7 +231,7 @@
+  * Send data to fuse-kernel using an fd of the fuse device.
+  */
+ static int fuse_write_msg_dev(struct fuse_session *se, struct fuse_chan *ch,
+-			     struct iovec *iov, int count)
++			     struct iovec *iov, int count, fuse_req_t req)
+ {
+ 	ssize_t res;
+ 	int err;
+@@ -241,7 +244,7 @@
+ 		res = se->io->writev(ch ? ch->fd : se->fd, iov, count,
+ 				     se->userdata);
+ 	else
+-		res = writev(ch ? ch->fd : se->fd, iov, count);
++		res = tunix_reply(se, iov, count, req ? req->response : NULL);
+ 
+ 	if (res == -1) {
+ 		/* ENOENT means the operation was interrupted */
+@@ -284,7 +287,7 @@
+ 	if (is_uring)
+ 		err = fuse_send_msg_uring(req, iov, count);
+ 	else
+-		err = fuse_write_msg_dev(se, ch, iov, count);
++		err = fuse_write_msg_dev(se, ch, iov, count, req);
+ 
+ 	trace_request_reply(out->unique, out->len, out->error, err);
+ 	return err;
+@@ -557,27 +560,19 @@
+ 
+ int fuse_passthrough_open(fuse_req_t req, int fd)
+ {
+-	struct fuse_backing_map map = { .fd = fd };
+-	int ret;
+-
+-	ret = ioctl(req->se->fd, FUSE_DEV_IOC_BACKING_OPEN, &map);
+-	if (ret <= 0) {
+-		fuse_log(FUSE_LOG_ERR, "fuse: passthrough_open: %s\n", strerror(errno));
+-		return 0;
+-	}
+-
+-	return ret;
++	(void)req;
++	(void)fd;
++	errno = ENOTSUP;
++	return 0;
+ }
+ 
+ int fuse_passthrough_close(fuse_req_t req, int backing_id)
+ {
+-	int ret;
+-
+-	ret = ioctl(req->se->fd, FUSE_DEV_IOC_BACKING_CLOSE, &backing_id);
+-	if (ret < 0)
+-		fuse_log(FUSE_LOG_ERR, "fuse: passthrough_close: %s\n", strerror(errno));
+-
+-	return ret;
++	(void)req;
++	(void)backing_id;
++	errno = ENOTSUP;
++	return -1;
++
+ }
+ 
+ int fuse_reply_open(fuse_req_t req, const struct fuse_file_info *f)
+@@ -3826,6 +3821,7 @@
+ 	sem_destroy(&se->mt_finish);
+ 	pthread_mutex_destroy(&se->mt_lock);
+ 	pthread_mutex_destroy(&se->lock);
++	tunix_free_buffers(se);
+ 	free(se->cuse_data);
+ 	if (se->fd != -1)
+ 		close(se->fd);
+@@ -4038,7 +4034,7 @@
+ 		res = se->io->read(ch ? ch->fd : se->fd, buf->mem, bufsize,
+ 				   se->userdata);
+ 	} else {
+-		res = read(ch ? ch->fd : se->fd, buf->mem, bufsize);
++		res = tunix_receive(se, buf->mem, bufsize);
+ 	}
+ 	err = errno;
+ 	trace_request_receive(err);
+@@ -4098,7 +4094,8 @@
+ /* libfuse internal handler */
+ int fuse_session_receive_buf_internal(struct fuse_session *se,
+ 				      struct fuse_buf *buf,
+-				      struct fuse_chan *ch)
++				      struct fuse_chan *ch,
++				      struct tunix_buffer **input)
+ {
+ 	/*
+ 	 * if run internally thread buffers are from libfuse - we can
+@@ -4107,6 +4104,8 @@
+ 	if (unlikely(!se->got_init) && !se->buf_reallocable)
+ 		se->buf_reallocable = true;
+ 
++	if (!se->io)
++		return tunix_receive_input(se, buf, input);
+ 	return _fuse_session_receive_buf(se, buf, ch, true);
+ }
+ 
+@@ -4390,6 +4389,7 @@
+ 
+ 		fuse_kern_unmount(mountpoint, se->fd);
+ 		se->fd = -1;
++		tunix_free_buffers(se);
+ 		free(mountpoint);
+ 	}
+ }
+@@ -4470,7 +4470,8 @@
+ __attribute__((no_sanitize_thread))
+ void fuse_session_exit(struct fuse_session *se)
+ {
+-	atomic_store_explicit(&se->mt_exited, 1, memory_order_relaxed);
++	if (!atomic_exchange(&se->mt_exited, 1))
++		tunix_stop(se);
+ 	sem_post(&se->mt_finish);
+ }
+ 
+--- a/lib/meson.build
++++ b/lib/meson.build
+@@ -1,16 +1,12 @@
+ libfuse_sources = ['fuse.c', 'fuse_i.h', 'fuse_loop.c', 'fuse_loop_mt.c',
+                    'fuse_lowlevel.c', 'fuse_misc.h', 'fuse_opt.c',
+                    'fuse_signals.c', 'buffer.c', 'cuse_lowlevel.c',
+-                   'helper.c', 'modules/subdir.c', 'mount_util.c',
++                   'helper.c', 'modules/subdir.c', 'mount_tunix.c',
+                    'fuse_log.c', 'compat.c', 'util.c', 'util.h' ]
+ 
+-if host_machine.system().startswith('linux')
+-   libfuse_sources += [ 'mount.c' ]
+-else
+-   libfuse_sources += [ 'mount_bsd.c' ]
+-endif
+-
+-deps = [ thread_dep ]
++# Tunix libc supplies pthreads and dlopen. Do not export SDK-only aliases
++# in Libs.private to programs built by the installed native compiler.
++deps = []
+ if private_cfg.get('HAVE_ICONV')
+    libfuse_sources += [ 'modules/iconv.c' ]
+    libiconv = cc.find_library('iconv', required: false)
+@@ -25,21 +21,6 @@
+   deps += [ dependency('numa') ]
+ endif
+ 
+-
+-
+-libdl = cc.find_library('dl', required: false)
+-if libdl.found()
+-   deps += [ libdl ]
+-endif
+-
+-if host_machine.system().startswith('netbsd')
+-   deps += [ cc.find_library('perfuse'),
+-             cc.find_library('puffs') ]
+-else
+-   # Required for clock_gettime before glibc 2.17
+-   deps += cc.find_library('rt')
+-endif
+-
+ fusermount_path = join_paths(get_option('prefix'), get_option('bindir'))
+ libfuse = library('fuse3',
+                   libfuse_sources,
+@@ -48,15 +29,11 @@
+                   include_directories: include_dirs,
+                   dependencies: deps,
+                   install: true,
+-                  link_depends: 'fuse_versionscript',
+                   c_args: [ '-DFUSE_USE_VERSION=317',
+-                            '-DFUSERMOUNT_DIR="@0@"'.format(fusermount_path) ],
+-                  link_args: ['-Wl,--version-script,' + meson.current_source_dir()
+-                              + '/fuse_versionscript' ])
++                            '-DFUSERMOUNT_DIR="@0@"'.format(fusermount_path) ])
+ 
+ pkg = import('pkgconfig')
+-pkg.generate(libraries: [ libfuse, '-lpthread' ],
+-             libraries_private: '-ldl',
++pkg.generate(libraries: [ libfuse ],
+              version: meson.project_version(),
+              name: 'fuse3',
+              description: 'Filesystem in Userspace',
+@@ -64,3 +41,5 @@
+ 
+ libfuse_dep = declare_dependency(include_directories: include_dirs,
+                                  link_with: libfuse, dependencies: deps)
++
++executable('fusermount3', 'unmount_tunix.c', install: true)
+--- /dev/null
++++ b/lib/mount_tunix.c
+@@ -0,0 +1,256 @@
++/* SPDX-License-Identifier: LGPL-2.0-only
++ * Native provider transport. Filesystem implementations keep the libfuse ABI.
++ */
++#include "fuse_config.h"
++#include "fuse_i.h"
++#include "fuse_kernel.h"
++#include "mount_util.h"
++
++#include <fcntl.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <tunix/userfs.h>
++#include <unistd.h>
++
++struct mount_opts {
++	unsigned ro, other, automatic, writeback, max_read, pages;
++};
++
++#define OPTION(s, m, v) {s, offsetof(struct mount_opts, m), v}
++static const struct fuse_opt options[] = {
++	OPTION("ro", ro, 1), OPTION("rw", ro, 0), OPTION("-r", ro, 1),
++	OPTION("max_read=%u", max_read, 0), OPTION("max_pages=%u", pages, 0),
++	OPTION("auto_unmount", automatic, 1), OPTION("allow_other", other, 1),
++	OPTION("writeback_cache", writeback, 1),
++	FUSE_OPT_KEY("nodev", FUSE_OPT_KEY_DISCARD),
++	FUSE_OPT_KEY("nosuid", FUSE_OPT_KEY_DISCARD),
++	FUSE_OPT_KEY("noexec", FUSE_OPT_KEY_DISCARD),
++	FUSE_OPT_KEY("default_permissions", FUSE_OPT_KEY_DISCARD),
++	FUSE_OPT_KEY("fsname=", FUSE_OPT_KEY_DISCARD),
++	FUSE_OPT_KEY("subtype=", FUSE_OPT_KEY_DISCARD),
++	FUSE_OPT_END
++};
++
++struct mount_opts *parse_mount_opts(struct fuse_args *args)
++{
++	struct mount_opts *mo = calloc(1, sizeof(*mo));
++	if (mo && fuse_opt_parse(args, mo, options, NULL) < 0) {
++		free(mo);
++		return NULL;
++	}
++	return mo;
++}
++
++void destroy_mount_opts(struct mount_opts *mo) { free(mo); }
++unsigned get_max_read(struct mount_opts *mo) { return mo ? mo->max_read : 0; }
++void fuse_mount_version(void) { puts("Tunix userspace filesystem transport v1"); }
++
++/* There is no transferable /dev/fuse channel or privileged mount helper. */
++int fuse_mnt_parse_fuse_fd(const char *name) { (void)name; return -1; }
++
++int fuse_kern_mount(const char *path, struct mount_opts *mo)
++{
++	int dir = open(path, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++	if (dir < 0) {
++		perror(path);
++		return -1;
++	}
++	struct tunix_userfs_options request = {
++		.version = TU_UF_VERSION, .max_read = mo->max_read, .max_pages = mo->pages,
++		.flags = (mo->ro ? TU_UF_READONLY : 0) |
++			 (mo->other ? TU_UF_ALLOW_OTHER : 0) |
++			 (mo->automatic ? TU_UF_AUTO_UNMOUNT : 0) |
++			 (mo->writeback ? TU_UF_WRITEBACK : 0)
++	};
++	int fd = tunix_userfs(TU_UF_MOUNT, dir, (uintptr_t)&request, sizeof(request));
++	int err = errno;
++	close(dir);
++	if (fd < 0) {
++		errno = err;
++		perror("fuse: mount");
++	}
++	return fd;
++}
++
++void fuse_kern_unmount(const char *path, int fd)
++{
++	(void)path;
++	if (fd >= 0) {
++		tunix_userfs(TU_UF_DETACH, fd, 0, 0);
++		close(fd);
++	}
++}
++
++void tunix_stop(struct fuse_session *se)
++{
++	int saved = errno;
++	if (se->fd >= 0 && !se->io)
++		tunix_userfs(TU_UF_STOP, se->fd, 0, 0);
++	errno = saved;
++}
++
++/* Size the pool by active workers and simultaneous replies. Do not hold
++ * the session lock across a wait, a copy or a VM operation. */
++struct tunix_buffer {
++	struct tunix_buffer *next;
++	struct tunix_userfs_slot slot;
++};
++
++static struct tunix_buffer *take_spare(struct fuse_session *se)
++{
++	pthread_mutex_lock(&se->lock);
++	struct tunix_buffer *b = se->buffers;
++	if (b) {
++		se->buffers = b->next;
++		b->next = NULL;
++	}
++	pthread_mutex_unlock(&se->lock);
++	return b;
++}
++
++static struct tunix_buffer *acquire(struct fuse_session *se)
++{
++	struct tunix_buffer *b = take_spare(se);
++	if (!b) {
++		b = malloc(sizeof(*b));
++		if (!b) return NULL;
++		if (tunix_userfs(TU_UF_MAP, se->fd, (uintptr_t)&b->slot, sizeof(b->slot)) < 0) {
++			free(b);
++			return NULL;
++		}
++	}
++	return b;
++}
++
++static void release(struct fuse_session *se, struct tunix_buffer *b)
++{
++	int saved = errno;
++	pthread_mutex_lock(&se->lock);
++	b->next = se->buffers;
++	se->buffers = b;
++	pthread_mutex_unlock(&se->lock);
++	errno = saved;
++}
++
++void tunix_free_buffers(struct fuse_session *se)
++{
++	while (se->buffers) {
++		struct tunix_buffer *b = se->buffers;
++		se->buffers = b->next;
++		free(b);
++	}
++}
++
++/* A worker owns its input slot until it leaves the loop. In particular,
++ * the next RECEIVE cannot overwrite a WRITE until the callback returns.
++ * External loop callers retain the normal malloc/free buffer contract. */
++ssize_t tunix_receive_input(struct fuse_session *se, struct fuse_buf *buf,
++			    struct tunix_buffer **input)
++{
++	if (!*input) {
++		*input = acquire(se);
++		if (!*input)
++			return -errno;
++	}
++	const struct tunix_userfs_slot *slot = &(*input)->slot;
++	ssize_t n = tunix_userfs(TU_UF_RECEIVE, se->fd, slot->address, slot->capacity);
++	int error = errno;
++	if (fuse_session_exited(se))
++		return 0;
++	if (n < 0) {
++		if (error == ENODEV) {
++			fuse_session_exit(se);
++			return 0;
++		}
++		return -error;
++	}
++	buf->mem = (void *)slot->address;
++	buf->size = n;
++	buf->mem_size = slot->capacity;
++	return n;
++}
++
++void tunix_free_input(struct fuse_session *se, struct fuse_buf *buf,
++		       struct tunix_buffer *input)
++{
++	if (input) {
++		/* Workers can shrink independently of the mount. Retire the
++		 * worker's input and one spare reply, without unmapping a slot
++		 * still owned by an asynchronous callback. */
++		int saved = errno;
++		buf->mem = NULL;
++		input->next = take_spare(se);
++		while (input) {
++			struct tunix_buffer *next = input->next;
++			if (se->fd >= 0)
++				tunix_userfs(TU_UF_UNMAP, se->fd, input->slot.address, 0);
++			free(input);
++			input = next;
++		}
++		errno = saved;
++	} else {
++		fuse_buf_free(buf);
++	}
++}
++
++ssize_t tunix_receive(struct fuse_session *se, void *buf, size_t capacity)
++{
++	struct tunix_buffer *b = acquire(se);
++	if (!b) return -1;
++	ssize_t n = tunix_userfs(TU_UF_RECEIVE, se->fd, b->slot.address, capacity);
++	if (n > 0) memcpy(buf, (const void *)b->slot.address, n);
++	release(se, b);
++	return n;
++}
++
++char *tunix_read_buffer(fuse_req_t req, size_t n)
++{
++	if (req->se->io || req->response)
++		return NULL;
++	struct tunix_buffer *b = acquire(req->se);
++	if (!b)
++		return NULL;
++	if (n > b->slot.capacity - sizeof(struct fuse_out_header)) {
++		release(req->se, b);
++		return NULL;
++	}
++	req->response = b;
++	return (char *)b->slot.address + sizeof(struct fuse_out_header);
++}
++
++void tunix_release_read(fuse_req_t req)
++{
++	release(req->se, req->response);
++	req->response = NULL;
++}
++
++ssize_t tunix_reply(struct fuse_session *se, const struct iovec *iov, int count,
++		    struct tunix_buffer *response)
++{
++	struct tunix_buffer *b = response ? response : acquire(se);
++	if (!b) {
++		/* libfuse consumes the request even if writev fails. A request
++		 * whose reply cannot be delivered would strand the caller. */
++		tunix_stop(se);
++		return -1;
++	}
++	size_t size = 0;
++	for (int i = 0; i < count; i++) {
++		if (iov[i].iov_len > b->slot.capacity - size) {
++			if (!response)
++				release(se, b);
++			tunix_stop(se);
++			errno = E2BIG;
++			return -1;
++		}
++		void *dest = (void *)(b->slot.address + size);
++		if (iov[i].iov_len && dest != iov[i].iov_base)
++			memcpy(dest, iov[i].iov_base, iov[i].iov_len);
++		size += iov[i].iov_len;
++	}
++	ssize_t n = tunix_userfs(TU_UF_REPLY, se->fd, b->slot.address, size);
++	if (!response)
++		release(se, b);
++	return n;
++}
+--- /dev/null
++++ b/lib/unmount_tunix.c
+@@ -0,0 +1,26 @@
++/* SPDX-License-Identifier: LGPL-2.0-only */
++#include <stdio.h>
++#include <string.h>
++#include <tunix/userfs.h>
++#include <unistd.h>
++
++int main(int argc, char **argv)
++{
++	int quiet = 0, unmount = 0, force = 0, opt;
++	while ((opt = getopt(argc, argv, "fquV")) != -1) {
++		if (opt == 'q') quiet = 1;
++		else if (opt == 'f') force = 1;
++		else if (opt == 'u') unmount = 1;
++		else if (opt == 'V') { puts("fusermount3 (Tunix) 3.18.2"); return 0; }
++		else return 2;
++	}
++	if (!unmount || optind + 1 != argc) {
++		fprintf(stderr, "usage: fusermount3 -u [-qf] MOUNTPOINT\n");
++		return 2;
++	}
++	if (tunix_userfs(force ? TU_UF_ABORT : TU_UF_UNMOUNT, -1, (uintptr_t)argv[optind], strlen(argv[optind]) + 1) < 0) {
++		if (!quiet) perror(argv[optind]);
++		return 1;
++	}
++	return 0;
++}

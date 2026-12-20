@@ -26,7 +26,12 @@ struct Device;
 namespace kernel::vfs {
 struct BootTable;
 }
-namespace kernel::storage { struct Volume; }
+namespace kernel::storage {
+struct Volume;
+}
+namespace kernel::userfs {
+struct Volume;
+}
 namespace kernel::ipc {
 struct PosixQueueNotification;
 struct RenderLease;
@@ -216,6 +221,7 @@ struct Process {
     UserIdentity identity;
     uint64_t incarnation = 0;
     uint64_t image_epoch = 1;
+    userfs::Volume* providers = nullptr; ///< Weak, protected by the provider registry lock.
     SeatOffer* seat_offer = nullptr; ///< Allocated on first foreground offer, never inherited.
     uint64_t started_ns = 0, started_realtime_ns = 0;
     bool started_realtime_valid = false;

@@ -3,7 +3,8 @@
 
 namespace kernel::vfs {
 long create_node_locked(const Path& parent, const char* name, uint32_t mode, unsigned mask,
-                        const char* target, const security::Credentials&, Path&);
+                        const char* target, const security::Credentials&, Path&, Walk&,
+                        File* opening = nullptr, unsigned flags = 0);
 long create_at(const Path&, const char*, uint32_t mode, unsigned mask, const char* target,
                const security::Credentials&, bool confined, MountNamespace* space = nullptr,
                Path* created = nullptr);
@@ -17,7 +18,8 @@ long attributes_at(const Path&, const char*, const Attributes&, const security::
                    bool confined, bool follow, MountNamespace* space = nullptr);
 /// Change the actual inode. A controlling-terminal alias can name another
 /// inode, so use the path for parent notification only when it matches.
-long attributes_node(Node&, const Attributes&, const security::Credentials&, const Path& alias);
+long attributes_node(Node&, const Attributes&, const security::Credentials&, const Path& alias,
+                     MountNamespace*);
 /// Set a regular file's length in bytes in thread context. Caller has
 /// ambient lookup authority. Preserve writer exclusion and file-size limits.
 long truncate_path(const Path&, const char*, uint64_t, const security::Credentials&,

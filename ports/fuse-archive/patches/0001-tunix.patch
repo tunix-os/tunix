@@ -1,0 +1,89 @@
+--- a/fuse-archive.cc
++++ b/fuse-archive.cc
+@@ -24,9 +24,7 @@
+ #include <locale.h>
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+-#include <sys/syslog.h>
+ #include <sys/types.h>
+-#include <syslog.h>
+ #include <termios.h>
+ #include <unistd.h>
+ 
+@@ -332,7 +330,6 @@
+   // Ensure that numbers in debug messages have thousands separators.
+   // It makes big numbers much easier to read (eg sizes expressed in bytes).
+   std::locale::global(std::locale(std::locale::classic(), new NumPunct));
+-  openlog(PROGRAM_NAME, LOG_PERROR, LOG_USER);
+   SetLogLevel(LogLevel::INFO);
+ 
+   EnsureUtf8();
+@@ -459,13 +456,7 @@
+   // Get a file descriptor to the parent directory of the mount point.
+   FileDescriptor mount_point_parent_fd(
+       open(!mount_point_parent.empty() ? mount_point_parent.c_str() : ".",
+-#if defined(O_PATH)
+-           O_DIRECTORY | O_PATH));  // Linux, FreeBSD >= 13
+-#elif defined(O_EXEC)
+-           O_DIRECTORY | O_EXEC));  // FreeBSD <= 12
+-#else
+-           O_DIRECTORY | O_RDONLY));  // OpenBSD, macOS
+-#endif
++           O_DIRECTORY | O_RDONLY));  // O_EXEC is for executable images on Tunix.
+ 
+   if (!mount_point_parent_fd.IsValid()) {
+     PLOG(ERROR) << "Cannot access directory " << Path(mount_point_parent);
+--- a/lib/util.cc
++++ b/lib/util.cc
+@@ -46,7 +46,6 @@
+ 
+ void SetLogLevel(LogLevel level) {
+   g_log_level = level;
+-  setlogmask(LOG_UPTO(static_cast<int>(level)));
+ }
+ 
+ std::string ToLower(std::string_view const s) {
+@@ -83,7 +82,7 @@
+     std::ignore = write(STDERR_FILENO, s.data(), s.size());
+   }
+ 
+-  syslog(static_cast<int>(level_), "%s", std::move(oss_).str().c_str());
++  fprintf(stderr, "%s\n", std::move(oss_).str().c_str());
+   g_latest_log_is_ephemeral = ephemeral_;
+ }
+ 
+@@ -210,7 +209,7 @@
+ 
+   std::string const cache_dir = GetCacheDir();
+ 
+-#if !defined(__FreeBSD__) && !defined(__OpenBSD__) && !defined(__APPLE__)
++#if defined(O_TMPFILE)
+   fd = FileDescriptor(open(cache_dir.c_str(), O_TMPFILE | O_RDWR | O_EXCL, 0));
+   if (fd.IsValid()) {
+     LOG(DEBUG) << "Created anonymous cache file in " << Path(cache_dir);
+--- a/lib/util.h
++++ b/lib/util.h
+@@ -19,8 +19,6 @@
+ #include <archive_entry.h>
+ #include <sys/stat.h>
+ #include <sys/statvfs.h>
+-#include <sys/syslog.h>
+-#include <syslog.h>
+ #include <unistd.h>
+ 
+ #include <cassert>
+@@ -108,10 +106,10 @@
+ 
+ // Log levels following the syslog standard.
+ enum class LogLevel {
+-  DEBUG = LOG_DEBUG,
+-  INFO = LOG_INFO,
+-  WARNING = LOG_WARNING,
+-  ERROR = LOG_ERR,
++  DEBUG = 7,
++  INFO = 6,
++  WARNING = 4,
++  ERROR = 3,
+ };
+ 
+ extern LogLevel g_log_level;

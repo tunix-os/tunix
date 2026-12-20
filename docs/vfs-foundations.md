@@ -51,15 +51,22 @@ kernel mount publication. A writer-preferring topology rwlock protects complete
 resolver/getcwd walks. Lookups, enumeration and ordinary link/unlink hold its
 read side and a sleeping per-directory mutex; disjoint directories can mutate
 concurrently. Rename and mount attach/detach take the writer side. No recursion
-or lock upgrade is allowed; backend lookup/entry callbacks inherit the walker's
-lease. Inode metadata has a separate sleeping mutex. Descriptor-table locks never
-span these operations. Data I/O does not hold the topology lease.
+or lock upgrade is allowed. Local lookup and enumeration callbacks inherit
+the walker's lease. Inode metadata has a separate sleeping mutex.
+Descriptor-table locks never span these operations. Data I/O runs outside
+the topology lease.
 
-The manager represents complete directories, with at most 4096 children each,
+[Userspace filesystems](userfs.md) look up cached names and attributes
+under the lease. A miss pins the parent, releases the lease for the
+provider request, then repeats the walk from its original base. Edits
+reserve their directories and publish the result once. A retry of the
+walk cannot resend a mutation.
+
+The in-memory directory manager represents complete directories, with at most 4096 children each,
 64 hash buckets and an ordered cookie list. Each change advances a directory
 revision. A prepared link may require the observed revision and fail with EAGAIN
-if stale; no negative lookup cache is retained. This is not an on-disk transaction:
-disk backends implement their own bounded edits and coherent inode identity.
+if stale. This manager retains no negative lookups. Disk backends implement
+their own bounded edits and coherent inode identity.
 Callers intern inode numbers and retain operation/data backing for the inode's
 lifetime. Namespace owners explicitly retire children before dropping roots;
 membership and ancestry pins otherwise keep the tree alive.
@@ -75,16 +82,18 @@ change what a continuing enumeration sees, without exposing borrowed storage.
 
 `MountBinding` owns the root before publishing the cover edge. It accepts only
 roots from backends that explicitly opt into kernel mount publication (currently
-managed namespaces, FAT32, ext2 and ext4), and gives each mount one publication lifetime.
+managed namespaces, FAT32, ext2, ext4 and [userspace filesystems](userfs.md)),
+and gives each mount one publication lifetime.
 It rejects mount covers in backends without stable dentry identity (`Filesystem::mountpoints`),
 stacking, bind aliases and cycles, including ownership cycles through detached
 covers.
 
 Detach removes the visible edge while retaining existing path pins;
 `..` clamps at the detached root and getcwd fails with ENOENT. The mount keeps
-its former cover alive until final reclamation. This is not ordinary userspace
-unmount admission: filesystem owners implement busy checks, child retirement
-and cache/backing teardown; general userspace mount policy remains unsupported.
+its former cover alive until final reclamation. Ordinary unmount checks
+busy references. The filesystem owner coordinates child retirement and cache
+teardown. A user provider can attach a restricted private view through its
+own mount endpoint.
 
 ## Native pathname ABI
 

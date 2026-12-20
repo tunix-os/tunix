@@ -1,0 +1,54 @@
+--- a/meson.build
++++ b/meson.build
+@@ -64,9 +64,3 @@
+     message('rst2man not found, not building manual page.')
+ endif
+ 
+-meson.add_install_script('utils/install_helper.sh',
+-                         get_option('sbindir'),
+-                         get_option('bindir'))
+-
+-
+-subdir('test')
+--- a/sshfs.c
++++ b/sshfs.c
+@@ -1798,7 +1798,7 @@
+ 	case SSH_FX_NO_SUCH_FILE:      return ENOENT;
+ 	case SSH_FX_PERMISSION_DENIED: return EACCES;
+ 	case SSH_FX_FAILURE:           return EPERM;
+-	case SSH_FX_BAD_MESSAGE:       return EBADMSG;
++	case SSH_FX_BAD_MESSAGE:       return EPROTO;
+ 	case SSH_FX_NO_CONNECTION:     return ENOTCONN;
+ 	case SSH_FX_CONNECTION_LOST:   return ECONNABORTED;
+ 	case SSH_FX_OP_UNSUPPORTED:    return EOPNOTSUPP;
+@@ -4325,7 +4325,8 @@
+ 	*idmap = g_hash_table_new(NULL, NULL);
+ 	*r_idmap = g_hash_table_new(NULL, NULL);
+ 	FILE *fp;
+-	char line[LINE_MAX];
++	char *line = NULL;
++	size_t capacity = 0;
+ 	unsigned int lineno = 0;
+ 	uid_t local_uid = getuid();
+ 
+@@ -4351,7 +4352,7 @@
+ 		exit(1);
+ 	}
+ 
+-	while (fgets(line, LINE_MAX, fp) != NULL) {
++	while (getline(&line, &capacity, fp) >= 0) {
+ 		lineno++;
+ 		uint32_t remote_id;
+ 		char *name;
+@@ -4378,6 +4379,11 @@
+ 		free(local_id);
+ 	}
+ 
++	free(line);
++	if (!feof(fp)) {
++		fprintf(stderr, "failed to read '%s': %s\n", file, strerror(errno));
++		exit(1);
++	}
+ 	if (fclose(fp) == EOF) {
+ 		fprintf(stderr, "failed to close '%s': %s",
+ 				file, strerror(errno));

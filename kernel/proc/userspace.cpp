@@ -36,6 +36,7 @@
 #include <kernel/pci_catalog.hpp>
 #include <kernel/service_image.hpp>
 #include "user_internal.hpp"
+#include <kernel/userfs.hpp>
 #include <kernel/exec_policy.hpp>
 #include <kernel/file_cache.hpp>
 #include <kernel/vfs_namespace.hpp>
@@ -1480,6 +1481,7 @@ void reap_task(Task& task) {
     }
     if (p.pid == 1)
         debug::panic("init", "PID 1 exited");
+    userfs::retire_process(p);
     retire_aio(p);
     retire_posix_timers(p);
     retire_cpu_limit(p);
@@ -2424,6 +2426,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         set_directory(p, p.filesystem->root);
         exchange_creation_mask(p, 0022);
     }
+    userfs::retire_process(p);
     retire_aio(p);
     device::exec_detach(p);
     revoke_service(p); // Only committed exec drops authority; preparation failures retain it.

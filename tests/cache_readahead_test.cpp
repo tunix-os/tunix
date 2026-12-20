@@ -53,6 +53,19 @@ int main() {
         }
     }
     assert(full_window);
+    Readahead merged;
+    auto miss = [&](unsigned index, unsigned cap = 16) {
+        return merged.merge_miss(index * page, (index + 1) * page, 24 * page + 17, cap);
+    };
+    assert(!miss(0));
+    assert(miss(1) == 2);
+    assert(miss(4) == 4);
+    assert(miss(9, 3) == 3);
+    assert(!miss(15));
+    assert(miss(16) == 2);
+    assert(miss(19) == 4);
+    assert(!miss(23));
+    assert(!miss(1) && !miss(2, 0));
     Readahead left, right;
     for (unsigned i = 0; i < 8; ++i) {
         const auto a = left.observe(i * page, (i + 1) * page, 20 * page, 4);

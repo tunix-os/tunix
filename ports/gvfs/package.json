@@ -23,10 +23,12 @@
     "libglib2.0-dev",
     "gsettings-desktop-schemas-dev",
     "libarchive-dev",
-    "libintl-dev"
+    "libintl-dev",
+    "libfuse3-dev"
   ],
   "runtime_dependencies": [
     "gvfs-daemons=1.62.0",
+    "gvfs-fuse=1.62.0",
     "gvfs-libs=1.62.0",
     "libglib2.0-0t64>=0:2.86.4-3",
     "libintl8"
@@ -48,12 +50,12 @@
     "-Dmtp=false",
     "-Dnfs=false",
     "-Donedrive=false",
-    "-Dsftp=false",
+    "-Dsftp=true",
     "-Dsmb=false",
     "-Dudisks2=false",
     "-Dwsdd=false",
     "-Dbluray=false",
-    "-Dfuse=false",
+    "-Dfuse=true",
     "-Dgcr=false",
     "-Dgcrypt=false",
     "-Dgudev=false",
@@ -127,6 +129,30 @@
       "paths": [
         "usr/libexec/gvfsd-archive",
         "usr/share/gvfs/mounts/archive.mount"
+      ]
+    },
+    "gvfs-fuse": {
+      "runtime_dependencies": [
+        "gvfs-libs=1.62.0",
+        "libglib2.0-0t64",
+        "libfuse3-4",
+        "libintl8",
+        "fuse3"
+      ],
+      "paths": [
+        "usr/libexec/gvfsd-fuse"
+      ]
+    },
+    "gvfs-sftp": {
+      "runtime_dependencies": [
+        "gvfs=1.62.0",
+        "libglib2.0-0t64",
+        "libintl8",
+        "openssh"
+      ],
+      "paths": [
+        "usr/libexec/gvfsd-sftp",
+        "usr/share/gvfs/mounts/sftp.mount"
       ]
     }
   }

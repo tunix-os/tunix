@@ -650,7 +650,7 @@ long mount_control(uintptr_t address) {
             if (backing->read_only)
                 return 0;
             auto flush = backing->filesystem->sync_backing;
-            return flush ? flush(*pin->node) : -TU_ENOTSUP;
+            return flush ? flush(*pin->node, pin) : -TU_ENOTSUP;
         }
         if (request.handle != -1)
             return -TU_EINVAL;
@@ -782,8 +782,11 @@ long mount_control(uintptr_t address) {
             return -TU_EINVAL;
         // Synchronization may sleep. Revalidation/busy checks and atomic detach
         // follow it; no topology lease spans the device wait.
-        if (backing->filesystem->sync_backing)
-            if ((error = backing->filesystem->sync_backing(*target->node)))
+        // A user provider may itself need mount administration. Dirty pages
+        // retain a busy view until provider completion. Never wait on that
+        // process under the global administration mutex.
+        if (!backing->filesystem->deferred && backing->filesystem->sync_backing)
+            if ((error = backing->filesystem->sync_backing(*target->node, nullptr)))
                 return error;
         if (media && !live_media(process, access, parent->source))
             return -TU_ESTALE;

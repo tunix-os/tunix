@@ -7,7 +7,7 @@
   "host_tools": ["make", "pkg-config", "install"],
   "build_dependencies": ["libglib2.0-dev", "libarchive-dev"],
   "runtime_dependencies": [
-    "gvfs-backends",
+    "gvfs-backends", "gvfs-sftp", "sshfs",
     "dconf-gsettings-backend",
     "dconf-cli",
     "xdg-user-dirs",

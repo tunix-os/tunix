@@ -6,6 +6,7 @@
 #include <kernel/spinlock.hpp>
 
 namespace kernel::vfs {
+struct File;
 struct Node;
 enum class SyncIntent;
 }
@@ -201,6 +202,16 @@ struct WriteBatch {
     void finish(WriteDispatch* deferred = nullptr);
 };
 
+/** Logical file data without physical disk layout. A cold fill may wait for
+ * another process and therefore runs with no VM, pager or cache locks held.
+ * VM then rechecks EOF and the winning page under gate before installing PTEs.
+ * A shared write grant must mark the page dirty before any writable alias. */
+struct Pager {
+    thread::InodeRwLock gate;
+    long (*populate)(vfs::File&, uint64_t page) = nullptr;
+    long (*dirty)(vfs::File&, uint64_t page, cache::FramePin&) = nullptr;
+};
+
 /** Stable inode incarnation, owned by its node. Final node release retires every
  * cache alias before freeing this object. Mappings separately retain an open
  * description and therefore the original mount/permission policy.
@@ -210,6 +221,7 @@ struct Source {
     cache::SyncRanges sync_ranges; ///< Physical dependencies survive completion/reclaim.
     cache::Object cache{cache::Kind::data, false, this, nullptr, nullptr, nullptr, nullptr};
     Domain* domain = nullptr;
+    Pager* pager = nullptr; ///< Alternative to a partition-backed domain.
     vfs::Node* node = nullptr;
     Source* next = nullptr;
     Source** previous_link = nullptr; ///< Constant-time retirement from the domain.
