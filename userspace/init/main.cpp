@@ -177,8 +177,7 @@ pid_t start_daemon_supervisor() {
             close(input);
 
         char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin";
-        char timezone[] = "TZ=UTC0";
-        char* environment[]{path, timezone, nullptr};
+        char* environment[]{path, nullptr};
         char* arguments[]{program, service_directory, nullptr};
         execve(program, arguments, environment);
         perror("init: runsvdir exec");
@@ -2380,11 +2379,11 @@ extern "C" int main(int argc, char** argv, char**) {
 #if TUNIX_BUSYBOX
             char name[] = "/bin/sh", interactive[] = "-i";
             char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin", home[] = "HOME=/", term[] = "TERM=tunix";
-            char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0", ethernet[] = "TUNIX_ETHERNET_FD=3";
+            char prompt[] = "PS1=tunix$ ", ethernet[] = "TUNIX_ETHERNET_FD=3";
             char compatibility_scope[] = "TUNIX_COMPAT_FD=4";
             char lang[] = "LANG=C.UTF-8";
-            char* environment[10] = {path, home, term, prompt, zone, lang};
-            unsigned environment_count = 6;
+            char* environment[10] = {path, home, term, prompt, lang};
+            unsigned environment_count = 5;
             if (nic_running) environment[environment_count++] = ethernet;
             if (compatibility_running) environment[environment_count++] = compatibility_scope;
 #if TUNIX_ROOT_DISK
@@ -2414,12 +2413,12 @@ extern "C" int main(int argc, char** argv, char**) {
             char name[] = "/bin/bash";
             char profile[] = "--noprofile", rc[] = "--norc", interactive[] = "-i";
             char path[] = "PATH=/usr/bin:/bin:/usr/sbin:/sbin", home[] = "HOME=/", term[] = "TERM=dumb";
-            char prompt[] = "PS1=tunix$ ", zone[] = "TZ=UTC0";
+            char prompt[] = "PS1=tunix$ ";
             char ethernet[] = "TUNIX_ETHERNET_FD=3";
             char compatibility_scope[] = "TUNIX_COMPAT_FD=4";
             char lang[] = "LANG=C.UTF-8";
-            char* environment[10] = {path, home, term, prompt, zone, lang};
-            unsigned environment_count = 6;
+            char* environment[10] = {path, home, term, prompt, lang};
+            unsigned environment_count = 5;
             if (nic_running) environment[environment_count++] = ethernet;
             if (compatibility_running) environment[environment_count++] = compatibility_scope;
             char* arguments[] = {name, profile, rc, interactive, nullptr};

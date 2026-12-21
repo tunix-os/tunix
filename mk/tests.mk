@@ -3063,9 +3063,12 @@ $(BUILD_DIR)/tests/user_ssh_keys_test: tests/user_ssh_keys_test.cpp userspace/se
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude $(filter %.cpp,$^) -o "$@"
 
-$(BUILD_DIR)/tests/user_auth_test: tests/user_auth_test.cpp userspace/services/user/auth.cpp userspace/services/user/auth.hpp userspace/services/user/password.cpp userspace/services/user/password.hpp userspace/services/user/database.cpp userspace/services/user/database.hpp
+$(BUILD_DIR)/tests/user_auth_test: tests/user_auth_test.cpp tests/settings_auth_test.cpp \
+  userspace/services/user/settings.cpp userspace/services/user/settings.hpp userspace/services/user/protocol.hpp \
+  include/tunix/internal/time_config.hpp include/tunix/system_settings.h \
+  userspace/services/user/auth.cpp userspace/services/user/auth.hpp userspace/services/user/password.cpp userspace/services/user/password.hpp userspace/services/user/database.cpp userspace/services/user/database.hpp
 	@mkdir -p "$(@D)"
-	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude -isystem $(BUILD_DIR)/packages/libcrypt-dev/root/usr/include tests/user_auth_test.cpp userspace/services/user/auth.cpp userspace/services/user/password.cpp userspace/services/user/database.cpp -l:libcrypt.so.1 -o "$@"
+	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -Iinclude -isystem $(BUILD_DIR)/packages/libcrypt-dev/root/usr/include $(filter %.cpp,$^) -l:libcrypt.so.1 -o "$@"
 
 .PHONY: user-test-images test-user-service test-user-service-uefi
 user-test-images: check-qemu
@@ -3076,19 +3079,21 @@ test-user-service test-user-service-uefi: user-test-images
 	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
 	  --executables "$(BUILD_DIR)/user-test/userspace" --disk "$(BUILD_DIR)/user-test/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/user-test/results$(if $(filter %-uefi,$@),-uefi)"
 
-.PHONY: login-test-images test-login test-login-uefi
-login-test-images: check-qemu
-	+$(MAKE) disk disk-uefi root-programs check-gpr BUILD_DIR="$(BUILD_DIR)/login-test" USER_TEST=0 ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
+.PHONY: login-test-images test-login test-login-uefi test-account-exec test-account-exec-uefi account-test-images
+login-test-images account-test-images: check-qemu
+	+$(MAKE) disk disk-uefi root-programs check-gpr $(if $(filter account-test-images,$@),account-test-probe) BUILD_DIR="$(BUILD_DIR)/login-test" USER_TEST=0 ROOT_DISK=1 ROOT_BOOT_TEST=1 AHCI_BOOT=1 AHCI_TEST=0 IOMMU_BOOT=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 
 test-login test-login-uefi: login-test-images
-	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --login-fixture --shell --shell-kind busybox --one-disk \
+test-account-exec test-account-exec-uefi: account-test-images
+test-login test-login-uefi test-account-exec test-account-exec-uefi:
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) tools/ahci_test.py --vendor "$(IOMMU_TEST_VENDOR)" --profile root --login-fixture --shell --shell-kind busybox --one-disk $(if $(filter test-account-exec%,$@),--account-exec,) \
 	  $(if $(filter %-uefi,$@),--uefi,) --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)" \
-	  --executables "$(BUILD_DIR)/login-test/userspace" --disk "$(BUILD_DIR)/login-test/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/login-test/results$(if $(filter %-uefi,$@),-uefi)"
+	  --executables "$(BUILD_DIR)/login-test/userspace" --disk "$(BUILD_DIR)/login-test/images/tunix$(if $(filter %-uefi,$@),-uefi).img" --output "$(BUILD_DIR)/login-test/$(if $(filter test-account-exec%,$@),account,results)$(if $(filter %-uefi,$@),-uefi)"
 
 .PHONY: test-user-config
 test-user-config: $(BUILD_DIR)/tests/user_config_test
 	$<
-$(BUILD_DIR)/tests/user_config_test: tests/user_config_test.cpp userspace/services/user/config.cpp userspace/services/user/config.hpp userspace/services/user/rate_windows.hpp userspace/services/control_runtime.hpp include/tunix/internal/object_index.hpp
+$(BUILD_DIR)/tests/user_config_test: tests/user_config_test.cpp userspace/services/user/sudo_cache.hpp include/tunix/account_exec.h userspace/services/user/config.cpp userspace/services/user/config.hpp userspace/services/user/rate_windows.hpp userspace/services/control_runtime.hpp include/tunix/internal/object_index.hpp
 	@mkdir -p "$(@D)"
 	$(HOST_CXX) -std=c++20 -O2 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-pie -no-pie -Iinclude $< userspace/services/user/config.cpp -o "$@"
 test: test-user-config
@@ -3636,6 +3641,17 @@ test-launcher benchmark-launcher:
 	  TVVT_NATIVE_DIR="$(if $(filter command line,$(origin TVVT_NATIVE_DIR)),$(TVVT_NATIVE_DIR),$(BUILD_DIR)/launcher/$(TVVT_NATIVE_RENDERER))" \
 	  TVVT_NATIVE_EXTRA_PORTS="launcher-probe htop $(TVVT_NATIVE_EXTRA_PORTS)"
 
+.PHONY: test-settings-tvvt
+test-settings-tvvt:
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell LTO_DEFAULT=1 \
+	  TVVT_SUITE=settings$(if $(filter demo,$(TVVT_NATIVE_LOGIN)),-demo) TVVT_NATIVE_ROOT_SIZE_MB=1536 \
+	  TVVT_NATIVE_EXTRA_PORTS="runit qt6-probe tvvt-gtk-probe $(TVVT_NATIVE_EXTRA_PORTS)"
+
+.PHONY: test-account-tvvt
+test-account-tvvt:
+	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell TVVT_SUITE=accounts LTO_DEFAULT=1 \
+	  TVVT_NATIVE_EXTRA_PORTS="zsh $(TVVT_NATIVE_EXTRA_PORTS)"
+
 test-tvvt-native: tvvt-native-images
 	$(PYTHON) tools/ahci_test.py --profile root --shell --shell-kind busybox --one-disk --login-fixture \
 	  --wayland-login $(if $(filter 1,$(TVVT_CAPTURE_TEST)),--tvvt-capture) $(if $(filter 1,$(TVVT_GUARD_TEST)),--tvvt-guard) $(if $(filter 1,$(TVVT_EXTENDED)),--tvvt-extended) $(if $(filter 1,$(TVVT_HOTPLUG)),--tvvt-hotplug) --tvvt-native "$(TVVT_NATIVE_RENDERER)" --tvvt-native-panel "$(TVVT_NATIVE_PANEL)" \
@@ -3779,3 +3795,9 @@ test-device-manager test-device-manager-uefi: check-qemu test-device-catalog
 	  $(if $(filter %-uefi,$@),--uefi --ovmf-code "$(OVMF_CODE)" --ovmf-vars "$(OVMF_VARS)")
 
 include mk/userfs.mk
+
+.PHONY: account-test-probe
+account-test-probe: $(BUILD_DIR)/userspace/account-probe.elf
+$(BUILD_DIR)/userspace/account-probe.elf: $(BUILD_DIR)/userspace/tests/account_exec.o $(BUILD_DIR)/userspace/services/user/client.o $(USER_COMMON)
+	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
+-include $(BUILD_DIR)/userspace/tests/account_exec.d

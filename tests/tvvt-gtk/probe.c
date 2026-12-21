@@ -7,9 +7,27 @@
 #include <stdio.h>
 #include <string.h>
 
+static gboolean font_changed(gpointer initial) {
+    char *name = NULL;
+    g_object_get(gtk_settings_get_default(), "gtk-font-name", &name, NULL);
+    const gboolean changed = g_strcmp0(name, initial) != 0;
+    g_free(name);
+    if (changed)
+        gtk_main_quit();
+    return changed ? G_SOURCE_REMOVE : G_SOURCE_CONTINUE;
+}
+
+static gboolean timeout(gpointer unused) {
+    (void)unused;
+    gtk_main_quit();
+    return G_SOURCE_REMOVE;
+}
+
 int main(int argc, char **argv) {
     const bool panel = argc == 1;
-    if (!panel && (argc != 2 || strcmp(argv[1], "--window")))
+    const bool follow = argc == 2 && !strcmp(argv[1], "--follow-font");
+    const bool font = follow || (argc == 2 && !strcmp(argv[1], "--font"));
+    if (!panel && !font && (argc != 2 || strcmp(argv[1], "--window")))
         return 2;
     const char *locale = setlocale(LC_CTYPE, "");
     if (!locale || strcmp(locale, "C.UTF-8")) {
@@ -19,6 +37,25 @@ int main(int argc, char **argv) {
     if (!gtk_init_check(NULL, NULL) || !GDK_IS_WAYLAND_DISPLAY(gdk_display_get_default())) {
         fputs("TVVT GTK probe could not open the Wayland display\n", stderr);
         return 1;
+    }
+
+    if (font) {
+        GtkSettings *settings = gtk_settings_get_default();
+        // Receive registry globals, then the initial compositor style.
+        gdk_display_sync(gdk_display_get_default());
+        gdk_display_sync(gdk_display_get_default());
+        char *name = NULL;
+        g_object_get(settings, "gtk-font-name", &name, NULL);
+        if (follow) {
+            g_timeout_add(100, font_changed, name);
+            g_timeout_add_seconds(60, timeout, NULL);
+            gtk_main();
+            g_free(name);
+            g_object_get(settings, "gtk-font-name", &name, NULL);
+        }
+        g_print("%s GTK font %s\n", follow ? "Live" : "New", name);
+        g_free(name);
+        return 0;
     }
 
     GtkWidget *window = gtk_window_new(GTK_WINDOW_TOPLEVEL);

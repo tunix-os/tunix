@@ -459,6 +459,8 @@ struct Queue {
 };
 struct Transport;
 
+enum class ClientBinding : uint8_t { none, process_image, profile, display };
+
 struct Endpoint {
     Transport* transport;
     Queue* input;
@@ -473,7 +475,7 @@ struct Endpoint {
 #if TUNIX_KEY_LATENCY_PROFILE
     bool trace_seat = false;
 #endif
-    bool needs_profile = false;
+    ClientBinding binding = ClientBinding::none;
     vfs::File* pending_next = nullptr;
 };
 
@@ -481,6 +483,7 @@ struct Transport {
     unsigned references = 2;
     uint32_t uid = 0, gid = 0;
     TransportKind kind = TransportKind::channel;
+    bool socket_pair = false; // Created by socketpair, never a service connection.
     PollSource events;
     SocketMemoryBudget* accounting = nullptr;
     size_t allocation = 0;
@@ -588,7 +591,7 @@ void put_transport(Transport& transport) {
 }
 
 void release_endpoint(Endpoint& endpoint) {
-    if (endpoint.bound_process && !endpoint.needs_profile) {
+    if (endpoint.binding == ClientBinding::display) {
         LockedIrq guard(render_leases);
         unlink_render(endpoint.render);
         unlink_render(endpoint.scanout);
@@ -602,7 +605,7 @@ void release(vfs::File& file) {
 }
 
 bool image_owner(const Endpoint& endpoint) {
-    if (!endpoint.bound_process)
+    if (endpoint.binding == ClientBinding::none)
         return true;
     auto* task = user::current_task();
     if (!task || !task->process)
@@ -610,7 +613,8 @@ bool image_owner(const Endpoint& endpoint) {
     auto& p = *task->process;
     auto* grant = p.space->cap_generation;
     return p.incarnation == endpoint.bound_process && p.image_epoch == endpoint.bound_image &&
-           (!endpoint.needs_profile || (grant && grant->admits(user::credentials(p).user.effective)));
+           (endpoint.binding != ClientBinding::profile ||
+            (grant && grant->admits(user::credentials(p).user.effective)));
 }
 
 long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned flags,
@@ -1157,6 +1161,17 @@ bool transport_file(const vfs::File& file) {
 }
 }
 
+// Only anonymous pipes and the relay's packet pair can cross this boundary.
+// Reject authority-bearing service connections even if placed in slots 0-2.
+bool account_transport(const vfs::File& file, bool relay) {
+    if (file.operations != (relay ? &operations : &leaf_operations))
+        return false;
+    const auto& endpoint = *static_cast<const Endpoint*>(file.context);
+    const auto& transport = *endpoint.transport;
+    return relay ? transport.socket_pair && transport.kind == TransportKind::packet
+                 : transport.kind == TransportKind::pipe;
+}
+
 namespace {
 void close_fifo(vfs::File& file) {
     auto* end = static_cast<Endpoint*>(file.context);
@@ -1355,6 +1370,7 @@ long pipe_capacity(vfs::File& file, bool resize, uint64_t bytes, bool privileged
 
 void bind_display_transport(vfs::File& file, user::Process& owner, unsigned reply_bytes) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
+    endpoint.binding = ClientBinding::display;
     endpoint.bound_process = owner.incarnation;
     endpoint.bound_image = owner.image_epoch;
     // A queue with fixed-size replies wakes the provider only when one fits.
@@ -1441,11 +1457,12 @@ void retire_render_transports(user::Process& owner) {
     }
 }
 
-void bind_profile_transport(vfs::File& file, uint64_t process, uint64_t image) {
+void bind_image_transport(vfs::File& file, const tunix_service_peer& peer) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
-    endpoint.bound_process = process;
-    endpoint.bound_image = image;
-    endpoint.needs_profile = true;
+    endpoint.bound_process = peer.incarnation;
+    endpoint.bound_image = peer.image;
+    endpoint.binding = (peer.flags & TUNIX_SERVICE_PEER_REMOTE_AUTH) ? ClientBinding::profile
+                                                                     : ClientBinding::process_image;
 }
 
 void bind_service_transport(vfs::File& file) {
@@ -1627,6 +1644,7 @@ long create_pair(uintptr_t address, unsigned flags, TransportKind kind) {
     const auto error = create_transport(flags, kind, files);
     if (error)
         return error;
+    static_cast<Endpoint*>(files[0]->context)->transport->socket_pair = true;
     if (data_only)
         files[0]->operations = files[1]->operations = &leaf_operations;
 

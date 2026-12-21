@@ -4,6 +4,10 @@
 #include <stdint.h>
 
 namespace tunix::timezone {
+/** Check a candidate zone including its future rules without changing TZ or
+ * any thread's active selection. For core administration, not a public ABI. */
+__attribute__((visibility("hidden"))) int validate_installed_zone(const char* name);
+
 struct LocalType {
     int32_t offset; ///< Seconds east of UTC.
     bool daylight;

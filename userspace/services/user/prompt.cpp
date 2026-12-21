@@ -28,24 +28,25 @@ bool signals() {
 /** One bounded conversation response; consume oversized lines completely before
  * returning an error. Echo is restored on EOF, overflow, interruption and I/O
  * failure. Never print the collected bytes or put them in argv/environment. */
-bool response(const char* prompt, char* output, size_t capacity, bool secret) {
+bool response(const char* prompt, char* output, size_t capacity, bool secret, int input,
+              int output_fd) {
     memset(output, 0, capacity);
     termios saved{};
-    if (tcgetattr(0, &saved))
+    if (tcgetattr(input, &saved))
         return false;
     if (secret) {
         auto hidden = saved;
         hidden.c_lflag &= ~(ECHO | ECHONL | ECHOCTL);
-        if (tcsetattr(0, TCSAFLUSH, &hidden))
+        if (tcsetattr(input, TCSAFLUSH, &hidden))
             return false;
     }
-    dprintf(1, "%s", prompt);
+    dprintf(output_fd, "%s", prompt);
     size_t length = 0;
     bool overflow = false, finished = false;
     int error = 0;
     while (!interrupted) {
         char bytes[256];
-        const auto count = read(0, bytes, sizeof(bytes));
+        const auto count = read(input, bytes, sizeof(bytes));
         if (count < 0 && errno == EINTR)
             continue;
         if (count <= 0) {
@@ -77,11 +78,11 @@ bool response(const char* prompt, char* output, size_t capacity, bool secret) {
     if (secret) {
         int result;
         do {
-            result = tcsetattr(0, TCSANOW, &saved);
+            result = tcsetattr(input, TCSANOW, &saved);
         } while (result && errno == EINTR);
         if (result && !error)
             error = errno;
-        dprintf(1, "\n");
+        dprintf(output_fd, "\n");
     }
     if (interrupted)
         error = EINTR;
@@ -96,5 +97,4 @@ bool response(const char* prompt, char* output, size_t capacity, bool secret) {
     }
     return true;
 }
-
 }

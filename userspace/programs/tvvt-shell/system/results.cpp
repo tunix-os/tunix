@@ -19,7 +19,7 @@ void settings(QList<Entry>& entries) {
     entries.emplaceBack(Kind::Setting, "Desktop appearance",
                         "Panel, accent, frames and lock screen", "preferences-desktop-theme",
                         "desktop",
-                        "theme colors icons cursor wallpaper border decoration vector trace night");
+                        "theme fonts typography icons cursor wallpaper border decoration vector trace night");
     entries.emplaceBack(Kind::Setting, "Big Terminal", "Fonts, colors, cursor and scrollback",
                         "preferences-desktop-font", "terminal",
                         "terminal appearance font antialiasing");
@@ -29,6 +29,8 @@ void settings(QList<Entry>& entries) {
                         "input-keyboard", "shortcuts", "hotkeys key bindings copy paste scroll");
     entries.emplaceBack(Kind::Setting, "Screen sharing", "Review capture permissions",
                         "preferences-system-privacy", "sharing", "screenshot capture privacy");
+    entries.emplaceBack(Kind::Setting, "Date & Time", "Time zone, clock format and network time",
+                        "preferences-system-time", "datetime", "timezone clock sync ntp sntp 12h 24h");
 }
 
 void power(QList<Entry>& entries) {

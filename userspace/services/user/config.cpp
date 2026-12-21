@@ -50,7 +50,8 @@ int Config::parse(const char* data, size_t bytes) {
                                       {"attempts", 1, 64},
                                       {"denied_delay_ms", 100, 5000},
                                       {"conversation_timeout_ms", 10000, 300000},
-                                      {"rate_window_ms", 1000, 60000}};
+                                      {"rate_window_ms", 1000, 60000},
+                                      {"sudo_timeout_ms", 0, UINT_MAX}};
         unsigned index = 0;
         for (; index < sizeof(rules) / sizeof(*rules); ++index)
             if (strlen(rules[index].name) == equals - begin &&
@@ -78,6 +79,9 @@ int Config::parse(const char* data, size_t bytes) {
             break;
         case 5:
             proposed.rate_window = value * 1000000;
+            break;
+        case 6:
+            proposed.sudo_timeout = value * 1000000;
             break;
         }
     }

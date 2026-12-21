@@ -57,6 +57,23 @@ static int check_zoneinfo(void) {
     if (setenv("TZ", "America/Havana", 1) || !localtime_r(&january, &local) ||
         local.tm_hour != 8 || local.tm_gmtoff != -14400 || mktime(&local) != january)
         return 1;
+
+    /* This disposable root starts without a system zone. Never replace an
+       existing selection. Keep the same process across changes to exercise
+       libc's per-thread selector and shared TZif snapshot. */
+    if (symlink("/usr/share/zoneinfo/Asia/Tokyo", "/etc/localtime"))
+        return 1;
+    int failed = unsetenv("TZ") || !localtime_r(&january, &local) || local.tm_hour != 21 ||
+                 local.tm_gmtoff != 32400 || mktime(&local) != january ||
+                 setenv("TZ", "", 1) || !localtime_r(&january, &local) || local.tm_hour != 12 ||
+                 setenv("TZ", "America/New_York", 1) || !localtime_r(&january, &local) ||
+                 local.tm_hour != 7 || unsetenv("TZ") || !localtime_r(&january, &local) ||
+                 local.tm_hour != 21;
+    if (unlink("/etc/localtime") || failed)
+        return 1;
+    tzset();
+    if (!localtime_r(&january, &local) || local.tm_hour != 12 || local.tm_gmtoff)
+        return 1;
     puts("installed timezone data passed");
     return 0;
 }

@@ -65,16 +65,17 @@ PopupWindow {
                     height: 38
                     width: parent.width
                     Label {
+                        id: clockLabel
                         text: Style.time
                         font.pixelSize: 27
                         font.weight: Font.DemiBold
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Label {
-                        x: 98
-                        text: Qt.formatDate(Style.clock.date, "ddd, d MMM yyyy")
+                        x: clockLabel.width + 12
+                        text: Style.calendar.date
                         color: Style.muted
-                        width: Math.max(0, parent.width - 144)
+                        width: Math.max(0, parent.width - x - 46)
                         anchors.verticalCenter: parent.verticalCenter
                     }
                     Button {
@@ -207,8 +208,8 @@ PopupWindow {
                             Label {
                                 required property string modelData
                                 width: link.width
-                                font.family: "Fira Code"
-                                font.pixelSize: 12
+                                font.family: Style.fixedFamily || "Fira Code"
+                                font.pixelSize: Math.max(8, Math.min(32, Style.fixedPixels) - 2)
                                 text: modelData
                             }
                         }

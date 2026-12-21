@@ -2,6 +2,7 @@
 #include "seat_offer.hpp"
 #include <tunix/scheduling.h>
 #include <tunix/login.h>
+#include <tunix/account_exec.h>
 #include "internal.hpp"
 #include <kernel/user_memory.hpp>
 #include <kernel/userspace.hpp>
@@ -195,6 +196,11 @@ long read_boot_fstab(const block::Device&, unsigned partition, int preview, cons
 long storage_control(uintptr_t request);
 void login_peer_snapshot(Process&, tunix_login_peer&);
 long login_control(uint64_t operation, uintptr_t request);
+bool account_foreground(Process&, tunix_account_review&);
+long account_control(x86::InterruptFrame&, uint64_t operation, uintptr_t request);
+struct AccountLaunch;
+/// Under image_lock, cancel any preparation and release its image and file pins.
+void discard_launch(Process&);
 bool seat_login_generation(Process&, SeatEpoch&);
 long login_terminal_snapshot(Process&, tunix_login_identity&, bool leader);
 long namespace_control(uint64_t operation, int fd, unsigned flags, uintptr_t output);
@@ -222,6 +228,7 @@ struct Process {
     uint64_t incarnation = 0;
     uint64_t image_epoch = 1;
     userfs::Volume* providers = nullptr; ///< Weak, protected by the provider registry lock.
+    AccountLaunch* account_launch = nullptr; ///< image_lock, never inherited or carried over exec.
     SeatOffer* seat_offer = nullptr; ///< Allocated on first foreground offer, never inherited.
     uint64_t started_ns = 0, started_realtime_ns = 0;
     bool started_realtime_valid = false;
@@ -421,8 +428,10 @@ long referenced_clock(int32_t id, uint64_t* value);
 long referenced_timer_clock(int32_t id, Task*& task);
 Process* observed_process(uint64_t after, uint64_t& limit, int32_t pid, tunix_process_info&,
                           tunix_process_info_v3* = nullptr);
+/// Select exactly one source of executable bytes, arguments and authority.
+enum class ExecSource { path, descriptor, profile, account };
 long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp,
-                   bool from_fd = false, cap_profile::Generation* = nullptr);
+                   ExecSource source = ExecSource::path, cap_profile::Generation* = nullptr);
 long generated_code(unsigned operation, uintptr_t address, size_t bytes);
 long capability_profile_control(x86::InterruptFrame&, unsigned, uintptr_t);
 long service_control(uint64_t operation, uint64_t role, uintptr_t output, uint64_t scope);

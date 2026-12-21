@@ -4,6 +4,7 @@
 #include <tunix/credential_limits.h>
 #include <tunix/ipc.h>
 #include <tunix/login.h>
+#include <tunix/account_exec.h>
 #include <tunix/service.h>
 #include <errno.h>
 #include <poll.h>
@@ -49,6 +50,19 @@ void Client::close() {
     if (fd_ >= 0)
         ::close(fd_);
     fd_ = -1;
+}
+
+int Client::connect_login() {
+    const long fd = tunix_syscall6(TU_LOGIN_CONTROL, TU_LOGIN_USERS, 0, 0, 0, 0, 0);
+    if (fd < 0) {
+        errno = int(-fd);
+        return -1;
+    }
+    const int status = connect(int(fd));
+    const int error = errno;
+    ::close(int(fd));
+    errno = error;
+    return status;
 }
 
 int Client::connect(int scope, unsigned timeout_ms) {

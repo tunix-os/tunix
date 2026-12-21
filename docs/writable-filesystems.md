@@ -84,11 +84,12 @@ Secure exec fills missing standard descriptors with `/dev/null`.
 
 The initial stack supplies AT_UID/EUID/GID/EGID/SECURE. Libc records auxv before
 constructors, provides getauxval/secure_getenv, and filters loader/locale/shell
-control variables for secure execution. Secure interpreters and O_IMAGE dependency
+control variables for secure execution. Secure interpreters and `O_TUNIX_IMAGE`
 opens require absolute, symlink-free paths whose components are root-owned and
-not group-class/other writable (including ACL mask authority). The native loader
-uses its fixed `/lib` path and rejects RPATH/RUNPATH. Capability-mode exec remains
-refused. No script set-ID elevation or disk-backed authenticated services exist.
+not group-class/other writable (including ACL mask authority). The
+[runtime loader](runtime-loader.md) searches `/lib` and `/usr/lib` and permits
+trusted library aliases in the final component of an image-source open.
+It rejects RPATH/RUNPATH. Set-ID scripts cannot elevate privileges.
 
 ## FAT32 policy
 

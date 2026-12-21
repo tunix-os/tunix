@@ -40,11 +40,16 @@ asks runsvdir to stop the daemons and gives finish hooks and loggers time to
 exit before signaling the remaining user processes. See [shutdown and reboot](power.md).
 
 The runit package enables SNTP through `/etc/service/sntp`. Its run script
-executes `/bin/sntp -Ds` to synchronize the wall clock with `pool.ntp.org`.
-Use `sv status sntp` to inspect it and `sv stop sntp` to stop it.
+executes `/bin/sntp -Ds`. The client reads `/etc/time.conf` at startup and
+defaults to `pool.ntp.org`. Use [Date & Time](fast-clock.md#date-and-time-settings)
+to apply the server and boot policy together.
 
-To keep it stopped across boots, create `/etc/sv/sntp/down` and stop the
-running service with `sv stop sntp`.
+| Administrative action | Command |
+| --- | --- |
+| Inspect the live client | `sv status sntp` |
+| Stop until the next supervisor start | `sv stop sntp` |
+| Disable across boots | `touch /etc/sv/sntp/down && sv stop sntp` |
+| Re-enable | `rm -f /etc/sv/sntp/down && sv start sntp` |
 
 Read `/var/log/sntp/current` for SNTP diagnostics and
 `/var/log/crond/current` for Cronie activity and job output. Both log directories

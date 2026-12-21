@@ -60,8 +60,8 @@ Rectangle {
             // The native matcher escapes all text before inserting spans.
             textFormat: Text.StyledText
             text: row.markup
-            font.family: "Inter Variable"
-            font.pixelSize: 16
+            font.family: Style.launcherFamily
+            font.pixelSize: Style.pixels + 2
             font.weight: Font.DemiBold
         }
         Label {
@@ -69,8 +69,8 @@ Rectangle {
             width: parent.width
             text: row.subtitle
             color: Style.muted
-            font.family: "Inter Variable"
-            font.pixelSize: 13
+            font.family: Style.launcherFamily
+            font.pixelSize: Style.pixels - 1
         }
     }
     Label {

@@ -2,11 +2,15 @@
   "version": 1,
   "name": "tunix-appearance",
   "package_version": "0.1",
-  "package_revision": 8,
+  "package_revision": 9,
   "source": {
     "kind": "local",
     "path": "userspace/programs/appearance",
     "files": [
+      {
+        "repo_path": "include/tunix/internal/time_config.hpp",
+        "path": "time_config.hpp"
+      },
       {
         "repo_path": "userspace/programs/tvvt-shell/system/launcher_preferences.hpp",
         "path": "launcher_preferences.hpp"
@@ -40,6 +44,7 @@
     "qt6-base-dev=6.11.3",
     "libwayland-dev",
     "libfreetype-dev",
+    "libfontconfig-dev",
     "tunix-appearance-protocol",
     "tunix-wayland-protocols>=0:1.0-2",
     "libxkbcommon-dev"
@@ -47,6 +52,10 @@
   "runtime_dependencies": [
     "tunix-desktop>=0:0.1-10",
     "fonts-inter-variable",
+    "fonts-dejavu-core",
+    "fonts-dejavu-mono",
+    "libfontconfig1",
+    "tzdata",
     "tunix-compositor>=0:0.1-7",
     "libqt6widgets6=6.11.3",
     "qt6-wayland=6.11.3",
@@ -56,7 +65,7 @@
     "libxkbcommon0",
     "vimix-cursors>=0:0+git9bc292f-2",
     "adwaita-icon-theme",
-    "tunix-qt-theme>=0:1.0-2"
+    "tunix-qt-theme>=0:1.0-4"
   ],
   "install_files": [
     {

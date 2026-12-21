@@ -211,8 +211,41 @@ def files(d):
     d.expect((18, 201, 149), minimum=200)
 
 
+def accounts(desktop):
+    # Drive the Big Terminal through real input, including zsh job control.
+    keyboard = desktop.keyboard
+    # Set a background without printing text. Only the subsequent prompt
+    # paints the cells, after the client has disabled echo. No timing guess.
+    keyboard.type_text("printf '\\033[48;2;18;201;150m'; sudo -v && " + marker(151) + '\n')
+    desktop.expect((18, 201, 150), minimum=550)
+    keyboard.type_text(desktop.password + '\n')
+    desktop.expect((18, 201, 151), minimum=200)
+    # On this disposable root install a one-line prompt marker through the
+    # noninteractive login path. Only a subsequent interactive root zsh will
+    # read it. Do not overwrite any existing startup file.
+    keyboard.type_text(
+        "sudo -ni /bin/sh -c 'test \"$USER\" = root && test \"$PWD\" = /root && test -t 0 "
+        "&& test -z \"$WAYLAND_DISPLAY\" "
+        "&& test -z \"$DBUS_SESSION_BUS_ADDRESS\" && test -z \"$XDG_RUNTIME_DIR\" "
+        "&& set -C && printf \"%s\\n\" \"$1\" > .zshrc' sh \"" + marker(152) + "\" && "
+        "sudo -ni && echo returned:$USER > ~/.apps && sudo -k && " + marker(154) + '\n')
+    desktop.expect((18, 201, 152), minimum=200, timeout=20)
+    keyboard.type_text(
+        '[[ -o interactive && -o login && -o monitor && $EUID = 0 && $PWD = /root ]] '
+        '&& rm .zshrc && ' + marker(153) + ' && exit\n')
+    desktop.expect((18, 201, 153), minimum=200)
+    desktop.expect((18, 201, 154), minimum=200)
+    if desktop.password in desktop.serial.read_text(errors='replace'):
+        raise RuntimeError('desktop password reached the serial console')
+
+
 def exercise(desktop):
-    if desktop.suite.startswith('launcher'):
+    if desktop.suite == 'settings':
+        import settings_fixture
+        settings_fixture.exercise(desktop)
+    elif desktop.suite == 'accounts':
+        accounts(desktop)
+    elif desktop.suite.startswith('launcher'):
         import launcher_fixture
         launcher_fixture.exercise(desktop)
     else:
@@ -222,6 +255,15 @@ def exercise(desktop):
 def collect(desktop):
     report = guest_command(desktop.qmp, desktop.serial, 'cat ~/.apps', timeout=12).replace('\r', '')
     (desktop.results / f'{desktop.suite}.log').write_text(report)
+    if desktop.suite == 'settings':
+        import settings_fixture
+        settings_fixture.collect(desktop, report)
+        return
+    if desktop.suite == 'accounts':
+        if 'returned:tester' not in report.splitlines():
+            raise RuntimeError('Big Terminal did not retain the original account')
+        print('PASS: nested sudo in the Big Terminal and return to unprivileged TVVT')
+        return
     if desktop.suite.startswith('launcher'):
         import launcher_fixture
         launcher_fixture.collect(desktop, report)

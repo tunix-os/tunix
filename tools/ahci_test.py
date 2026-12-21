@@ -537,6 +537,8 @@ def run(args):
                                     args.root_source, path], check=True)
                 else:
                     fixtures = [(args.unix_socket_probe, 'tmp/unix-socket-probe')] if args.unix_socket_probe else []
+                    if args.account_exec:
+                        fixtures.append((args.executables / 'account-probe.elf', 'usr/bin/account-probe', 0o755))
                     if args.fsbench:
                         import storage_workload
                         script = work / 'fs-test'
@@ -777,8 +779,11 @@ def run(args):
                         login = BootGreeterFixture(qmp, serial, args.uefi, apps=args.tvvt_apps)
                     else:
                         login = GraphicalLoginFixture(qmp, serial, args.uefi)
+                elif args.account_exec:
+                    from account_fixture import AccountFixture
+                    login = AccountFixture(qmp, serial, args.uefi, process)
                 else:
-                    login = LoginFixture(qmp, serial, args.uefi) if args.login_fixture else None
+                    login = LoginFixture(qmp, serial, args.uefi, process) if args.login_fixture else None
                 exercised_busybox = False
                 exercised_compatibility = False
                 seat_steps = set()
@@ -983,9 +988,9 @@ def run(args):
                             # covers SCI delivery and clean power transitions.
                             if args.shell:
                                 input_prompt_count = shell_prompt_count(text)
-                                authenticated = login and not args.tvvt_guard and (not args.tvvt_w9_load or
-                                                            (args.tvvt_geany and not args.sysctl))
-                                destination = '/home/tester/shellroot' if authenticated else '/var/shellroot'
+                                tester = (login and not args.tvvt_guard and args.tvvt_suite != 'settings-demo'
+                                          and (not args.tvvt_w9_load or (args.tvvt_geany and not args.sysctl)))
+                                destination = '/home/tester/shellroot' if tester else '/var/shellroot'
                                 line = f'echo shellroot > {destination}'
                             else:
                                 line = 'echo storage' if args.busybox_default else 'storage'
@@ -1180,8 +1185,8 @@ def run(args):
                                         affinity["measurement_end"] = verify_affinity(process, affinity)
                                         (args.output / (label + ".affinity.json")).write_text(json.dumps(affinity, indent=2))
                             if args.tvvt_native:
-                                # The desktop tests stop QEMU after returning to a
-                                # non-root VT. A successful close gives no durable
+                                # The desktop tests stop QEMU after returning to
+                                # the shell. A successful close gives no durable
                                 # write guarantee. Persist the marker and directory
                                 # explicitly before independent offline inspection.
                                 from httpget_fixture import guest_command
@@ -1445,6 +1450,9 @@ def run(args):
                                 result = subprocess.run(['debugfs', '-R', 'cat ' + destination, str(raw)],
                                                         capture_output=True, check=True)
                                 assert result.stdout == b'shellroot\n', repr(result.stdout)
+                                if args.account_exec:
+                                    from account_fixture import verify_audit
+                                    verify_audit(raw)
                                 if args.fsbench:
                                     import storage_workload
                                     storage_workload.verify_files(
@@ -1572,6 +1580,7 @@ if __name__ == '__main__':
     parser.add_argument('--boot-fsck', action='store_true', help='Dirty the mount fixture and exercise embedded checkers')
     parser.add_argument('--user-service', action='store_true')
     parser.add_argument('--login-fixture', action='store_true')
+    parser.add_argument('--account-exec', action='store_true')
     parser.add_argument('--wayland-greeter', action='store_true')
     parser.add_argument('--tvvt-apps', action='store_true')
     parser.add_argument('--tvvt-bus', action='store_true')
@@ -1580,7 +1589,9 @@ if __name__ == '__main__':
     parser.add_argument('--wayland-disk-driver', action='store_true')
     parser.add_argument('--tvvt-native', choices=('pixman', 'egl'))
     parser.add_argument('--tvvt-native-panel', choices=('none', 'gtk', 'waybar', 'quickshell'), default='none')
-    parser.add_argument('--tvvt-suite', choices=('files', 'files-benchmark', 'launcher', 'launcher-benchmark'))
+    parser.add_argument('--tvvt-suite', choices=('accounts', 'settings', 'settings-demo',
+                                                  'files', 'files-benchmark', 'launcher',
+                                                  'launcher-benchmark'))
     parser.add_argument('--tvvt-guard', action='store_true')
     parser.add_argument('--tvvt-capture', action='store_true')
     parser.add_argument('--tvvt-extended', action='store_true')

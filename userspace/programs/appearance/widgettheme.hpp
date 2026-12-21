@@ -30,8 +30,9 @@ inline QPalette desktopPalette(const QString& layout, const QColor& accent) {
 }
 
 /// Keep panel and widget type sizes in logical pixels. Qt applies the output scale.
-inline QFont desktopFont(const QString& layout, bool fixed = false) {
-    QFont font(fixed || layout == "vector" ? "Fira Code" : "Inter Variable");
-    font.setPixelSize(14);
+inline QFont desktopFont(const QString& layout, bool fixed, const QString& family, int pixels) {
+    const QString fallback = fixed || layout == "vector" ? "Fira Code" : "Inter Variable";
+    QFont font(family.isEmpty() ? fallback : family);
+    font.setPixelSize(pixels >= 8 && pixels <= 32 ? pixels : 14);
     return font;
 }

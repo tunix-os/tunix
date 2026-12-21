@@ -25,7 +25,7 @@ PanelWindow {
     property int step: 0
     readonly property int gutter: 12
     readonly property int rounding: Style.compact ? 11 : Style.light ? 22 : 16
-    readonly property int itemHeight: Style.compact ? 54 : 60
+    readonly property int itemHeight: (Style.compact ? 54 : 60) + Style.growth * 3
     readonly property bool small: width < 530
     property int visibleRows: 4
     readonly property bool shortView: displayHeight < 400
@@ -229,8 +229,8 @@ PanelWindow {
                 anchors.fill: input
                 text: popup.small ? "Search…" : "Search apps, windows and files"
                 color: Style.muted
-                font.family: "Inter Variable"
-                font.pixelSize: 18
+                font.family: Style.launcherFamily
+                font.pixelSize: Style.pixels + 4
                 visible: !input.length && !input.preeditText.length
             }
             TextInput {
@@ -240,8 +240,8 @@ PanelWindow {
                 anchors.rightMargin: 10
                 clip: true
                 color: Style.ink
-                font.family: "Inter Variable"
-                font.pixelSize: 20
+                font.family: Style.launcherFamily
+                font.pixelSize: Style.pixels + 6
                 selectedTextColor: Style.contrast
                 selectionColor: Style.accent
                 selectByMouse: true

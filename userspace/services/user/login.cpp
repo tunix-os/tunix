@@ -1,6 +1,7 @@
 #include "client.hpp"
 #include "prompt.hpp"
 #include <tunix/login.h>
+#include <tunix/account_exec.h>
 #include <tunix/greeter.h>
 #include <sys/socket.h>
 #include <tunix/capability.h>
@@ -91,8 +92,8 @@ bool setup(Client& client, uint64_t revision) {
     tunix_user_request request{};
     request.operation = TU_USER_SETUP;
     request.revision = revision;
-    dprintf(1,
-            "Create the first administrator account. Root login starts locked. This administrator can set the root password.\n");
+    dprintf(1, "Create the first administrator account. Root login starts locked.\n"
+               "After login, use sudo -i with your own password for a root shell.\n");
     bool ready =
         response("Administrator name: ", request.name, sizeof(request.name), false) &&
         response("New password: ", request.password, sizeof(request.password), true) &&
@@ -175,9 +176,8 @@ void media_directory(const tunix_user_reply& account) {
     const bool storage = getenv("TUNIX_STORAGE_FD") != nullptr;
     if (clearenv() || setenv("HOME", account.home, 1) || setenv("USER", account.name, 1) ||
         setenv("LOGNAME", account.name, 1) || setenv("SHELL", account.shell, 1) ||
-        setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin", 1) ||
-        setenv("TERM", "tunix", 1) || setenv("LANG", "C.UTF-8", 1) ||
-        setenv("PS1", "tunix$ ", 1) || setenv("TZ", "UTC0", 1) ||
+        setenv("PATH", TUNIX_ACCOUNT_PATH, 1) || setenv("TERM", "tunix", 1) ||
+        setenv("LANG", "C.UTF-8", 1) || setenv("PS1", "tunix$ ", 1) ||
         (nic && setenv("TUNIX_ETHERNET_FD", "3", 1)) ||
         (has_compat_scope && !account.uid && setenv("TUNIX_COMPAT_FD", "4", 1)) ||
         (users && setenv("TUNIX_USER_FD", "5", 1)) ||
@@ -222,7 +222,11 @@ void media_directory(const tunix_user_reply& account) {
 }
 }
 
+int account_pty_main(int argc, char** argv);
+
 extern "C" int main(int argc, char** argv) {
+    if (argc >= 3 && !strcmp(argv[0], "tunix-account-pty"))
+        return account_pty_main(argc, argv);
     graphical = getenv("TUNIX_GREETER_FD") != nullptr;
     const bool autologin = argc == 2 && !strcmp(argv[1], "--autologin=root");
     if ((argc != 1 && !autologin) || getuid() || geteuid() || getgid() || scope() < 0)

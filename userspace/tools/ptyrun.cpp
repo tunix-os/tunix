@@ -1,3 +1,4 @@
+#include "pty_buffer.hpp"
 #include <pty.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -48,41 +49,7 @@ struct Terminal {
     }
 };
 
-struct Buffer {
-    char data[4096];
-    size_t begin = 0, end = 0;
 
-    bool empty() const {
-        return begin == end;
-    }
-
-    bool fill(int fd, bool& eof) {
-        if (begin) {
-            memmove(data, data + begin, end - begin);
-            end -= begin;
-            begin = 0;
-        }
-        const auto n = read(fd, data + end, sizeof(data) - end);
-        if (n > 0)
-            end += size_t(n);
-        else if (!n || (n < 0 && errno == EIO))
-            eof = true;
-        else if (errno != EAGAIN && errno != EINTR)
-            return false;
-        return true;
-    }
-
-    bool flush(int fd) {
-        const auto n = write(fd, data + begin, end - begin);
-        if (n > 0) {
-            begin += size_t(n);
-            if (empty())
-                begin = end = 0;
-        } else if (n < 0 && errno != EAGAIN && errno != EINTR)
-            return false;
-        return true;
-    }
-};
 }
 
 /** Small terminal-emulator byte bridge, useful before a graphical terminal.
@@ -128,7 +95,7 @@ int ptyrun_main(int argc, char** argv) {
     sigaction(SIGHUP, &handler, nullptr);
     sigaction(SIGINT, &handler, nullptr);
     fcntl(master, F_SETFL, O_NONBLOCK);
-    Buffer input, output;
+    PtyBuffer input, output;
     bool input_eof = false, master_eof = false, failed = false;
     while (!stopped && !(master_eof && output.empty())) {
         if (changed) {

@@ -125,13 +125,21 @@ void set_service_peer(vfs::File& unpublished, const tunix_service_peer& peer, ui
 // Before publication only. Server endpoints of a controlled service cannot
 // survive exec; anonymous transports already prohibit descriptor transfer.
 uint64_t account_incarnation();
+/// Pin the current signed account provider. Returns a lookup-only FD or negative errno.
+long install_account_directory(vfs::Files&, bool cloexec);
+/// Validate a storage broker directory in the caller's table and retain lookup only.
+long retain_storage_directory(vfs::Files&, int source);
+/// Allow a byte pipe for stdio, or an anonymous packet pair for the PTY relay.
+bool account_transport(const vfs::File&, bool relay);
 void retire_account_scope(user::Process&);
 void bind_display_transport(vfs::File& unpublished, user::Process& owner, unsigned reply_bytes);
 void bind_seat_transport(vfs::File& unpublished, user::Process& owner);
 bool track_scanout(vfs::File& unpublished, uint64_t grant);
 void withdraw_stale_scanouts();
 void retire_render_transports(user::Process& owner);
-void bind_profile_transport(vfs::File& unpublished, uint64_t process, uint64_t image);
+/// Prevent a different process or a later image from using this control channel.
+/// Remote-auth connections additionally require the caller's active profile.
+void bind_image_transport(vfs::File& unpublished, const tunix_service_peer&);
 void bind_service_transport(vfs::File& unpublished);
 void revoke_private_transport(vfs::File&);
 long create_service_scope(user::Process& publisher, vfs::File*& publication,

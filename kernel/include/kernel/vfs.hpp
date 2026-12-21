@@ -348,6 +348,13 @@ long install_pair(Files& files, File& first, File& second, bool cloexec, Transfe
 long install_reference(Files& files, File& file, bool cloexec, uint64_t rights = TU_RIGHT_ALL);
 /** Borrow the immutable source only while retaining the owning File. */
 const Image* file_image(const File&);
+/// Install a pinned image in a private launch table. The caller checks permissions.
+/// Returns a read-only script FD, an execute-only monitor FD, or negative errno.
+long install_launch_image(Files&, const Path&, const Image&, bool execute);
+/// True only for an execute-only image prepared by a secure account switch.
+bool launch_executable(const File&);
+/// Identify permitted VFS byte streams. IPC validates pipes and relay sockets separately.
+bool account_stdio(const File&);
 long pin_description(Files& files, int descriptor, uint64_t rights, Descriptor& result);
 /** Admit a queued descriptor owner plus its file pin under the source table lock.
  * Unlike an in-flight I/O pin, this keeps close_last from running in transit.

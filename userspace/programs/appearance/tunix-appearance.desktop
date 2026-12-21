@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=TVVT Settings
-Keywords=appearance;theme;shortcuts;keyboard;icons;cursor;
+Keywords=appearance;theme;shortcuts;keyboard;icons;cursor;fonts;
 Comment=Customize the TVVT desktop and terminal
 Exec=tvvt-settings
 Icon=preferences-desktop-theme

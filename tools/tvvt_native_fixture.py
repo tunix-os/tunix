@@ -20,7 +20,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
                  sync_present=False, force_compose=False, extended=False, guard=False, capture=False, hotplug=False,
                  suite=None):
         super().__init__(qmp, serial, uefi)
-        self.suite = suite
+        self.settings_demo = suite == 'settings-demo'
+        self.suite = 'settings' if self.settings_demo else suite
         self.work = work
         self.renderer = renderer
         self.guard = guard
@@ -510,7 +511,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         time.sleep(.25)
         # Exercise real Qt key recording in both scopes. A desktop edit
         # also has to pass the compositor's own --check-config validation.
-        for chord in ('alt-i','down','alt-o','down','ctrl-pgup','ctrl-pgup'):
+        for chord in ('alt-i','down','alt-o','down','ctrl-pgup','ctrl-pgup','ctrl-pgup'):
             self.keyboard.key(chord)
             time.sleep(.12)
         for query, binding in (('page up', 'ctrl-shift-u'), ('files', 'ctrl-alt-y')):
@@ -528,7 +529,8 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.expect((104, 220, 236), minimum=3200, rows=(240, 260))
         self.keyboard.key('esc')
         self.expect((104, 220, 236), visible=False, minimum=3200, rows=(240, 260))
-        self.keyboard.key('ctrl-pgdn')
+        self.keyboard.key('ctrl-pgdn')  # Date & Time
+        self.keyboard.key('ctrl-pgdn')  # Appearance
         if self.panel == 'quickshell':
             # Switch only shell settings. The compositor accent stays unchanged.
             self.keyboard.key('alt-h')
@@ -1020,9 +1022,9 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             return
         if self.guard and self.stage >= 5:
             return self.guard_test(text)
-        if (self.guard or (self.loads and (not self.geany or self.tuning))) and self.stage < 5:
-            # W9 uses a disposable demo account so runtime tuning can run
-            # before the session under the usual machine-admin authority.
+        if (self.guard or self.settings_demo or
+                (self.loads and (not self.geany or self.tuning))) and self.stage < 5:
+            # Only use this on a disposable image configured for demo login.
             if self.stage == 0:
                 self.advance(text, ' login: ', 'root')
             elif self.advance(text, 'Password: ', '') or has_shell_prompt(text[self.after:]):
@@ -1048,6 +1050,13 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         if self.capture:
             self.capture_test(text, observed)
             return
+        if (self.suite == 'accounts' and self.stage == 5
+                and '--- Type one of the keys in parentheses ---' in observed):
+            # The accounts fixture includes the production zsh port. Accept
+            # its empty .zshrc for this freshly provisioned login only.
+            self.after = len(text)
+            self.keyboard.key('0')
+            return
         if self.stage == 5 and has_shell_prompt(observed):
             self.after = len(text)
             gpu = ' --gpu' if self.renderer == 'egl' else ''
@@ -1056,7 +1065,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             delay = 'TUNIX_TEST_SLOW_FOLLOWERS=1 ' if self.delay_followers else ''
             if self.bus:
                 delay += 'TUNIX_W9_TRACE=1 '
-            if self.panel not in ('quickshell', 'waybar'):
+            if self.panel not in ('quickshell', 'waybar') or self.suite == 'settings':
                 delay += 'TVVT_LOCK_STYLE=console '
             if self.suite and self.suite.startswith('launcher'):
                 sync += 'TVVT_LOCK_STYLE=console TUNIX_LAUNCHER_TRACE=1 '
@@ -1466,6 +1475,14 @@ class NativeDesktopFixture(GraphicalLoginFixture):
             raise RuntimeError(f'unexpected full or selected screenshot: {self.dimensions}')
 
     def report(self):
+        if self.suite == 'settings':
+            return dict(renderer=self.renderer, panel=self.panel,
+                        authenticated_user='root' if self.settings_demo else 'tester',
+                        clock=True, fonts=True, text_restored=True)
+        if self.suite == 'accounts':
+            return dict(renderer=self.renderer, panel=self.panel, authenticated_user='tester',
+                        sudo_pty=True, interactive_zsh=True, job_control=True,
+                        desktop_environment_removed=True, text_restored=True)
         if self.capture:
             return dict(renderer=self.renderer, screenshots=self.dimensions, extended=self.extended,
                         review='dashboard' if self.panel == 'quickshell' else 'shortcut',

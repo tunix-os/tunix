@@ -1,5 +1,5 @@
 #pragma once
-#include <tunix/user_service.h>
+#include <tunix/account_exec.h>
 #include <tunix/accounts/records.hpp>
 
 namespace service::users {
@@ -20,7 +20,7 @@ inline bool canonical(const char* text, size_t size) {
 
 inline bool valid(const tunix_user_request& request, uint64_t sequence) {
     if (request.version != TUNIX_USER_VERSION || request.size != sizeof(request) || !sequence ||
-        request.sequence != sequence || request.operation > TU_USER_UNLOCK)
+        request.sequence != sequence || request.operation > TU_USER_SUDO_CACHE)
         return false;
     for (auto byte : request.reserved)
         if (byte)

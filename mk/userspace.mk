@@ -415,6 +415,8 @@ $(BUILD_DIR)/userspace/power.elf: $(BUILD_DIR)/userspace/tools/power.o $(USER_CO
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/tools/power.d
 
+$(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/account_switch.o $(BUILD_DIR)/userspace/tools/account_relay.o
+-include $(BUILD_DIR)/userspace/tools/account_switch.d $(BUILD_DIR)/userspace/tools/account_relay.d
 $(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/displayctl.o $(BUILD_DIR)/userspace/tools/workload.o $(BUILD_DIR)/userspace/tools/user_admin.o $(BUILD_DIR)/userspace/services/user/client.o $(BUILD_DIR)/userspace/services/user/prompt.o
 $(BUILD_DIR)/userspace/process.elf: $(BUILD_DIR)/userspace/tools/fscheck.o $(BUILD_DIR)/userspace/tools/mount.o $(BUILD_DIR)/userspace/tools/ptyrun.o $(BUILD_DIR)/userspace/tools/sysctl.o $(BUILD_DIR)/userspace/tools/fsbench.o $(BUILD_DIR)/userspace/tools/httpget.o $(BUILD_DIR)/userspace/tools/netcat.o $(BUILD_DIR)/userspace/tools/network_admin.o $(BUILD_DIR)/userspace/tools/network_dns.o $(BUILD_DIR)/userspace/tools/network_config.o $(BUILD_DIR)/userspace/tools/hardware.o $(BUILD_DIR)/userspace/tools/pci.o $(BUILD_DIR)/userspace/tools/kernel_log.o $(BUILD_DIR)/userspace/tools/sntp.o $(BUILD_DIR)/userspace/tools/ps.o $(BUILD_DIR)/userspace/tools/process.o $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
@@ -648,7 +650,7 @@ $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/login.o
 endif
 -include $(BUILD_DIR)/userspace/tests/login.d
 
-USER_ACCOUNT_OBJECTS := $(addprefix $(BUILD_DIR)/userspace/services/user/,main.o runtime.o config.o home.o database.o store.o password.o auth.o sessions.o ssh_keys.o sha256.o)
+USER_ACCOUNT_OBJECTS := $(addprefix $(BUILD_DIR)/userspace/services/user/,main.o runtime.o account_exec.o settings.o time_settings.o config.o home.o database.o store.o password.o auth.o sessions.o ssh_keys.o sha256.o)
 $(BUILD_DIR)/userspace/services/user/sha256.o: kernel/crypto/sha256.cpp $(BUILD_DIR)/userspace/flags mk/userspace.mk
 	@mkdir -p "$(@D)"
 	$(CXX) -Iuserspace/include -Iinclude $(USER_FLAGS) -MMD -MP -c "$<" -o "$@"
@@ -661,7 +663,8 @@ $(BUILD_DIR)/userspace/init.elf: $(BUILD_DIR)/userspace/tests/user_service.o $(B
 endif
 -include $(BUILD_DIR)/userspace/tests/user_service.d
 
-$(BUILD_DIR)/userspace/login.elf: $(BUILD_DIR)/userspace/services/user/prompt.o
+$(BUILD_DIR)/userspace/login.elf: $(BUILD_DIR)/userspace/services/user/prompt.o $(BUILD_DIR)/userspace/services/user/account_pty.o
+-include $(BUILD_DIR)/userspace/services/user/account_pty.d
 $(BUILD_DIR)/userspace/login.elf: $(BUILD_DIR)/userspace/services/user/login.o $(BUILD_DIR)/userspace/services/user/client.o $(USER_COMMON)
 	+$(USER_LD) -z shstk -pie --no-dynamic-linker -z now -z relro --gc-sections -o "$@" $(filter %.o,$^)
 -include $(BUILD_DIR)/userspace/services/user/login.d

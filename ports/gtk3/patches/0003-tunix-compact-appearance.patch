@@ -14,7 +14,7 @@ index 22b1420..6e9dce7 100644
  #include <pango/pangofc-fontmap.h>
  #endif
  
-@@ -1911,6 +1916,165 @@ settings_init_style (GtkSettings *settings)
+@@ -1911,6 +1916,172 @@ settings_init_style (GtkSettings *settings)
    settings_update_key_theme (settings);
  }
  
@@ -47,6 +47,11 @@ index 22b1420..6e9dce7 100644
 +  char *layout = g_key_file_get_string (file, "General", "layout", NULL);
 +  char *cursor = g_key_file_get_string (file, "General", "cursorTheme", NULL);
 +  char *icons = g_key_file_get_string (file, "General", "iconTheme", NULL);
++  char *family = g_key_file_get_string (file, "General", "fontFamily", NULL);
++  gint pixels = g_key_file_get_integer (file, "General", "fontPixels", NULL);
++  const char *fallback = !layout || !strcmp (layout, "vector") ? "Fira Code" : "Inter Variable";
++  char *font = g_strdup_printf ("%s %dpx", family && *family ? family : fallback,
++                                pixels >= 8 && pixels <= 32 ? pixels : 14);
 +  const char *roles[] = { "canvas", "raised", "ink", "line" };
 +  guint colors[] = { 0x10191e, 0x1c292f, 0xddf4ef, 0x33444b };
 +  for (guint i = 0; i < G_N_ELEMENTS (roles); ++i)
@@ -61,9 +66,11 @@ index 22b1420..6e9dce7 100644
 +  /* Choose the same freedesktop theme as the Qt platform plugin. */
 +  g_object_set (settings,
 +                "gtk-application-prefer-dark-theme", !light,
-+                "gtk-font-name", !layout || !strcmp (layout, "vector") ? "Fira Code 14px" : "Inter Variable 14px",
++                "gtk-font-name", font,
 +                "gtk-icon-theme-name", icons && *icons ? icons : (light ? "Papirus" : "Papirus-Dark"),
 +                "gtk-cursor-theme-name", cursor && *cursor ? cursor : "Vimix-cursors", NULL);
++  g_free (font);
++  g_free (family);
 +  g_free (icons);
 +  g_free (cursor);
 +  g_free (layout);
@@ -180,7 +187,7 @@ index 22b1420..6e9dce7 100644
  static void
  settings_display_closed (GdkDisplay *display,
                           gboolean    is_error,
-@@ -1927,6 +2056,10 @@ settings_display_closed (GdkDisplay *display,
+@@ -1927,6 +2098,10 @@ settings_display_closed (GdkDisplay *display,
      {
        if (ds[i].display == display)
          {
@@ -191,7 +198,7 @@ index 22b1420..6e9dce7 100644
            g_clear_object (&ds[i].settings);
            display_settings = g_array_remove_index_fast (display_settings, i);
            break;
-@@ -2001,6 +2134,9 @@ gtk_settings_create_for_display (GdkDisplay *display)
+@@ -2001,6 +2176,9 @@ gtk_settings_create_for_display (GdkDisplay *display)
    settings_update_resolution (settings);
    settings_update_font_options (settings);
    settings_update_font_values (settings);

@@ -16,6 +16,9 @@ long prepare(user::Process& controller, user::Process& compositor, bool session_
 bool protected_login();
 /** Return zero unless the caller is the active, unlocked physical login compositor. */
 uint64_t active_login_epoch(const user::Process&);
+/** Return the activation of the unlocked desktop for this login, or zero.
+ * For policy review only. Never use this to admit compositor-only operations. */
+uint64_t desktop_epoch(uint64_t login, uint32_t uid);
 long guard_control(user::Process&, unsigned operation, uintptr_t request);
 /** Cold path after a credential, VT or job-control change. */
 void revalidate_login(int32_t changed_process = 0);

@@ -373,10 +373,11 @@ and endpoint closure handle supervision. No automatic restart policy is added.
 Private and controlled discovery metadata use independent byte budgets derived
 from managed RAM. Current and retiring directory incarnations stay charged
 until final release. Active role admission still follows the signed launch
-policy. The signed account writer retains root DAC
-for its store and home creation. Its process cannot exec another image or
-mint ambient machine-management authority for power, tuning writes, raw
-storage, mount or network configuration.
+policy. The signed account writer retains root DAC for its store and home
+creation. It may approve a [one-use account switch](account-exec.md) for a
+foreground login. Its own process cannot exec another image or acquire
+machine-management authority for power, tuning writes, raw storage, mount
+or network configuration.
 
 Each publication scope stores the exact publisher PID, incarnation, image epoch and
 role. Publication and accept check that owner, and connection refuses a retired

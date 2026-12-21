@@ -128,7 +128,11 @@ Decision Authenticator::authenticate(const Database& db, const Context& context,
             decision.error = errno ? errno : EIO;
             return decision;
         }
-        authenticated = usable && result == 1;
+        // Demo images deliberately admit a blank password at the console.
+        // Never let that convention authorize a switch by another account.
+        // Root and a live sudo timestamp bypass this verification entirely.
+        const bool switching = purpose == Purpose::switch_user || purpose == Purpose::elevate;
+        authenticated = usable && result == 1 && (!switching || *phrase);
     }
     if (!authenticated) {
         if (recent)

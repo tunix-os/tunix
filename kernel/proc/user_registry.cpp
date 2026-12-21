@@ -11,6 +11,7 @@ struct Session {
     UserIdentity identity;
     unsigned references = 1; // Groups and the controlling terminal own references.
     TerminalAuthority* terminal = nullptr; // Weak backlink; cleared before final terminal release.
+    uint64_t terminal_session = 0;         // Stable across job changes, retired on detach.
     bool terminal_hung_up = false;
     uint64_t hung_up_terminal = 0;
 };
@@ -761,6 +762,12 @@ long terminal_acquire(TerminalAuthority& terminal, bool explicit_request) {
         return 0;
     if (session.terminal || terminal.owner)
         return explicit_request ? -TU_EPERM : 0;
+    // PID, SID and PTY numbers may all be reused. One boot-unique attachment
+    // identity scopes account authentication without following foreground jobs.
+    static uint64_t next_attachment = 1; // relationships
+    if (!next_attachment)
+        return -TU_EOVERFLOW;
+    session.terminal_session = next_attachment++;
     terminal.owner = &session;
     session.terminal = &terminal;
     session.terminal_hung_up = false;
@@ -796,6 +803,20 @@ bool physical_login_foreground(Process& process, const tunix_login_identity& log
         return false;
     vt = kernel::terminal::console_index(*terminal->endpoint);
     generation = terminal->generation;
+    return true;
+}
+
+bool account_foreground(Process& process, tunix_account_review& review) {
+    LockedIrq guard(relationships);
+    auto* group = process.group_owner;
+    auto* session = group ? group->session : nullptr;
+    auto* terminal = session ? session->terminal : nullptr;
+    if (!terminal || session->terminal_hung_up || terminal->owner != session ||
+        terminal->foreground != group || !session->terminal_session)
+        return false;
+    review.session = session->terminal_session;
+    review.terminal = terminal->device_id;
+    review.foreground = terminal->generation;
     return true;
 }
 
@@ -870,6 +891,11 @@ long terminal_control(TerminalAuthority& terminal, unsigned command, int32_t num
             identities.visit(uint32_t(number), [&](IdRecord& record) { next = record.group; });
             if (!next || next->session != terminal.owner || !next->members.count())
                 return -TU_EPERM;
+            // Multiple children of an interactive pipeline can issue the
+            // same tcsetpgrp. Only a real handoff changes the authorization
+            // epoch. Validate the issuer even for an idempotent request.
+            if (terminal.foreground == next)
+                return 0;
             pin_terminal_group(*next);
             retired = terminal.foreground;
             terminal.foreground = next;

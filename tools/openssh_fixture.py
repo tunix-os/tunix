@@ -114,6 +114,48 @@ def benchmark(peer, key, raw_port, qmp, serial):
     return report
 
 
+def account_switch(qmp, serial, peer, key):
+    """Only a foreground SSH PTY may switch accounts. Its timestamp stays local."""
+    command = [arg for arg in peer if arg != '-n']
+    command += ['-i', key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes']
+    dest = 'sshuser@127.0.0.1'
+    # Keep the ordinary SSH suite's account non-administrative. Test a
+    # temporary grant only on this disposable root and remove it afterwards.
+    guest_command(qmp, serial, 'groupadd admin; userctl member admin sshuser add && echo grant-ok',
+                  '\ngrant-ok')
+    try:
+        no_tty = subprocess.run([*command, '-T', dest, 'sudo -l'], capture_output=True, timeout=20)
+        if no_tty.returncode != 1 or b'not permitted' not in no_tty.stderr:
+            raise RuntimeError('SSH command without a controlling tty reached sudo policy')
+        script = "sudo -v && sudo -n /bin/sh -c 'echo elevated:$USER' && echo restored:$USER"
+        with subprocess.Popen([*command, '-tt', dest, script], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+            try:
+                before = bytearray()
+                deadline = time.monotonic() + 20
+                while b'[sudo] Your password: ' not in before:
+                    if not select.select([process.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
+                        raise RuntimeError('missing SSH sudo prompt')
+                    block = os.read(process.stdout.fileno(), 4096)
+                    if not block:
+                        raise RuntimeError('SSH PTY closed before sudo prompt: ' + repr(before))
+                    before += block
+                tail, _ = process.communicate(b'fixture-passphrase\n', timeout=30)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+        if (process.returncode or b'elevated:root' not in tail or b'restored:sshuser' not in tail or
+                b'fixture-passphrase' in tail):
+            raise RuntimeError('sudo failed in the SSH PTY or echoed a password')
+        fresh = subprocess.run([*command, '-tt', dest, 'sudo -nv'], capture_output=True, timeout=20)
+        if fresh.returncode != 1 or b'password is required' not in fresh.stdout:
+            raise RuntimeError('second SSH PTY did not require a fresh password')
+        print('PASS: SSH PTY sudo, nested shell, caller restoration and independent sessions', flush=True)
+    finally:
+        guest_command(qmp, serial, 'userctl member admin sshuser remove && echo retract-ok',
+                      '\nretract-ok')
+
+
 def exercise(qmp, serial, forward, key, raw_port=None):
     output = guest_command(qmp, serial, 'sh /tmp/ssh-server-setup', 'SSH listener prepared')
     keyboard = Keyboard(qmp)
@@ -147,6 +189,7 @@ def exercise(qmp, serial, forward, key, raw_port=None):
         print('PASS: authenticated SSH runs in its account login workload', flush=True)
         if raw_port:
             return output + benchmark(peer, key, raw_port, qmp, serial)
+        account_switch(qmp, serial, peer, key)
         result = subprocess.run([*peer, '-i', key, '-o', 'IdentitiesOnly=yes', '-o', 'BatchMode=yes',
             '-o', 'PreferredAuthentications=publickey', '-o', 'LogLevel=VERBOSE', 'sshuser@127.0.0.1',
             'cat /tmp/ssh-bulk'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)

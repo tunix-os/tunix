@@ -174,6 +174,7 @@ int rank(const void* a, const void* b) {
 
 int posix_ps(int, char**);
 int user_admin_main(int, char**);
+int account_switch_main(int, char**, bool);
 int mount_main(int, char**);
 int df_main(int, char**);
 int fsck_main(int, char**);
@@ -196,6 +197,8 @@ int workload_main(int, char**);
 extern "C" int main(int argc, char** argv) {
     const char* name = strrchr(argv[0], '/');
     name = name ? name + 1 : argv[0];
+    if (!strcmp(name, "su") || !strcmp(name, "sudo"))
+        return account_switch_main(argc, argv, !strcmp(name, "sudo"));
     if (!strcmp(name, "userctl") || !strcmp(name, "passwd") || !strcmp(name, "who") ||
         !strcmp(name, "users") || !strcmp(name, "useradd") || !strcmp(name, "usermod") ||
         !strcmp(name, "userdel") || !strcmp(name, "groupadd") || !strcmp(name, "groupmod") ||

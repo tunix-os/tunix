@@ -132,7 +132,7 @@ int __tunix_timezone_environment(char* output, size_t capacity) {
     Guard guard;
     const char* zone = find("TZ", 2);
     if (!zone)
-        zone = "";
+        return ENOENT; // An explicit empty TZ selects UTC. Only unset TZ follows the machine.
     const auto bytes = strnlen(zone, capacity);
     if (bytes == capacity)
         return ENAMETOOLONG;

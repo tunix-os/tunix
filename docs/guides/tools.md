@@ -6,6 +6,7 @@ interfaces.
 ## Accounts, terminals and daemons
 
 - @subpage multi_user "Accounts, authentication and console logins"
+- @subpage account_exec "Switching accounts with su and sudo"
 - @subpage md_docs_2job-control "Job control and the userspace terminal service"
 - @subpage native_ptys "Pseudo-terminals and terminal emulation"
 - @subpage md_docs_2terminal-direct "Direct terminal transport integration"

@@ -153,6 +153,12 @@ linked client intact. A consumer that read `libcrypto.a` may have copied
 the old implementation into its own image. It needs a fresh link when
 that archive changes.
 
+SDK headers are tracked as whole files. Put optional protocol extensions in
+headers that include the common records, and have only clients of the new
+operations include those headers. For example, local account switching uses
+`<tunix/account_exec.h>`. OpenSSH consumes only `<tunix/user_service.h>`
+for account operations. Changing a shared packet layout still invalidates both.
+
 The scanner uses the target ELF dynamic table and loader search order. A
 direct `DT_NEEDED` entry matters even with no symbol imports. Unresolved weak
 imports are optional. DSO metadata cannot describe arbitrary `dlopen` paths

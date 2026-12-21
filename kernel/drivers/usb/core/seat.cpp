@@ -97,6 +97,15 @@ uint64_t active_login_epoch(const user::Process& caller) {
     return epoch == __atomic_load_n(&active_login, __ATOMIC_ACQUIRE) ? epoch : 0;
 }
 
+uint64_t desktop_epoch(uint64_t identity, uint32_t uid) {
+    Guard guard;
+    if (!guard.owns || !identity || !login.channel || locked.serial ||
+        login.principal.identity != identity || login.principal.uid != uid)
+        return 0;
+    // Activation is retired on lock, output suspension and login teardown.
+    return __atomic_load_n(&active_login, __ATOMIC_ACQUIRE);
+}
+
 long guard_control(user::Process& caller, unsigned op, uintptr_t request) {
     using service_image::Role;
     const auto role = user::active_service_role(caller);

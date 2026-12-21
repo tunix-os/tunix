@@ -46,6 +46,14 @@ Image sources use
 `O_TUNIX_IMAGE_SOURCE`, preserving filesystem permission checks and a stable
 inode lease. The older `O_TUNIX_IMAGE` copied-snapshot interface remains available.
 
+On secure exec, the source walk verifies root ownership and excludes group-class
+and other writes on each directory and the target file. A final root-owned
+symlink may name a sibling, for example `libtinfo.so.6 -> libtinfo.so.6.6`.
+Each hop repeats the checks. Absolute targets, directory components, `.`,
+`..`, user-backed mounts and intermediate symlinks are refused. This exception
+applies only to `O_TUNIX_IMAGE_SOURCE` with link following enabled. Interpreter
+and capability-profile path checks stay symlink-free.
+
 The libc loader refuses runtime loads for active authenticated service roles.
 The kernel also denies these images executable anonymous, file and shared
 mappings through ordinary mmap or mprotect and denies the [JIT API](process-address-space.md#generated-code).

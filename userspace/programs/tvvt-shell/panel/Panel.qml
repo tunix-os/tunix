@@ -46,6 +46,7 @@ Scope {
             for (const bar of layers.instances)
                 if (bar.modelData) renderers[bar.modelData.name] = bar.backend;
             return JSON.stringify({ style: Style.name, outputs: root.outputs.map(s => s.name),
+                                    clock: Style.time, font: Style.family, fontPixels: Style.pixels,
                                     renderers: renderers, workspaces: Desktop.count, panel: Desktop.panel,
                                     notifications: bus.notifications.length, tray: bus.tray.length,
                                     players: bus.players.length });

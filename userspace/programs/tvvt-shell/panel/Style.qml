@@ -20,12 +20,19 @@ QtObject {
     readonly property bool light: name === "bloom"
     readonly property bool compact: name === "vector"
     readonly property bool bottom: light
-    readonly property int height: compact ? 30 : light ? 46 : 40
-    readonly property int buttonHeight: compact ? 24 : light ? 34 : 28
+    property string fontFamily: preferences.value("fontFamily", "")
+    property string fixedFamily: preferences.value("fixedFamily", "")
+    property int fontPixels: preferences.value("fontPixels", 14)
+    property int fixedPixels: preferences.value("fixedPixels", 14)
+    readonly property int pixels: fontPixels >= 8 && fontPixels <= 32 ? fontPixels : 14
+    readonly property int growth: Math.max(0, pixels - 14)
+    readonly property int height: (compact ? 30 : light ? 46 : 40) + 2 * growth
+    readonly property int buttonHeight: (compact ? 24 : light ? 34 : 28) + 2 * growth
     readonly property int radius: compact ? 3 : light ? 18 : 9
     readonly property int padding: compact ? 6 : 10
     readonly property int gap: compact ? 3 : 6
-    readonly property string family: compact ? "Fira Code" : "Inter Variable"
+    readonly property string family: fontFamily || (compact ? "Fira Code" : "Inter Variable")
+    readonly property string launcherFamily: fontFamily || "Inter Variable"
     readonly property var colors: Desktop.themeColors(name)
     readonly property color canvas: colors.canvas
     readonly property color raised: colors.raised
@@ -41,9 +48,13 @@ QtObject {
     readonly property color highlight: (light ? accent.hslLightness > 0.47 : accent.hslLightness < 0.55)
             ? Qt.tint(accent, alpha(ink, 0.56)) : accent
     readonly property color alert: colors.alert
-    readonly property SystemClock clock: SystemClock { precision: SystemClock.Minutes }
-    readonly property string time: Qt.formatTime(clock.date, "hh:mm")
-    readonly property string day: Qt.formatDate(clock.date, "ddd, MMM d")
+    property var calendar: Desktop.clockText()
+    readonly property SystemClock clock: SystemClock {
+        precision: SystemClock.Minutes
+        onDateChanged: style.calendar = Desktop.clockText()
+    }
+    readonly property string time: calendar.time
+    readonly property string day: calendar.day
     readonly property var links: Telemetry.interfaces.filter(link => !link.loopback && link.up)
     readonly property var connected: links.find(link => link.ipv4.length || link.ipv6.length)
 
@@ -81,6 +92,11 @@ QtObject {
     function reload() {
         preferences.sync();
         layout = preferences.value("layout", "vector");
+        fontFamily = preferences.value("fontFamily", "");
+        fixedFamily = preferences.value("fixedFamily", "");
+        fontPixels = preferences.value("fontPixels", 14);
+        fixedPixels = preferences.value("fixedPixels", 14);
+        calendar = Desktop.clockText();
     }
 
     function bytes(value) {

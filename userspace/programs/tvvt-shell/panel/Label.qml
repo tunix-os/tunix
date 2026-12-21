@@ -8,7 +8,7 @@ Text {
     maximumLineCount: 1
     verticalAlignment: Text.AlignVCenter
     font.family: Style.family
-    font.pixelSize: Style.compact ? 12 : 13
+    font.pixelSize: Math.max(8, Style.pixels - (Style.compact ? 2 : 1))
     font.weight: Font.Medium
     color: Style.ink
 }

@@ -251,8 +251,14 @@ an error; conversion overflow sets EOVERFLOW. Non-reentrant conversion functions
 share one result per thread. difftime avoids signed subtraction overflow and
 preserves small differences between large timestamps.
 
-Local time supports UTC defaults, numeric offsets and recurring POSIX DST rules
-in `TZ`. For example, `EST5EDT,M3.2.0,M11.1.0` selects the current US rule.
+Local time uses the first applicable selection below.
+
+| Environment | Selection |
+| --- | --- |
+| `TZ` unset | [System zone](fast-clock.md#date-and-time-settings) from `/etc/localtime`, or UTC if absent |
+| `TZ` empty | UTC |
+| Explicit `TZ` | Installed zone, numeric offset or POSIX rule such as `EST5EDT,M3.2.0,M11.1.0` |
+
 DST specifications with omitted dates use the same recurring rule. `mktime`
 honors `tm_isdst` for repeated wall times and normalizes gaps forwards when
 `tm_isdst` is negative. `tm_gmtoff` reports seconds east of UTC. The environment
@@ -266,8 +272,9 @@ Privileged exec images restrict file selection to the system database. Libc
 validates a private file snapshot, uses binary search for historic transitions
 and interprets the recurring footer for future dates.
 
-Repeated lookups of the
-cached file use userspace synchronization and require no filesystem access.
+Repeated lookups reuse the parsed file in userspace. With `TZ` unset, a
+thread doing local conversions checks the system link at most once per
+monotonic second. Call `tzset()` to check immediately.
 Copy `tm_zone` if retaining it across local conversions on the same thread.
 Leap-corrected files return `ENOTSUP`. Recovery images use UTC by default.
 `tzset`, `localtime`, `ctime` and `mktime` refresh `tzname`, `timezone` and

@@ -270,17 +270,21 @@ long image_read_at(File& file, Transfer& transfer, size_t bytes, uint64_t offset
     return long(done);
 }
 
-const Operations image_ops{.read = image_read,
-                           .write = nullptr,
-                           .ioctl = nullptr,
-                           .release =
-                               [](File& file) {
-                                   auto* image = static_cast<Image*>(file.context);
-                                   image->~Image();
-                                   memory::deallocate(image);
-                               },
-                           .read_at = image_read_at};
+constexpr Operations image_ops{.read = image_read,
+                               .write = nullptr,
+                               .ioctl = nullptr,
+                               .release =
+                                   [](File& file) {
+                                       auto* image = static_cast<Image*>(file.context);
+                                       image->~Image();
+                                       memory::deallocate(image);
+                                   },
+                               .read_at = image_read_at};
 
+// Only a kernel-prepared account session can create this non-transferable
+// descriptor. fexecve consumes the already checked bytes, never reopens a path.
+constexpr Operations launch_ops{
+    .read = nullptr, .write = nullptr, .ioctl = nullptr, .release = image_ops.release};
 const Operations regular_ops{.read = regular_read,
                              .write = nullptr,
                              .ioctl = nullptr,
@@ -888,10 +892,16 @@ long resolve(const Path& base, const char* name, Path& result,
     });
 }
 
+// The dynamic loader needs conventional SONAME links (libfoo.so.1 -> libfoo.so.1.2).
+// Only its source opens may follow a final, root-owned alias within the same
+// trusted directory. Interpreters, service paths and profile walks stay strict.
+enum class PathTrust { ordinary, strict, library };
+
 static long resolve_view_locked(const MountTopology* views, const Path& base, const char* name,
                                 Path& result, const security::Credentials* credentials,
                                 bool confined, bool follow_final, Path* missing_parent, char* leaf,
-                                bool secure, Walk* walk = nullptr) {
+                                PathTrust trust, Walk* walk = nullptr) {
+    const bool secure = trust != PathTrust::ordinary;
     // Never silently reinterpret attachment identity using global cover links.
     if (bool(base.view()) != bool(views))
         return -TU_ENOTSUP;
@@ -1056,13 +1066,34 @@ static long resolve_view_locked(const MountTopology* views, const Path& base, co
             child = Path(follow_mount(child.get()));
         }
         const auto type = child->node->mode & TU_S_IFMT;
-        if (secure && (!trusted(*child->node) || type == TU_S_IFLNK))
-            return -TU_EACCES;
+        if (secure) {
+            if (child->node->mount->filesystem->deferred)
+                return -TU_EACCES;
+            if (type == TU_S_IFLNK) {
+                if (trust != PathTrust::library || !follow_final || *name ||
+                    expansion.has_remainder())
+                    return -TU_EACCES;
+                // Symlinks have mode 0777. Their containing directory, already
+                // checked above, controls replacement of the link itself.
+                tunix_stat status;
+                stat(*child->node, status);
+                if (status.st_uid != 0)
+                    return -TU_EACCES;
+            } else if (!trusted(*child->node))
+                return -TU_EACCES;
+        }
         if (type == TU_S_IFLNK && (follow_final || *name || expansion.has_remainder())) {
             if (++links > 40)
                 return -TU_ELOOP;
             if (auto error = expansion.follow(*child->node, name))
                 return error;
+            if (secure) {
+                if (equal(name, ".") || equal(name, ".."))
+                    return -TU_EACCES;
+                for (auto* at = name; *at; ++at)
+                    if (*at == '/')
+                        return -TU_EACCES;
+            }
             if (*name == '/') {
                 if (confined)
                     return -TU_EPERM;
@@ -1088,14 +1119,15 @@ long resolve_locked(const Path& base, const char* name, Path& result,
                     Walk* walk) {
     return resolve_view_locked(space ? &namespace_topology_locked(*space) : nullptr, base, name,
                                result, credentials, confined, follow_final, missing_parent, leaf,
-                               secure, walk);
+                               secure ? PathTrust::strict : PathTrust::ordinary, walk);
 }
 
 long resolve_scoped_locked(const MountTopology& views, const Path& base, const char* name,
                            Path& result, const security::Credentials* credentials, bool confined,
                            bool follow_final, Path* missing_parent, char* leaf, bool secure) {
     return resolve_view_locked(&views, base, name, result, credentials, confined, follow_final,
-                               missing_parent, leaf, secure);
+                               missing_parent, leaf,
+                               secure ? PathTrust::strict : PathTrust::ordinary);
 }
 
 long resolve_scoped(const MountTopology& views, const Path& base, const char* name, Path& result,
@@ -1247,6 +1279,10 @@ long executable_image(const Path& entry, Image& output,
 
 long executable_image(const File& file, Image& output,
                       const security::Credentials* credentials) {
+    if (launch_executable(file)) {
+        output = *static_cast<const Image*>(file.context);
+        return 0;
+    }
     if (file.operations == &image_ops)
         return -TU_ENOTSUP; // This descriptor reads a snapshot, not the current inode bytes.
     if ((__atomic_load_n(&file.flags, __ATOMIC_ACQUIRE) & TU_O_ACCMODE) == TU_O_WRONLY)
@@ -1423,6 +1459,43 @@ long install_reference(Files& files, File& file, bool cloexec, uint64_t rights) 
     if (result < 0)
         put(&file);
     return result;
+}
+
+bool launch_executable(const File& file) {
+    return file.operations == &launch_ops;
+}
+
+bool account_stdio(const File& file) {
+    if (terminal_file(file))
+        return !terminal::pty::master(file);
+    if (file.operations == &null_ops || file.operations == &zero_ops)
+        return true;
+    if (!file.node || !file.entry || file.operations != file.node->operations)
+        return false;
+    const auto kind = file.node->mode & TU_S_IFMT;
+    return kind == TU_S_IFREG || kind == TU_S_IFIFO;
+}
+
+long install_launch_image(Files& files, const Path& entry, const Image& image, bool execute) {
+    auto* file = make<File>();
+    if (!file)
+        return -TU_ENOMEM;
+    auto* owned = make<Image>();
+    if (!owned) {
+        file->~File();
+        memory::deallocate(file);
+        return -TU_ENOMEM;
+    }
+    *owned = image;
+    file->node = entry->node;
+    file->entry = entry;
+    file->context = owned;
+    file->operations = execute ? &launch_ops : &image_ops;
+    const uint64_t rights = execute ? TU_RIGHT_EXEC : TU_RIGHT_READ | TU_RIGHT_STAT | TU_RIGHT_SEEK;
+    const long fd = install(files, file, false, rights);
+    if (fd < 0)
+        put(file);
+    return fd;
 }
 
 const Image* file_image(const File& file) {
@@ -1698,10 +1771,15 @@ long open(Files& files, const Path& base, const char* name, unsigned flags,
         char leaf[TU_NAME_MAX + 1];
         bool created = false;
         const bool exclusive = (flags & (TU_O_CREAT | TU_O_EXCL)) == (TU_O_CREAT | TU_O_EXCL);
-        auto error = resolve_locked(
-            base, name, node, credentials, confined, !exclusive && !(flags & TU_O_NOFOLLOW),
-            flags & TU_O_CREAT ? &parent : nullptr, leaf,
-            secure && (flags & (TU_O_IMAGE | TU_O_IMAGE_SOURCE)), space, &walk);
+        auto trust = PathTrust::ordinary;
+        if (secure && (flags & TU_O_IMAGE_SOURCE))
+            trust = PathTrust::library;
+        else if (secure && (flags & TU_O_IMAGE))
+            trust = PathTrust::strict;
+        auto error =
+            resolve_view_locked(space ? &namespace_topology_locked(*space) : nullptr, base, name,
+                                node, credentials, confined, !exclusive && !(flags & TU_O_NOFOLLOW),
+                                flags & TU_O_CREAT ? &parent : nullptr, leaf, trust, &walk);
         if (error) {
             if (error != -TU_ENOENT || !(flags & TU_O_CREAT) || !parent)
                 return error;

@@ -12,6 +12,9 @@ public:
     Client(const Client&) = delete;
     Client& operator=(const Client&) = delete;
     int connect(int scope, unsigned timeout_ms = 5000);
+    /** Open a fresh, connect-only scope for this foreground login. Works
+     * on SSH PTYs too, without accepting a broker named by the environment. */
+    int connect_login();
     /** A transport failure has an unknown outcome once send succeeds. Never
      * automatically reconnect/replay password edits, account creation or launch. */
     int call(tunix_user_request&, tunix_user_reply&, unsigned timeout_ms = 30000,

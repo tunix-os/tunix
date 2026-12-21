@@ -2,9 +2,12 @@
   "version": 1,
   "name": "qml6-module-tunix-system",
   "package_version": "1.0",
-  "package_revision": 6,
+  "package_revision": 7,
   "source": {"kind": "local", "path": "userspace/programs/tvvt-shell/system",
-    "files": [{"repo_path": "userspace/programs/appearance/theme.hpp", "path": "theme.hpp"}]},
+    "files": [
+      {"repo_path": "userspace/programs/appearance/theme.hpp", "path": "theme.hpp"},
+      {"repo_path": "include/tunix/internal/time_config.hpp", "path": "time_config.hpp"}
+    ]},
   "build_system": "cmake-ninja",
   "cxx": true,
   "qt_host_tools": "qt6-declarative",

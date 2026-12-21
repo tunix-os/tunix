@@ -1,3 +1,4 @@
+#include "account_launch.hpp"
 #include <kernel/disk_driver.hpp>
 #include <kernel/display_surface.hpp>
 #include <kernel/local_socket.hpp>
@@ -1138,122 +1139,6 @@ bool loader_self_test() {
 }
 #endif
 
-// Bounded argv/envp copying is independent of the old virtual addresses. The
-// replacement receives a SysV argc/argv/envp/auxv stack with 16-byte alignment.
-size_t string_bytes(const char* text) {
-    const char* end = text;
-    while (*end)
-        ++end;
-    return size_t(end - text) + 1;
-}
-
-struct Arguments {
-    explicit Arguments(size_t budget = TU_ARG_MAX) : limit(budget) {}
-    Arguments(const Arguments&) = delete;
-    Arguments& operator=(const Arguments&) = delete;
-
-    // Contiguous NUL-terminated strings, argv first. Pointer slots count against
-    // the same budget, so even an all-empty vector has bounded copy cost.
-    char local[256];
-    char* data = local;
-    const size_t limit;
-    size_t capacity = sizeof(local), used = 0;
-    unsigned argc = 0, envc = 0;
-
-    ~Arguments() {
-        if (data != local)
-            memory::deallocate(data);
-    }
-
-    long reserve(size_t end, size_t entries) {
-        if (end > limit || entries > (limit - end) / sizeof(uintptr_t))
-            return -TU_E2BIG;
-        if (end <= capacity)
-            return 0;
-        auto next = capacity * 2;
-        while (next < end)
-            next *= 2;
-        if (next > limit)
-            next = limit;
-        auto* buffer = static_cast<char*>(memory::allocate(next));
-        if (!buffer)
-            return -TU_ENOMEM;
-        __builtin_memcpy(buffer, data, used);
-        if (data != local)
-            memory::deallocate(data);
-        data = buffer;
-        capacity = next;
-        return 0;
-    }
-
-    long append_kernel(const char* word) {
-        const auto size = string_bytes(word);
-        if (size > TU_ARG_STR_MAX)
-            return -TU_E2BIG;
-        if (auto error = reserve(used + size, size_t(argc) + 1))
-            return error;
-        __builtin_memcpy(data + used, word, size);
-        used += size;
-        ++argc;
-        return 0;
-    }
-
-    long append_user(Space& space, uintptr_t address) {
-        const size_t entries = argc + envc + 1;
-        const size_t slots = entries * sizeof(uintptr_t);
-        if (slots >= limit - used)
-            return -TU_E2BIG;
-        const size_t room = limit - used - slots;
-        size_t left = room < TU_ARG_STR_MAX ? room : TU_ARG_STR_MAX;
-        const size_t start = used;
-        while (left) {
-            // Read within a single user page. Do not require a mapping beyond NUL.
-            size_t part = 4096 - (address & 4095);
-            // Short strings dominate argv; longer strings amortize the user
-            // copy across a page. Grow only after exhausting the current buffer.
-            if (used == start && part > 64)
-                part = 64;
-            if (used < capacity && part > capacity - used)
-                part = capacity - used;
-            if (part > left)
-                part = left;
-            if (auto error = reserve(used + part, entries))
-                return error;
-            if (!copy_from(space, data + used, address, part))
-                return -TU_EFAULT;
-            for (size_t i = 0; i < part; ++i)
-                if (!data[used++])
-                    return 0;
-            address += part;
-            left -= part;
-        }
-        return -TU_E2BIG;
-    }
-
-    // Replace argv[0] with interpreter, optional argument and script pathname.
-    // The untouched argument tail and all environment strings move together.
-    long script(const char* interpreter, const char* option, const char* path) {
-        const size_t discard = argc ? string_bytes(data) : 0;
-        const size_t prefix = string_bytes(interpreter) + string_bytes(path) +
-                              (option ? string_bytes(option) : 0);
-        const auto count = argc - (argc != 0) + 2 + (option != nullptr);
-        if (auto error = reserve(used - discard + prefix, count + envc))
-            return error;
-        __builtin_memmove(data + prefix, data + discard, used - discard);
-        used = used - discard + prefix;
-        argc = count;
-        char* out = data;
-        const char* words[]{interpreter, option, path};
-        for (auto* word : words)
-            if (word) {
-                const size_t length = string_bytes(word);
-                __builtin_memcpy(out, word, length);
-                out += length;
-            }
-        return 0;
-    }
-};
-
 uint32_t observe_arguments(char (&out)[TU_PROCESS_INFO_ARGS], const Arguments& args) {
     __builtin_memset(out, 0, sizeof(out));
     unsigned used = 0;
@@ -1274,34 +1159,10 @@ uint32_t observe_arguments(char (&out)[TU_PROCESS_INFO_ARGS], const Arguments& a
     return TU_PROCESS_ARGS_VALID;
 }
 
-long arguments(Space& space, uintptr_t argv, uintptr_t envp, Arguments& result) {
-    for (unsigned kind = 0; kind < 2; ++kind) {
-        auto vector = kind ? envp : argv;
-        for (; vector; vector += sizeof(uintptr_t)) {
-            uintptr_t address;
-            if (!copy_from(space, &address, vector, sizeof(address)))
-                return -TU_EFAULT;
-            if (!address)
-                break;
-            if (auto error = result.append_user(space, address))
-                return error;
-            if (kind)
-                ++result.envc;
-            else
-                ++result.argc;
-        }
-        // Preserve separation from envp even for callers passing an empty argv.
-        if (!kind && !result.argc)
-            if (auto error = result.append_kernel(""))
-                return error;
-    }
-    return 0;
-}
-
 long resolve_scripts(Process& p, const security::Credentials& authority, const char* name,
-                     Image& image, Arguments& args) {
-    // Resolve every interpreter with the original caller's pathname authority.
-    // Only the final ELF participates in the credential transition.
+                     Image& image, Arguments& args, AccountLaunch* launch = nullptr) {
+    // Account switches open scripts through read-only image descriptors.
+    // Ordinary exec retains the caller's interpreter and pathname semantics.
     char script_name[256]{};
     for (unsigned depth = 0;; ++depth) {
         char line[257];
@@ -1338,9 +1199,27 @@ long resolve_scripts(Process& p, const security::Credentials& authority, const c
                 ++option;
         }
         const char* script = depth ? script_name : name;
+        char alias[32];
+        if (launch) {
+            if (*interpreter != '/')
+                return -TU_EACCES;
+            if (auto error = launch->script(image, alias))
+                return error;
+            script = alias;
+        }
         if (auto error = args.script(interpreter, *option ? option : nullptr, script))
             return error;
         __builtin_memcpy(script_name, interpreter, string_bytes(interpreter));
+        if (launch) {
+            if (auto error = vfs::resolve(launch->cwd, script_name, launch->entry, &authority,
+                                          false, true, p.filesystem->mounts))
+                return error;
+            if (auto error = vfs::executable_image(launch->entry, image, &authority))
+                return error;
+            if (image.metadata().nosuid || (image.metadata().mode & 06000))
+                return -TU_EPERM;
+            continue;
+        }
         if (auto error = vfs::image(current_directory(p), script_name, image, &authority, false,
                                     p.filesystem->mounts))
             return error;
@@ -1502,6 +1381,7 @@ void reap_task(Task& task) {
     set_directory(p, {});
     if (!p.image_lock.lock())
         debug::panic("process-info", "retirement image lock");
+    discard_launch(p);
     auto* retired_space = p.space;
     p.space = nullptr;
     p.image_lock.unlock();
@@ -2237,7 +2117,7 @@ long capability_profile_control(x86::InterruptFrame& frame, unsigned operation, 
         auto* generation = cap_profile::lookup(name);
         if (!generation)
             return -TU_ENOENT;
-        const auto result = execute_image(frame, 0, 0, 0, false, generation);
+        const auto result = execute_image(frame, 0, 0, 0, ExecSource::profile, generation);
         cap_profile::release(generation);
         return result;
     }
@@ -2263,12 +2143,20 @@ long capability_profile_control(x86::InterruptFrame& frame, unsigned operation, 
 }
 
 long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, uintptr_t envp,
-                   bool from_fd, cap_profile::Generation* generation) {
+                   ExecSource source, cap_profile::Generation* generation) {
+    if ((source == ExecSource::profile) != bool(generation))
+        return -TU_EINVAL;
+    const bool from_fd = source == ExecSource::descriptor;
+    const bool account = source == ExecSource::account;
     auto& task = *current_task();
     auto& p = *task.process;
     ImageGuard image_guard(p);
     if (!image_guard)
         return -TU_EAGAIN;
+    LaunchAttempt attempt(p, account);
+    auto* launch = attempt.launch;
+    if (account && !launch)
+        return -TU_EPERM;
     const bool confined = capability_mode(p);
     if (confined && !from_fd)
         return -TU_EPERM;
@@ -2289,10 +2177,17 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         return -TU_EPERM;
     char name[TU_PATH_MAX] = "fd-exec";
     Image image;
-    if (from_fd) {
+    bool pinned = false;
+    if (launch) {
+        if (auto error = launch->prepare_exec(p))
+            return error;
+        __builtin_memcpy(name, launch->path, sizeof(name));
+        image = launch->image;
+    } else if (from_fd) {
         vfs::File* file;
         if (auto error = vfs::get(*p.files, int32_t(path), TU_RIGHT_EXEC, file))
             return error;
+        pinned = vfs::launch_executable(*file);
         const auto error = vfs::executable_image(*file, image, &authority);
         vfs::put(file);
         if (error)
@@ -2307,7 +2202,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
             return error;
     }
     const auto limit = main_stack_limit(*p.space);
-    Arguments args(tunix_exec_arguments_limit(limit));
+    Arguments input(tunix_exec_arguments_limit(limit));
+    auto& args = launch ? launch->args : input;
     if (generation) {
         if (image.metadata().nosuid)
             return -TU_EPERM;
@@ -2322,18 +2218,29 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
                 return error;
             word += string_bytes(word);
         }
-    } else if (auto error = arguments(*p.space, argv, envp, args))
-        return error;
+    } else if (!launch) {
+        if (auto error = arguments(*p.space, argv, envp, args))
+            return error;
+    }
 
     if (!from_fd && !generation)
-        if (auto error = resolve_scripts(p, authority, name, image, args))
+        if (auto error =
+                resolve_scripts(p, launch ? launch->target : authority, name, image, args, launch))
+            return error;
+    if (launch && (launch->peer.flags & TU_ACCOUNT_PTY))
+        if (auto error = launch->monitor(image))
             return error;
     security::ExecIdentity identity;
     if (auto error =
             security::exec_identity(authority, image.metadata(), p.no_new_privileges || confined,
                                     identity))
         return error;
-    if (generation) {
+    if (pinned)
+        identity.secure = true;
+    if (launch) {
+        identity.credentials = launch->target;
+        identity.secure = true;
+    } else if (generation) {
         identity.credentials = {};
         const auto uid = generation->spec.run_uid, gid = generation->spec.run_gid;
         identity.credentials.user = {uid, uid, uid};
@@ -2357,7 +2264,10 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     Files* replacement_files = nullptr;
     // An exec must unshare CLONE_FILES before close-on-exec, otherwise it
     // would close descriptors belonging to a separate process sharing the table.
-    if (identity.secure || __atomic_load_n(&p.files->references, __ATOMIC_ACQUIRE) > 1) {
+    if (launch) {
+        replacement_files = launch->files;
+        launch->files = nullptr;
+    } else if (identity.secure || __atomic_load_n(&p.files->references, __ATOMIC_ACQUIRE) > 1) {
         auto* files = vfs::copy_files(*p.files);
         if (!files) {
             release_space(*space);
@@ -2417,6 +2327,16 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
         release_space(*space);
         return -TU_EPERM;
     }
+    if (launch && !launch->current(p)) {
+        release_files(replacement_files);
+        release_space(*space);
+        return -TU_ESTALE;
+    }
+    discard_launch(p);
+    if (launch) {
+        set_directory(p, launch->cwd);
+        exchange_creation_mask(p, 0022);
+    }
     if (monitor) {
         p.space->remote_session = nullptr;
         space->remote_session = handoff;
@@ -2469,6 +2389,8 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     {
         LockedIrq guard(p.authority_lock);
         p.credentials = identity.credentials;
+        if (launch)
+            p.capabilities = 0;
         p.secure_exec = identity.secure;
     }
     p.space = space;

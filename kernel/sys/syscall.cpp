@@ -152,6 +152,8 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_LOGIN_CONTROL:
         if (c || d || e || frame.r9)
             return -TU_EINVAL;
+        if (a >= TU_LOGIN_USERS)
+            return account_control(frame, a, b);
         return login_control(a, b);
     case TU_CLOCK_REFERENCE:
         if (c || d || e || frame.r9)
@@ -438,7 +440,7 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_EXECVE:
         return execute_image(frame, a, b, c);
     case TU_FEXECVE:
-        return execute_image(frame, a, b, c, true);
+        return execute_image(frame, a, b, c, ExecSource::descriptor);
     case TU_GETPGRP:
         return __atomic_load_n(&p.group, __ATOMIC_ACQUIRE);
     case TU_GETSID:
@@ -510,7 +512,11 @@ long dispatch(x86::InterruptFrame& frame) {
     case TU_CLOCK_SETTIME: {
         if (a != TU_CLOCK_REALTIME)
             return -TU_EINVAL;
-        if (!may_administer_machine(p))
+        // The current signed account provider may apply a reviewed clock
+        // edit. It does not inherit the other machine administration powers.
+        if (!may_administer_machine(p) &&
+            (active_service_role(p) != service_image::Role::users || capability_mode(p) ||
+             p.incarnation != ipc::account_incarnation()))
             return -TU_EPERM;
         tunix_timespec time{};
         if (!copy_from(*p.space, &time, b, sizeof(time)))

@@ -70,5 +70,13 @@ def exercise(qmp, serial, ipv4, ipv6):
         command(f'sntp -4 -p {ipv4}', '2040-01-01T00:00:00.')
         assert 1 in queries, 'default pool name did not traverse DNS'
     command('ip dns clear', None)
-    command(f'sntp -4 -sq -p {ipv4} 10.0.2.2 && echo ntp-step-ok', '\nntp-step-ok\r\n')
-    print('PASS: native SNTP default DNS, IPv4/IPv6, response validation and realtime step')
+    # A runit start supplies no host. Verify that the stored preference
+    # actually selects the server, independent of DNS and command-line mode.
+    command("printf 'format=12\\nserver=10.0.2.2\\n' >/etc/time.conf", None)
+    command(f'sntp -4 -sq -p {ipv4} && echo ntp-step-ok', '\nntp-step-ok\r\n')
+    command("echo server=bad..name >/etc/time.conf", None)
+    command(f'sntp -4 -p {ipv4} || echo rejected-config', '\nrejected-config\r\n')
+    command(f'sntp -4 -p {ipv4} 10.0.2.2', '2040-01-01T00:00:00.')
+    command('rm /etc/time.conf', None)
+    print('PASS: native SNTP default DNS, saved and explicit servers, IPv4/IPv6, '
+          'response validation and realtime step')

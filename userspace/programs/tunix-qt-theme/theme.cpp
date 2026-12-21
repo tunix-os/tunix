@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileSystemWatcher>
 #include <QSet>
@@ -29,6 +30,17 @@ class TunixTheme final : public QObject, public QPlatformTheme {
     QFileSystemWatcher* watcher_ = nullptr;
     QTimer refresh_;
 
+    // Qt refreshes its default font on ThemeChange, but existing widgets
+    // resolve inherited fonts on ApplicationFontChange. Deliver in order on
+    // the GUI thread. Calling setFont here would pin an application override.
+    static void publish(bool fontsChanged) {
+        QWindowSystemInterface::handleThemeChange<QWindowSystemInterface::SynchronousDelivery>();
+        if (fontsChanged) {
+            QEvent change(QEvent::ApplicationFontChange);
+            QCoreApplication::sendEvent(QCoreApplication::instance(), &change);
+        }
+    }
+
     void read() {
         const auto settings = appearance_get_themes();
         QSettings panel(panel_, QSettings::IniFormat);
@@ -40,11 +52,17 @@ class TunixTheme final : public QObject, public QPlatformTheme {
         const QString cursor = *settings.cursor_theme
                                    ? QString::fromUtf8(settings.cursor_theme)
                                    : qEnvironmentVariable("XCURSOR_THEME", "Vimix-cursors");
+        const auto ui = desktopFont(layout, false, panel.value("fontFamily").toString(),
+                                    panel.value("fontPixels").toInt());
+        const auto fixed = desktopFont(layout, true, panel.value("fixedFamily").toString(),
+                                       panel.value("fixedPixels").toInt());
         if (iconTheme_ == icons && cursorTheme_ == cursor && layout_ == layout &&
-            accent_ == accent && reduced_ == bool(settings.reduced_motion))
+            accent_ == accent && reduced_ == bool(settings.reduced_motion) &&
+            ui_ == ui && fixed_ == fixed)
             return;
 
         const bool changedIcons = icons != iconTheme_;
+        const bool changedFonts = ui_ != ui || fixed_ != fixed;
         iconTheme_ = icons;
         cursorTheme_ = cursor;
         if (watcher_ && changedIcons)
@@ -53,10 +71,10 @@ class TunixTheme final : public QObject, public QPlatformTheme {
         accent_ = accent;
         reduced_ = settings.reduced_motion;
         palette_ = desktopPalette(layout, accent);
-        ui_ = desktopFont(layout);
-        fixed_ = desktopFont(layout, true);
+        ui_ = ui;
+        fixed_ = fixed;
         if (watcher_)
-            QWindowSystemInterface::handleThemeChange();
+            publish(changedFonts);
     }
 
     void watch() {
@@ -98,7 +116,7 @@ public:
             watch();
             // A QFont created during platform initialization can cache the
             // font database fallback before Qt publishes this theme.
-            QWindowSystemInterface::handleThemeChange();
+            publish(true);
         });
     }
 

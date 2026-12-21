@@ -13,8 +13,8 @@
 /** Immutable accepted-endpoint snapshot; never a transferable authority token. */
 struct tunix_service_peer {
     uint32_t role, flags; ///< Authenticated role and delegation flag, or both zero.
-    uint64_t incarnation; ///< Connecting service incarnation, not a reusable PID.
-    uint64_t image;       ///< Image epoch captured while exec is excluded.
+    uint64_t incarnation; ///< Connecting process, including ordinary account clients.
+    uint64_t image;       ///< Exec epoch. Neither this nor incarnation grants a role.
     uint64_t provider;    ///< Exact provider incarnation this connection targets.
 };
 

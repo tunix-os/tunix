@@ -70,20 +70,37 @@ the demo disk.
 ## Appearance
 
 Open **TVVT Settings** from the dashboard, launcher or terminal
-(`tvvt-settings`). The old command `tunix-appearance` still works. **Apply** saves the account's preferences and refreshes
-the current desktop. A change of panel takes effect on the next login.
-A font size change resizes the terminal grid and notifies the foreground job
-through its existing PTY. Reducing the scrollback budget evicts the oldest rows.
+(`tvvt-settings`). The old command `tunix-appearance` still works.
+Use **Ctrl+Page Up** or **Ctrl+Page Down** to cycle through the pages.
+**Apply** saves personal preferences and refreshes the desktop.
+**Date & Time** has its own administrator approval and Apply button.
 
 | Page | Controls |
 | --- | --- |
-| Appearance | Choose the icon and pointer sets. Choose Vector, Orbit or Bloom, the lock screen and a panel for the next login. Change the Waybar and title-bar palettes, accent, frame, shadows and reduced motion in the current session. |
-| Terminal | Show or hide the Big Terminal. Set the font, pixel size, colors, bold style, antialiasing, cursor and blinking. The scrollback budget is in MiB. Zero disables scrollback. |
+| Appearance | Choose the shell layout, lock screen, panel, icons, pointer, fonts, accent, frame and motion preferences. |
+| Big Terminal | Show or hide the terminal. Set its typeface, pixel size, colors, bold style, antialiasing, cursor and blinking. Zero MiB disables scrollback. |
 | Launcher | Enable [search providers](launcher.md), remember launches or clear history. |
 | Shortcuts | Change [desktop and terminal bindings](tvvt-controls.md#personal-bindings). |
 | Sharing | Open **Review shares** to inspect and revoke capture grants. Only the compositor handles the decision. |
+| Date & Time | [Change the system time zone, clock, 12/24-hour display and network time](fast-clock.md#date-and-time-settings). |
 
-Use **Ctrl+Page Up** or **Ctrl+Page Down** to cycle through the pages.
+### Fonts
+
+**Appearance → Fonts** previews the installed scalable text families
+reported by Fontconfig. Reopen Settings after installing a font.
+The demo includes DejaVu Sans, Serif and Sans Mono alongside Inter and Fira Code.
+
+| Control | Where it applies |
+| --- | --- |
+| UI font | Qt, GTK 3 and the Quickshell panel. **Follow shell** uses Fira Code in Vector and Inter in Orbit and Bloom. Applications can override this choice. |
+| Monospace | Qt's fixed-width default, independent of the UI family and size. |
+| Big Terminal → Typeface | An installed fixed-width face or a custom font file. The terminal opens the first face in the file with FreeType. |
+
+The UI and monospace sizes range from 8 to 32 logical pixels. The terminal manages its own
+cell size. Changing it resizes the grid and signals the foreground job
+through its PTY. Reducing the scrollback budget evicts the oldest rows.
+
+### Frames and themes
 
 | Frame style | Appearance |
 | --- | --- |

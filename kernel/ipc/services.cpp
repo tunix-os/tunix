@@ -735,6 +735,41 @@ long service_listen(int descriptor, uintptr_t address, unsigned type, unsigned b
     return installed == -TU_EFAULT || installed >= 0 ? publish.result : installed;
 }
 
+long install_account_directory(vfs::Files& files, bool cloexec) {
+    vfs::File* file;
+    if (auto error = make_directory(directory_operations, file))
+        return error;
+    auto& directory = *static_cast<Directory*>(file->context);
+    {
+        LockedIrq guard(account_lock);
+        if (account_scope) {
+            vfs::retain_file(*account_scope);
+            directory.current = account_scope;
+        }
+    }
+    const auto fd = directory.current
+                        ? vfs::install_reference(files, *file, cloexec, TU_RIGHT_LOOKUP)
+                        : -TU_ECONNREFUSED;
+    vfs::put(file);
+    return fd;
+}
+
+long retain_storage_directory(vfs::Files& files, int source) {
+    vfs::File* file;
+    auto& caller = *user::current_task()->process;
+    if (auto error = vfs::get(*caller.files, source, TU_RIGHT_LOOKUP, file))
+        return error;
+    long result = -TU_EPERM;
+    if (file->operations == &directory_operations) {
+        auto* scope = current_scope(*static_cast<Directory*>(file->context));
+        if (static_cast<Scope*>(scope->context)->role == service_image::Role::storage)
+            result = vfs::install_reference(files, *file, false, TU_RIGHT_LOOKUP);
+        vfs::put(scope);
+    }
+    vfs::put(file);
+    return result;
+}
+
 uint64_t account_incarnation() {
     LockedIrq guard(account_lock);
     return account_scope ? static_cast<Scope*>(account_scope->context)->incarnation : 0;
@@ -875,7 +910,16 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
             break;
         set_peer(*endpoints[0], listener->identity);
         set_login_peer(*endpoints[0], listener->login);
-        if (delegated.flags || listener->scope->role == service_image::Role::storage) {
+        const bool ordinary_account =
+            !delegated.flags && listener->scope->role == service_image::Role::users;
+        if (ordinary_account) {
+            // Discovery can cross fork. An authenticated conversation cannot.
+            // The server also checks these stamps at launch admission.
+            delegated.incarnation = process.incarnation;
+            delegated.image = __atomic_load_n(&process.image_epoch, __ATOMIC_ACQUIRE);
+        }
+        if (ordinary_account || delegated.flags ||
+            listener->scope->role == service_image::Role::storage) {
             // Keep the accepted transport private. Storage snapshots these
             // immutable identities into a transferable leaf proof for user-srv;
             // the endpoint itself never enters the account-service FD graph.
@@ -888,7 +932,7 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
                     delegated.image = process.image_epoch;
             }
             set_service_peer(*endpoints[1], delegated, display_grant);
-            if (delegated.flags)
+            if (ordinary_account || delegated.flags)
                 bind_service_transport(*endpoints[0]);
             if (delegated.flags == TUNIX_SERVICE_PEER_RENDER)
                 bind_display_transport(*endpoints[0], process, sizeof(tunix_render_completion));
@@ -901,8 +945,8 @@ long service_connect(int descriptor, uintptr_t address, unsigned flags) {
                     break;
                 }
             }
-            if (delegated.flags & TUNIX_SERVICE_PEER_REMOTE_AUTH)
-                bind_profile_transport(*endpoints[0], delegated.incarnation, delegated.image);
+            if (ordinary_account || (delegated.flags & TUNIX_SERVICE_PEER_REMOTE_AUTH))
+                bind_image_transport(*endpoints[0], delegated);
         }
         if (listener->scope->publisher) {
             bind_service_transport(*endpoints[1]);

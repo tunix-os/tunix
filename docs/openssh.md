@@ -81,6 +81,10 @@ on the server.
 The packaged server accepts passwords and public keys for nonroot accounts with a
 current, nonempty password. Create one with `useradd -m NAME` and `passwd NAME`.
 
+For [`su` or `sudo`](account-exec.md), request a PTY with `ssh -t`. Each SSH
+terminal starts with a cold sudo timestamp, including after public-key login.
+The account service checks the logged-in user independently of the SSH monitor.
+
 ### Who authorizes a login?
 
 | Participant | Responsibility |

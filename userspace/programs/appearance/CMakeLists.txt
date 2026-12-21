@@ -24,6 +24,9 @@ set(data "${CMAKE_SYSROOT}/usr/share")
 client_binding(shell "${data}/tunix-wayland/tvvt-shell-v1.xml")
 client_binding(appearance "${data}/tunix-wayland/tunix-appearance-v1.xml")
 find_package(Freetype REQUIRED)
-add_executable(tunix-appearance appearance.cpp session.c shell.h shell.c appearance.h appearance.c)
+find_package(Fontconfig REQUIRED)
+add_executable(tunix-appearance appearance.cpp fonts.cpp admin_grant.cpp time_page.cpp session.c
+    shell.h shell.c appearance.h appearance.c)
 target_include_directories(tunix-appearance PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
-target_link_libraries(tunix-appearance PRIVATE xkbcommon Qt6::Widgets wayland-client Freetype::Freetype)
+target_link_libraries(tunix-appearance PRIVATE xkbcommon Qt6::Widgets wayland-client
+    Freetype::Freetype Fontconfig::Fontconfig)

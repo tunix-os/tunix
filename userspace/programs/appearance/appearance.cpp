@@ -4,6 +4,8 @@
 #include "widgettheme.hpp"
 #include "shortcuts.hpp"
 #include "launcher_preferences.hpp"
+#include "fonts.hpp"
+#include "time_page.hpp"
 
 extern "C" bool notify_session(struct wl_display*, bool);
 extern "C" bool usable_font(const char*, unsigned, int, int);
@@ -60,6 +62,7 @@ class Settings : public QWidget {
         bold{"Draw &bold glyphs"}, bright{"Show bold text &in bright colors"},
         blink{"Blink cursor"};
     Color accent, fg, bg;
+    FontChoices typefaces;
     QLineEdit fontPath, hex;
     QSpinBox pixels, history;
     QLabel status, preview;
@@ -85,7 +88,8 @@ class Settings : public QWidget {
         scroll->setFrameShape(QFrame::NoFrame);
         scroll->setWidget(content);
         static const QStringList symbols{"preferences-desktop-theme", "utilities-terminal",
-                                         "system-search", "input-keyboard", "video-display"};
+                                         "system-search", "input-keyboard", "video-display",
+                                         "preferences-system-time"};
         auto symbol = QIcon::fromTheme(symbols.at(tabs.count()),
                                        style()->standardIcon(QStyle::SP_ComputerIcon));
         auto* item = new QListWidgetItem(symbol, name, &sidebar);
@@ -120,15 +124,17 @@ class Settings : public QWidget {
                 "QLabel#heading {font-weight:600; font-size:21px; padding:14px 20px; border-bottom:1px solid %1;}"
                 "QStackedWidget {border:none;}"
                 "QPushButton, QLineEdit, QSpinBox, QComboBox {min-height: 26px;} "
-                "QPushButton:default {background: %4; color: %5; border: none; border-radius: 4px;} "
-                "QPushButton:default:pressed {background: %3; color: %6;}")
+                "QPushButton:default:enabled {background: %4; color: %5; border: none; border-radius: 4px;} "
+                "QPushButton:default:enabled:pressed {background: %3; color: %6;}")
                 .arg(color("line").name(), color("canvas").name(), color("raised").name(),
                      accent.value.name(), contrast, color("ink").name()));
-        QApplication::setFont(desktopFont(name));
+        typefaces.preview(name);
+        QApplication::setFont(typefaces.interfaceFont(name));
+        sidebar.setFixedWidth(sidebar.fontMetrics().horizontalAdvance("Big Terminal") + 90);
     }
 
     void updatePreview() {
-        QFont font("Fira Code");
+        QFont font = typefaces.terminalFont();
         font.setPixelSize(qMin(32, pixels.value()));
         preview.setFont(font);
         preview.setStyleSheet(QString("padding: 12px; background: %1; color: %2")
@@ -193,6 +199,7 @@ class Settings : public QWidget {
             box.setCurrentIndex(qMax(0, box.findData(id)));
         };
         select(layoutChoice, defaults ? "vector" : shell.value("layout", "vector").toString());
+        typefaces.load(shell, defaults);
         select(lock, defaults ? "night" : shell.value("greeter", "night").toString());
         select(icons, defaults ? "" : shell.value("iconTheme").toString());
         select(pointer, QString::fromUtf8(a.cursor_theme));
@@ -217,6 +224,7 @@ class Settings : public QWidget {
         cursor.setCurrentIndex(t.cursor);
         blink.setChecked(t.blink);
         fontPath.setText(QString::fromUtf8(t.font));
+        typefaces.selectFile(fontPath.text());
         pixels.setValue(t.pixels);
         brightColor = t.colors[15];
         fg.set(QColor::fromRgb(t.colors[7]));
@@ -228,6 +236,12 @@ class Settings : public QWidget {
         updatePreview();
     }
 
+    void setTerminalFont(const QString& path) {
+        fontPath.setText(path);
+        typefaces.selectFile(path);
+        updatePreview();
+    }
+
     void apply() {
         if (hex.text().toLower() != accent.value.name()) {
             status.setText("Enter a color in #RRGGBB form.");
@@ -235,7 +249,7 @@ class Settings : public QWidget {
         }
         const auto path = fontPath.text().toUtf8();
         auto area = screen()->availableSize();
-        if (path.contains('\0') ||
+        if (path.contains('\0') || !QFileInfo(fontPath.text()).isFile() ||
             !usable_font(path.constData(), pixels.value(), area.width(), area.height())) {
             tabs.setCurrentIndex(1);
             fontPath.setFocus();
@@ -294,12 +308,14 @@ class Settings : public QWidget {
         shell.setValue("greeter", lock.currentData());
         shell.setValue("iconTheme", icons.currentData());
         shell.setValue("cursorTheme", pointer.currentData());
+        typefaces.save(shell);
         // Export plain RGB roles for GTK without loading Qt in GTK processes.
         const auto colors = shellColors(layoutChoice.currentData().toString());
         for (auto it = colors.cbegin(); it != colors.cend(); ++it)
             shell.setValue("Palette/" + it.key(), it.value().value<QColor>().name().mid(1));
         shell.sync();
         const bool savedLauncher = saveLauncher();
+        updateTheme();
         const auto panel = login.currentData().toString();
         bool ok = true;
         if (panel != savedPanel) {
@@ -376,8 +392,7 @@ public:
                {"Follow shell", "Papirus", "Papirus Dark", "Adwaita"});
         choice(desktop, "M&ouse pointer", pointer, {"Vimix-cursors", "Vimix-white-cursors"},
                {"Vimix Dark", "Vimix Light"});
-        // Add installed icon
-        // trees and Xcursor themes without exposing hicolor as a style.
+        // Discover icon and Xcursor themes without exposing hicolor as a style.
         QStringList roots{QDir::homePath() + "/.icons"};
         for (const auto& path :
              QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
@@ -398,6 +413,8 @@ public:
                 }
             }
         }
+        section(desktop, "Fonts");
+        typefaces.populate(desktop);
         section(desktop, "Windows and effects");
         choice(desktop, "&Frame style", frame, {"classic", "trace", "vector"});
         QStringList themes = {"default", "midnight", "light", "forest"};
@@ -414,6 +431,17 @@ public:
         choice(desktop, "Panel at &login", login, panels);
 
         auto* terminal = page("Big Terminal");
+        terminal->addRow("Typefa&ce", &typefaces.terminal);
+        connect(&typefaces.terminal, &QComboBox::activated, this, [this](int index) {
+            // Home and the arrow keys also activate entries. Keep keyboard
+            // focus in the list when traversing the Custom file entry.
+            if (index > 0)
+                setTerminalFont(typefaces.terminal.currentData().toString());
+        });
+        connect(&fontPath, &QLineEdit::editingFinished, this, [this] {
+            typefaces.selectFile(fontPath.text());
+            updatePreview();
+        });
         auto* fonts = new QHBoxLayout;
         fonts->addWidget(&fontPath);
         auto* browse = new QPushButton("Browse…");
@@ -423,7 +451,7 @@ public:
                                                      "Fonts (*.ttf *.otf *.ttc)", nullptr,
                                                      QFileDialog::DontUseNativeDialog);
             if (!path.isEmpty())
-                fontPath.setText(path);
+                setTerminalFont(path);
         });
         terminal->addRow("Font file", fonts);
         pixels.setRange(4, USHRT_MAX);
@@ -451,8 +479,16 @@ public:
             if (!notify(true))
                 status.setText("Sharing review unavailable.");
         });
-        auto* actions = new QHBoxLayout;
-        main->addLayout(actions);
+        auto* system = page("Date & Time");
+        system->addRow(new TimePage([] { notify(); }));
+        // Applying machine settings must never save unrelated personal edits.
+        auto* personal = new QWidget(this);
+        auto* actions = new QHBoxLayout(personal);
+        actions->setContentsMargins(0, 0, 0, 0);
+        main->addWidget(personal);
+        connect(&tabs, &QStackedWidget::currentChanged, personal, [personal, index = tabs.count() - 1](int i) {
+            personal->setVisible(i != index);
+        });
         auto* reset = new QPushButton("Defaults");
         auto* save = new QPushButton("&Apply");
         save->setDefault(true);
@@ -497,10 +533,10 @@ int main(int argc, char** argv) {
     Settings window;
     const auto args = app.arguments();
     if (args.size() != 1) {
-        const QStringList pages{"desktop", "terminal", "launcher", "shortcuts", "sharing"};
+        const QStringList pages{"desktop", "terminal", "launcher", "shortcuts", "sharing", "datetime"};
         const int page = pages.indexOf(args.value(2));
         if (args.size() != 3 || args[1] != "--page" || page < 0) {
-            fputs("usage: tvvt-settings [--page desktop|terminal|launcher|shortcuts|sharing]\n",
+            fputs("usage: tvvt-settings [--page desktop|terminal|launcher|shortcuts|sharing|datetime]\n",
                   stderr);
             return 1;
         }

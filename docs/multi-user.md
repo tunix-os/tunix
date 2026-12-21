@@ -28,23 +28,23 @@ heap into another process; login uses a separate clean worker.
 | Signed service role/device grants | Kernel launch policy; account identity cannot acquire them |
 | Login ID | One-time kernel assignment by a root, single-task controlling-session leader; inherited across fork/exec and retained across setuid |
 | Account/password authorization | user-srv's private canonical snapshot and current revision |
-| IPC peer stamp | Kernel connection-time PID/incarnation, credentials, login and TTY snapshot; retained descriptor authority, not continuous credential attestation |
+| IPC peer stamp | Kernel snapshot of the connecting process, credentials, login and TTY. Account switches also check the live process image and foreground job. |
 | Session roster | Observation keyed by exact login/process incarnation; never a bearer authentication token |
 
-This audit reuses existing mechanisms rather than introducing another capability
-or namespace system. Root login workers close their authenticated conversation
-before dropping privileges and execing a shell. The inherited connect-only
-account directory allows discovery; each connection is authorized independently.
-Other service operating descriptors and inherited device ceilings are removed.
+Root login workers close their authenticated conversation before dropping
+privileges and execing a shell. The shell inherits a connect-only account
+directory. Each ordinary account connection belongs to the process image
+that opened it. A child or replacement image must reconnect. Login removes
+other service operating descriptors and inherited device ceilings.
 
 One writer gate serializes canonical replacements and final admissions. Readers
 briefly lock the published account state to pin an immutable revision, then
 release the lock before hashing. Editors copy a private candidate and recheck
-its base revision at commit. The last reader wipes a retired revision. `/etc/tunix-users/accounts` is the authoritative root-only
-store; `/etc/passwd`, `/etc/group` and `/etc/shadow` are projections.
+its base revision at commit. The last reader wipes a retired revision.
 
-Canonical
-replacement precedes projection. A failure after that publication reports a
+The service commits the root-only store at `/etc/tunix-users/accounts` before
+updating `/etc/passwd`, `/etc/group` and `/etc/shadow` from it.
+A failure after that publication reports a
 possibly committed/degraded result; clients must not blindly replay it. Restart
 repairs projections from the canonical store. Initial import preserves existing
 IDs, locked hashes and shadow aging. Once canonical data exists, offline edits to
@@ -119,6 +119,7 @@ refuse startup. Restart applies changes; existing logged-in shells keep running.
 | `rate_window_ms` | 10000 | 1000–60000 |
 | `denied_delay_ms` | 1000 | 100–5000 |
 | `conversation_timeout_ms` | 60000 | 10000–300000 |
+| `sudo_timeout_ms` | 300000 | 0–4294967295. Zero disables reuse. |
 
 Conversations allocate as clients connect. Workers dequeue jobs in publication
 order, and delayed replies remain with the dispatcher. A disconnect cancels
@@ -213,6 +214,7 @@ process retains its numeric credentials.
 | `useradd -r -g spool printd` | Uses an existing primary group. Fixed package accounts require their matching reserved group. |
 | `usermod`, `userdel`, `groupmod`, `groupdel`, `userctl member` | Edit accounts or membership. Renaming and deletion leave home directories in place. |
 | `who`, `users` | Read the live roster. Full-userland `id`, `groups` and `whoami` use the public libc database. |
+| [`su` and `sudo`](account-exec.md) | Switch to another account's shell or run an administrative command in the foreground login. |
 
 [tunix/user_service.h](../include/tunix/user_service.h) defines the versioned copied
 control protocol. Clients inherit `TUNIX_USER_FD`, a connect-only directory, and
@@ -230,13 +232,27 @@ Console login installs the exact session vector through `setgroups`. For SSH,
 the signed provider submits the complete vector to the kernel's one-use
 session handoff.
 
-Native policy already separates login/su target authentication from sudo invoker
-authentication and admin authorization. **Privileged su/sudo execution and their
-frontends are subsequent work**, as approved in the Wave 6.5 plan: an unprivileged
-client must not elevate from a success boolean. That work needs exact checked
-executable/argv/environment/namespace admission and terminal child lifecycle.
-Full PAM/module ABI, sudoers grammar and directory accounts remain future
-compatibility work in the same service, not parallel policy engines.
+For [local account execution](account-exec.md), `user-srv` approves one
+kernel-prepared exec. The terminal's sudo timestamp is independent of the
+authorization for account edits above. Tunix uses local account policy and
+has no PAM module ABI, sudoers language or directory accounts.
+
+## Graphical administration
+
+TVVT Settings uses a private [settings conversation](../include/tunix/system_settings.h)
+with the active `user-srv`. The app continues to run as the signed-in user.
+The first protected page controls [Date & Time](fast-clock.md#date-and-time-settings).
+
+| Step | Enforcement |
+| --- | --- |
+| Read | The kernel checks the live local login and unlocked physical seat. A connect-only directory lets the app find and verify the account provider. Other local users can read the public settings when their login is active. |
+| Unlock | A member of `admin` supplies their own password. Root explicitly unlocks without a password. The service records the reviewed values on this connection for up to five monotonic minutes. |
+| Apply | The service checks the caller's process incarnation, exec image, UID, login, seat activation and account revision again. It consumes the approval and refuses stale settings. Only the typed edit for the approved page is available. |
+| Retire | Leaving the page closes the endpoint. Locking the seat, replacing the process image or restarting the provider invalidates the approval. An interrupted reply requires a fresh read before deciding what to do next. |
+
+The grant has no bearer token or command argument. It is independent of
+the terminal's sudo timestamp. The account service serializes time edits
+and releases the account publication lock before filesystem or runit I/O.
 
 ## Validation
 

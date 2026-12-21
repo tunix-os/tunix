@@ -56,7 +56,8 @@ at next login** or start the demo with `DEMO_PANEL=waybar`.
 
 Use `make -j"$(nproc)" demo DEMO_LOGIN_POLICY=demo` for a text login or
 `DEMO_LOGIN_POLICY=graphical` to try first-administrator setup at the graphical
-greeter. See the [TVVT desktop guide](docs/tvvt.md).
+greeter. That account can run [`sudo -i`](docs/account-exec.md) with its own
+password. See the [TVVT desktop guide](docs/tvvt.md).
 
 - **Display.** The VM prefers 1920×1080. Use `displayctl list` to inspect modes
   and `displayctl set 1280x720` as root to resize the console and GTK window.

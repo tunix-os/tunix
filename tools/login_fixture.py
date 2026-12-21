@@ -1,13 +1,26 @@
 """Keyboard-driven fresh-image provisioning/login, using disposable test phrases."""
+import contextlib
 import re
 import time
 
+from qemu_affinity import Qmp
 from terminal_fixture import Keyboard, has_shell_prompt, verify_display
 
 
+class LoginKeyboard(Keyboard):
+    """Use one QMP connection per line and release it between terminal actions."""
+    def __init__(self, qmp, process):
+        super().__init__(qmp)
+        self.qmp, self.process = qmp, process
+
+    def type_text(self, value):
+        with contextlib.closing(Qmp(self.qmp, self.process)) as control:
+            Keyboard(self.qmp, command=control.command).type_text(value)
+
+
 class LoginFixture:
-    def __init__(self, qmp, serial, uefi=False):
-        self.keyboard = Keyboard(qmp)
+    def __init__(self, qmp, serial, uefi=False, process=None):
+        self.keyboard = LoginKeyboard(qmp, process) if process is not None else Keyboard(qmp)
         self.qmp, self.serial, self.uefi = qmp, serial, uefi
         self.vt = 1
         self.interrupted_password = False

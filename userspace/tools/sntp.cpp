@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <sys/random.h>
 #include <sys/socket.h>
+#include <tunix/internal/time_config.hpp>
 #include <time.h>
 #include <unistd.h>
 
@@ -193,7 +194,7 @@ int sntp_main(int argc, char** argv) {
         case 'p': port = optarg; break;
         case 'h':
             puts("usage: sntp [-46Dqs] [-p PORT] [SERVER]\n"
-                 "Query pool.ntp.org by default. -s steps UTC. -D runs in the foreground.");
+                 "Defaults to /etc/time.conf or pool.ntp.org. -s steps UTC. -D repeats.");
             return 0;
         default: return 2;
         }
@@ -202,7 +203,15 @@ int sntp_main(int argc, char** argv) {
         fputs("usage: sntp [-46Dqs] [-p PORT] [SERVER]\n", stderr);
         return 2;
     }
-    const char* server = optind < argc ? argv[optind] : "pool.ntp.org";
+    tunix_time_settings preferences{};
+    if (optind == argc) {
+        if (const auto error = tunix::time_config::read_preferences(preferences)) {
+            errno = error;
+            perror("sntp " TUNIX_TIME_CONFIG);
+            return 1;
+        }
+    }
+    const char* server = optind < argc ? argv[optind] : preferences.server;
     do {
         Sample sample;
         const bool received = query(server, port, family, sample);

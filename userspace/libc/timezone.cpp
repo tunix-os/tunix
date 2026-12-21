@@ -172,6 +172,7 @@ struct Selection {
     bool initialized = false;
     int error = 0;
     uint64_t legacy_revision = 0;
+    time_t system_until = 0;
 };
 
 thread_local Selection selected;
@@ -180,11 +181,45 @@ bool file_zone(const Selection& s) {
     return s.error == ENOTSUP || s.source[0] == ':';
 }
 
-Selection* timezone_selection() {
+// Select an installed name, never a caller-selected absolute path for secure
+// programs. A minimal recovery image has neither localtime nor tzdata.
+void system_name(char (&input)[rule_bytes]) {
+    constexpr char prefix[] = "/usr/share/zoneinfo/";
+    char target[sizeof(prefix) + rule_bytes];
+    const auto bytes = readlink("/etc/localtime", target, sizeof(target));
+    input[0] = 0;
+    if (bytes > ssize_t(sizeof(prefix) - 1) && bytes < ssize_t(sizeof(target)) &&
+        !memcmp(target, prefix, sizeof(prefix) - 1)) {
+        target[bytes] = 0;
+        const char* name = target + sizeof(prefix) - 1;
+        if (strlen(name) < sizeof(input) - 1) {
+            input[0] = ':';
+            strcpy(input + 1, name);
+        }
+    } else if (!__tunix_secure && bytes < 0 && errno == EINVAL) {
+        strcpy(input, ":/etc/localtime"); // A manually installed TZif file.
+    }
+}
+
+Selection* timezone_selection(bool refresh = false) {
     char input[rule_bytes];
-    if (const auto error = __tunix_timezone_environment(input, sizeof(input))) {
+    const auto error = __tunix_timezone_environment(input, sizeof(input));
+    if (error == ENOENT) {
+        // The common path uses the userspace clock. Only a thread actually
+        // converting local time probes the link, at most once per second.
+        const int saved = errno;
+        timespec now{};
+        const bool timed = clock_gettime(CLOCK_MONOTONIC, &now) == 0;
+        if (!refresh && timed && now.tv_sec < selected.system_until)
+            return &selected;
+        system_name(input);
+        selected.system_until = timed ? now.tv_sec + 1 : 0;
+        errno = saved;
+    } else if (error) {
         errno = error;
         return nullptr;
+    } else {
+        selected.system_until = 0;
     }
     if (!selected.initialized || strcmp(selected.source, input)) {
         selected.zone = {};
@@ -517,6 +552,17 @@ tm* convert_local(const time_t* seconds, tm* result, bool set_legacy) {
 }
 }
 
+namespace tunix::timezone {
+int validate_installed_zone(const char* name) {
+    if (!name || !*name || *name == '/' || *name == ':' || strlen(name) >= rule_bytes)
+        return EINVAL;
+    Snapshot candidate;
+    const int error = load_snapshot(name, candidate);
+    free(candidate.bytes);
+    return error;
+}
+} // namespace tunix::timezone
+
 extern "C" struct tm* localtime_r(const time_t* seconds, struct tm* result) {
     return convert_local(seconds, result, false);
 }
@@ -576,7 +622,7 @@ extern "C" time_t mktime(struct tm* value) {
 }
 
 extern "C" void tzset() {
-    auto* selection = timezone_selection();
+    auto* selection = timezone_selection(true);
     if (!selection)
         return;
     if (!file_zone(*selection)) {

@@ -53,6 +53,31 @@ int main(int argc, char** argv) {
                size.height(), output->devicePixelRatio());
     }
     CHECK(!QFontDatabase::families().isEmpty());
+    const bool follow = app.arguments().contains("--follow-fonts");
+    if (follow || app.arguments().contains("--fonts")) {
+        app.processEvents();
+        QWidget existing;
+        if (follow) {
+            const auto initial = existing.font();
+            // Ask an existing widget, so reading only the platform theme's
+            // latest values cannot give a false positive on a stale widget.
+            QTimer check;
+            QObject::connect(&check, &QTimer::timeout, &app, [&] {
+                if (existing.font().family() != initial.family() ||
+                    existing.font().pixelSize() != initial.pixelSize())
+                    app.quit();
+            });
+            check.start(100);
+            QTimer::singleShot(60000, &app, &QCoreApplication::quit);
+            app.exec();
+        }
+        const auto ui = existing.font();
+        const auto fixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        const char* mode = follow ? "Live" : "New";
+        printf("%s Qt UI font %s %dpx\n%s Qt fixed font %s %dpx\n", mode, qPrintable(ui.family()),
+               ui.pixelSize(), mode, qPrintable(fixed.family()), fixed.pixelSize());
+        return 0;
+    }
     Widget widget;
     widget.resize(480, 260);
     widget.show();

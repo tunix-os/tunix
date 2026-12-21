@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
+void test_settings(service::users::Database&, service::users::Authenticator&, int alice, int bob);
+
 int main() {
     using namespace service::users;
     auto db = std::make_unique<Database>();
@@ -26,6 +28,7 @@ int main() {
     assert(!db->membership("alice", "admin", true) && !db->validate());
     Authenticator auth;
     assert(!auth.initialize(1));
+    test_settings(*db, auth, alice, bob);
     Context login{0, 11, 1, 1, 0, true};
     auto decision = auth.authenticate(*db, login, Purpose::login, "alice", "test-alice", 1, 21000);
     assert(!decision.error && decision.uid == db->accounts[alice].uid && decision.groups.size() == 2);
@@ -44,6 +47,13 @@ int main() {
     assert(auth.authenticate(*db, remote, Purpose::remote_login, "root", "", 1, 21000).error == EACCES);
     assert(auth.authenticate(*db, remote, Purpose::login, "alice", "test-alice", 1, 21000).error == EPERM);
     Context caller{db->accounts[alice].uid, 12, 1, 1, 44, false};
+    // A valid hash for the demo greeter is not permission for a different
+    // user to switch to the demo account with an empty password.
+    assert(!hasher.generate("", db->accounts[0].hash, 1));
+    assert(!auth.authenticate(*db, login, Purpose::login, "root", "", 1, 21000).error);
+    assert(auth.authenticate(*db, caller, Purpose::switch_user, "root", "", 1, 21000).error ==
+           EACCES);
+    strcpy(db->accounts[0].hash, "!");
     assert(auth.authenticate(*db, caller, Purpose::login, "alice", "test-alice", 1, 21000).error ==
            EPERM);
     assert(

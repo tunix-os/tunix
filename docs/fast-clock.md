@@ -12,7 +12,8 @@ For elapsed time, use `CLOCK_MONOTONIC`. For a calendar timestamp, use `CLOCK_RE
 ## Wall-clock adjustments and SNTP
 
 `clock_settime(CLOCK_REALTIME, ...)` replaces the UTC anchor for both kernel
-and fast userspace reads. It uses the existing machine-administration policy.
+and fast userspace reads. It requires machine administration or the current
+signed account provider applying an [approved time edit](multi-user.md#graphical-administration).
 The update leaves monotonic time, clocksource calibration and monotonic
 deadlines intact. It changes the running software clock. The hardware RTC is
 read during boot.
@@ -24,7 +25,8 @@ timed pthread lock both run in userspace. A parked deadline, setting UTC, and
 clock reads on an unqualified source use the kernel.
 
 The installed `sntp` client adapts the unicast path from Toybox 0.8.15.
-It uses the ordinary network service for IPv4, IPv6 and DNS. The default server is `pool.ntp.org` on UDP port 123. Supply a server argument to override it.
+It uses the ordinary network service for IPv4, IPv6 and DNS. A server
+argument overrides the saved server. The default is `pool.ntp.org` on UDP port 123.
 
 | Invocation or option | Behavior |
 | --- | --- |
@@ -43,10 +45,42 @@ Era decoding uses the current clock as a pivot, with 2026 as the fallback when
 RTC time is unavailable. This client steps the wall clock in set mode. Frequency
 discipline, gradual slew and NTS are outside the current interface.
 
-`make test-sntp-uefi` exercises default DNS, IPv4 and IPv6, invalid replies and
-a clock step through the native client against a local peer. The fast-clock
+`make -j32 test-sntp-uefi` exercises default DNS, saved and explicit servers,
+IPv4 and IPv6, invalid replies and a clock step against a local peer. The fast-clock
 guest tests separately check clock-setting authority, fast/syscall agreement
 and monotonic continuity.
+
+## Date and time settings
+
+Open **TVVT Settings → Date & Time**, search for `date time` in the launcher,
+or run `tvvt-settings --page datetime`.
+Select **Unlock** and authenticate as the logged-in administrator.
+**Apply** commits one system-wide edit and locks the page again.
+
+| Setting | Effect |
+| --- | --- |
+| Time zone | Search the installed IANA locations or select UTC. The service validates the TZif data before replacing `/etc/localtime` with a link under `/usr/share/zoneinfo/`. The UTC instant stays fixed. |
+| Clock format | Set the Quickshell clock and Settings preview to 12 or 24 hours. Applications retain control of their own formats. |
+| Network time | Start or stop the [supervised SNTP job](daemons.md). The choice survives reboot. Changing its server while enabled restarts the client. A running process alone cannot confirm synchronization. |
+| NTP server | Enter one DNS hostname, IPv4 address or IPv6 literal. Omit protocol, port and brackets. |
+| Manual date and time | Disable network time and select **Set the date and time manually**. Enter civil time in the selected zone. Use UTC for a skipped or repeated local time at a daylight-saving transition. The change lasts until the next clock adjustment or reboot. |
+
+On a system without the SNTP job, the manual clock still works.
+When the job is configured, the service waits for runit to confirm shutdown
+before stepping the clock. If an edit fails during publication, reload the
+page to see which changes took effect.
+
+The root-owned `/etc/time.conf` holds two optional keys. These are the
+defaults when the file is absent.
+
+```ini
+format=24
+server=pool.ntp.org
+```
+
+Use one assignment per line. Duplicate keys, unknown keys and files writable
+by group or others are rejected. The separate [system timezone](libc-runtime.md#calendar-conversion-subset)
+also applies to non-graphical sessions.
 
 ## Publication and ownership
 

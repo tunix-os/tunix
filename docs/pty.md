@@ -12,6 +12,10 @@ backpressure and restoring the console's modes and descriptor flags on exit.
 The embedded BusyBox and disk shells can run inside it; ordinary applications
 continue to use read/write, termios, poll/select and job-control APIs.
 
+Interactive [`su` and `sudo`](account-exec.md) use a target-owned PTY.
+The user's relay gets byte and resize access to the master. Only the
+target-side monitor establishes the slave session and foreground group.
+
 ## Application API
 
 | Operation | Result or caller obligation |

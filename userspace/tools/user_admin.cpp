@@ -126,12 +126,14 @@ int user_admin_main(int argc, char** argv) {
     const char* value = getenv("TUNIX_USER_FD");
     char* end = nullptr;
     const long scope = value ? strtol(value, &end, 10) : -1;
-    if (!value || !*value || !end || *end || scope < 3 || scope > INT32_MAX) {
-        fprintf(stderr, "%s: no inherited account-service connection scope\n", name);
-        return 1;
-    }
     Client client;
-    if (client.connect(int(scope))) {
+    const bool inherited = value && *value && end && !*end && scope >= 3 && scope <= INT32_MAX;
+    int connection = inherited ? client.connect(int(scope)) : client.connect_login();
+    // A nested shell can outlive the provider whose discovery snapshot it
+    // received. Rediscover only before sending a single application packet.
+    if (inherited && connection && (errno == ECONNREFUSED || errno == ESTALE))
+        connection = client.connect_login();
+    if (connection) {
         perror(name);
         return 1;
     }

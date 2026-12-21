@@ -51,6 +51,16 @@ with tempfile.TemporaryDirectory(prefix='tunix-sdk-') as temporary:
 #include <sys/time.h>
 #include <sys/utsname.h>
 #include <tunix/fs_info.h>
+#include <tunix/login.h>
+#include <tunix/user_service.h>
+#ifdef TUNIX_ACCOUNT_EXEC_VERSION
+#error Login clients must not implicitly depend on local account switching
+#endif
+#include <tunix/account_exec.h>
+#ifdef TUNIX_SETTINGS_V1
+#error Login and account launch clients must not implicitly depend on desktop settings
+#endif
+#include <tunix/system_settings.h>
 #if F_GETFL != 3 || O_CLOEXEC != 0x80000 || AT_FDCWD != -100
 #error native flags must be usable by preprocessor feature tests
 #endif
@@ -63,6 +73,16 @@ _Static_assert(O_CREAT == TU_O_CREAT && O_SYNC == TU_O_SYNC, "open ABI");
 _Static_assert(AT_SYMLINK_NOFOLLOW == TU_AT_SYMLINK_NOFOLLOW, "path ABI");
 _Static_assert(sizeof(struct statvfs) == sizeof(struct tunix_fs_info), "filesystem ABI");
 _Static_assert(sizeof(struct utsname) == sizeof(struct tunix_utsname), "identity ABI");
+_Static_assert(sizeof(struct tunix_account_request) == 80, "account launch ABI");
+_Static_assert(sizeof(struct tunix_account_review) == 136, "account review ABI");
+_Static_assert(sizeof(struct tunix_account_approval) == 680, "account approval ABI");
+_Static_assert(sizeof(struct tunix_desktop_review) == 40, "desktop review ABI");
+_Static_assert(sizeof(struct tunix_settings_request) == 1424, "settings request ABI");
+_Static_assert(sizeof(struct tunix_settings_reply) == 904, "settings reply ABI");
+_Static_assert(sizeof(struct tunix_user_request) == 1888, "account IPC ABI");
+_Static_assert(sizeof(struct tunix_user_reply) == 800, "account reply ABI");
+_Static_assert(TU_USER_UNLOCK == 21 && TU_USER_EXEC == 22 && TU_USER_SUDO_CACHE == 23,
+               "user-srv operation numbers");
 _Static_assert(sizeof(wchar_t) == 4, "native wide ABI");
 int header_check(double x) { return isfinite(x) && EOPNOTSUPP == ENOTSUP; }
 ''')

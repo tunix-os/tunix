@@ -2,6 +2,11 @@
 #include "../control_packet.hpp"
 #include "../control_runtime.hpp"
 #include "rate_windows.hpp"
+#include "account_exec.hpp"
+#include "sudo_cache.hpp"
+#include "settings.hpp"
+#include "time_settings.hpp"
+#include <sys/stat.h>
 #include "config.hpp"
 #include "sessions.hpp"
 #include <tunix/network_service.h>
@@ -16,6 +21,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,12 +49,15 @@ struct Conversation {
     Context context{};
     uint64_t next = 1, deadline = 0, reply_after = 0;
     RecentAuthentication recent{};
+    // Only the very next packet on this connection may answer a prompt.
+    uint64_t challenge_sequence = 0, challenge_serial = 0, challenge_revision = 0;
     uint32_t change_uid = UINT32_MAX;
     uint64_t change_revision = 0, change_until = 0;
     Decision pending{};
     uint64_t pending_until = 0;
     tunix_user_request request{};
     tunix_user_reply reply{};
+    Settings* settings = nullptr; ///< Allocated only for a desktop control connection.
 };
 
 uint64_t now() {
@@ -109,6 +118,7 @@ struct Runtime {
     // Serialize edits and final authorization checks. Ordinary status and
     // roster queries can observe the prior revision throughout store I/O.
     pthread_mutex_t publication = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_t time_settings = PTHREAD_MUTEX_INITIALIZER;
     Sessions sessions;
     uint64_t incarnation = 0;
     bool autologin = false;
@@ -118,6 +128,7 @@ struct Runtime {
     bool stopping = false, degraded = false;
 
     RateWindows rates;
+    SudoCache sudo_cache; ///< publication gate, independent of account-edit conversations.
     Conversation* clients = nullptr;
     unsigned count = 0;
     control::Jobs<Conversation> jobs;
@@ -146,6 +157,11 @@ void retire(Runtime& runtime, Conversation*& link) {
     if (client->reply_groups >= 0)
         close(client->reply_groups);
     explicit_bzero(&client->request, sizeof(client->request));
+    if (client->settings) {
+        explicit_bzero(client->settings, sizeof(Settings));
+        client->settings->~Settings();
+        free(client->settings);
+    }
     client->~Conversation();
     free(client);
 }
@@ -309,6 +325,163 @@ bool storage_requester(const Runtime& runtime, const Conversation& client, tunix
     return requester.version == TUNIX_LOGIN_VERSION && requester.size == sizeof(requester) && requester.process;
 }
 
+int authorize(Runtime& runtime, Conversation& client, const Database& db, Authenticator& auth,
+              const tunix_account_review& peer) {
+    const auto& request = client.request;
+    const bool launch = peer.serial != 0;
+    const bool sudo = !launch || peer.purpose == TU_USER_SUDO;
+    const bool verify = request.flags == TU_USER_VERIFY;
+    const auto* target = launch ? peer.name : "root";
+    const auto& context = client.context;
+    auto& reply = client.reply;
+    uint64_t cached_until = 0;
+    if (request.flags && !verify &&
+        (launch || (request.flags != TU_USER_FORGET && request.flags != TU_USER_FORGET_ALL &&
+                    request.flags != TU_USER_LIST)))
+        return EINVAL;
+    // The kernel supplies the entire launch description. Reject conflicting
+    // account edits, session records or a second target in the RPC envelope.
+    constexpr tunix_user_session empty{};
+    if (request.purpose || request.gid || request.name[0] || request.replacement[0] ||
+        request.description[0] || request.home[0] || request.shell[0] || request.new_password[0] ||
+        (!verify && request.password[0]) || memcmp(&request.session_record, &empty, sizeof(empty)))
+        return EINVAL;
+    if (verify &&
+        (client.challenge_sequence != request.sequence || client.challenge_serial != peer.serial ||
+         client.challenge_revision != db.revision))
+        return ESTALE;
+    if (sudo) {
+        Lock gate(runtime.publication);
+        if (&runtime.current->data != &db || runtime.degraded)
+            return ESTALE;
+        if (request.flags == TU_USER_FORGET || request.flags == TU_USER_FORGET_ALL) {
+            runtime.sudo_cache.forget(peer, request.flags == TU_USER_FORGET_ALL);
+            return 0;
+        }
+        const int slot = db.user(context.uid);
+        if (slot < 0 || !db.administrator(unsigned(slot)))
+            return EPERM;
+        if (request.flags == TU_USER_LIST)
+            return 0;
+        if (!verify)
+            cached_until = runtime.sudo_cache.current(peer, db.revision, now());
+    }
+    if (!verify && !cached_until && context.uid) {
+        client.challenge_sequence = request.sequence + 1;
+        client.challenge_serial = peer.serial;
+        client.challenge_revision = db.revision;
+        reply.flags = TU_USER_NEED_PASSWORD;
+        return 0;
+    }
+
+    // Neither an already authenticated caller nor root needs a password
+    // check for an unknown destination. Only rate-limited VERIFY may hash.
+    if (!verify && db.user(target) < 0)
+        return EACCES;
+
+    // Never lend this timestamp to the public account-edit conversation.
+    // A cache hit skips only the password hash, including for sudo -u.
+    const auto started = now();
+    if (cached_until && (!started || started >= cached_until))
+        return ESTALE;
+    RecentAuthentication recent{context, db.revision, cached_until, context.uid};
+    auto decision =
+        auth.authenticate(db, context, sudo ? Purpose::elevate : Purpose::switch_user, target,
+                          request.password, started, utc_day(), cached_until ? &recent : nullptr);
+    reply.password_change_required = decision.password_change_required;
+    if (decision.error)
+        return decision.error;
+    if (peer.flags & TU_ACCOUNT_SHELL) {
+        const auto* base = strrchr(decision.shell, '/');
+        if (!base || !base[1] || !strcmp(base, "/nologin") || !strcmp(base, "/false"))
+            return EACCES;
+    }
+
+    Lock gate(runtime.publication);
+    const auto time = now();
+    if (&runtime.current->data != &db || runtime.degraded || !time ||
+        (cached_until && !runtime.sudo_cache.current(peer, db.revision, time)))
+        return ESTALE;
+    if (launch) {
+        if (const auto error = approve_account_exec(peer, decision))
+            return error;
+    } else {
+        tunix_account_review live{};
+        if (review_account_exec(client.peer, client.service_peer, 0, live) ||
+            live.session != peer.session)
+            return ESTALE;
+    }
+    reply.uid = decision.uid;
+    if (sudo)
+        runtime.sudo_cache.remember(peer, db.revision, time, runtime.config.sudo_timeout);
+    return 0;
+}
+
+int review_desktop(Conversation& client, uint64_t provider) {
+    const auto& login = client.peer;
+    const auto& service = client.service_peer;
+    if (service.flags || service.role || service.provider != provider || !service.image ||
+        service.incarnation != login.process || !login.login.identity ||
+        login.uid != login.real_uid || login.uid != login.login.uid)
+        return EPERM;
+    tunix_desktop_review peer{login.process, service.image, login.login.identity,
+                             client.settings->seat, login.pid, login.uid};
+    const auto rc = tunix_syscall6(TU_LOGIN_CONTROL, TU_LOGIN_DESKTOP_REVIEW, uintptr_t(&peer),
+                                   0, 0, 0, 0);
+    if (rc < 0)
+        return int(-rc);
+    client.settings->seat = peer.seat;
+    return 0;
+}
+
+int settings_request(Runtime& runtime, Conversation& client, Authenticator& auth) {
+    auto& settings = *client.settings;
+    runtime.lock();
+    VersionPin pin{runtime.current};
+    pin.version->retain();
+    const bool ready = !runtime.degraded && !runtime.needs_setup;
+    runtime.unlock();
+    if (!ready)
+        return EIO;
+    if (int error = review_desktop(client, runtime.incarnation))
+        return error;
+    // GUI applications need not retain a controlling tty. Bind their own
+    // isolated conversation to the original physical login and seat activation.
+    const Context context{client.peer.uid, client.context.connection, client.peer.login.terminal,
+                          settings.seat, client.peer.login.identity, false};
+    if (int error = settings.authenticate(pin.version->data, auth, context, now(), utc_day()))
+        return error;
+
+    // Never park the rest of the password worker pool behind runit. Only
+    // this settings writer owns the filesystem names and supervisor commands.
+    if (pthread_mutex_trylock(&runtime.time_settings))
+        return EBUSY;
+    struct Release {
+        pthread_mutex_t& mutex;
+        ~Release() { pthread_mutex_unlock(&mutex); }
+    } release{runtime.time_settings};
+    {
+        Lock gate(runtime.publication);
+        if (runtime.current != pin.version || runtime.degraded)
+            return ESTALE;
+        if (int error = review_desktop(client, runtime.incarnation))
+            return error;
+        if (int error = settings.admit(pin.version->data, context, now(), utc_day()))
+            return error;
+    }
+    auto& reply = settings.reply;
+    if (settings.request.operation == TU_SETTINGS_APPLY) {
+        if (int error = apply_time_settings(settings.original, settings.request, reply.status))
+            return error;
+        reply.status |= TU_SETTINGS_RELOAD;
+    }
+    if (int error = read_time_settings(reply.time, reply.status))
+        return error;
+    reply.status &= ~TU_SETTINGS_RELOAD;
+    settings.original = reply.time;
+    return 0;
+}
+
 void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
              Password& password) {
     auto& request = client.request;
@@ -360,6 +533,21 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
     pin.version->retain();
     runtime.unlock();
     const auto& published = pin.version->data;
+    if (request.operation == TU_USER_EXEC || request.operation == TU_USER_SUDO_CACHE) {
+        if (degraded || needs_setup || client.service_peer.provider != runtime.incarnation ||
+            (request.operation == TU_USER_EXEC) != bool(request.revision)) {
+            reply.error = degraded ? EIO : EPERM;
+            return;
+        }
+        tunix_account_review peer{};
+        reply.error = review_account_exec(client.peer, client.service_peer, request.revision, peer);
+        if (!reply.error) {
+            reply.error = authorize(runtime, client, published, auth, peer);
+            if (reply.flags != TU_USER_NEED_PASSWORD)
+                audit_account_exec(peer, request.flags, reply);
+        }
+        return;
+    }
     if (display) {
         tunix_seat_guard seat{};
         const auto& peer = client.service_peer;
@@ -740,6 +928,14 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
                                                       client.recent, now(), utc_day())) {
         reply.error = EPERM;
     } else {
+        // Serialize account edits with final admission. Revoke in-flight
+        // decisions before disk IO, even if the store subsequently fails.
+        const auto revoke = tunix_syscall6(TU_LOGIN_CONTROL, TU_LOGIN_REVOKE, 0, 0, 0, 0, 0);
+        if (revoke < 0) {
+            reply.error = int(-revoke);
+            return;
+        }
+        runtime.sudo_cache.clear();
         int error = 0;
         const bool home = setup || create_home;
         if (home) {
@@ -843,22 +1039,43 @@ bool dispatch(Runtime& runtime, Conversation& client, short event) {
             control::receive(client.fd, &client.request, sizeof(client.request), received);
         if (bytes < 0 && (errno == EAGAIN || errno == EINTR))
             return true;
-        const auto operation = client.request.operation;
-        if (bytes != sizeof(client.request) || !valid(client.request, client.next) ||
-            received.count != (operation == TU_USER_STORAGE_AUTHORIZE ? 1u : 0u))
+        // The first packet selects exactly one protocol for this endpoint.
+        // Never interpret a settings grant as an account or sudo credential.
+        static_assert(sizeof(tunix_settings_request) < sizeof(client.request));
+        if (bytes == sizeof(tunix_settings_request)) {
+            if (received.count || (!client.settings && client.next != 1))
+                return false;
+            if (!client.settings) {
+                void* memory = malloc(sizeof(Settings));
+                if (!memory)
+                    return false;
+                client.settings = new (memory) Settings{};
+            }
+            const bool ok = client.settings->receive(&client.request, client.next);
+            explicit_bzero(&client.request, sizeof(client.request));
+            if (!ok)
+                return false;
+        } else if (client.settings || bytes != sizeof(client.request) ||
+                   !valid(client.request, client.next) ||
+                   received.count != (client.request.operation == TU_USER_STORAGE_AUTHORIZE ? 1u : 0u)) {
             return false;
+        }
+        const auto operation = client.request.operation;
         client.requester_proof = received.take();
         ++client.next; // Exhaustion closes the next request.
         tunix_login_peer requester{};
         const bool broker = operation == TU_USER_STORAGE_AUTHORIZE &&
                             storage_requester(runtime, client, requester);
         const auto rate_uid = broker ? requester.uid : client.peer.uid;
-        const bool costly = operation == TU_USER_AUTHENTICATE || operation == TU_USER_UNLOCK ||
-                            operation == TU_USER_REMOTE_SESSION ||
-                            operation == TU_USER_SSH_KEY_CHECK ||
-                            operation == TU_USER_SSH_KEY_VERIFIED ||
-                            operation == TU_USER_PASSWORD ||
-                            (operation == TU_USER_STORAGE_AUTHORIZE && rate_uid);
+        const bool costly =
+            (client.settings && client.settings->request.operation == TU_SETTINGS_UNLOCK &&
+             rate_uid) ||
+            ((operation == TU_USER_EXEC || operation == TU_USER_SUDO_CACHE) &&
+             client.request.flags == TU_USER_VERIFY) ||
+            operation == TU_USER_AUTHENTICATE || operation == TU_USER_UNLOCK ||
+            operation == TU_USER_REMOTE_SESSION || operation == TU_USER_SSH_KEY_CHECK ||
+            operation == TU_USER_SSH_KEY_VERIFIED || operation == TU_USER_PASSWORD ||
+            (operation == TU_USER_STORAGE_AUTHORIZE && rate_uid);
         const auto time = now();
         if (costly &&
             !runtime.rates.admit(rate_uid, time, runtime.config.rate_window, runtime.config.attempts)) {
@@ -867,6 +1084,10 @@ bool dispatch(Runtime& runtime, Conversation& client, short event) {
             client.reply.size = sizeof(client.reply);
             client.reply.sequence = client.request.sequence;
             client.reply.error = EAGAIN;
+            if (client.settings) {
+                client.settings->reply.error = EAGAIN;
+                explicit_bzero(&client.settings->request, sizeof(client.settings->request));
+            }
             client.reply_after = time + runtime.config.denied_delay;
             if (client.requester_proof >= 0)
                 close(client.requester_proof);
@@ -886,11 +1107,13 @@ bool dispatch(Runtime& runtime, Conversation& client, short event) {
             client.reply_groups = -1;
             client.reply.group_count = 0;
         }
-        const auto sent = control::send(client.fd, &client.reply, sizeof(client.reply),
-                                        client.reply_groups);
+        auto* panel = client.settings;
+        const void* response = panel ? static_cast<void*>(&panel->reply) : &client.reply;
+        const size_t size = panel ? sizeof(panel->reply) : sizeof(client.reply);
+        const auto sent = control::send(client.fd, response, size, client.reply_groups);
         if (sent < 0 && (errno == EAGAIN || errno == EINTR))
             return true;
-        if (sent != sizeof(client.reply))
+        if (sent != ssize_t(size))
             return false;
         if (client.reply_groups >= 0) {
             close(client.reply_groups);
@@ -899,6 +1122,8 @@ bool dispatch(Runtime& runtime, Conversation& client, short event) {
         explicit_bzero(&client.request, sizeof(client.request));
         client.reply = {};
         client.deadline = now() + runtime.config.conversation_timeout;
+        if (panel && panel->reply.until)
+            client.deadline = panel->reply.until;
         __atomic_store_n(&client.phase, Phase::reading, __ATOMIC_RELEASE);
     }
     return true;
@@ -931,7 +1156,17 @@ void* worker(void* context) {
         auto* job = runtime.jobs.pop();
         __atomic_store_n(&job->phase, Phase::executing, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&runtime.queue_lock);
-        execute(runtime, *job, auth, password);
+        if (job->settings) {
+            auto& settings = *job->settings;
+            job->reply.error = settings.reply.error = settings_request(runtime, *job, auth);
+            if (settings.reply.error) {
+                settings.recent = {};
+                settings.reply.until = 0;
+            }
+            explicit_bzero(&settings.request, sizeof(settings.request));
+        } else {
+            execute(runtime, *job, auth, password);
+        }
         if (job->requester_proof >= 0) close(job->requester_proof);
         job->requester_proof = -1;
         explicit_bzero(&job->request.password, sizeof(job->request.password));
@@ -945,6 +1180,9 @@ void* worker(void* context) {
 }
 
 int run(uint64_t incarnation) {
+    // A supervised job may retire between opening and writing its FIFO.
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
+        return errno;
     // Keep the dispatcher and managed state off the thread stack.
     auto* memory = malloc(sizeof(Runtime));
     if (!memory)
@@ -963,6 +1201,9 @@ int run(uint64_t incarnation) {
         }
     } cleanup{runtime};
 
+    // Diagnostic-only output. Authentication still works with a read-only
+    // log directory; never use an audit write as the authorization result.
+    (void)mkdir("/var/log", 0755);
     runtime.incarnation = incarnation;
     runtime.current = Version::create();
     if (!runtime.current) return ENOMEM;
@@ -1025,6 +1266,14 @@ int run(uint64_t incarnation) {
         const uint64_t time = now();
         runtime.rates.expire(time);
         uint64_t deadline = time + runtime.config.conversation_timeout;
+        // The dispatcher never waits behind an editor doing disk I/O.
+        // Expiry is checked again at use, even if this cleanup was deferred.
+        if (!pthread_mutex_trylock(&runtime.publication)) {
+            runtime.sudo_cache.expire(time);
+            if (runtime.sudo_cache.deadline() < deadline)
+                deadline = runtime.sudo_cache.deadline();
+            pthread_mutex_unlock(&runtime.publication);
+        }
         if (retry_admission > time && retry_admission < deadline)
             deadline = retry_admission;
         if (runtime.rates.deadline() < deadline)

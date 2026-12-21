@@ -153,7 +153,7 @@ PanelWindow {
             glyph: Style.highlight
             label: Telemetry.cpuPercent < 0 ? "–" : Telemetry.cpuPercent + "%"
             description: "CPU usage"
-            width: 76
+            width: 76 + 3 * Style.growth
             subtle: !Style.light
             onClicked: bar.toggle()
         }
@@ -163,7 +163,7 @@ PanelWindow {
             glyph: Style.highlight
             label: Telemetry.memoryBytes ? Style.bytes(Telemetry.memoryBytes - Telemetry.availableBytes) : "–"
             description: "Memory in use"
-            width: 108
+            width: 108 + 6 * Style.growth
             subtle: !Style.light
             onClicked: bar.toggle()
         }

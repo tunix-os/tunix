@@ -7,5 +7,8 @@ namespace service::users {
  * descriptors, including direct libc dispatch, and restore echo on every exit. */
 extern volatile sig_atomic_t interrupted;
 bool signals();
-bool response(const char* prompt, char* output, size_t capacity, bool secret);
+/// Read one terminal response into capacity bytes including the NUL. Restore
+/// echo and wipe partial input on failure. The caller wipes successful replies.
+bool response(const char* prompt, char* output, size_t capacity, bool secret, int input = 0,
+              int output_fd = 1);
 }

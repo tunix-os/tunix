@@ -54,6 +54,7 @@ help:
 	  'make test-tvvt-desktop   Check nested Wayland window management, clipboard and shell controls' \
 	  'make test-tvvt-upgrade TVVT_UPGRADE_FROM=DIR   Check migration from earlier packages' \
 	  'make test-tvvt-guard     Test lock, authentication and compositor recovery' \
+	  'make test-settings-tvvt  Check graphical authorization, date and time, and desktop fonts' \
 	  'make test-tvvt-capture   Test screensharing consent, delivery and revocation' \
 	  'make test-tvvt-hotplug   Exercise live multi-monitor changes in QEMU' \
 	  'make benchmark-tvvt-scanout  Compare eligible fullscreen presentation and composition' \

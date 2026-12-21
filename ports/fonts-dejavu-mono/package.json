@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "name": "fonts-dejavu-mono",
+  "package_version": "2.37",
+  "source": {
+    "kind": "archive",
+    "url": "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2",
+    "sha256": "fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7"
+  },
+  "build_system": "data",
+  "install_files": [
+    {"source": true, "from": "ttf/DejaVuSansMono.ttf", "to": "usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"},
+    {"source": true, "from": "ttf/DejaVuSansMono-Bold.ttf", "to": "usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"},
+    {"source": true, "from": "ttf/DejaVuSansMono-Oblique.ttf", "to": "usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf"},
+    {"source": true, "from": "ttf/DejaVuSansMono-BoldOblique.ttf", "to": "usr/share/fonts/truetype/dejavu/DejaVuSansMono-BoldOblique.ttf"},
+    {"source": true, "from": "AUTHORS", "to": "usr/share/licenses/fonts-dejavu-mono/AUTHORS"},
+    {"source": true, "from": "LICENSE", "to": "usr/share/licenses/fonts-dejavu-mono/LICENSE"}
+  ]
+}

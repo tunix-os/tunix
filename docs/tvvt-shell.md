@@ -31,11 +31,17 @@ the same layouts as `tvvt-shell --style`. Preferences live in
 `tvvt-shell/settings.ini` in the account's configuration directory.
 Press **Escape** or click outside to close the dashboard and resume typing.
 
-| Name | Edge and height in logical pixels | Appearance |
+| Name | Edge and default height in logical pixels | Appearance |
 | --- | --- | --- |
 | `orbit` | Top, 40 | Dark surface, centered clock on wide screens, rounded controls. |
 | `bloom` | Bottom, 46 | Pale background, pill controls and a right-aligned clock. |
 | `vector` | Top, 30 | Compact Fira Code labels, square corners and a thin accent line. |
+
+The panel grows for UI fonts larger than 14 logical pixels.
+[Font preferences](tvvt.md#fonts) use `fontFamily`, `fontPixels`,
+`fixedFamily` and `fixedPixels` in the same file.
+The clock follows the [system time settings](fast-clock.md#date-and-time-settings).
+Run `tvvt-shell --status` to see the current time label, family and pixel size.
 
 The layouts are original Tunix designs. Visual references include
 [Noctalia](https://github.com/noctalia-dev/noctalia-shell),

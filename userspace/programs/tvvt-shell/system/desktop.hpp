@@ -87,6 +87,10 @@ public:
     /// Resolve a shell layout to its Qt palette without polling account files.
     Q_INVOKABLE QVariantMap themeColors(const QString& name) const { return shellColors(name); }
 
+    /// Sample the local day, date and time once for all outputs on a minute
+    /// tick or after Settings publishes a change. No authority is required.
+    Q_INVOKABLE QVariantMap clockText() const;
+
 signals:
     void showLauncher(quint32 serial, const QString& output);
     void launcherClosed(quint32 serial, bool accepted);

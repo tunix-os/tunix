@@ -4,8 +4,10 @@
 #include "appearance.h"
 #include "shell.h"
 #include "workspace.h"
+#include "time_config.hpp"
 
 #include <QtConcurrent/QtConcurrentRun>
+#include <QtCore/QDateTime>
 #include <QtCore/QPointer>
 #include <QtCore/QRunnable>
 #include <QtCore/QSet>
@@ -17,8 +19,26 @@
 #include <wayland-client.h>
 #include <algorithm>
 #include <cstring>
+#include <ctime>
 
 namespace tunix::shell {
+
+QVariantMap Desktop::clockText() const {
+    // Reload libc's civil-time selection immediately after a zone change.
+    // A Qt engine can otherwise retain the system zone it saw at startup.
+    tzset();
+    const auto now = time(nullptr);
+    tm local{};
+    if (!localtime_r(&now, &local))
+        return {{"time", "--:--"}, {"day", ""}, {"date", ""}};
+    const QDate day(1900 + local.tm_year, local.tm_mon + 1, local.tm_mday);
+    const QTime clock(local.tm_hour, local.tm_min);
+    tunix_time_settings settings{};
+    const bool twelve = !time_config::read_preferences(settings) && settings.hours == 12;
+    return {{"time", clock.toString(twelve ? "h:mm AP" : "HH:mm")},
+            {"day", day.toString("ddd, MMM d")},
+            {"date", day.toString("ddd, d MMM yyyy")}};
+}
 
 using Manager = ext_workspace_manager_v1;
 using Group = ext_workspace_group_handle_v1;

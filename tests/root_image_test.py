@@ -106,6 +106,10 @@ with tempfile.TemporaryDirectory() as name:
             'usr/lib/tunix/device-rules.d/10-defaults.rules'} <= inventory.keys()
     assert all(path in inventory for path in ('sbin/user-srv', 'usr/bin/login', 'usr/bin/passwd',
                                              'usr/bin/who', 'usr/sbin/useradd', 'usr/sbin/groupadd'))
+    import tpkg_image
+    owners = tpkg_image.native_owners(inventory)
+    for name in ('usr/bin/su', 'usr/bin/sudo'):
+        assert owners[name] == tpkg_image.TOOLS
     assert 'sbin/input-srv' in inventory and all('usr/libexec/drivers/' + name in inventory
         for name in ('e1000e-drv', 'virtio-net-drv', 'rtl8169-drv'))
     policy = (source.parents[1] / 'kernel/security/service_policy.cpp').read_text()
@@ -120,6 +124,8 @@ with tempfile.TemporaryDirectory() as name:
         (programs / (extra + '.elf')).write_bytes(extra.encode())
     autologin = directory / 'autologin-tree'
     module.stage_tree(programs, autologin, shell='busybox', login='autologin', root_uuid=uuid.uuid4())
+    for name in ('usr/bin/su', 'usr/bin/sudo'):
+        assert (autologin / name).stat().st_mode & 0o7777 == 0o755
     assert (autologin / 'etc/login.conf').read_text() == 'mode=autologin\n'
     assert (autologin / 'bin/bash').readlink() == Path('../usr/bin/bash')
     assert not (autologin / 'etc/tunix-users/firstboot').exists()
