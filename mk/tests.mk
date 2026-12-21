@@ -3645,7 +3645,7 @@ test-launcher benchmark-launcher:
 test-settings-tvvt:
 	+$(MAKE) test-tvvt-native TVVT_NATIVE_PANEL=quickshell LTO_DEFAULT=1 \
 	  TVVT_SUITE=settings$(if $(filter demo,$(TVVT_NATIVE_LOGIN)),-demo) TVVT_NATIVE_ROOT_SIZE_MB=1536 \
-	  TVVT_NATIVE_EXTRA_PORTS="runit qt6-probe tvvt-gtk-probe $(TVVT_NATIVE_EXTRA_PORTS)"
+	  TVVT_NATIVE_EXTRA_PORTS="runit mandoc tunix-manpages less texinfo qt6-probe tvvt-gtk-probe $(TVVT_NATIVE_EXTRA_PORTS)"
 
 .PHONY: test-account-tvvt
 test-account-tvvt:

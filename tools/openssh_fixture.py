@@ -121,7 +121,7 @@ def account_switch(qmp, serial, peer, key):
     dest = 'sshuser@127.0.0.1'
     # Keep the ordinary SSH suite's account non-administrative. Test a
     # temporary grant only on this disposable root and remove it afterwards.
-    guest_command(qmp, serial, 'groupadd admin; userctl member admin sshuser add && echo grant-ok',
+    guest_command(qmp, serial, 'usermod -aG admin sshuser && echo grant-ok',
                   '\ngrant-ok')
     try:
         no_tty = subprocess.run([*command, '-T', dest, 'sudo -l'], capture_output=True, timeout=20)

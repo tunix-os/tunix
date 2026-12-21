@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "name": "coreutils-doc",
+  "package_version": "9.12",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/coreutils/coreutils-9.12.tar.xz",
+    "sha256": "a480198559733e9b3da999e90543ac6f888a2caa544d8d664c5a1f17e528e210"
+  },
+  "build_system": "data",
+  "install_files": [
+    {
+      "source": true,
+      "from": "doc/coreutils.info",
+      "to": "usr/share/info/coreutils.info"
+    },
+    {
+      "source": true,
+      "from": "COPYING",
+      "to": "usr/share/licenses/coreutils-doc/COPYING"
+    }
+  ]
+}

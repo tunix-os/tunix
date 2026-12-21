@@ -25,7 +25,7 @@ struct tunix_desktop_review {
 /** Distinct from account packets on the same SOCK_SEQPACKET listener. */
 #define TUNIX_SETTINGS_V1 UINT32_C(0x54530101)
 
-enum tunix_settings_scope { TU_SETTINGS_TIME = 1 };
+enum tunix_settings_scope { TU_SETTINGS_TIME = 1, TU_SETTINGS_USERS = 2 };
 
 enum tunix_settings_operation {
     TU_SETTINGS_READ = 1, ///< Read effective settings without unlocking.
@@ -56,12 +56,23 @@ struct tunix_time_settings {
     uint32_t automatic;           ///< 1 enables the runit SNTP job, 0 stops it.
 };
 
+/** Local login administration. Existing targets must match both name and UID.
+ * Passwords are mandatory at creation and optional when updating. */
+enum tunix_user_action { TU_ACCOUNT_CREATE = 1, TU_ACCOUNT_UPDATE, TU_ACCOUNT_REMOVE };
+struct tunix_settings_user {
+    uint32_t action, uid, administrator;
+    char name[33], description[129], secret[TUNIX_USER_PASSWORD];
+};
+
 /** Zero unused fields and string padding. Sequence starts at one. A manual
  * step is allowed only with automatic time disabled. */
 struct tunix_settings_request {
     uint32_t version, size, operation, scope;
     uint64_t sequence;
-    struct tunix_time_settings time;
+    union {
+        struct tunix_time_settings time;
+        struct tunix_settings_user user;
+    };
     int64_t utc_seconds; ///< Seconds since 1970-01-01 UTC, valid when set_clock is one.
     uint32_t set_clock, reserved;
     char password[TUNIX_USER_PASSWORD]; ///< Unlock only. Wipe after sending.

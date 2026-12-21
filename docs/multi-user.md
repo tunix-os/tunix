@@ -76,9 +76,10 @@ group. Only root has a login shell by default.
 | 102 | `messagebus` for the [system bus](desktop-bus.md) |
 | 103 | `udisks` for the unprivileged device bridge |
 
-First boot creates the administrator's ordinary private group and adds the
-account to the system group `admin`. A user named `admin` gets a private group
-named `admin-login` so that the name alone never grants membership.
+Every fresh image includes an empty `admin` system group. First-boot setup
+creates the administrator's private group and adds the account to `admin`.
+A user named `admin` gets a private group named `admin-login` so that the
+name alone never grants membership.
 
 Existing installations keep their numeric owners, including older `admin`
 groups and SSH accounts. Review local conflicts before changing a daemon's
@@ -260,11 +261,39 @@ kernel-prepared exec. The terminal's sudo timestamp is independent of the
 authorization for account edits above. Tunix uses local account policy and
 has no PAM module ABI, sudoers language or directory accounts.
 
+## Add a desktop administrator
+
+In **TVVT Settings → User Management**, unlock with your own administrator
+password. Select **New User**, enter the login and full name, choose
+**Administrator**, enter the new account password twice and select **Add User**.
+Root only needs to click **Unlock**. To promote an existing user, select
+their account and change its type. Leave the password blank to keep it.
+
+The equivalent commands as root on a fresh demo are
+
+```sh
+useradd -m -G admin timothy
+passwd timothy
+```
+
+On older installations missing the group, run `groupadd -f admin` first.
+For an existing login, use `usermod -aG admin timothy` instead of creating it.
+Sign in as Timothy and use **Timothy's own password** for `sudo -v` and
+the Date & Time unlock. The admin group grants full machine administration.
+
+| Action | Policy |
+| --- | --- |
+| Create | Provision a private group and home, password and optional admin membership together. The service creates the admin group if needed. |
+| Edit | Change the display name, reset a password or toggle administrator membership. Other supplementary groups remain intact. A password reset also unlocks a password-locked account. |
+| Remove | Confirm removal. The home directory, private group and existing sessions remain. |
+| Protected accounts | The GUI excludes service accounts and protects root and the signed-in account. Use `passwd` to change your own password. |
+
 ## Graphical administration
 
 TVVT Settings uses a private [settings conversation](../include/tunix/system_settings.h)
 with the active `user-srv`. The app continues to run as the signed-in user.
-The first protected page controls [Date & Time](fast-clock.md#date-and-time-settings).
+The [Date & Time](fast-clock.md#date-and-time-settings) and User Management
+pages require separate approvals. An unlock on one cannot authorize the other.
 
 | Step | Enforcement |
 | --- | --- |

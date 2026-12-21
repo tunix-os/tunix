@@ -1,0 +1,45 @@
+.Dd December 21, 2026
+.Dt USERADD 8
+.Os Tunix
+.Sh NAME
+.Nm useradd
+.Nd create a local account
+.Sh SYNOPSIS
+.Nm
+.Op Fl r
+.Op Fl m | Fl M
+.Op Fl g Ar primary
+.Op Fl G Ar groups
+.Op Fl d Ar home
+.Op Fl s Ar shell
+.Op Fl c Ar description
+.Ar user
+.Sh DESCRIPTION
+Create a locked login with a private group or select an existing primary
+group with
+.Fl g .
+Use
+.Fl G
+for a comma-separated list of supplementary groups.
+.Fl m
+creates the home directory.
+.Fl M
+leaves it uncreated, the default.
+.Fl r
+selects a system account with a non-login shell by default.
+Use
+.Fl d ,
+.Fl s
+and
+.Fl c
+to specify the home path, shell and display name.
+.Sh EXAMPLES
+Create a login with full machine administration rights:
+.Bd -literal -offset indent
+useradd -m -G admin timothy
+passwd timothy
+.Ed
+.Pp
+Sign in as timothy and use that account's password for sudo and TVVT Settings.
+.Sh SEE ALSO
+.Xr usermod 8

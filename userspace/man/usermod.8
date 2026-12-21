@@ -1,0 +1,51 @@
+.Dd December 21, 2026
+.Dt USERMOD 8
+.Os Tunix
+.Sh NAME
+.Nm usermod
+.Nd edit a local login and its group memberships
+.Sh SYNOPSIS
+.Nm
+.Op Fl a | Fl r
+.Op Fl G Ar groups
+.Op Fl g Ar primary
+.Op Fl l Ar name
+.Op Fl d Ar home
+.Op Fl s Ar shell
+.Op Fl c Ar description
+.Op Fl L | Fl U
+.Ar user
+.Sh DESCRIPTION
+The account service commits all changes together.
+An unknown group rejects the entire edit.
+.Bl -tag -width Ds
+.It Fl G Ar groups
+Replace supplementary memberships with comma-separated names or GIDs.
+An empty list clears supplementary memberships.
+.It Fl a
+Append the specified groups, preserving other memberships.
+.It Fl r
+Remove only the specified supplementary groups.
+.It Fl g Ar primary
+Set the primary group independently of supplementary memberships.
+.It Fl l Ar name
+Rename a login without moving files.
+.It Fl d Ar home
+Change the recorded home directory without moving files.
+.It Fl s Ar shell
+Set the login shell.
+.It Fl c Ar description
+Set the display name.
+.It Fl L , Fl U
+Lock or unlock an existing password.
+.El
+.Sh EXAMPLES
+Add an administrator and inspect the new account record:
+.Bd -literal -offset indent
+usermod -aG admin timothy
+id timothy
+.Ed
+.Pp
+Sign in again to refresh process credentials.
+.Sh SEE ALSO
+.Xr useradd 8

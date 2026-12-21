@@ -1,0 +1,114 @@
+{
+  "version": 1,
+  "name": "binutils-doc",
+  "package_version": "2.46.0",
+  "source": {
+    "kind": "archive",
+    "url": "https://ftp.gnu.org/gnu/binutils/binutils-2.46.0.tar.xz",
+    "sha256": "d75a94f4d73e7a4086f7513e67e439e8fcdcbb726ffe63f4661744e6256b2cf2"
+  },
+  "build_system": "data",
+  "install_files": [
+    {
+      "source": true,
+      "from": "gas/doc/as.1",
+      "to": "usr/share/man/man1/as.1"
+    },
+    {
+      "source": true,
+      "from": "gas/doc/as.info",
+      "to": "usr/share/info/as.info"
+    },
+    {
+      "source": true,
+      "from": "ld/ld.1",
+      "to": "usr/share/man/man1/ld.1"
+    },
+    {
+      "source": true,
+      "from": "ld/ld.info",
+      "to": "usr/share/info/ld.info"
+    },
+    {
+      "source": true,
+      "from": "bfd/doc/bfd.info",
+      "to": "usr/share/info/bfd.info"
+    },
+    {
+      "source": true,
+      "from": "binutils/doc/binutils.info",
+      "to": "usr/share/info/binutils.info"
+    },
+    {
+      "source": true,
+      "from": "binutils/doc/ar.1",
+      "to": "usr/share/man/man1/ar.1"
+    },
+    {
+      "source": true,
+      "from": "binutils/doc/ranlib.1",
+      "to": "usr/share/man/man1/ranlib.1"
+    },
+    {
+      "source": true,
+      "from": "binutils/doc/nm.1",
+      "to": "usr/share/man/man1/nm.1"
+    },
+    {
+      "source": true,
+      "from": "binutils/doc/objcopy.1",
+      "to": "usr/share/man/man1/objcopy.1"
+    },
+    {
+      "source": true,
+      "from": "binutils/doc/objdump.1",
+      "to": "usr/share/man/man1/objdump.1"
+    },
+    {
+      "source": true,
+      "from": "binutils/doc/readelf.1",
+      "to": "usr/share/man/man1/readelf.1"
+    },
+    {
+      "source": true,
+      "from": "binutils/doc/size.1",
+      "to": "usr/share/man/man1/size.1"
+    },
+    {
+      "source": true,
+      "from": "binutils/doc/strings.1",
+      "to": "usr/share/man/man1/strings.1"
+    },
+    {
+      "source": true,
+      "from": "binutils/doc/strip.1",
+      "to": "usr/share/man/man1/strip.1"
+    },
+    {
+      "source": true,
+      "from": "binutils/doc/addr2line.1",
+      "to": "usr/share/man/man1/addr2line.1"
+    },
+    {
+      "source": true,
+      "from": "binutils/doc/c++filt.1",
+      "to": "usr/share/man/man1/c++filt.1"
+    },
+    {
+      "source": true,
+      "from": "COPYING3",
+      "to": "usr/share/licenses/binutils-doc/COPYING3"
+    }
+  ],
+  "host_tools": [
+    "ln"
+  ],
+  "install_commands": [
+    [
+      "ln",
+      "-s",
+      "ld.1",
+      "{destdir}/usr/share/man/man1/ld.bfd.1"
+    ]
+  ]
+}

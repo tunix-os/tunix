@@ -1,11 +1,12 @@
 DEMO_PORTS := coreutils zlib1g-dev bzip2 libbz2-dev xz-utils liblzma-dev gzip tar \
-	grep sed gawk diffutils findutils which tree libncurses-dev libreadline-dev bc bash zsh vim \
+	grep sed gawk diffutils findutils which tree mandoc tunix-manpages libncurses-dev libreadline-dev bc bash zsh vim \
 	openssl libssl-dev openssl-provider-legacy ca-certificates curl libcurl4-openssl-dev wget \
 	less ed util-linux libblkid-dev libfdisk-dev libsmartcols-dev uuid-dev \
 	tpkg gcc make htop cmake dosfstools e2fsprogs grub runit cronie
 DEMO_PORTS += tzdata openssh tunix-compositor tunix-desktop waybar tvvt-shell tunix-appearance libpng-dev libfreetype-dev
 DEMO_PORTS += autoconf automake bison libbison-dev flex libfl-dev libtool libltdl-dev m4 patch perl pkgconf texinfo
 DEMO_PORTS += libgmp-dev libarchive-dev libsolv-dev libmpc-dev libmpfr-dev sqlite3 libsqlite3-dev zstd libcrypt-dev
+DEMO_PORTS += coreutils-doc gawk-doc m4-doc patch-doc binutils-doc sqlite-doc pkgconf-doc e2fsprogs-doc
 DEMO_PORTS += inotify-tools libinotifytools0-dev
 DEMO_PORTS += chocolate-doom dbus dbus-user-session libdbus-1-dev udisks2 libudev-dev
 DEMO_PORTS += xdg-user-dirs desktop-file-utils shared-mime-info adwaita-icon-theme gsettings-desktop-schemas-dev

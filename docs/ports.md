@@ -41,6 +41,27 @@ user data and `/etc`; the existing `root-update-tools` target updates commands,
 not this complete layout. Do not assume copying a new kernel refreshes disk
 binaries. Fresh `root-reset`/demo images already contain the matching layout.
 
+## Reading manuals
+
+| Command | Purpose |
+| --- | --- |
+| `man ls`, `man 8 usermod` | Use mandoc to read a page by name or section. Press **q** to quit the pager. |
+| `man -w usermod` | Locate the installed page. |
+| `info`, `info gawk` | Open GNU Info's directory or a named manual. |
+| `makewhatis /usr/share/man` | Build or refresh the optional search database as root after package changes. |
+| `apropos password`, `whatis usermod` | Search an indexed tree by keyword or name. |
+
+Ordinary page lookup works without an index. Install roff sources under
+`/usr/share/man/manN/` and Info files under `/usr/share/info/`. Keep them
+in the originating package when upstream installs them. The image builder
+merges Info directory entries. Packages must not own the shared index.
+
+Reduced binary ports can ship pinned, data-only `-doc` packages alongside
+the program. The demo includes these for binutils, coreutils, e2fsprogs, gawk, M4,
+patch, pkgconf and SQLite. Keep the source version and checksum aligned
+when updating the corresponding binary. Upstream manuals can describe
+features outside the Tunix port. `tunix-manpages` supplies native pages.
+
 ## SDK contract
 
 `make sdk` exports `BUILD_DIR/sdk/bin/x86_64-unknown-tunix-*`, a sysroot and

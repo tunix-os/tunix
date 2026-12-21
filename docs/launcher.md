@@ -12,7 +12,7 @@ while the search window opens. Click outside or press **Escape** to dismiss it.
 | `@editor` or just `@` | Focus a matching window | |
 | `>htop` | Run the command in a new terminal | Run without a terminal |
 | `=1920/16` | Copy **120** to the clipboard | |
-| `theme`, `font`, `launcher`, `shortcuts`, `sharing`, `timezone` | Open that page in TVVT Settings | |
+| `theme`, `font`, `launcher`, `shortcuts`, `sharing`, `timezone`, `user management` | Open that page in TVVT Settings | |
 | `~/Documents/` or `/etc/fst` | Open a folder or its selected item with the default handler | Reveal it in [Files](file-manager.md) |
 | `workspace 2` | Switch workspace on the selected output | |
 | `lock` | Lock the session immediately | |

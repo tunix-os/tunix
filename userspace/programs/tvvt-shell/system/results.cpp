@@ -31,6 +31,8 @@ void settings(QList<Entry>& entries) {
                         "preferences-system-privacy", "sharing", "screenshot capture privacy");
     entries.emplaceBack(Kind::Setting, "Date & Time", "Time zone, clock format and network time",
                         "preferences-system-time", "datetime", "timezone clock sync ntp sntp 12h 24h");
+    entries.emplaceBack(Kind::Setting, "User Management", "Local accounts and administrators",
+                        "system-users", "users", "password sudo login useradd admin");
 }
 
 void power(QList<Entry>& entries) {

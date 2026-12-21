@@ -73,7 +73,7 @@ Open **TVVT Settings** from the dashboard, launcher or terminal
 (`tvvt-settings`). The old command `tunix-appearance` still works.
 Use **Ctrl+Page Up** or **Ctrl+Page Down** to cycle through the pages.
 **Apply** saves personal preferences and refreshes the desktop.
-**Date & Time** has its own administrator approval and Apply button.
+**Date & Time** and **User Management** each require their own unlock.
 
 | Page | Controls |
 | --- | --- |
@@ -83,6 +83,7 @@ Use **Ctrl+Page Up** or **Ctrl+Page Down** to cycle through the pages.
 | Shortcuts | Change [desktop and terminal bindings](tvvt-controls.md#personal-bindings). |
 | Sharing | Open **Review shares** to inspect and revoke capture grants. Only the compositor handles the decision. |
 | Date & Time | [Change the system time zone, clock, 12/24-hour display and network time](fast-clock.md#date-and-time-settings). |
+| User Management | [Create and manage local users](multi-user.md#add-a-desktop-administrator), reset passwords and grant administrator access. |
 
 ### Fonts
 

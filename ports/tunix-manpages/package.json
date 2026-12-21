@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "name": "tunix-manpages",
+  "package_version": "1",
+  "build_system": "data",
+  "source": {"kind": "local", "path": "userspace/man"},
+  "install_files": [
+    {"source": true, "from": "useradd.8", "to": "usr/share/man/man8/useradd.8"},
+    {"source": true, "from": "usermod.8", "to": "usr/share/man/man8/usermod.8"}
+  ]
+}

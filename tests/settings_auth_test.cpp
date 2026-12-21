@@ -101,12 +101,27 @@ void test_settings(Database& db, Authenticator& auth, int alice, int bob) {
     admin.uid = 0;
     Settings root{};
     root.seat = admin.generation;
-    assert(root.receive(&apply, 2) && root.admit(db, admin, 1, day) == ESTALE);
+    assert(!root.receive(&apply, 2));
     unlock = packet(TU_SETTINGS_UNLOCK);
     assert(root.receive(&unlock, 1) && !root.authenticate(db, auth, admin, 1, day));
     assert(!root.admit(db, admin, 2, day));
     assert(root.receive(&apply, 2) && !root.admit(db, admin, 3, day));
     assert(root.admit(db, admin, 4, day) == ESTALE);
+    Settings users{};
+    users.seat = admin.generation;
+    unlock.scope = TU_SETTINGS_USERS;
+    assert(users.receive(&unlock, 1) && !users.authenticate(db, auth, admin, 1, day));
+    assert(!users.admit(db, admin, 2, day));
+    assert(!users.receive(&apply, 2)); // Never redeem on a different page.
+    apply.scope = TU_SETTINGS_USERS;
+    apply.user.action = TU_ACCOUNT_CREATE;
+    apply.user.administrator = 1;
+    strcpy(apply.user.name, "timothy");
+    strcpy(apply.user.secret, "test-secret");
+    assert(users.receive(&apply, 2));
+    assert(!users.admit(db, admin, 3, day) && users.admit(db, admin, 4, day) == ESTALE);
+    apply.user.administrator = 2;
+    assert(!users.receive(&apply, 2));
     puts(
         "PASS: desktop settings packet, admin policy, single use, expiry, seat and time preferences");
 }

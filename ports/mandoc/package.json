@@ -1,0 +1,120 @@
+{
+  "version": 1,
+  "name": "mandoc",
+  "package_version": "1.14.6",
+  "source": {
+    "kind": "archive",
+    "url": "https://mandoc.bsd.lv/snapshots/mandoc-1.14.6.tar.gz",
+    "sha256": "8bf0d570f01e70a6e124884088870cbed7537f36328d512909eb10cd53179d9c"
+  },
+  "host_tools": [
+    "make",
+    "gcc",
+    "patch",
+    "ln"
+  ],
+  "build_dependencies": [
+    "zlib1g-dev"
+  ],
+  "runtime_dependencies": [
+    "less",
+    "zlib1g"
+  ],
+  "build_system": "make",
+  "make_args": [
+    "mandoc"
+  ],
+  "install_files": [
+    {
+      "source": true,
+      "from": "man.1",
+      "to": "usr/share/man/man1/man.1"
+    },
+    {
+      "source": true,
+      "from": "mandoc.1",
+      "to": "usr/share/man/man1/mandoc.1"
+    },
+    {
+      "source": true,
+      "from": "apropos.1",
+      "to": "usr/share/man/man1/apropos.1"
+    },
+    {
+      "source": true,
+      "from": "makewhatis.8",
+      "to": "usr/share/man/man8/makewhatis.8"
+    },
+    {
+      "source": true,
+      "from": "man.conf.5",
+      "to": "usr/share/man/man5/man.conf.5"
+    },
+    {
+      "source": true,
+      "from": "mdoc.7",
+      "to": "usr/share/man/man7/mdoc.7"
+    },
+    {
+      "source": true,
+      "from": "man.7",
+      "to": "usr/share/man/man7/man.7"
+    },
+    {
+      "source": true,
+      "from": "roff.7",
+      "to": "usr/share/man/man7/roff.7"
+    },
+    {
+      "source": true,
+      "from": "mandoc_char.7",
+      "to": "usr/share/man/man7/mandoc_char.7"
+    },
+    {
+      "source": true,
+      "from": "tbl.7",
+      "to": "usr/share/man/man7/tbl.7"
+    },
+    {
+      "source": true,
+      "from": "eqn.7",
+      "to": "usr/share/man/man7/eqn.7"
+    },
+    {
+      "from": "mandoc",
+      "to": "usr/bin/mandoc",
+      "mode": "755"
+    },
+    {
+      "from": "LICENSE",
+      "source": true,
+      "to": "usr/share/licenses/mandoc/LICENSE"
+    }
+  ],
+  "install_commands": [
+    [
+      "ln",
+      "-s",
+      "mandoc",
+      "{destdir}/usr/bin/man"
+    ],
+    [
+      "ln",
+      "-s",
+      "mandoc",
+      "{destdir}/usr/bin/apropos"
+    ],
+    [
+      "ln",
+      "-s",
+      "mandoc",
+      "{destdir}/usr/bin/whatis"
+    ],
+    [
+      "ln",
+      "-s",
+      "mandoc",
+      "{destdir}/usr/bin/makewhatis"
+    ]
+  ]
+}

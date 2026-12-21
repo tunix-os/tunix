@@ -1,0 +1,137 @@
+{
+  "version": 1,
+  "name": "e2fsprogs-doc",
+  "package_version": "1.47.4",
+  "source": {
+    "kind": "archive",
+    "url": "https://www.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.4/e2fsprogs-1.47.4.tar.xz",
+    "sha256": "fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b"
+  },
+  "build_system": "data",
+  "install_files": [
+    {
+      "source": true,
+      "from": "debugfs/debugfs.8.in",
+      "to": "usr/share/man/man8/debugfs.8"
+    },
+    {
+      "source": true,
+      "from": "e2fsck/e2fsck.8.in",
+      "to": "usr/share/man/man8/e2fsck.8"
+    },
+    {
+      "source": true,
+      "from": "e2fsck/e2fsck.conf.5.in",
+      "to": "usr/share/man/man5/e2fsck.conf.5"
+    },
+    {
+      "source": true,
+      "from": "resize/resize2fs.8.in",
+      "to": "usr/share/man/man8/resize2fs.8"
+    },
+    {
+      "source": true,
+      "from": "misc/chattr.1.in",
+      "to": "usr/share/man/man1/chattr.1"
+    },
+    {
+      "source": true,
+      "from": "misc/lsattr.1.in",
+      "to": "usr/share/man/man1/lsattr.1"
+    },
+    {
+      "source": true,
+      "from": "misc/mke2fs.8.in",
+      "to": "usr/share/man/man8/mke2fs.8"
+    },
+    {
+      "source": true,
+      "from": "misc/tune2fs.8.in",
+      "to": "usr/share/man/man8/tune2fs.8"
+    },
+    {
+      "source": true,
+      "from": "misc/dumpe2fs.8.in",
+      "to": "usr/share/man/man8/dumpe2fs.8"
+    },
+    {
+      "source": true,
+      "from": "misc/e2label.8.in",
+      "to": "usr/share/man/man8/e2label.8"
+    },
+    {
+      "source": true,
+      "from": "misc/e2image.8.in",
+      "to": "usr/share/man/man8/e2image.8"
+    },
+    {
+      "source": true,
+      "from": "misc/e2undo.8.in",
+      "to": "usr/share/man/man8/e2undo.8"
+    },
+    {
+      "source": true,
+      "from": "misc/e2freefrag.8.in",
+      "to": "usr/share/man/man8/e2freefrag.8"
+    },
+    {
+      "source": true,
+      "from": "misc/filefrag.8.in",
+      "to": "usr/share/man/man8/filefrag.8"
+    },
+    {
+      "source": true,
+      "from": "NOTICE",
+      "to": "usr/share/licenses/e2fsprogs-doc/NOTICE"
+    }
+  ],
+  "host_tools": [
+    "ln",
+    "sed"
+  ],
+  "install_commands": [
+    [
+      "sed",
+      "-i",
+      "s/@E2FSPROGS_MONTH@/March/g;s/@E2FSPROGS_YEAR@/2025/g;s/@E2FSPROGS_VERSION@/1.47.4/g;s/@JDEV@//g",
+      "{destdir}/usr/share/man/man8/debugfs.8",
+      "{destdir}/usr/share/man/man8/e2fsck.8",
+      "{destdir}/usr/share/man/man5/e2fsck.conf.5",
+      "{destdir}/usr/share/man/man8/resize2fs.8",
+      "{destdir}/usr/share/man/man1/chattr.1",
+      "{destdir}/usr/share/man/man1/lsattr.1",
+      "{destdir}/usr/share/man/man8/mke2fs.8",
+      "{destdir}/usr/share/man/man8/tune2fs.8",
+      "{destdir}/usr/share/man/man8/dumpe2fs.8",
+      "{destdir}/usr/share/man/man8/e2label.8",
+      "{destdir}/usr/share/man/man8/e2image.8",
+      "{destdir}/usr/share/man/man8/e2undo.8",
+      "{destdir}/usr/share/man/man8/e2freefrag.8",
+      "{destdir}/usr/share/man/man8/filefrag.8"
+    ],
+    [
+      "ln",
+      "-s",
+      "mke2fs.8",
+      "{destdir}/usr/share/man/man8/mkfs.ext2.8"
+    ],
+    [
+      "ln",
+      "-s",
+      "mke2fs.8",
+      "{destdir}/usr/share/man/man8/mkfs.ext4.8"
+    ],
+    [
+      "ln",
+      "-s",
+      "e2fsck.8",
+      "{destdir}/usr/share/man/man8/fsck.ext2.8"
+    ],
+    [
+      "ln",
+      "-s",
+      "e2fsck.8",
+      "{destdir}/usr/share/man/man8/fsck.ext4.8"
+    ]
+  ]
+}

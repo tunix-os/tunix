@@ -1,0 +1,88 @@
+--- /dev/null
++++ b/config.h
+@@ -0,0 +1,61 @@
++#ifdef __cplusplus
++#error "Do not use C++.  See the INSTALL file."
++#endif
++
++#define _GNU_SOURCE
++#include <sys/types.h>
++
++#define MAN_CONF_FILE "/etc/man.conf"
++#define MANPATH_BASE "/usr/share/man"
++#define MANPATH_DEFAULT "/usr/share/man:/usr/local/man"
++#define OSENUM MANDOC_OS_OTHER
++#define UTF8_LOCALE "C.UTF-8"
++
++#define HAVE_DIRENT_NAMLEN 0
++#define HAVE_ENDIAN 1
++#define HAVE_ERR 1
++#define HAVE_FTS 0
++#define HAVE_FTS_COMPARE_CONST 0
++#define HAVE_GETLINE 1
++#define HAVE_GETSUBOPT 0
++#define HAVE_ISBLANK 1
++#define HAVE_LESS_T 1
++#define HAVE_MKDTEMP 1
++#define HAVE_MKSTEMPS 0
++#define HAVE_NTOHL 1
++#define HAVE_PLEDGE 0
++#define HAVE_PROGNAME 0
++#define HAVE_REALLOCARRAY 1
++#define HAVE_RECALLOCARRAY 0
++#define HAVE_REWB_BSD 0
++#define HAVE_REWB_SYSV 1
++#define HAVE_SANDBOX_INIT 0
++#define HAVE_STRCASESTR 1
++#define HAVE_STRINGLIST 0
++#define HAVE_STRLCAT 1
++#define HAVE_STRLCPY 1
++#define HAVE_STRNDUP 1
++#define HAVE_STRPTIME 1
++#define HAVE_STRSEP 1
++#define HAVE_STRTONUM 0
++#define HAVE_SYS_ENDIAN 0
++#define HAVE_VASPRINTF 1
++#define HAVE_WCHAR 1
++#define HAVE_OHASH 0
++#define NEED_XPG4_2 0
++
++#define BINM_APROPOS "apropos"
++#define BINM_CATMAN "catman"
++#define BINM_MAKEWHATIS "makewhatis"
++#define BINM_MAN "man"
++#define BINM_SOELIM "soelim"
++#define BINM_WHATIS "whatis"
++#define BINM_PAGER "less"
++
++extern	int	  getsubopt(char **, char * const *, char **);
++extern	int	  mkstemps(char *, int);
++extern	const char *getprogname(void);
++extern	void	  setprogname(const char *);
++extern	void	 *recallocarray(void *, size_t, size_t, size_t);
++extern	long long strtonum(const char *, long long, long long, const char **);
++#define EFTYPE EINVAL
+--- /dev/null
++++ b/Makefile.local
+@@ -0,0 +1,2 @@
++LDADD = -lz
++MANDOC_COBJS	=  compat_fts.o compat_getsubopt.o compat_mkstemps.o compat_ohash.o compat_progname.o compat_recallocarray.o compat_strtonum.o
+--- a/main.c
++++ b/main.c
+@@ -824,6 +824,5 @@
+ found:
+-	warnx("outdated mandoc.db lacks %s(%s) entry, run %s %s",
+-	    name, sec, BINM_MAKEWHATIS, paths->paths[ipath]);
++	/* Tunix package installations normally use index-free path lookup. */
+ 	if (res == NULL)
+ 		free(file);
+ 	else if (file == NULL)
+--- a/dba.c
++++ b/dba.c
+@@ -443,3 +443,6 @@
+ 	ne = ohash_entries(macro);
++	/* Tunix reallocarray(NULL, 0, size) returns NULL for empty indexes. */
++	if (ne == 0)
++		ne = 1;
+ 	entries = mandoc_reallocarray(NULL, ne, sizeof(*entries));
+ 	kpos = mandoc_reallocarray(NULL, ne, sizeof(*kpos));

@@ -466,7 +466,144 @@ int review_desktop(Conversation& client, uint64_t provider) {
     return 0;
 }
 
-int settings_request(Runtime& runtime, Conversation& client, Authenticator& auth) {
+// Both graphical and terminal edits arrive here with publication held,
+// after the last caller and revision check. Home staging and recovery must
+// follow exactly the same canonical commit on either path.
+void publish_accounts(Runtime& runtime, VersionPin& pin, VersionPin& candidate, bool setup,
+                      bool create_home, int created, tunix_user_reply& reply) {
+    auto& snapshot = candidate.version->data;
+    const auto& published = pin.version->data;
+    // Serialize account edits with final admission. Revoke in-flight
+    // decisions before disk IO, even if the store subsequently fails.
+    const auto revoke = tunix_syscall6(TU_LOGIN_CONTROL, TU_LOGIN_REVOKE, 0, 0, 0, 0, 0);
+    if (revoke < 0) {
+        reply.error = int(-revoke);
+        return;
+    }
+    runtime.sudo_cache.clear();
+    int error = 0;
+    const bool home = setup || create_home;
+    if (home) {
+        if (setup && runtime.store.needs_setup() != 1)
+            error = EPERM;
+        else
+            error = runtime.store.prepare_home(snapshot.accounts[created]);
+    }
+    auto commit = Store::Commit::unchanged;
+    if (!error)
+        commit = runtime.store.commit(snapshot, error);
+    bool damaged = commit == Store::Commit::repair_required;
+    if (home && (!error || commit == Store::Commit::unchanged)) {
+        int recovery =
+            runtime.store.recover_home(commit == Store::Commit::unchanged ? published : snapshot);
+        if (!recovery && !error && setup)
+            recovery = runtime.store.finish_setup();
+        if (recovery) {
+            damaged = true;
+            if (!error)
+                error = recovery;
+        }
+    }
+
+    runtime.lock();
+    if (commit != Store::Commit::unchanged) {
+        runtime.current = candidate.version;
+        candidate.version = nullptr; // Transfer the editor's reference.
+        pin.version->release();      // The worker's read pin still owns the old revision.
+        if (!error && setup)
+            runtime.needs_setup = 0;
+    }
+    runtime.degraded = damaged;
+    reply.error = error;
+    reply.flags = damaged ? TU_USER_DEGRADED : 0;
+    reply.revision = runtime.current->data.revision;
+    runtime.unlock();
+}
+
+int desktop_account(Runtime& runtime, Conversation& client, VersionPin& pin, const Context& context,
+                    Password& password) {
+    auto& panel = *client.settings;
+    const auto& u = panel.request.user;
+    const bool apply = panel.request.operation == TU_SETTINGS_APPLY;
+    const bool create = apply && u.action == TU_ACCOUNT_CREATE;
+    VersionPin candidate{nullptr};
+    int slot = -1;
+    if (apply) {
+        auto& original = pin.version->data;
+        if (panel.recent.revision != original.revision)
+            return ESTALE;
+        if (!Database::name_valid(u.name) || (create && (u.uid || !u.secret[0])))
+            return EINVAL;
+        if (!create && (u.uid < tunix::accounts::login_min || u.uid == context.uid))
+            return EPERM;
+        candidate.version = Version::create(&original);
+        if (!candidate.version)
+            return ENOMEM;
+        auto& db = candidate.version->data;
+        if (db.revision == UINT64_MAX)
+            return EOVERFLOW;
+        ++db.revision;
+        slot = db.user(u.name);
+        if (!create && (slot < 0 || db.accounts[slot].uid != u.uid))
+            return ESTALE;
+        if (u.action == TU_ACCOUNT_REMOVE) {
+            if (int error = db.remove_user(u.name))
+                return error;
+        } else {
+            if (create) {
+                tunix_user_request add{};
+                add.operation = TU_USER_ADD;
+                add.gid = UINT32_MAX;
+                strcpy(add.name, u.name);
+                snprintf(add.home, sizeof(add.home), "/home/%s", u.name);
+                strcpy(add.shell, access("/usr/bin/zsh", X_OK) ? "/bin/sh" : "/usr/bin/zsh");
+                if (int error = mutation(db, add, -1))
+                    return error;
+                slot = db.user(u.name);
+            } else if (u.action != TU_ACCOUNT_UPDATE)
+                return EINVAL;
+            auto& account = db.accounts[slot];
+            strcpy(account.description, u.description);
+            if (u.secret[0]) {
+                const auto day = utc_day();
+                if (day < 0)
+                    return EIO;
+                if (password.generate(u.secret, account.hash, runtime.config.password_cost))
+                    return errno;
+                account.aging[0] = day;
+            }
+            if (u.administrator && db.group("admin") < 0) {
+                const int group = db.add_group("admin", IdClass::system);
+                if (group < 0)
+                    return -group;
+            }
+            if (bool(u.administrator) != db.administrator(slot)) {
+                if (int error = db.membership(u.name, "admin", u.administrator))
+                    return error;
+                if (bool(u.administrator) != db.administrator(slot))
+                    return EBUSY; // Primary admin membership requires an explicit primary GID change.
+            }
+        }
+        if (int error = db.validate())
+            return error;
+    }
+    Lock gate(runtime.publication);
+    if (runtime.current != pin.version || runtime.degraded)
+        return ESTALE;
+    if (int error = review_desktop(client, runtime.incarnation))
+        return error;
+    if (int error = panel.admit(pin.version->data, context, now(), utc_day()))
+        return error;
+    if (!apply)
+        return 0;
+    tunix_user_reply result{};
+    publish_accounts(runtime, pin, candidate, false, create, slot, result);
+    if (result.flags & TU_USER_DEGRADED)
+        panel.reply.status |= TU_SETTINGS_RELOAD;
+    return result.error;
+}
+
+int settings_request(Runtime& runtime, Conversation& client, Authenticator& auth, Password& password) {
     auto& settings = *client.settings;
     runtime.lock();
     VersionPin pin{runtime.current};
@@ -483,6 +620,9 @@ int settings_request(Runtime& runtime, Conversation& client, Authenticator& auth
                           settings.seat, client.peer.login.identity, false};
     if (int error = settings.authenticate(pin.version->data, auth, context, now(), utc_day()))
         return error;
+
+    if (settings.scope == TU_SETTINGS_USERS)
+        return desktop_account(runtime, client, pin, context, password);
 
     // Never park the rest of the password worker pool behind runit. Only
     // this settings writer owns the filesystem names and supervisor commands.
@@ -960,49 +1100,7 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
                                                       client.recent, now(), utc_day())) {
         reply.error = EPERM;
     } else {
-        // Serialize account edits with final admission. Revoke in-flight
-        // decisions before disk IO, even if the store subsequently fails.
-        const auto revoke = tunix_syscall6(TU_LOGIN_CONTROL, TU_LOGIN_REVOKE, 0, 0, 0, 0, 0);
-        if (revoke < 0) {
-            reply.error = int(-revoke);
-            return;
-        }
-        runtime.sudo_cache.clear();
-        int error = 0;
-        const bool home = setup || create_home;
-        if (home) {
-            if (setup && runtime.store.needs_setup() != 1)
-                error = EPERM;
-            else
-                error = runtime.store.prepare_home(snapshot.accounts[created]);
-        }
-        auto commit = Store::Commit::unchanged;
-        if (!error)
-            commit = runtime.store.commit(snapshot, error);
-        bool damaged = commit == Store::Commit::repair_required;
-        if (home && (!error || commit == Store::Commit::unchanged)) {
-            int recovery = runtime.store.recover_home(commit == Store::Commit::unchanged
-                                                       ? published : snapshot);
-            if (!recovery && !error && setup)
-                recovery = runtime.store.finish_setup();
-            if (recovery) {
-                damaged = true;
-                if (!error) error = recovery;
-            }
-        }
-
-        runtime.lock();
-        if (commit != Store::Commit::unchanged) {
-            runtime.current = candidate.version;
-            candidate.version = nullptr; // Transfer the editor's reference.
-            pin.version->release(); // The worker's read pin still owns the old revision.
-            if (!error && setup) runtime.needs_setup = 0;
-        }
-        runtime.degraded = damaged;
-        reply.error = error;
-        reply.flags = damaged ? TU_USER_DEGRADED : 0;
-        reply.revision = runtime.current->data.revision;
-        runtime.unlock();
+        publish_accounts(runtime, pin, candidate, setup, create_home, created, reply);
     }
     client.recent = {};
     client.change_uid = UINT32_MAX;
@@ -1193,7 +1291,7 @@ void* worker(void* context) {
         pthread_mutex_unlock(&runtime.queue_lock);
         if (job->settings) {
             auto& settings = *job->settings;
-            job->reply.error = settings.reply.error = settings_request(runtime, *job, auth);
+            job->reply.error = settings.reply.error = settings_request(runtime, *job, auth, password);
             if (settings.reply.error) {
                 settings.recent = {};
                 settings.reply.until = 0;

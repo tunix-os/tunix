@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "name": "pkgconf-doc",
+  "package_version": "2.5.1",
+  "source": {
+    "kind": "archive",
+    "url": "https://distfiles.ariadne.space/pkgconf/pkgconf-2.5.1.tar.xz",
+    "sha256": "cd05c9589b9f86ecf044c10a2269822bc9eb001eced2582cfffd658b0a50c243"
+  },
+  "build_system": "data",
+  "install_files": [
+    {
+      "source": true,
+      "from": "man/pc.5",
+      "to": "usr/share/man/man5/pc.5"
+    },
+    {
+      "source": true,
+      "from": "man/pkg.m4.7",
+      "to": "usr/share/man/man7/pkg.m4.7"
+    },
+    {
+      "source": true,
+      "from": "man/pkgconf-personality.5",
+      "to": "usr/share/man/man5/pkgconf-personality.5"
+    },
+    {
+      "source": true,
+      "from": "man/pkgconf.1",
+      "to": "usr/share/man/man1/pkgconf.1"
+    },
+    {
+      "source": true,
+      "from": "COPYING",
+      "to": "usr/share/licenses/pkgconf-doc/COPYING"
+    }
+  ],
+  "host_tools": [
+    "ln"
+  ],
+  "install_commands": [
+    [
+      "ln",
+      "-s",
+      "pkgconf.1",
+      "{destdir}/usr/share/man/man1/pkg-config.1"
+    ]
+  ]
+}

@@ -2,7 +2,7 @@
   "version": 1,
   "name": "qml6-module-tunix-system",
   "package_version": "1.0",
-  "package_revision": 7,
+  "package_revision": 8,
   "source": {"kind": "local", "path": "userspace/programs/tvvt-shell/system",
     "files": [
       {"repo_path": "userspace/programs/appearance/theme.hpp", "path": "theme.hpp"},

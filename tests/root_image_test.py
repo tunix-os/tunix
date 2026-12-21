@@ -143,6 +143,8 @@ with tempfile.TemporaryDirectory() as name:
     users = {name: int(uid) for name, _, uid, *_ in passwd}
     groups = {row[0]: int(row[2]) for row in
               (line.split(':') for line in (complete / 'etc/group').read_text().splitlines())}
+    admin_gid = groups.pop('admin')
+    assert 100 <= admin_gid < 1000
     assert users == groups
     core = {name: uid for name, uid, *_ in module.initial_accounts(autologin, '/bin/sh')}
     assert core['root'] == 0 and core['greeter'] == 13
@@ -172,6 +174,15 @@ with tempfile.TemporaryDirectory() as name:
         assert (staged / 'etc/login.conf').read_text() == f'mode={mode}\n'
         assert (staged / 'etc/tunix-users/firstboot').exists() == firstboot
         account_profiles[policy] = (staged / 'etc/shadow').read_text().splitlines()
+    roots = {'firstboot': complete, 'autologin': autologin,
+             **{policy: directory / policy for policy in account_profiles}}
+    assert set(roots) == set(module.LOGIN_POLICIES)
+    for root in roots.values():
+        rows = [line.split(':') for line in (root / 'etc/group').read_text().splitlines()]
+        assert [row for row in rows if row[0] == 'admin'] == [['admin', 'x', str(admin_gid), '']]
+        assert len({row[2] for row in rows}) == len(rows)
+        assert all(row.split(':')[0] != 'admin' and row.split(':')[3] != str(admin_gid)
+                   for row in (root / 'etc/passwd').read_text().splitlines())
     assert account_profiles['demo-graphical'] == account_profiles['demo']
     assert account_profiles['demo'][0].startswith('root:$y$')
     assert account_profiles['graphical'][0].startswith('root:!:')

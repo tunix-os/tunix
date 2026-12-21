@@ -511,7 +511,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         time.sleep(.25)
         # Exercise real Qt key recording in both scopes. A desktop edit
         # also has to pass the compositor's own --check-config validation.
-        for chord in ('alt-i','down','alt-o','down','ctrl-pgup','ctrl-pgup','ctrl-pgup'):
+        for chord in ('alt-i','down','alt-o','down','ctrl-pgup','ctrl-pgup','ctrl-pgup','ctrl-pgup'):
             self.keyboard.key(chord)
             time.sleep(.12)
         for query, binding in (('page up', 'ctrl-shift-u'), ('files', 'ctrl-alt-y')):
@@ -530,6 +530,7 @@ class NativeDesktopFixture(GraphicalLoginFixture):
         self.keyboard.key('esc')
         self.expect((104, 220, 236), visible=False, minimum=3200, rows=(240, 260))
         self.keyboard.key('ctrl-pgdn')  # Date & Time
+        self.keyboard.key('ctrl-pgdn')  # User Management
         self.keyboard.key('ctrl-pgdn')  # Appearance
         if self.panel == 'quickshell':
             # Switch only shell settings. The compositor accent stays unchanged.

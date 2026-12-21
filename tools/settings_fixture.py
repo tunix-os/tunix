@@ -22,6 +22,40 @@ def exercise(desktop):
             text(password + '\n')
         time.sleep(.6)
 
+    text("tvvt-settings --page users\n")
+    desktop.expect(CANVAS, minimum=20000, rows=(200, 840), timeout=15)
+    screen('users')
+    unlock(desktop.password)
+    key('alt-n')
+    time.sleep(.2)
+    text('timothy')
+    key('alt-f')
+    text('Timothy')
+    key('alt-t')
+    key('end')
+    key('alt-p')
+    text('new-test-phrase')
+    key('alt-c')
+    text('new-test-phrase')
+    screen('new-user')
+    key('alt-a')
+    screen('created', 1.3)
+    unlock(desktop.password)
+    key('alt-f')
+    key('ctrl-a')
+    text('Timothy Test')
+    key('alt-a')
+    screen('updated', 1.2)
+    key('ctrl-w')
+    time.sleep(.4)
+    if desktop.settings_demo:
+        text("man man\n")
+        screen('man-pager', 1.1)
+        key('q')
+        time.sleep(.35)
+        text("makewhatis /usr/share/man >~/.index 2>&1; whatis usermod >>~/.index 2>&1; "
+             "cat ~/.index; " + marker(167) + "\n")
+        desktop.expect((18, 201, 167), minimum=200, timeout=18)
     text("qt-gui --follow-fonts >~/.qt-font 2>&1 & "
          "tvvt-gtk-probe --follow-font >~/.gtk-font 2>&1 & "
          "tvvt-settings --page datetime 2>~/.apps\n")
@@ -68,6 +102,7 @@ def exercise(desktop):
     time.sleep(.35)
     key('alt-a')
     screen('expired')
+    key("ctrl-pgdn")  # User Management
     key('ctrl-pgdn')
     key('alt-u')
     key('alt-down')
@@ -91,7 +126,9 @@ def exercise(desktop):
     screen('saved')
     key('ctrl-w')
     time.sleep(.3)
-    text("{ cat /etc/time.conf; readlink /etc/localtime; date; tvvt-shell --status; "
+    text("{ grep ^timothy: /etc/passwd; grep ^admin: /etc/group; test ! -f ~/.index || cat ~/.index; "
+         "man -w usermod; man 8 useradd | grep timothy; man 1 man | head; "
+         "info --output=- --node=Top info-stnd | head; cat /etc/time.conf; readlink /etc/localtime; date; tvvt-shell --status; "
          "cat ~/.qt-font ~/.gtk-font; qt-gui --fonts; tvvt-gtk-probe --font; "
          "test -f /etc/sv/sntp/down && echo disabled; "
          "cat ~/.config/tvvt-shell/settings.ini ~/.config/tunix-desktop/appearance.conf; } "
@@ -135,16 +172,22 @@ def exercise(desktop):
         time.sleep(.35)
         text("{ sv status sntp; cat /etc/time.conf; } >>~/.apps; " + marker(165) + "\n")
         desktop.expect((18, 201, 165), minimum=200)
-    if desktop.password in desktop.serial.read_text(errors='replace'):
+    if any(secret in desktop.serial.read_text(errors='replace')
+           for secret in (desktop.password, 'new-test-phrase')):
         raise RuntimeError('settings password reached the serial console')
 
 
 def collect(desktop, report):
-    for value in ['disabled', 'enabled', 'format=24', 'server=pool.ntp.org', 'format=12',
+    if desktop.settings_demo and "edit a local login" not in report:
+        raise RuntimeError(f"manual index lookup failed\n{report}")
+    for value in ['timothy:x:', 'Timothy Test:/home/timothy', 'useradd -m -G admin timothy',
+                  'usermod.8', 'info-stnd', 'disabled', 'enabled', 'format=24', 'server=pool.ntp.org', 'format=12',
                   'server=time.example.org', '/usr/share/zoneinfo/Asia/Tokyo', 'JST 2032',
                   'terminal.font=/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf']:
         if value not in report:
             raise RuntimeError(f'missing {value} in settings report\n{report}')
+    if not re.search(r'^admin:x:[0-9]+:.*\btimothy\b', report, re.MULTILINE):
+        raise RuntimeError('administrator membership missing')
     for mode in ['Live', 'New']:
         for value in ['Qt UI font DejaVu Sans 16px', 'Qt fixed font DejaVu Sans Mono 14px',
                       'GTK font DejaVu Sans 16px']:

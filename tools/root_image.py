@@ -78,10 +78,11 @@ def validate_root_options(filesystem, root_options):
     return mode
 
 
-def initial_accounts(tree, root_shell):
+def initial_accounts(tree, root_shell, *, reserved_ids=None):
     """Read the same fixed Unix identities as user-srv's empty-store bootstrap."""
     source = recovery_manifest.SOURCE_TREE / 'include/tunix/internal/account_ids.def'
-    names, ids = set(), set()
+    names = set()
+    ids = set() if reserved_ids is None else reserved_ids
     for line in source.read_text().splitlines():
         line = line.strip()
         if not line or line.startswith('//'):
@@ -95,7 +96,7 @@ def initial_accounts(tree, root_shell):
         else:
             raise ValueError(f'invalid account declaration: {line}')
         uid = int(number)
-        if name in names or uid in ids:
+        if name == 'admin' or name in names or uid in ids:
             raise ValueError(f'duplicate fixed account: {line}')
         names.add(name)
         ids.add(uid)
@@ -246,9 +247,16 @@ def stage_tree(programs, tree, shell="busybox", include_bash=False, network="iso
     # Only fresh trees receive account defaults. create() returns before staging
     # existing images; update-tools never replaces identity/configuration files.
     shell_path = '/usr/bin/zsh' if (tree / 'usr/bin/zsh').is_file() else '/bin/bash' if shell == 'bash' else '/bin/sh'
-    accounts = list(initial_accounts(tree, shell_path))
+    reserved_ids = set()
+    accounts = list(initial_accounts(tree, shell_path, reserved_ids=reserved_ids))
+    # Mirror user-srv's descending system GID allocation, reserving even
+    # uninstalled packages. The policy group has no corresponding login.
+    admin_gid = next((gid for gid in range(999, 99, -1) if gid not in reserved_ids), None)
+    if admin_gid is None:
+        raise ValueError('no free system GID for admin')
     (tree / 'etc/passwd').write_text(''.join(f'{name}:x:{uid}:{uid}:{name}:{home}:{sh}\n' for name, uid, home, sh in accounts))
-    (tree / 'etc/group').write_text(''.join(f'{name}:x:{uid}:\n' for name, uid, _, _ in accounts))
+    groups = ''.join(f'{name}:x:{uid}:\n' for name, uid, _, _ in accounts)
+    (tree / 'etc/group').write_text(groups + f'admin:x:{admin_gid}:\n')
     # Public libxcrypt yescrypt test vector for the empty password. Use the
     # normal authentication path and keep service accounts locked.
     demo_root_hash = '$y$j75$.......$/FQush7wojITE6a6KwAF4pUyKZAyYRCYJdWcgqjTeS7'

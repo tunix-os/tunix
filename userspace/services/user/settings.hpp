@@ -10,6 +10,7 @@ namespace service::users {
 struct Settings {
     tunix_settings_request request{};
     tunix_settings_reply reply{};
+    uint32_t scope = 0; ///< Fixed by the first packet.
     uint64_t seat = 0; ///< First observed activation. Rechecked on every authorization.
     RecentAuthentication recent{};
     tunix_time_settings original{};
