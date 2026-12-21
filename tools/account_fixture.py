@@ -71,8 +71,17 @@ class AccountFixture(LoginFixture):
         yield self.password, 'admin:1'
         # Exercise a real credential vector larger than the wire's inline
         # group prefix. Stay in one authorized command across all the edits.
-        yield ("sudo -n sh -c 'i=0; while [ $i -lt 16 ]; do groupadd extra$i && "
-               "userctl member extra$i other add || exit 1; i=$((i+1)); done; exec passwd other'",
+        yield ("sudo -n sh -ec 'groupadd stafftest; groupadd -f stafftest; "
+               "useradd -MG stafftest timothy; usermod -aG admin timothy; "
+               "grep -q ^stafftest:.*timothy /etc/group; grep -q ^admin:.*timothy /etc/group; "
+               "if usermod -l badrename -G stafftest,missing timothy; then exit 1; fi; "
+               "grep -q ^admin:.*timothy /etc/group; usermod --groups=stafftest timothy; "
+               "if grep -q ^admin:.*timothy /etc/group; then exit 1; fi; "
+               'usermod -G "" timothy; if grep -q ^stafftest:.*timothy /etc/group; then exit 1; fi; '
+               "i=0; while [ $i -lt 16 ]; do groupadd extra$i; i=$((i+1)); done; "
+               "usermod -G extra0,stafftest other; usermod -rG stafftest other; "
+               "usermod --append --groups " + ','.join(f'extra{i}' for i in range(1, 16)) +
+               " other; exec passwd other'",
                'New password: ', 'prompt')
         yield 'other-fixture-phrase', 'Retype password: ', 'prompt'
         yield 'other-fixture-phrase', 'Password updated.'

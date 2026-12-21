@@ -430,6 +430,84 @@ int Database::rename_group(const char* before, const char* after) {
     return 0;
 }
 
+int Database::supplementary(unsigned slot, const char* list, size_t length, GroupEdit mode) {
+    if (slot >= accounts.size() || !accounts[slot].used)
+        return ENOENT;
+    if (!length && mode != GroupEdit::replace)
+        return EINVAL;
+
+    // A single group needs only a scan. For lists, build at most one index
+    // per key type, so bulk imports never rescan the database for each name.
+    Records<Group*> names, ids;
+    bool exhausted = false;
+    auto lookup = [&](Group& key, bool numeric) -> Group* {
+        auto& index = numeric ? ids : names;
+        auto compare = +[](const void* left, const void* right) {
+            const auto& a = **static_cast<Group* const*>(left);
+            const auto& b = **static_cast<Group* const*>(right);
+            return strcmp(a.name, b.name);
+        };
+        if (numeric)
+            compare = +[](const void* left, const void* right) {
+                const auto a = (*static_cast<Group* const*>(left))->gid;
+                const auto b = (*static_cast<Group* const*>(right))->gid;
+                return (a > b) - (a < b);
+            };
+        if (!index.size()) {
+            for (auto& team : groups)
+                if (team.used) {
+                    if (!index.grow(index.size() + 1)) {
+                        exhausted = true;
+                        return nullptr;
+                    }
+                    index[index.size() - 1] = &team;
+                }
+            qsort(index.begin(), index.size(), sizeof(Group*), compare);
+        }
+        auto* needle = &key;
+        auto* found = static_cast<Group**>(
+            bsearch(&needle, index.begin(), index.size(), sizeof(Group*), compare));
+        return found ? *found : nullptr;
+    };
+    if (mode == GroupEdit::replace)
+        for (auto& team : groups)
+            if (team.used && !team.set(slot, false))
+                return ENOMEM;
+    if (!length)
+        return validate();
+    const char* end = list + length;
+    const bool bulk = memchr(list, ',', length);
+    for (;;) {
+        const auto* comma = static_cast<const char*>(memchr(list, ',', end - list));
+        const size_t bytes = (comma ? comma : end) - list;
+        Group key{};
+        if (!bytes || bytes >= sizeof(key.name) || memchr(list, 0, bytes))
+            return EINVAL;
+        memcpy(key.name, list, bytes);
+        const bool numeric = strspn(key.name, "0123456789") == bytes;
+        if (numeric) {
+            const auto id = strtoul(key.name, nullptr, 10);
+            if (id >= UINT32_MAX)
+                return EINVAL;
+            key.gid = id;
+        }
+        Group* team;
+        if (bulk) {
+            team = lookup(key, numeric);
+        } else {
+            const int index = numeric ? group(key.gid) : group(key.name);
+            team = index < 0 ? nullptr : &groups[index];
+        }
+        if (!team)
+            return exhausted ? ENOMEM : ENOENT;
+        if (!team->set(slot, mode != GroupEdit::remove && team->gid != accounts[slot].gid))
+            return ENOMEM;
+        if (!comma)
+            return validate();
+        list = comma + 1;
+    }
+}
+
 int Database::membership(const char* name, const char* group_name, bool add) {
     const int account = user(name), target = group(group_name);
     if (account < 0 || target < 0)

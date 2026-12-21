@@ -154,6 +154,10 @@ public:
     int remove_group(const char* name);
     int rename_user(const char* before, const char* after);
     int rename_group(const char* before, const char* after);
+    enum class GroupEdit { replace, append, remove };
+    /** Resolve names and decimal IDs in a private candidate. Discard the
+     * candidate on any error. The list need not be NUL-terminated. */
+    int supplementary(unsigned slot, const char* list, size_t length, GroupEdit mode);
     int membership(const char* user, const char* group, bool add);
     /** Exact unique credential list, including the primary GID once. */
     int credentials(unsigned user, Records<uint32_t>& gids) const;

@@ -212,9 +212,32 @@ process retains its numeric credentials.
 | `useradd -r spooler` | Creates a locked system account and private system group. Defaults to `/nonexistent` and `/usr/sbin/nologin`. No home is created without `-m`. |
 | `groupadd --system spool` | Allocates a system group. Both creation tools accept `-r` and `--system`. Plain `groupadd` creates ordinary groups except for the policy group `admin`. |
 | `useradd -r -g spool printd` | Uses an existing primary group. Fixed package accounts require their matching reserved group. |
-| `usermod`, `userdel`, `groupmod`, `groupdel`, `userctl member` | Edit accounts or membership. Renaming and deletion leave home directories in place. |
+| `groupadd -f staff` | Create the group if it does not already exist. |
+| `groupmod --new-name team staff` | Rename a group while preserving its ID and memberships. |
+| `usermod -l tim -s /bin/sh timothy` | Rename the login and change its shell. Renaming and deletion leave home directories in place. |
 | `who`, `users` | Read the live roster. Full-userland `id`, `groups` and `whoami` use the public libc database. |
 | [`su` and `sudo`](account-exec.md) | Switch to another account's shell or run an administrative command in the foreground login. |
+
+### Supplementary groups
+
+**Use `-aG` to keep existing memberships.** Plain `-G` replaces the entire
+supplementary list. The primary group is separate and changes only with
+`-g`. Names and numeric GIDs can be mixed in one comma-separated list.
+
+| Command | Effect |
+| --- | --- |
+| `usermod -aG admin timothy` | Add Timothy to the machine administrators. |
+| `usermod --append --groups staff,team timothy` | Join both groups without dropping any others. |
+| `usermod -rG staff timothy` | Remove only the supplementary membership in staff. |
+| `usermod -G team timothy` | Keep only team as a supplementary group. |
+| `usermod -G '' timothy` | Clear all supplementary groups. |
+| `useradd -m -G staff,team timothy` | Create an account with both memberships and a home. |
+
+Use `id timothy` to check the account. Log in again to refresh process
+credentials. The account service checks administrator policy against its
+current database. It resolves the [group list](../include/tunix/group_edit.h)
+and publishes it together with the other edits. An unknown group rejects
+the whole change.
 
 [tunix/user_service.h](../include/tunix/user_service.h) defines the versioned copied
 control protocol. Clients inherit `TUNIX_USER_FD`, a connect-only directory, and

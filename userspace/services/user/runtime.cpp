@@ -1,4 +1,5 @@
 #include "runtime.hpp"
+#include <tunix/group_edit.h>
 #include "../control_packet.hpp"
 #include "../control_runtime.hpp"
 #include "rate_windows.hpp"
@@ -39,7 +40,7 @@ enum class Phase : uint32_t { reading, queued, executing, complete, replying };
 struct Conversation {
     int fd = -1;
     int reply_groups = -1; ///< Sealed group backing for the current response.
-    int requester_proof = -1; ///< Immutable kernel-made storage requester proof.
+    int attachment_fd = -1; ///< Storage requester proof or supplementary group list.
     Phase phase = Phase::reading;
     Conversation* next_client = nullptr;
     Conversation** job_link = nullptr;
@@ -152,8 +153,8 @@ void retire(Runtime& runtime, Conversation*& link) {
     --runtime.count;
     if (client->fd >= 0)
         close(client->fd);
-    if (client->requester_proof >= 0)
-        close(client->requester_proof);
+    if (client->attachment_fd >= 0)
+        close(client->attachment_fd);
     if (client->reply_groups >= 0)
         close(client->reply_groups);
     explicit_bzero(&client->request, sizeof(client->request));
@@ -221,12 +222,42 @@ const char* private_group(const char* name) {
     return !strcmp(name, "admin") ? "admin-login" : name;
 }
 
-int mutation(Database& db, const tunix_user_request& request) {
+// Resolve the entire list against the private candidate. An unknown name,
+// failed allocation or invalid final credential set discards every change.
+int edit_groups(Database& db, unsigned slot, const tunix_user_request& request, int fd) {
+    const auto mode = request.flags & (TU_GROUPS_APPEND | TU_GROUPS_REMOVE);
+    if (!(request.flags & TU_GROUPS_SET))
+        return mode ? EINVAL : db.validate();
+    const size_t length = request.purpose;
+    if (mode && (!length || request.operation != TU_USER_MODIFY ||
+                 mode == (TU_GROUPS_APPEND | TU_GROUPS_REMOVE)))
+        return EINVAL;
+    if (length > size_t(TU_NGROUPS_MAX) * sizeof(Group::name))
+        return E2BIG;
+    using Edit = Database::GroupEdit;
+    const auto change = !mode ? Edit::replace : mode == TU_GROUPS_APPEND ? Edit::append : Edit::remove;
+    if (!length)
+        return db.supplementary(slot, nullptr, 0, change);
+
+    const size_t bytes = (length + 4095) & ~size_t(4095);
+    struct stat st{};
+    if (tunix_shm_get_seals(fd) != (TU_SHM_SEAL_WRITE | TU_SHM_SEAL_SEAL) ||
+        fstat(fd, &st) || st.st_size != off_t(bytes))
+        return EINVAL;
+    void* mapping = mmap(nullptr, bytes, PROT_READ, MAP_SHARED, fd, 0);
+    if (mapping == MAP_FAILED)
+        return errno;
+    const int result = db.supplementary(slot, static_cast<const char*>(mapping), length, change);
+    munmap(mapping, bytes);
+    return result;
+}
+
+int mutation(Database& db, const tunix_user_request& request, int fd) {
     const int slot = db.user(request.name);
     const auto kind = request.flags & TU_USER_CREATE_SYSTEM ? IdClass::system : IdClass::login;
     switch (request.operation) {
     case TU_USER_ADD: {
-        if (request.flags & ~(TU_USER_CREATE_HOME | TU_USER_CREATE_SYSTEM))
+        if (request.flags & ~(TU_USER_CREATE_HOME | TU_USER_CREATE_SYSTEM | TU_GROUPS_SET))
             return EINVAL;
         uint32_t gid = request.gid;
         if (gid == UINT32_MAX) {
@@ -239,12 +270,13 @@ int mutation(Database& db, const tunix_user_request& request) {
         if (result < 0)
             return -result;
         strcpy(db.accounts[result].description, request.description);
-        return 0;
+        return edit_groups(db, result, request, fd);
     }
     case TU_USER_MODIFY: {
         constexpr unsigned fields = TU_USER_EDIT_NAME | TU_USER_EDIT_HOME | TU_USER_EDIT_SHELL |
                                     TU_USER_EDIT_DESCRIPTION | TU_USER_EDIT_GROUP |
-                                    TU_USER_EDIT_LOCK | TU_USER_EDIT_UNLOCK;
+                                    TU_USER_EDIT_LOCK | TU_USER_EDIT_UNLOCK | TU_GROUPS_SET |
+                                    TU_GROUPS_APPEND | TU_GROUPS_REMOVE;
         if (!request.flags || (request.flags & ~fields) ||
             ((request.flags & TU_USER_EDIT_LOCK) && (request.flags & TU_USER_EDIT_UNLOCK)))
             return EINVAL;
@@ -278,7 +310,7 @@ int mutation(Database& db, const tunix_user_request& request) {
                 return EINVAL; // Unlock must never turn ! into an empty password.
             memmove(account.hash, account.hash + 1, strlen(account.hash));
         }
-        return db.validate();
+        return edit_groups(db, slot, request, fd);
     }
     case TU_USER_DELETE:
         return request.flags ? EINVAL : db.remove_user(request.name);
@@ -314,10 +346,10 @@ bool storage_requester(const Runtime& runtime, const Conversation& client, tunix
     const auto& service = client.service_peer;
     if (service.role != TU_ROLE_STORAGE || service.flags != TUNIX_SERVICE_PEER_DELEGATED ||
         !service.incarnation || !service.image || service.provider != runtime.incarnation ||
-        client.requester_proof < 0)
+        client.attachment_fd < 0)
         return false;
     tunix_storage_requester proof{};
-    if (ioctl(client.requester_proof, TUNIX_STORAGE_REQUESTER, &proof) ||
+    if (ioctl(client.attachment_fd, TUNIX_STORAGE_REQUESTER, &proof) ||
         proof.version != TUNIX_STORAGE_VERSION || proof.size != sizeof(proof) ||
         proof.provider != service.incarnation || proof.image != service.image)
         return false;
@@ -906,7 +938,7 @@ void execute(Runtime& runtime, Conversation& client, Authenticator& auth,
         }
         snapshot.accounts[slot].aging[0] = day;
     } else {
-        reply.error = mutation(snapshot, request);
+        reply.error = mutation(snapshot, request, client.attachment_fd);
         if (reply.error)
             return;
         delegated_edit = client.context.uid != 0;
@@ -1057,11 +1089,14 @@ bool dispatch(Runtime& runtime, Conversation& client, short event) {
                 return false;
         } else if (client.settings || bytes != sizeof(client.request) ||
                    !valid(client.request, client.next) ||
-                   received.count != (client.request.operation == TU_USER_STORAGE_AUTHORIZE ? 1u : 0u)) {
+                   received.count != unsigned(client.request.operation == TU_USER_STORAGE_AUTHORIZE ||
+                       ((client.request.operation == TU_USER_ADD ||
+                         client.request.operation == TU_USER_MODIFY) &&
+                        (client.request.flags & TU_GROUPS_SET) && client.request.purpose))) {
             return false;
         }
         const auto operation = client.request.operation;
-        client.requester_proof = received.take();
+        client.attachment_fd = received.take();
         ++client.next; // Exhaustion closes the next request.
         tunix_login_peer requester{};
         const bool broker = operation == TU_USER_STORAGE_AUTHORIZE &&
@@ -1089,9 +1124,9 @@ bool dispatch(Runtime& runtime, Conversation& client, short event) {
                 explicit_bzero(&client.settings->request, sizeof(client.settings->request));
             }
             client.reply_after = time + runtime.config.denied_delay;
-            if (client.requester_proof >= 0)
-                close(client.requester_proof);
-            client.requester_proof = -1;
+            if (client.attachment_fd >= 0)
+                close(client.attachment_fd);
+            client.attachment_fd = -1;
             explicit_bzero(&client.request, sizeof(client.request));
             __atomic_store_n(&client.phase, Phase::replying, __ATOMIC_RELEASE);
             return true;
@@ -1167,8 +1202,8 @@ void* worker(void* context) {
         } else {
             execute(runtime, *job, auth, password);
         }
-        if (job->requester_proof >= 0) close(job->requester_proof);
-        job->requester_proof = -1;
+        if (job->attachment_fd >= 0) close(job->attachment_fd);
+        job->attachment_fd = -1;
         explicit_bzero(&job->request.password, sizeof(job->request.password));
         explicit_bzero(&job->request.new_password, sizeof(job->request.new_password));
         job->reply_after = job->reply.error == EACCES ? now() + runtime.config.denied_delay : now();

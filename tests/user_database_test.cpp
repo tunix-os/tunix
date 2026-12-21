@@ -84,6 +84,22 @@ int main() {
     assert(admin > 0 && db.groups[admin].gid >= 100 && db.groups[admin].gid < 1000);
     assert(db.next_gid == 1001);
     assert(!db.administrator(alice));
+    using Edit = Database::GroupEdit;
+    auto edit = [&](const char* list, Edit mode) {
+        return db.supplementary(alice, list, strlen(list), mode);
+    };
+    assert(!edit("admin,1000,admin", Edit::append) && db.administrator(alice));
+    assert(!db.groups[staff].contains(alice));
+    assert(!edit("admin", Edit::remove) && !db.administrator(alice));
+    assert(!edit("admin,root", Edit::replace) && db.groups[0].contains(alice));
+    assert(!edit("admin", Edit::replace) && !db.groups[0].contains(alice));
+    assert(!edit("", Edit::replace) && !db.administrator(alice));
+    for (auto list : {"admin,missing", "admin,", ",staff", "staff,,admin", "4294967295"}) {
+        Database candidate;
+        assert(candidate.clone_from(db));
+        assert(candidate.supplementary(alice, list, strlen(list), Edit::append));
+        assert(!db.administrator(alice));
+    }
     assert(!db.membership("alice", "admin", true) && db.administrator(alice));
     assert(!db.rename_user("alice", "bob") && db.groups[admin].contains(alice));
     assert(!db.rename_group("staff", "people"));
