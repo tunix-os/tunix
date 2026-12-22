@@ -25,6 +25,12 @@ struct Mapping {
 // cache-backed variant uses the filesystem's reverse mappings instead.
 struct Managed final : Page {
     Managed() : Page(Origin::vm) {}
+
+    workload::Controller* controller = nullptr;
+    Managed* previous = nullptr;
+    Managed* next = nullptr;
+    unsigned charge = 0;
+    bool restoring_funded = false;
     ObjectNode index;
     uint64_t identity = 0;
     uint64_t young_ns = 0, retry_ns = 0, compressed_ns = 0;
@@ -177,20 +183,107 @@ uint64_t Page::index_key() const {
     return loan_key(physical);
 }
 
-bool create(uint64_t physical) {
+namespace {
+void track(Managed& page) {
+    if (auto* set = workload::resident_set(page.controller)) {
+        LockedIrq guard(set->lock);
+        ++set->anonymous_count;
+        auto* head = set->head;
+        page.previous = head ? head->previous : &page;
+        page.next = head ? head : &page;
+        page.previous->next = page.next->previous = &page;
+        if (!head)
+            set->head = &page;
+    }
+}
+
+void untrack(Managed& page) {
+    if (auto* set = workload::resident_set(page.controller)) {
+        LockedIrq guard(set->lock);
+        --set->anonymous_count;
+        if (set->head == &page)
+            set->head = page.next == &page ? nullptr : page.next;
+        page.previous->next = page.next;
+        page.next->previous = page.previous;
+        page.next = page.previous = nullptr;
+    }
+}
+
+void mark_wired(Managed& page) {
+    page.kind = Kind::wired;
+    if (!(page.charge & workload::wired)) {
+        if (!page.locked_maps)
+            workload::wire_memory(page.controller, 4096);
+        page.charge |= workload::wired;
+    }
+}
+}
+
+Ref next(workload::ResidentSet& set) {
+    LockedIrq guard(set.lock);
+    if (auto* page = set.head) {
+        set.head = page->next;
+        if (try_retain(*page))
+            return Ref(page);
+    }
+    return {};
+}
+
+workload::Controller* owner(Page& page) {
+    return page.loan() ? nullptr : managed(page).controller;
+}
+
+bool protected_from_reclaim(Page& page) {
+    LockedIrq guard(page.lock);
+    return workload::below_low(owner(page));
+}
+
+bool create(uint64_t physical, workload::Controller* controller, unsigned charge, bool prepaid) {
     if (!physical || (physical & 4095))
         return false;
     auto* storage = memory::allocate(sizeof(Managed));
     if (!storage)
         return false;
+    if (!prepaid && !workload::reserve_memory(controller, 4096, charge)) {
+        memory::deallocate(storage);
+        return false;
+    }
     auto& page = *new (storage) Managed;
+    page.controller = controller;
+    page.charge = charge;
     page.physical = physical;
     page.young_ns = clock::now();
     page.identity = __atomic_add_fetch(&identities, uint64_t(1), __ATOMIC_RELAXED);
     if (!page.identity)
         debug::panic("owned-pages", "logical identity exhausted");
     insert_physical(page, physical);
+    track(page);
     return true;
+}
+
+void fund(uint64_t physical, workload::Controller* controller) {
+    auto& page = managed(borrow(physical));
+    LockedIrq guard(page.lock);
+    page.controller = controller;
+    track(page);
+}
+
+void migrate_charge(uint64_t from, uint64_t to) {
+    auto& source = managed(borrow(from));
+    auto& destination = managed(borrow(to));
+    LockedIrq guard(source.lock);
+    if (!source.controller)
+        return;
+    // Snapshot readers pin the old descriptor. They cannot pass isolation
+    // and the topology recheck before the old PTE is gone.
+    untrack(source);
+    // The new page is private to this preparation. Transfer the reservation
+    // under the two page locks without a second physical index lookup.
+    LockedIrq target(destination.lock);
+    destination.charge = source.charge;
+    destination.controller = source.controller;
+    track(destination);
+    source.controller = nullptr;
 }
 
 Ref reference(uint64_t physical) {
@@ -239,6 +332,14 @@ void release(Page& page) {
         debug::panic("owned-pages", "shadow alias retirement failed");
     if (physical && !memory::pages.release(physical))
         debug::panic("owned-pages", "physical retirement failed");
+    size_t bytes = 4096;
+    if (owned.encoded) {
+        bytes = vm::compressed::footprint(*owned.encoded);
+        workload::compressed_memory(owned.controller, bytes, false);
+    } else {
+        untrack(owned);
+    }
+    workload::release_memory(owned.controller, bytes, owned.charge);
     vm::compressed::release(owned.encoded);
     owned.~Managed();
     memory::deallocate(&owned);
@@ -320,6 +421,25 @@ bool pin(uint64_t physical) {
     return pin(borrow(physical), true);
 }
 
+void lock_mapping(uint64_t physical, bool acquire) {
+    auto& page = borrow(physical);
+    LockedIrq lock(page.lock);
+    if (!page.loan() && (managed(page).charge & workload::wired))
+        return;
+    auto* payer = page.loan() ? cache::FramePin::loan_owner(page) : managed(page).controller;
+    if (!payer)
+        return;
+    if (acquire) {
+        if (!page.locked_maps++)
+            workload::wire_memory(payer, 4096);
+    } else {
+        if (!page.locked_maps)
+            debug::panic("owned-pages", "missing wired mapping");
+        if (!--page.locked_maps)
+            workload::wire_memory(payer, 4096, false);
+    }
+}
+
 bool pinned(uint64_t physical) {
     auto ref = reference(physical);
     if (!ref)
@@ -334,7 +454,7 @@ bool seal_shadow(uint64_t physical) {
         return false;
     LockedIrq lock(page.lock);
     page.shadow = true;
-    page.kind = Kind::wired;
+    mark_wired(managed(page));
     return true;
 }
 
@@ -369,7 +489,7 @@ bool map(Page& frame, Space& space, uintptr_t address, bool pageable, bool* bloc
                     if (record == prepared)
                         prepared = nullptr;
                     if (!pageable || page.shadow)
-                        page.kind = Kind::wired;
+                        mark_wired(page);
                     else if (page.kind == Kind::unclassified)
                         page.kind = Kind::anonymous;
                     done = true;
@@ -583,7 +703,10 @@ void shared(Page& page, bool pageable) {
     if (page.loan())
         debug::panic("owned-pages", "reclassifying cache frame");
     LockedIrq lock(page.lock);
-    page.kind = pageable ? Kind::shared : Kind::wired;
+    if (pageable)
+        page.kind = Kind::shared;
+    else
+        mark_wired(managed(page));
 }
 
 bool isolate(Page& frame, uint64_t* physical) {
@@ -678,6 +801,10 @@ bool compressed(Page& frame, vm::compressed::Handle* handle) {
         debug::panic("owned-pages", "compressed PFN retirement failed");
     {
         LockedIrq lock(page.lock);
+        untrack(page);
+        const auto bytes = vm::compressed::footprint(*handle);
+        workload::release_memory(page.controller, 4096 - bytes, page.charge, 0);
+        workload::compressed_memory(page.controller, bytes, true);
         page.physical = 0;
         page.encoded = handle;
         page.compressed_ns = clock::now();
@@ -698,6 +825,13 @@ vm::compressed::Handle* begin_restore(Page& frame) {
     return page.encoded;
 }
 
+bool fund_restore(Page& frame) {
+    auto& page = managed(frame);
+    page.restoring_funded = workload::reserve_memory(
+        page.controller, 4096 - vm::compressed::footprint(*page.encoded), page.charge, 0);
+    return page.restoring_funded;
+}
+
 void finish_restore(Page& frame, uint64_t physical) {
     auto& page = managed(frame);
     insert_physical(page, physical);
@@ -714,7 +848,10 @@ void finish_restore(Page& frame, uint64_t physical) {
             --page.refaults;
         page.young_ns = now;
         retired = page.encoded;
+        workload::compressed_memory(page.controller, vm::compressed::footprint(*retired), false);
+        page.restoring_funded = false;
         page.encoded = nullptr;
+        track(page);
     }
     finish(page, State::resident);
     vm::compressed::release(retired);
@@ -722,6 +859,11 @@ void finish_restore(Page& frame, uint64_t physical) {
 
 void abandon_restore(Page& frame) {
     auto& page = managed(frame);
+    if (page.restoring_funded) {
+        workload::release_memory(page.controller, 4096 - vm::compressed::footprint(*page.encoded),
+                                 page.charge, 0);
+        page.restoring_funded = false;
+    }
     finish(page, State::compressed);
 }
 

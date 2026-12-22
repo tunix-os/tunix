@@ -9,6 +9,7 @@ struct Workload {
     Workload* parent = nullptr;
     uint64_t identity = UINT64_MAX;
     uint32_t uid = UINT32_MAX, role = 0;
+    uint32_t weight = 0;
     tunix_workload_kind kind = TU_WORKLOAD_SYSTEM;
     unsigned references = 1;
     ObjectNode uid_node;
@@ -40,8 +41,10 @@ void publish_path(Process& process, Workload& leaf) {
     for (auto* group = &leaf; group->parent; group = group->parent)
         ++depth;
     require(depth <= sched::WorkloadPath::levels);
-    for (auto* group = &leaf; depth; group = group->parent)
+    for (auto* group = &leaf; depth; group = group->parent) {
         path.ids[--depth] = group->identity;
+        path.weights[depth] = group->weight;
+    }
     process::set_workload_path(*process.kernel_owner, path);
 }
 #endif
@@ -234,6 +237,12 @@ Workload* create_app(Workload& group, uint32_t uid) {
     return create(TU_WORKLOAD_APP, root.kind == TU_WORKLOAD_APP ? *root.parent : root, uid);
 }
 
+uint64_t configure(Workload& group, unsigned weight) {
+    require(group.kind == TU_WORKLOAD_APP && !group.members.count());
+    group.weight = (1024 * weight + 50) / 100;
+    return group.identity;
+}
+
 bool admits_job(Workload& current, const Workload& job) {
     return job.parent == &launch_root(current);
 }
@@ -316,6 +325,10 @@ void release(Process& process) {
 long control(unsigned operation, uintptr_t address) {
     auto& caller = *current_task()->process;
     switch (operation) {
+    case TU_WORKLOAD_ENTER_LIMITED:
+        return address ? enter_workload_app(caller, address) : -TU_EFAULT;
+    case TU_WORKLOAD_RESOURCES:
+        return resources(caller, address);
     case TU_WORKLOAD_SAMPLE:
         return sample(caller, address);
     case TU_WORKLOAD_ENTER_APP:

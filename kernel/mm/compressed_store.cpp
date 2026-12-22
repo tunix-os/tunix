@@ -404,6 +404,15 @@ bool detail::snapshot(const Handle& handle, void* output, size_t capacity, Codec
     return true;
 }
 
+size_t footprint(const Handle& handle) {
+    if (handle.codec == Codec::repeated_word)
+        return sizeof(Handle);
+    for (auto bytes : sizes)
+        if (handle.bytes <= bytes)
+            return sizeof(Handle) + bytes;
+    fail("invalid encoded size");
+}
+
 void retain(Handle* handle) {
     if (!handle)
         return;

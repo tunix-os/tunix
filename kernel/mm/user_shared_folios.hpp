@@ -23,7 +23,8 @@ bool shared_fault(Space& space, uintptr_t address, uintptr_t base, Backing& back
         domain.lock.unlock();
     }
     Prepared run;
-    if (allocate && (!headroom(count) || !run.prepare(order, advised))) {
+    if (allocate &&
+        (!headroom(count) || !run.prepare(order, advised, object.controller, workload::ipc))) {
         memory::record(memory::Counter::folio_fallbacks);
         return false;
     }

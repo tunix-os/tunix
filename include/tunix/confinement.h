@@ -13,6 +13,7 @@ enum tunix_confinement_operation {
     TU_CONFINEMENT_GET = 0,
     TU_CONFINEMENT_LIMIT = 1,
     TU_CONFINEMENT_SPAWN = 2,
+    TU_CONFINEMENT_SPAWN_LIMITED = 3,
 };
 
 #define TU_ALLOW_PATHS (UINT64_C(1) << 0) /**< Ambient paths in the current mount view. */

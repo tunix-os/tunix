@@ -1,3 +1,4 @@
+#include "funded.hpp"
 #include <kernel/ipc_namespace.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
@@ -36,7 +37,7 @@ void put(Segment& segment) {
     if (__atomic_sub_fetch(&segment.references, 1u, __ATOMIC_ACQ_REL))
         return;
     user::release_shared(*segment.object);
-    memory::deallocate(&segment);
+    ipc::funded::deallocate(&segment);
 }
 
 struct Lease {
@@ -159,11 +160,11 @@ long sysv_memory_get(int key, size_t bytes, unsigned flags) {
 
     long result = -TU_ENOMEM;
     Segment* candidate = nullptr;
-    if (auto* storage = memory::allocate(sizeof(Segment), alignof(Segment))) {
+    if (auto* storage = ipc::funded::allocate(sizeof(Segment), alignof(Segment))) {
         candidate = new (storage) Segment{};
         candidate->object = user::create_shared(bytes, credentials.user.real, result, true);
         if (!candidate->object) {
-            memory::deallocate(candidate);
+            ipc::funded::deallocate(candidate);
             candidate = nullptr;
         }
     }

@@ -2097,6 +2097,20 @@ extern "C" int tunix_workload_enter_app() {
     return call(TU_WORKLOAD, TU_WORKLOAD_ENTER_APP, 0);
 }
 
+extern "C" int tunix_workload_enter_limited(const tunix_workload_limits* limits) {
+    return call(TU_WORKLOAD, TU_WORKLOAD_ENTER_LIMITED, pointer(limits));
+}
+
+extern "C" int tunix_workload_resources(struct tunix_workload_resources* query) {
+    return call(TU_WORKLOAD, TU_WORKLOAD_RESOURCES, pointer(query));
+}
+
+extern "C" int tunix_worker_spawn_limited(const tunix_worker* worker,
+                                          const tunix_workload_limits* limits) {
+    tunix_limited_worker launch{worker, limits};
+    return call(TU_CONFINEMENT, TU_CONFINEMENT_SPAWN_LIMITED, pointer(&launch));
+}
+
 extern "C" int tunix_system_query(struct tunix_system_info* info) {
     return call(TU_SYSTEM_QUERY, (long)info);
 }

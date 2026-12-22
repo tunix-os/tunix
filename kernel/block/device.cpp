@@ -1,4 +1,5 @@
 #include <kernel/block_device.hpp>
+#include <kernel/workload_resources.hpp>
 #include <kernel/block_observation.hpp>
 #include <kernel/device_tree.hpp>
 
@@ -114,8 +115,17 @@ Error submit(const Device& device, const Request& request, const void* data, Io&
     const bool borrow =
         snapshot && request.service == Service::ordinary && device.operations.submit_snapshot;
     const auto issue = borrow ? device.operations.submit_snapshot : device.operations.submit;
-    const auto result = issue(device.context, request, data, ticket);
+    auto funded = request;
+#if !__STDC_HOSTED__
+    auto* owner_group = user::workload::io_owner();
+    funded.workload = user::workload::io_identity(owner_group);
+    funded.weight = user::workload::io_weight(owner_group);
+#endif
+    const auto result = issue(device.context, funded, data, ticket);
     if (result == Error::none) {
+#if !__STDC_HOSTED__
+        user::workload::submit_io(owner_group, mutation, request.bytes);
+#endif
         if (borrow)
             snapshot->retain();
         output.snapshot_ = borrow ? snapshot : nullptr;

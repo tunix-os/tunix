@@ -38,6 +38,8 @@ Stats stats();
 Handle* compress(Scratch&, const void* page, size_t min_saving = 512, Failure* failure = nullptr);
 /// Restore exactly one page. A failed decode must never be published as user data.
 bool restore(const Handle&, DecodeScratch&, void* page);
+/// Stable per-object footprint, including the handle and rounded codec slot.
+size_t footprint(const Handle&);
 void retain(Handle*);
 void release(Handle*);
 /** Move at most maximum objects to denser same-class segments. Readers snapshot

@@ -1,4 +1,5 @@
 #include <kernel/pager.hpp>
+#include <kernel/resident_page.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/frame_cache.hpp>
@@ -61,12 +62,42 @@ unsigned sweep(compressed::Scratch& workspace, unsigned maximum, bool age, bool 
         }
         __atomic_add_fetch(&scans, uint64_t(1), __ATOMIC_RELAXED);
         if (page && (force || user::owned::cold(*page, clock::now(), 0)) &&
+            (force || !age || !user::owned::protected_from_reclaim(*page)) &&
             !user::compress_owned_page(*page, workspace, age))
             ++done;
         if (clock::now() >= deadline)
             break;
     }
     return done;
+}
+
+// Walk only this application's resident set. Its list lock protects the
+// cursor, never alias withdrawal, TLB shootdown or compression.
+unsigned local_sweep(user::workload::Controller* owner, compressed::Scratch& scratch, bool age) {
+    auto* set = user::workload::resident_set(owner);
+    if (!set || !tuning::get(tuning::compression_enabled) || !admission())
+        return 0;
+    const auto deadline = clock::now() + tuning::get(tuning::compression_budget_us) * 1000;
+    unsigned progress = 0;
+    auto visits = tuning::get(tuning::compression_scan_pages);
+    {
+        LockedIrq guard(set->lock);
+        if (visits > set->anonymous_count)
+            visits = set->anonymous_count;
+    }
+    for (; visits; --visits) {
+        if (age ? !user::workload::above_high(owner) : user::workload::has_room(owner, 4096))
+            break;
+        auto page = user::owned::next(*set);
+        if (!page)
+            break;
+        if (user::owned::cold(*page, clock::now(), 0) &&
+            !user::compress_owned_page(*page, scratch, age))
+            ++progress;
+        if (clock::now() >= deadline)
+            break;
+    }
+    return progress;
 }
 
 uint64_t take_reserve() {
@@ -145,6 +176,30 @@ void worker(void* context) {
                 pressure_complete.wake_all();
             }
             replenish();
+            // Give each queued account at most one turn per pass. Requeued
+            // entries go to the tail, so the next pass resumes at the first
+            // account we could not visit within this worker's time budget.
+            const auto budget_end = clock::now() + tuning::get(tuning::compression_budget_us) * 1000;
+            for (auto turns = user::workload::pending_pressure(); turns; --turns) {
+                auto* owner = user::workload::next_pressure();
+                if (!owner)
+                    break;
+                const auto now = clock::now();
+                if (user::workload::pressure_due(owner, now)) {
+                    const auto files =
+                        user::workload::above_high(owner)
+                            ? cache::reclaim(tuning::get(tuning::io_completion_pages), true, owner)
+                            : 0;
+                    const auto pages = local_sweep(owner, worker_scratch[0], true);
+                    user::workload::revisit(owner, now, files || pages);
+                } else {
+                    user::workload::request_pressure(owner);
+                }
+                user::workload::release_controller(owner);
+                if (clock::now() >= budget_end)
+                    break;
+            }
+            user::workload::drain_retired();
             if (!urgent && !pressure)
                 user::promote_background();
         }
@@ -230,7 +285,12 @@ bool restore(user::owned::Page& page) {
             compressed::release(handle);
             return false;
         }
-        bool admitted = true;
+        // Refill the same charge, even when a different process is the
+        // first reader after compression. Refusal keeps the original token.
+        auto* owner = owned::owner(page);
+        if (!workload::has_room(owner, 4096 - compressed::footprint(*handle)))
+            recover_workload(owner);
+        bool admitted = owned::fund_restore(page);
 #if TUNIX_SELF_TESTS
         auto budget = __atomic_load_n(&allocation_budget, __ATOMIC_RELAXED);
         while (budget != SIZE_MAX) {
@@ -316,6 +376,20 @@ unsigned reclaim(unsigned maximum, bool age) {
     }
     reclaim_gate.unlock();
     return reclaimed;
+}
+
+void recover_workload(user::workload::Controller* owner) {
+    if (!owner || !__atomic_load_n(&started, __ATOMIC_ACQUIRE))
+        return;
+    user::workload::request_pressure(owner);
+    if (!reclaim_gate.try_lock())
+        return;
+    if (!reclaim_scratch)
+        reclaim_scratch = static_cast<compressed::Scratch*>(
+            memory::allocate(sizeof(compressed::Scratch), alignof(compressed::Scratch)));
+    if (reclaim_scratch)
+        local_sweep(owner, *reclaim_scratch, false);
+    reclaim_gate.unlock();
 }
 
 void prepare_allocation() {

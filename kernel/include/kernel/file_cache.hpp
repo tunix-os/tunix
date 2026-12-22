@@ -200,9 +200,12 @@ private:
     friend class ResidentBatch;
     friend uint64_t user::owned::adopt_cache(FramePin&&);
     friend void user::owned::release(user::owned::Page&);
+    friend void user::owned::lock_mapping(uint64_t, bool);
     friend void user::owned::unmap_and_release(uint64_t, user::Space&, uintptr_t);
     user::owned::Page& owner() const;
     static void return_loan(user::owned::Page&);
+    /// A live cache loan pins both the acquisition payer and the backing.
+    static user::workload::Controller* loan_owner(user::owned::Page&);
     void* entry_ = nullptr;
 };
 
@@ -286,6 +289,8 @@ public:
     void finish(bool publish);
     /// Borrowed private destination; access only under this batch's contents locks.
     void* data(unsigned index) const;
+    /// Borrowed from the pending pin until finish().
+    user::workload::Controller* payer() const;
 
 private:
     Entry* entries_[io_pages]{};
@@ -322,6 +327,8 @@ public:
     bool claim_group(DirtySet&);
     /// Owning object for a claimed snapshot slot, pinned through finish().
     Object& owner(unsigned index) const;
+    /// Stable first-touch payer, borrowed through snapshot completion.
+    user::workload::Controller* payer(unsigned index) const;
     /** Copy in logical-page order into count() * page_size bytes of private
      * caller storage. Hold the layout stable and exclude writable mappings
      * through capture. Keep this snapshot immutable until device retirement. */
@@ -511,7 +518,8 @@ void thaw(Object&);
 /// epoch transitions. Returns dropped indexed-object references, not frame count.
 /// age=true grants referenced/hot pages extra passes; false explicitly reclaims
 /// eligible pages. Owner callbacks may refuse; scan order rotates between calls.
-size_t reclaim(size_t maximum = capacity, bool age = false);
+size_t reclaim(size_t maximum = capacity, bool age = false,
+               user::workload::Controller* target = nullptr);
 
 /** Monotonic diagnostic counters. Values are independent relaxed snapshots;
  * use quiescent before/after samples for exact deltas. They grant no authority. */

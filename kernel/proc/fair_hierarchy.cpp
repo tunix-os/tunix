@@ -13,7 +13,8 @@ void require(bool valid) {
 
 FairPolicy* FairHierarchy::lane(const WorkloadPath& path, uint64_t now) {
     auto* owner = &root_;
-    for (const auto id : path.ids) {
+    for (unsigned i = 0; i < WorkloadPath::levels; ++i) {
+        const auto id = path.ids[i];
         if (!id)
             break;
         auto* node = lanes_.find(id);
@@ -28,7 +29,8 @@ FairPolicy* FairHierarchy::lane(const WorkloadPath& path, uint64_t now) {
             record->proxy.lane_ = record;
             record->proxy.node_.group = true;
             const auto request = renewal_ ? renewal_(false, TU_LATENCY_AUTO) : 5000000;
-            require(record->proxy.initialize(id, 1024, request));
+            const auto weight = path.weights[i] ? path.weights[i] : 1024;
+            require(record->proxy.initialize(id, weight, request));
             require(lanes_.insert(record->index, id, record));
         }
         require(record->parent == owner);

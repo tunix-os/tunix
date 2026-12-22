@@ -1,3 +1,4 @@
+#include "funded.hpp"
 #include "unix_lanes.hpp"
 #include <kernel/user_iovecs.hpp>
 #include <kernel/vfs_nodes.hpp>
@@ -32,9 +33,10 @@ constexpr unsigned record_header_bytes = sizeof(uint32_t);
 SocketMemoryBudget copied_transport_accounting;
 
 struct PeerChunk {
+    user::workload::Controller* payer;
     PeerChunk* next;
     unsigned end;
-    uint8_t bytes[memory::page_size - sizeof(next) - sizeof(end)];
+    uint8_t bytes[memory::page_size - sizeof(payer) - sizeof(next) - sizeof(end)];
 
     unsigned written() const { return __atomic_load_n(&end, __ATOMIC_RELAXED); }
     void publish(unsigned bytes) { __atomic_store_n(&end, bytes, __ATOMIC_RELAXED); }
@@ -45,6 +47,7 @@ constexpr unsigned chunk_bytes = sizeof(PeerChunk::bytes);
 void free_chunks(SocketMemoryBudget& budget, PeerChunk* chunk) {
     while (chunk) {
         auto* next = chunk->next;
+        user::workload::release_memory(chunk->payer, sizeof(PeerChunk), funded::flags);
         memory::release_frame(reinterpret_cast<uintptr_t>(chunk) - memory::direct_base);
         budget.uncharge(sizeof(PeerChunk));
         chunk = next;
@@ -65,12 +68,19 @@ struct PeerSpare {
         while (count < needed) {
             if (!budget->charge(sizeof(PeerChunk)))
                 return -TU_ENOBUFS;
+            auto* payer = user::workload::current_controller();
+            if (!user::workload::reserve_memory(payer, sizeof(PeerChunk), funded::flags)) {
+                budget->uncharge(sizeof(PeerChunk));
+                return -TU_ENOBUFS;
+            }
             const auto frame = memory::allocate_frame();
             if (!frame) {
+                user::workload::release_memory(payer, sizeof(PeerChunk), funded::flags);
                 budget->uncharge(sizeof(PeerChunk));
                 return -TU_ENOMEM;
             }
             auto* chunk = new (reinterpret_cast<void*>(memory::direct_base + frame)) PeerChunk;
+            chunk->payer = payer;
             chunk->next = first;
             first = chunk;
             ++count;
@@ -182,6 +192,7 @@ uint8_t* frame_bytes(uint64_t frame) {
 }
 
 struct RetiredFrames {
+    user::workload::Controller* payer = nullptr;
     uint64_t first = 0;
 
     void add(uint64_t frame) {
@@ -193,26 +204,34 @@ struct RetiredFrames {
         while (first) {
             const auto frame = first;
             first = *reinterpret_cast<const uint64_t*>(frame_bytes(frame));
+            user::workload::release_memory(payer, pipe_page, funded::flags);
             memory::release_frame(frame);
         }
     }
 };
 
 struct PreparedFrames {
+    user::workload::Controller* payer = nullptr;
     // A PIPE_BUF chunk intersects at most two pages.
     uint64_t frames[2]{};
     unsigned count = 0;
 
     ~PreparedFrames() {
-        while (count)
+        while (count) {
             memory::release_frame(frames[--count]);
+            user::workload::release_memory(payer, pipe_page, funded::flags);
+        }
     }
 
     bool ensure(unsigned required) {
         while (count < required) {
-            const auto frame = memory::allocate_frame();
-            if (!frame)
+            if (!user::workload::reserve_memory(payer, pipe_page, funded::flags))
                 return false;
+            const auto frame = memory::allocate_frame();
+            if (!frame) {
+                user::workload::release_memory(payer, pipe_page, funded::flags);
+                return false;
+            }
             frames[count++] = frame;
         }
         return true;
@@ -220,16 +239,29 @@ struct PreparedFrames {
 };
 
 struct PipeBacking {
+    user::workload::Controller* payer = nullptr;
     thread::Mutex resize_gate;
     user::UserAccount* owner = nullptr;
     uint64_t* frames = nullptr;
     unsigned slots = pipe_default_slots;
     uint64_t cached_frame = 0;
 
+    // Resize keeps the original payer, even when requested by a peer.
+    // A live frame array always holds a reference to that controller.
+    uint64_t* prepare_index(unsigned count) const {
+        const size_t bytes = count * sizeof(uint64_t);
+        auto* index =
+            static_cast<uint64_t*>(ipc::funded::allocate_for(payer, bytes, alignof(uint64_t)));
+        if (index)
+            __builtin_memset(index, 0, bytes);
+        return index;
+    }
+
     long initialize(uint32_t uid, bool privileged) {
+        payer = user::workload::current_controller();
         if (const auto error = user::reserve_pipe_pages(uid, privileged, slots, owner))
             return error;
-        frames = static_cast<uint64_t*>(memory::allocate_zeroed(slots, sizeof(*frames)));
+        frames = prepare_index(slots);
         if (!frames) {
             user::release_pipe_pages(*owner, slots);
             owner = nullptr;
@@ -239,18 +271,24 @@ struct PipeBacking {
     }
 
     void release() {
-        for (unsigned i = 0; i < slots; ++i)
-            if (frames[i])
+        for (unsigned i = 0; i < slots; ++i) {
+            if (frames[i]) {
                 memory::release_frame(frames[i]);
-        if (cached_frame)
+                user::workload::release_memory(payer, pipe_page, funded::flags);
+            }
+        }
+        if (cached_frame) {
             memory::release_frame(cached_frame);
-        memory::deallocate(frames);
+            user::workload::release_memory(payer, pipe_page, funded::flags);
+        }
+        ipc::funded::deallocate(frames);
         user::release_pipe_pages(*owner, slots);
     }
 
     unsigned capacity() const { return slots * pipe_page; }
 
     unsigned admit(unsigned position, unsigned bytes, PreparedFrames& spare) {
+        spare.payer = payer;
         const auto first = position / pipe_page;
         const auto end = first + ((position % pipe_page + bytes + pipe_page - 1) / pipe_page);
         unsigned missing = 0;
@@ -299,6 +337,7 @@ struct PipeBacking {
     }
 
     void consume(unsigned head, unsigned count, bool drained, RetiredFrames& retired) {
+        retired.payer = payer;
         const auto first = head / pipe_page;
         const auto end = (head + count + (drained ? pipe_page - 1 : 0)) / pipe_page;
         for (auto index = first; index < end; ++index) {
@@ -606,7 +645,7 @@ void put_transport(Transport& transport) {
             if (auto* link = static_cast<Duplex&>(transport).direct_pair)
                 link->destroy();
         }
-        memory::deallocate(&transport);
+        ipc::funded::deallocate(&transport);
     }
 }
 
@@ -854,7 +893,7 @@ int allocate_control(unsigned descriptors, SocketRights*& result) {
     const auto allocation = sizeof(SocketRights) + descriptors * sizeof(vfs::Descriptor);
     if (!local_socket_accounting.charge(allocation))
         return -TU_ENOBUFS;
-    auto* storage = memory::allocate(allocation, alignof(SocketRights));
+    auto* storage = ipc::funded::allocate(allocation, alignof(SocketRights));
     if (!storage) {
         local_socket_accounting.uncharge(allocation);
         return -TU_ENOMEM;
@@ -1236,7 +1275,7 @@ void close_fifo(vfs::File& file) {
     gate.unlock();
     if (last) {
         state.backing.release();
-        memory::deallocate(&state);
+        ipc::funded::deallocate(&state);
     }
 }
 
@@ -1251,7 +1290,7 @@ long open_fifo(vfs::File& file, unsigned flags, const security::Credentials& cre
         return -TU_ENXIO;
     }
     if (!state) {
-        auto* storage = memory::allocate(sizeof(NamedPipe), alignof(NamedPipe));
+        auto* storage = ipc::funded::allocate(sizeof(NamedPipe), alignof(NamedPipe));
         if (!storage) {
             gate.unlock();
             return -TU_ENOMEM;
@@ -1259,7 +1298,7 @@ long open_fifo(vfs::File& file, unsigned flags, const security::Credentials& cre
         state = new (storage) NamedPipe{};
         const bool privileged = user::may_administer_machine(*user::current_task()->process);
         if (const auto error = state->backing.initialize(credentials.user.real, privileged)) {
-            memory::deallocate(state);
+            ipc::funded::deallocate(state);
             gate.unlock();
             return error;
         }
@@ -1355,7 +1394,7 @@ long pipe_capacity(vfs::File& file, bool resize, uint64_t bytes, bool privileged
         return capacity;
     if (!privileged && slots > old_slots && capacity > tuning::get(tuning::pipe_max_size))
         return -TU_EPERM;
-    auto* replacement = static_cast<uint64_t*>(memory::allocate_zeroed(slots, sizeof(uint64_t)));
+    auto* replacement = backing.prepare_index(slots);
     if (!replacement)
         return -TU_ENOMEM;
     {
@@ -1371,7 +1410,7 @@ long pipe_capacity(vfs::File& file, bool resize, uint64_t bytes, bool privileged
             },
             &queue, UINT64_MAX, true);
         if (result != thread::WaitResult::ready) {
-            memory::deallocate(replacement);
+            ipc::funded::deallocate(replacement);
             return -TU_EINTR;
         }
     }
@@ -1401,7 +1440,7 @@ long pipe_capacity(vfs::File& file, bool resize, uint64_t bytes, bool privileged
         }
         queue.resizing = false;
     }
-    memory::deallocate(replacement);
+    ipc::funded::deallocate(replacement);
     if (file.operations != &fifo_operations)
         discard_closed(queue);
     queue.reader_available.wake_all();
@@ -1534,7 +1573,7 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
     const auto allocation = bytes + 2 * sizeof(vfs::File);
     if (accounting && !accounting->charge(allocation))
         return -TU_ENFILE;
-    auto* storage = memory::allocate(bytes, alignof(StreamPair));
+    auto* storage = ipc::funded::allocate(bytes, alignof(StreamPair));
     if (!storage) {
         if (accounting)
             accounting->uncharge(allocation);
@@ -1549,7 +1588,7 @@ long create_transport(unsigned flags, TransportKind kind, vfs::File* (&files)[2]
         if (const auto error = single->backing.initialize(authority.user.real, privileged)) {
             if (accounting)
                 accounting->uncharge(allocation);
-            memory::deallocate(single);
+            ipc::funded::deallocate(single);
             return error;
         }
         common = single;
@@ -2052,7 +2091,7 @@ void release_socket_rights(SocketRights* rights) {
         const auto allocation = rights->allocation();
         for (unsigned i = 0; i < rights->count; ++i)
             vfs::drop_transfer(rights->descriptors()[i]);
-        memory::deallocate(rights);
+        ipc::funded::deallocate(rights);
         local_socket_accounting.uncharge(allocation);
         rights = next;
     }
@@ -2136,7 +2175,7 @@ long collect_socket_rights(user::Process& process, uintptr_t address, size_t byt
 
         ~Snapshot() {
             if (charged) {
-                memory::deallocate(data);
+                ipc::funded::deallocate(data);
                 local_socket_accounting.uncharge(charged);
             }
         }
@@ -2145,7 +2184,7 @@ long collect_socket_rights(user::Process& process, uintptr_t address, size_t byt
         if (bytes >= tuning::get(tuning::socket_optmem_max) ||
             !local_socket_accounting.charge(bytes))
             return -TU_ENOBUFS;
-        snapshot.data = static_cast<uint8_t*>(memory::allocate(bytes, alignof(tunix_cmsghdr)));
+        snapshot.data = static_cast<uint8_t*>(ipc::funded::allocate(bytes, alignof(tunix_cmsghdr)));
         snapshot.charged = bytes;
         if (!snapshot.data)
             return -TU_ENOMEM;

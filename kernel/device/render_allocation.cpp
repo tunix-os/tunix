@@ -8,7 +8,7 @@ namespace kernel::device::render_allocation {
 
 struct Allocation {
     tunix_render_allocation info{};
-    service_instance::Charge charge{};
+    user::DeviceCharge charge{};
     unsigned references = 1;
     unsigned leaves = 0;
     ipc::PollSource changed;

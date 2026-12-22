@@ -23,6 +23,8 @@ bool Queue::grow(Slot* replacement, unsigned count) {
         to.generation = from.generation;
         to.previous = from.previous;
         to.next = from.next;
+        to.finish = from.finish;
+        to.tagged = from.tagged;
     }
     slots_ = replacement;
     count_ = count;
@@ -51,6 +53,8 @@ bool Queue::submit(const Request& request, Ticket& ticket) {
     if (!slot.life.enqueue(slot.generation))
         return false;
     slot.request = request;
+    slot.tagged = false;
+    weighted_ += request.weight != 100;
     slot.previous = tail_;
     slot.next = UINT32_MAX;
     if (tail_ == UINT32_MAX)
@@ -64,6 +68,7 @@ bool Queue::submit(const Request& request, Ticket& ticket) {
 
 void Queue::unlink(unsigned index) {
     const auto& slot = slots_[index];
+    weighted_ -= slot.request.weight != 100;
     if (slot.previous == UINT32_MAX)
         head_ = slot.next;
     else
@@ -72,18 +77,73 @@ void Queue::unlink(unsigned index) {
         tail_ = slot.previous;
     else
         slots_[slot.next].previous = slot.previous;
+    if (head_ == UINT32_MAX)
+        virtual_time_ = 0;
+}
+
+// Give each request a persistent finish time in sectors divided by weight.
+// Only the newly exposed suffix needs tags. A waiting request retains its
+// place when a busier peer submits more work. The scan budget bounds IRQ-off
+// work independently of the transport's dynamically growing ticket ledger.
+unsigned Queue::select_weighted() {
+    constexpr unsigned probes = InlineQueue::ordinary_capacity;
+    const auto direction = slots_[head_].request.operation;
+    unsigned selected = head_;
+    uint64_t low = UINT64_MAX, high = 0;
+    auto i = head_;
+    for (unsigned n = 0; i != UINT32_MAX && n < probes; ++n, i = slots_[i].next) {
+        auto& slot = slots_[i];
+        const auto& r = slot.request;
+        if (r.operation != direction || direction == Operation::flush || r.fua ||
+            r.service != Service::ordinary)
+            break;
+        // Disjoint writes may pass each other. The enclosing interval is
+        // deliberately conservative, including gaps between prior writes.
+        if (direction == Operation::write) {
+            auto end = r.lba + r.sectors; // Checked by validate() at submission.
+            if (r.lba < high && low < end)
+                break;
+            low = r.lba < low ? r.lba : low;
+            high = high < end ? end : high;
+        }
+        if (!slot.tagged) {
+            auto start = virtual_time_;
+            for (auto j = slot.previous; j != UINT32_MAX; j = slots_[j].previous) {
+                const auto& prior = slots_[j];
+                if (prior.request.workload == r.workload) {
+                    if (int64_t(prior.finish - start) > 0)
+                        start = prior.finish;
+                    break;
+                }
+            }
+            // At most probes * UINT32_MAX * 10000 ticks separate live
+            // tags, so signed differences remain valid across wraparound.
+            slot.finish = start + (uint64_t(r.sectors) * 10000 + r.weight - 1) / r.weight;
+            slot.tagged = true;
+        }
+        if (int64_t(slot.finish - slots_[selected].finish) < 0)
+            selected = i;
+    }
+    return selected;
 }
 
 bool Queue::start(Ticket& ticket, Request& request, bool (*admit)(void*, Ticket), void* context) {
     if (stopped_ || head_ == UINT32_MAX || active_ >= depth_ || flush_active_)
         return false;
-    const auto index = head_;
-    auto& slot = slots_[index];
-    const bool flush = slot.request.operation == Operation::flush;
-    if ((flush && active_) || (admit && !admit(context, {index, slot.generation})))
+    const bool flush = slots_[head_].request.operation == Operation::flush;
+    if (flush && active_)
         return false;
+    auto index = weighted_ && head_ != tail_ ? select_weighted() : head_;
+    if (admit && !admit(context, {index, slots_[index].generation})) {
+        if (index == head_ || !admit(context, {head_, slots_[head_].generation}))
+            return false;
+        index = head_;
+    }
+    auto& slot = slots_[index];
     if (!slot.life.publish(slot.generation))
         return false;
+    if (slot.tagged && int64_t(slot.finish - virtual_time_) > 0)
+        virtual_time_ = slot.finish;
     unlink(index);
     ++active_;
     flush_active_ = flush;

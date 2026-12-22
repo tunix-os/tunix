@@ -1,3 +1,4 @@
+#include "funded.hpp"
 #include <tunix/network_receive.hpp>
 #include <kernel/cap_profile.hpp>
 #include <kernel/user_iovecs.hpp>
@@ -181,7 +182,7 @@ void put_endpoint(Endpoint& e) {
     if (__atomic_sub_fetch(&e.references, 1u, __ATOMIC_ACQ_REL))
         return;
     e.~Endpoint();
-    memory::deallocate(&e);
+    ipc::funded::deallocate(&e);
     endpoint_memory.uncharge(endpoint_charge);
 }
 
@@ -259,7 +260,7 @@ struct BulkDatagram {
     void put() {
         if (!__atomic_sub_fetch(&refs, 1, __ATOMIC_ACQ_REL)) {
             const auto charge = sizeof(*this) + size;
-            memory::deallocate(this);
+            ipc::funded::deallocate(this);
             datagram_memory.uncharge(charge);
         }
     }
@@ -276,7 +277,7 @@ struct DatagramLease {
         const auto charge = sizeof(BulkDatagram) + bytes;
         if (!datagram_memory.charge(charge))
             return -TU_ENOBUFS;
-        auto* storage = memory::allocate(charge, alignof(BulkDatagram));
+        auto* storage = ipc::funded::allocate(charge, alignof(BulkDatagram));
         if (!storage) {
             datagram_memory.uncharge(charge);
             return -TU_ENOMEM;
@@ -902,7 +903,7 @@ long allocate_endpoint(uint64_t context, unsigned kind, Endpoint*& result) {
         return -TU_ENETUNREACH;
     if (!endpoint_memory.charge(endpoint_charge))
         return -TU_ENOBUFS;
-    auto* storage = memory::allocate(sizeof(Endpoint), alignof(Endpoint));
+    auto* storage = ipc::funded::allocate(sizeof(Endpoint), alignof(Endpoint));
     if (!storage) {
         endpoint_memory.uncharge(endpoint_charge);
         return -TU_ENOMEM;

@@ -1,4 +1,6 @@
 #include <sys/mman.h>
+#include <sys/socket.h>
+#include <tunix/workload.h>
 #include <malloc.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
@@ -108,6 +110,112 @@ void mappings() {
     errno = ESRCH;
     check(malloc_trim(0) >= 0 && errno == ESRCH);
     puts("userspace: exact mappings, relocation, mincore and mallocng resize passed");
+}
+
+struct tunix_workload_resources usage() {
+    struct tunix_workload_resources row{};
+    row.version = TUNIX_WORKLOAD_VERSION;
+    row.size = sizeof(row);
+    check(!tunix_workload_resources(&row));
+    return row;
+}
+
+void budgeted_ipc() {
+    for (unsigned deny = 0; deny < 2; ++deny) {
+        const auto child = fork();
+        check(child >= 0);
+        if (!child) {
+            tunix_workload_limits limits{};
+            limits.version = TUNIX_WORKLOAD_VERSION;
+            limits.size = sizeof(limits);
+            limits.ipc_max = deny ? 1 : span;
+            check(!tunix_workload_enter_limited(&limits));
+            int pipes[2], sockets[2];
+            const auto start = usage().ipc;
+            if (deny) {
+                check(pipe(pipes) == -1 && errno == ENOMEM);
+                check(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == -1 && errno == ENOMEM);
+                check(usage().ipc_denied >= 2 && usage().ipc == start);
+            } else {
+                check(!pipe(pipes) && !socketpair(AF_UNIX, SOCK_STREAM, 0, sockets));
+                const auto idle = usage().ipc;
+                check(idle > start && write(pipes[1], "xyz", 3) == 3);
+                const auto live = usage();
+                check(live.ipc >= idle + page && live.wired >= live.ipc);
+                check(write(sockets[0], "xyz", 3) == 3);
+                char buffer[4];
+                check(read(sockets[1], buffer, 3) == 3 && buffer[0] == 'x');
+                check(!close(sockets[1]) && !close(sockets[0]) && !close(pipes[1]) &&
+                      !close(pipes[0]));
+                check(usage().ipc == start);
+            }
+            _exit(0);
+        }
+        int status;
+        check(waitpid(child, &status, 0) == child && !status);
+    }
+    puts("userspace: application IPC backing, refusal and retirement passed");
+}
+
+void budgeted_memory() {
+    const auto child = fork();
+    check(child >= 0);
+    if (!child) {
+        tunix_workload_limits limits{};
+        limits.version = TUNIX_WORKLOAD_VERSION;
+        limits.size = sizeof(limits);
+        limits.ipc_max = span + 8 * page;
+        limits.memory_max = 3 * span;
+        limits.memory_high = 2 * span;
+        check(!tunix_workload_enter_limited(&limits));
+        constexpr auto rw = PROT_READ | PROT_WRITE;
+        const auto fd = memfd_create("budgeted", MFD_CLOEXEC);
+        check(fd >= 0 && !ftruncate(fd, span * 2));
+        auto* a = static_cast<unsigned char*>(mmap(nullptr, span, rw, MAP_SHARED, fd, 0));
+        auto* b = static_cast<unsigned char*>(mmap(nullptr, span, rw, MAP_SHARED, fd, 0));
+        check(a != MAP_FAILED && b != MAP_FAILED);
+        check(!madvise(a, span, MADV_HUGEPAGE) && !madvise(b, span, MADV_HUGEPAGE));
+        for (unsigned i = 0; i < span; i += page)
+            a[i] = 43;
+        const auto first_alias = usage().ipc;
+        for (unsigned i = 0; i < span; i += page)
+            check(b[i] == 43);
+        const auto filled = usage(); // The second mapping may add its own page tables.
+        check(filled.ipc >= span && first_alias == filled.ipc);
+        check(!mlock(a, page) && !mlock(b, page));
+        check(usage().wired == filled.wired + page);
+        check(!munlock(a, page) && usage().wired == filled.wired + page);
+        check(!munlock(b, page) && usage().wired == filled.wired);
+        check(!madvise(a, page, MADV_PAGEOUT));
+        const auto packed = usage();
+        check(packed.compressed && packed.ipc < filled.ipc &&
+              packed.memory < filled.memory + page * 3);
+        check(*b == 43 && usage().ipc == filled.ipc);
+        for (unsigned i = 0; i < 8; ++i) {
+            if (pwrite(fd, a, 1, span + i * page) < 0)
+                break;
+        }
+        check(pwrite(fd, a, 1, span + 8 * page) == -1 && errno == ENOMEM);
+        check(usage().ipc_denied && !ftruncate(fd, span));
+        auto* area = static_cast<unsigned char*>(
+            mmap(nullptr, 2 * span, rw, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+        check(area != MAP_FAILED);
+        auto* aligned =
+            reinterpret_cast<unsigned char*>((uintptr_t(area) + span - 1) & ~(span - 1));
+        check(!madvise(aligned, span, MADV_NOHUGEPAGE));
+        for (unsigned i = 0; i < span; i += page)
+            aligned[i] = 14;
+        check(!madvise(aligned, span, MADV_NORMAL));
+        check(!madvise(aligned, span, MADV_HUGEPAGE));
+        check(!madvise(aligned, span, MADV_COLLAPSE));
+        check(usage().high_events && usage().peak <= limits.memory_max && aligned[page] == 14);
+        check(!munmap(area, 2 * span) && !munmap(a, span) && !munmap(b, span) && !close(fd));
+        check(usage().ipc < page && usage().memory < span);
+        _exit(0);
+    }
+    int status;
+    check(waitpid(child, &status, 0) == child && !status);
+    puts("userspace: application memory, shared charge, compression and collapse passed");
 }
 
 void shared_folios() {
@@ -221,6 +329,8 @@ extern "C" void vm_tests() {
 #if TUNIX_SELF_TESTS
     mappings();
     shared_folios();
+    budgeted_ipc();
+    budgeted_memory();
     advice();
     layouts();
     puts("userspace: native VM advice, folios and fork policies passed");

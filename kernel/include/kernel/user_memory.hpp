@@ -6,6 +6,7 @@ namespace kernel::cap_profile { struct Generation; struct RemoteSession; }
 #include <kernel/wait.hpp>
 #include <kernel/user_regions.hpp>
 #include <kernel/user_layout.hpp>
+#include <kernel/workload_resources.hpp>
 #include <kernel/vfs_image.hpp>
 
 namespace kernel::vfs {
@@ -41,6 +42,20 @@ struct SharedAttachment {
 
 /** Reference-counted address space with topology leases and sharded page locks. */
 struct Space {
+    // Set at most once. Background collapse and file revocation can observe
+    // this while the sole process enters an application from an existing VM.
+    workload::Controller* controller = nullptr;
+    size_t table_bytes = 0; ///< Retained user ancestors charged after admission.
+
+    workload::Controller* budget() const {
+        return __atomic_load_n(&controller, __ATOMIC_ACQUIRE);
+    }
+
+    void assign_budget(workload::Controller* next) {
+        workload::retain_controller(next);
+        __atomic_store_n(&controller, next, __ATOMIC_RELEASE);
+    }
+
     // Pinned by this exec image. Ordinary fork starts a new, unprofiled space.
     cap_profile::RemoteSession* remote_session = nullptr; // Owned by this image; ordinary fork starts empty.
     cap_profile::Generation* cap_generation = nullptr;

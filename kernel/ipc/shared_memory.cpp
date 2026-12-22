@@ -1,3 +1,4 @@
+#include "funded.hpp"
 #include <kernel/ipc.hpp>
 #include <tunix/memfd.h>
 #include <tunix/nic_queue.h>
@@ -16,7 +17,7 @@ struct SharedFile {
 void release(vfs::File& file) {
     auto& shared = *static_cast<SharedFile*>(file.context);
     user::release_shared(*shared.object);
-    memory::deallocate(&shared);
+    ipc::funded::deallocate(&shared);
 }
 
 void stat(vfs::File& file, tunix_stat& out) {
@@ -75,10 +76,10 @@ bool shared_description(const vfs::File& file) {
 
 vfs::File* shared_file(user::SharedObject& object, uint32_t uid, uint32_t gid, unsigned flags,
                        bool resizable, unsigned mode) {
-    auto* context = memory::allocate(sizeof(SharedFile), alignof(SharedFile));
+    auto* context = ipc::funded::allocate(sizeof(SharedFile), alignof(SharedFile));
     auto* storage = memory::allocate(sizeof(vfs::File), alignof(vfs::File));
     if (!context || !storage) {
-        memory::deallocate(context);
+        ipc::funded::deallocate(context);
         memory::deallocate(storage);
         return nullptr;
     }

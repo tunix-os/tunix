@@ -87,3 +87,7 @@ For a complete example see `isolated_spawn` in `userspace/tests/credentials.cpp`
 and the worker in `userspace/tests/worker.hpp`. The regression test uses two
 workers with identical names, sparse descriptor destinations, an ordinary
 shared library with a threaded constructor and an inherited broker stream.
+
+A supervisor can start a worker with [application resource controls](workload-resources.md)
+using `tunix_worker_spawn_limited`. A nested worker inherits an existing
+account. New IPC names and a fresh process view cannot reset a budget.

@@ -1,4 +1,5 @@
 #pragma once
+#include <kernel/workload_resources.hpp>
 #include <kernel/vfs.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/object_index.hpp>
@@ -104,6 +105,7 @@ class Pool {
         unsigned lane = 0;
         FlagMirror mirror;
         struct Window {
+            user::workload::Controller* payer = nullptr;
             uint64_t physical{};
             uintptr_t client[2]{}, server[2]{};
             unsigned pages{};

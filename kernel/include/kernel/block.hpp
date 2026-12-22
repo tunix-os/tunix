@@ -55,6 +55,10 @@ struct Request {
     uint64_t bytes;
     Service service = Service::ordinary;
     bool fua = false; ///< Force Unit Access on a supported write, never an ordering fence.
+    // Stamped at block admission. Dispatch needs no pointer into a possibly
+    // departed submitter. The ordinary path uses the original FIFO.
+    uint16_t weight = 100;
+    uint64_t workload = 0;
 };
 
 /** Check geometry, size, range and policy without acquiring memory or DMA pins. */
@@ -150,7 +154,7 @@ struct Ticket {
 };
 
 /**
- * Bounded per-device request ledger with FIFO publication and explicit flush
+ * Per-device request ledger with optional weighted dispatch and explicit flush
  * barriers. The caller serializes it and owns buffers until release succeeds.
  * No callbacks, allocation or hardware waits occur under its lock.
  *
@@ -171,6 +175,8 @@ public:
         Request request{};
         uint64_t generation = 0;
         unsigned previous = UINT32_MAX, next = UINT32_MAX;
+        uint64_t finish = 0;
+        bool tagged = false;
     };
 
     /// Slot storage belongs to the transport and outlives all its tickets.
@@ -198,8 +204,9 @@ public:
 
     /// Reserve a queue slot; success does not imply hardware publication.
     bool submit(const Request&, Ticket&);
-    /// Publish the next FIFO request if depth and flush ordering permit.
-    /// Optional caller-held ordering predicate; refusal leaves the FIFO head queued.
+    /// Publish one request if depth, ordering and the optional predicate permit.
+    /// The predicate must be side-effect free. A rejected weighted choice may
+    /// be retried with the FIFO head to advance a namespace-wide barrier.
     bool start(Ticket&, Request&, bool (*admit)(void*, Ticket) = nullptr, void* context = nullptr);
     bool cancel(Ticket);
     bool finish(Ticket, Error);
@@ -215,6 +222,9 @@ private:
     Slot* slots_;
     unsigned count_, reserved_base_;
     void unlink(unsigned index);
+    unsigned select_weighted();
+    unsigned weighted_ = 0;
+    uint64_t virtual_time_ = 0;
     unsigned head_ = UINT32_MAX, tail_ = UINT32_MAX, active_ = 0;
     // Free lists are separate so ordinary requests cannot spend writeback credit.
     unsigned recycled_[2]{UINT32_MAX, UINT32_MAX}, fresh_[2]{};

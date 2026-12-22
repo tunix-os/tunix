@@ -2,6 +2,8 @@
 
 namespace kernel::block {
 Error validate(const Geometry& geometry, const Request& request) {
+    if (!request.weight || request.weight > 10000)
+        return Error::invalid;
     if ((request.service != Service::ordinary && request.service != Service::writeback) ||
         (request.service == Service::writeback && request.bytes > Queue::reserve_bytes))
         return Error::invalid;

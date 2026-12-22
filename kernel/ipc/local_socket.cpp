@@ -1,3 +1,4 @@
+#include "funded.hpp"
 #include "local_socket_internal.hpp"
 #include "unix_lanes.hpp"
 
@@ -49,7 +50,7 @@ void discard(Packet* packet) {
         auto* next = packet->next;
         const size_t charge = packet->allocation();
         ipc::release_socket_rights(packet->rights);
-        memory::deallocate(packet);
+        ipc::funded::deallocate(packet);
         ipc::local_socket_accounting.uncharge(charge);
         packet = next;
     }
@@ -96,7 +97,7 @@ void retain(Socket* socket) {
 void put(Socket* socket) {
     if (socket && !__atomic_sub_fetch(&socket->refs, 1, __ATOMIC_ACQ_REL)) {
         socket->~Socket();
-        memory::deallocate(socket);
+        ipc::funded::deallocate(socket);
         ipc::local_socket_accounting.uncharge(socket_bytes);
     }
 }
@@ -395,7 +396,7 @@ long make_socket(unsigned type, unsigned flags, const security::Credentials& cre
                  vfs::File*& result) {
     if (!ipc::local_socket_accounting.charge(socket_bytes))
         return -TU_ENFILE;
-    auto* memory = memory::allocate(sizeof(Socket), alignof(Socket));
+    auto* memory = ipc::funded::allocate(sizeof(Socket), alignof(Socket));
     if (!memory) {
         ipc::local_socket_accounting.uncharge(socket_bytes);
         return -TU_ENOMEM;

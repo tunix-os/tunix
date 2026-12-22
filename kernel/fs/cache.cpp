@@ -34,6 +34,8 @@ struct Entry final : user::owned::Page {
     constexpr Entry() : Page(Origin::cache) {}
 
     Object* object = nullptr;
+    user::workload::Controller* payer = nullptr;
+    Entry *next_charge = nullptr, *previous_charge = nullptr; ///< Per-app clock, index lock.
     uint64_t page = 0;
     unsigned pins = 0;
     unsigned slot = 0;
@@ -239,7 +241,40 @@ Entry* find_entry(Object& object, uint64_t page, bool* split = nullptr) {
 Entry* reusable = nullptr;
 unsigned reusable_frames = 0; ///< Retired, still backed. Index lock owns both counters and list.
 
+// The first materializer owns the data page through rekey or eviction.
+// Metadata and recovery reserves are system infrastructure. No cache hit,
+// read alias or mapped PTE acquires a second memory charge.
+void link_charge(Entry& entry, user::workload::Controller* payer) {
+    entry.payer = payer;
+    if (auto* set = user::workload::resident_set(payer)) {
+        ++set->cache_count;
+        auto* head = set->cached;
+        entry.previous_charge = head ? head->previous_charge : &entry;
+        entry.next_charge = head ? head : &entry;
+        entry.previous_charge->next_charge = entry.next_charge->previous_charge = &entry;
+        if (!head)
+            set->cached = &entry;
+    }
+}
+
+void unlink_charge(Entry& entry) {
+    if (auto* set = user::workload::resident_set(entry.payer)) {
+        --set->cache_count;
+        if (set->cached == &entry)
+            set->cached = entry.next_charge == &entry ? nullptr : entry.next_charge;
+        entry.previous_charge->next_charge = entry.next_charge;
+        entry.next_charge->previous_charge = entry.previous_charge;
+        entry.previous_charge = entry.next_charge = nullptr;
+    }
+    entry.payer = nullptr;
+}
+
 void remove(Entry& entry, Index::Changes& changes) { // index_lock and key's shard held
+    if (entry.payer) {
+        auto* payer = entry.payer;
+        unlink_charge(entry);
+        user::workload::release_memory(payer, page_size, user::workload::cached);
+    }
     if (entry.object) {
         const auto shard = shard_for(entry.object, entry.page);
         if (entry.overflow) {
@@ -595,6 +630,12 @@ static long select_entry(Object& object, uint64_t page, Entry*& selected, Object
                     return -TU_EOVERFLOW;
                 object.identity = next_identity++;
             }
+            auto* payer = object.kind == Kind::data ? user::workload::io_owner() : nullptr;
+            if (payer && payer == entry.payer)
+                unlink_charge(entry); // An equivalent incoming page can reuse the reservation.
+            else if (payer &&
+                     !user::workload::reserve_memory(payer, page_size, user::workload::cached))
+                return -TU_ENOMEM;
             selected = &entry;
             entry.hot = false;
             auto& ghost = ghosts[(object.identity ^ page) % 4096];
@@ -606,6 +647,8 @@ static long select_entry(Object& object, uint64_t page, Entry*& selected, Object
             entry.referenced = true;
             retired = entry.object;
             remove(entry, changes);
+            if (payer)
+                link_charge(entry, payer);
             if (object.managed) {
                 replacement.erase(entry);
                 if (object.managed_slots)
@@ -1220,6 +1263,10 @@ void* ReadBatch::data(unsigned index) const {
     return index < count_ && entries_[index] ? entries_[index]->data() : nullptr;
 }
 
+user::workload::Controller* ReadBatch::payer() const {
+    return count_ ? entries_[0]->payer : nullptr;
+}
+
 void ReadBatch::unlock() {
     while (locked_) {
         auto* entry = entries_[--locked_];
@@ -1319,6 +1366,10 @@ long WritebackBatch::claim(Object& object, unsigned maximum_pages, uint64_t* cur
     }
     order_pages();
     return count_ ? 0 : -TU_EAGAIN;
+}
+
+user::workload::Controller* WritebackBatch::payer(unsigned index) const {
+    return index < count_ ? entries_[index]->payer : nullptr;
 }
 
 Object& WritebackBatch::owner(unsigned index) const {
@@ -1674,6 +1725,10 @@ user::owned::Page& FramePin::owner() const {
     return *static_cast<Entry*>(entry_);
 }
 
+user::workload::Controller* FramePin::loan_owner(user::owned::Page& page) {
+    return static_cast<Entry&>(page).payer;
+}
+
 void FramePin::return_loan(user::owned::Page& page) {
     unpin(static_cast<Entry&>(page));
 }
@@ -1954,6 +2009,7 @@ static long flush_impl(Object& object, uint64_t owner, bool background, bool hel
                 for (unsigned j = 0; j < n; ++j)
                     bump(activity.writes); // Page attempts, not hardware command count.
                 bump(activity.write_requests);
+                user::workload::IoScope scope(written[i]->payer);
                 if (object.write_vector)
                     error = object.write_vector(object.context, {written + i, n});
                 else if (object.write_pages)
@@ -2603,6 +2659,7 @@ struct ReadJob {
     Object* object = nullptr;
     uint64_t first = 0, owner = 0, generation = 0;
     unsigned count = 0;
+    user::workload::Controller* payer = nullptr;
 };
 
 ReadJob read_jobs[16]{};
@@ -2654,7 +2711,10 @@ void schedule_read(Object& object, uint64_t start, uint64_t end, uint64_t limit,
             if (job.object)
                 continue;
             retain(object);
-            job = {&object, plan.first, owner, object.read_generation, plan.pages};
+            job = {&object,    plan.first,
+                   owner,      object.read_generation,
+                   plan.pages, user::workload::io_owner()};
+            user::workload::retain_controller(job.payer);
             if (!explicit_range)
                 object.readahead.issued(plan);
             bump(activity.readahead_queued);
@@ -2755,6 +2815,7 @@ void cancel_readahead(Object& object) {
         object.readahead = {};
         for (auto& job : read_jobs)
             if (job.object == &object) {
+                user::workload::release_controller(job.payer);
                 job = {};
                 ++pins;
                 __atomic_sub_fetch(&read_pending, 1u, __ATOMIC_RELEASE);
@@ -2779,7 +2840,10 @@ bool prefetch(Object& object, uint64_t first, unsigned count, uint64_t owner) {
         for (auto& job : read_jobs)
             if (!job.object) {
                 retain(object);
-                job = {&object, first, owner, object.read_generation, count};
+                job = {&object, first,
+                       owner,   object.read_generation,
+                       count,   user::workload::io_owner()};
+                user::workload::retain_controller(job.payer);
                 bump(activity.readahead_queued);
                 __atomic_add_fetch(&read_pending, 1u, __ATOMIC_RELEASE);
                 return true;
@@ -2801,6 +2865,7 @@ void drain_readahead(Object& object) {
         LockedIrq guard(index_lock);
         for (auto& job : read_jobs)
             if (job.object == &object) {
+                user::workload::release_controller(job.payer);
                 job = {};
                 __atomic_sub_fetch(&read_pending, 1u, __ATOMIC_RELEASE);
                 ++pins;
@@ -2845,6 +2910,7 @@ bool readahead_step() {
                                                                job.first, job.count, token);
     if (admitted) {
         if (object.writeback.try_lock()) {
+            user::workload::IoScope scope(job.payer);
             if (job.generation == __atomic_load_n(&object.read_generation, __ATOMIC_ACQUIRE) &&
                 (logical || job.owner || __atomic_load_n(&object.frozen, __ATOMIC_ACQUIRE)))
                 if (!fill_range(object, job.first, job.count, job.owner))
@@ -2854,6 +2920,7 @@ bool readahead_step() {
         if (logical && object.leave_read_ahead)
             object.leave_read_ahead(object.context, token);
     }
+    user::workload::release_controller(job.payer);
     release(job.object);
     return true;
 }
@@ -2904,14 +2971,40 @@ long read(Object& object, uint64_t offset, void* output, size_t bytes, uint64_t 
     return 0;
 }
 
-size_t reclaim(size_t maximum, bool age) {
+size_t reclaim(size_t maximum, bool age, user::workload::Controller* target) {
+    auto* set = user::workload::resident_set(target);
+    if (target && !set)
+        return 0;
     size_t count = 0, work = 0;
     static unsigned scan_cursor;
     const auto slots = __atomic_load_n(&entries.allocated, __ATOMIC_ACQUIRE);
     // Rotate between bounded owner batches so unreclaimable early entries do
     // not indefinitely prevent later owners from receiving a retirement attempt.
-    const unsigned visited = maximum >= slots / 4 ? slots : unsigned(maximum * 4);
-    const auto start = __atomic_fetch_add(&scan_cursor, visited, __ATOMIC_RELAXED) % slots;
+    if (!slots)
+        return 0;
+    unsigned visited = maximum >= slots / 4 ? slots : unsigned(maximum * 4);
+    if (set) {
+        // A small owner gets one aging pass, independent of global cache size.
+        IndexGuard guard(index_lock);
+        if (visited > set->cache_count)
+            visited = unsigned(set->cache_count);
+    }
+    const auto start =
+        target ? 0 : __atomic_fetch_add(&scan_cursor, visited, __ATOMIC_RELAXED) % slots;
+    auto candidate = [&](unsigned slot) -> Entry* {
+        if (set) {
+            auto* entry = set->cached;
+            if (entry)
+                set->cached = entry->next_charge;
+            return entry;
+        }
+        if (slot >= entries.allocated)
+            return nullptr;
+        auto& entry = entries[slot];
+        if (age && user::workload::below_low(entry.payer))
+            return nullptr;
+        return &entry;
+    };
     // Managed pages may have live PTE pins. Their owner revokes translations,
     // drains I/O and removes aliases before the normal frame scavenger runs.
     for (unsigned scanned = 0; scanned < visited; ++scanned) {
@@ -2922,9 +3015,13 @@ size_t reclaim(size_t maximum, bool age) {
         uint64_t page = 0;
         {
             IndexGuard guard(index_lock);
-            if (slot >= entries.allocated)
+            auto* chosen = candidate(slot);
+            if (!chosen) {
+                if (set)
+                    break;
                 continue;
-            auto& entry = entries[slot];
+            }
+            auto& entry = *chosen;
             if (entry.object && entry.object->reclaim_page && !failure(*entry.object)) {
                 if (age && entry.referenced) {
                     entry.referenced = false;
@@ -2959,9 +3056,13 @@ size_t reclaim(size_t maximum, bool age) {
         uint64_t frame;
         {
             IndexGuard guard(index_lock);
-            if (slot >= entries.allocated)
+            auto* chosen = candidate(slot);
+            if (!chosen) {
+                if (set)
+                    break;
                 continue;
-            auto& entry = entries[slot];
+            }
+            auto& entry = *chosen;
             if ((!entry.object && !entry.physical) || entry.pins || dirty(entry) ||
                 (entry.object && (entry.object->managed || failure(*entry.object))))
                 continue;

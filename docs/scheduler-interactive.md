@@ -320,10 +320,11 @@ CPU-local EEVDF uses hierarchical workload accounting by default.
 Build with `SCHED_WORKLOAD_GROUPS=0` for the flat control. Each CPU
 schedules the runnable branches at its root,
 then applies EEVDF again within the selected workload until it reaches a
-thread. A sibling workload has one equal-weight scheduling entity at
-its parent regardless of how many workers it starts. A thread's nice
-value continues to set its weight among direct peers. Realtime policies
-and bandwidth control remain CPU-local and separate.
+thread. A sibling workload has one scheduling entity at its parent
+regardless of how many workers it starts. Default weights are equal.
+A thread's nice value sets its weight among direct peers. Realtime policy
+remains CPU-local. Optional [application controls](workload-resources.md)
+change the fair share or cap aggregate CPU time across cores.
 
 | Event | Accounting |
 | --- | --- |

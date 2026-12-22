@@ -92,8 +92,10 @@ task_resource::Origin origin(const Process& p) {
 #if TUNIX_SCHED_WORKLOAD_GROUPS
 void set_workload_path(Process& process, const sched::WorkloadPath& path) {
     __atomic_add_fetch(&process.workload_sequence, 1, __ATOMIC_SEQ_CST);
-    for (unsigned i = 0; i < sched::WorkloadPath::levels; ++i)
+    for (unsigned i = 0; i < sched::WorkloadPath::levels; ++i) {
         __atomic_store_n(&process.workload.ids[i], path.ids[i], __ATOMIC_RELAXED);
+        __atomic_store_n(&process.workload.weights[i], path.weights[i], __ATOMIC_RELAXED);
+    }
     __atomic_add_fetch(&process.workload_sequence, 1, __ATOMIC_RELEASE);
 }
 
@@ -101,8 +103,10 @@ sched::WorkloadPath workload_path(const Process& process) {
     sched::WorkloadPath path;
     for (;;) {
         const auto version = __atomic_load_n(&process.workload_sequence, __ATOMIC_ACQUIRE);
-        for (unsigned i = 0; i < sched::WorkloadPath::levels; ++i)
+        for (unsigned i = 0; i < sched::WorkloadPath::levels; ++i) {
             path.ids[i] = __atomic_load_n(&process.workload.ids[i], __ATOMIC_RELAXED);
+            path.weights[i] = __atomic_load_n(&process.workload.weights[i], __ATOMIC_RELAXED);
+        }
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (!(version & 1) &&
             version == __atomic_load_n(&process.workload_sequence, __ATOMIC_RELAXED))

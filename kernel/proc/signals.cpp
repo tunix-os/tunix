@@ -1430,16 +1430,28 @@ bool fault(x86::InterruptFrame& frame) {
 void return_to_user(x86::InterruptFrame& frame) {
     if (!current_task())
         debug::panic("user", "return without user task");
-    x86::enable_interrupts();
-    deliver_signals(frame);
-    auto& p = *current_task()->process;
-    if (!valid_context(p, frame) ||
-        !valid_shadow_stack(current_task()->shadow_base, x86::rdmsr(0x6a7))) {
-        terminate(p, TU_SIGSEGV);
-        exit_task(TU_SIGSEGV, false);
+    auto& task = *current_task();
+    auto& running = *task.thread;
+    auto& p = *task.process;
+    for (;;) {
+        x86::enable_interrupts();
+        deliver_signals(frame);
+        if (!valid_context(p, frame) || !valid_shadow_stack(task.shadow_base, x86::rdmsr(0x6a7))) {
+            terminate(p, TU_SIGSEGV);
+            exit_task(TU_SIGSEGV, false);
+        }
+        sanitize(frame);
+        x86::disable_interrupts();
+        if (__builtin_expect(!running.bandwidth.owner, true))
+            break;
+        const auto deadline = workload::admit_cpu(running);
+        if (!deadline)
+            break;
+        // No wait before IRQ nesting unwinds or while holding service or
+        // VM locks. Revalidate signal delivery and CET after every sleep.
+        x86::enable_interrupts();
+        workload::throttle_cpu(running, deadline);
     }
-    sanitize(frame);
-    x86::disable_interrupts();
     if (frame.vector != 2 && frame.vector != 8 && frame.vector != 18)
         process::execution_mode(account::Mode::user);
 }

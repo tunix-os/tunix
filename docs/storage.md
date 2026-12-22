@@ -71,7 +71,9 @@ hooks report unsupported; callers can still use synchronous block I/O.
 
 The shared request ledger defaults to one active command, preserving AHCI's
 behavior. An explicitly configured depth supports out-of-order completions while
-publishing queued requests in FIFO order. Flush waits for all prior active
+publishing ordinary traffic in FIFO order by default. Explicit
+[application I/O weights](workload-resources.md#block-io) permit reordering
+within eligible reads or disjoint writes. Flush waits for all prior active
 commands and blocks later publication until its completion. A backend using this
 ledger across hardware queues must share one ledger or supply a namespace-wide
 admission predicate.
@@ -87,7 +89,7 @@ retains one ledger per port. No userspace asynchronous-I/O ABI is implied.
 
 Each AHCI port starts with 32 ordinary generation-tagged slots and grows on demand,
 with two dedicated writeback slots. Both classes support transfers up to 64 KiB. Both classes share one
-FIFO; flush cannot overtake preceding work. Ordinary submission allocates staging;
+ledger. Flush cannot overtake preceding work. Ordinary submission allocates staging;
 writeback submission uses two boot-allocated 64-KiB buffers, permanently bound to
 the reserved slot IDs. These buffers are CPU staging, separate from the DMA arena.
 

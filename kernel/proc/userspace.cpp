@@ -202,6 +202,7 @@ template <class T> T* object() {
 }
 
 void destroy_task_storage(Task* task) {
+    workload::drop_task(task->process->controller);
     release_signal_frames(*task);
     auto charge = static_cast<task_resource::Ticket&&>(task->charge);
     auto shadow_charge = static_cast<task_resource::Ticket&&>(task->shadow_charge);
@@ -221,6 +222,7 @@ void destroy_process_storage(Process* process) {
     auto charge = static_cast<task_resource::Ticket&&>(process->charge);
     auto* account = process->resource_owner;
     workload::release(*process);
+    workload::release_controller(process->controller);
     if (process->domain) {
         if (!process->domain_retired)
             confinement::leave(*process->domain); // Failed preparation before first task
@@ -304,7 +306,8 @@ long string(Space& space, uintptr_t address, char* output, size_t capacity) {
 // stays invisible (building), and failure drops every resource before reuse.
 Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* error = nullptr,
                          const service_policy::Launch* controlled_service = nullptr,
-                         confinement::Domain* worker = nullptr) {
+                         confinement::Domain* worker = nullptr, Workload* application = nullptr,
+                         workload::Controller* controller = nullptr) {
     if (error)
         *error = task_resource::Error::memory;
     const unsigned online = smp::online_count();
@@ -468,7 +471,10 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
         put(*p);
         return nullptr;
     }
-    const bool registered = register_process(*p, parent, error, initial_workload);
+    p->controller = controller ? controller : parent ? parent->controller : nullptr;
+    workload::retain_controller(p->controller);
+    const bool registered =
+        register_process(*p, parent, error, application ? application : initial_workload);
     workload::put(initial_workload);
     if (!registered) {
         put(*p);
@@ -492,6 +498,20 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
                    bool fresh_stack = false, task_resource::Error* error = nullptr) {
     if (error)
         *error = task_resource::Error::memory;
+    // Thread slots include unpublished preparation and outstanding reaping.
+    if (!workload::take_task(p.controller)) {
+        if (error)
+            *error = task_resource::Error::limit;
+        return nullptr;
+    }
+
+    struct Slot {
+        workload::Controller* owner;
+
+        ~Slot() {
+            workload::drop_task(owner);
+        }
+    } slot{p.controller};
     ResourceCharge admission;
     const size_t state_pages = (x86::xstate::bytes() + 4095) / 4096;
     const auto shadow_bytes = source && !fresh_stack ? source->shadow_charge.bytes()
@@ -526,6 +546,7 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
     task->charge = static_cast<task_resource::Ticket&&>(metadata);
     task->shadow_charge = static_cast<task_resource::Ticket&&>(shadow_charge);
     task->admission = static_cast<ResourceCharge&&>(admission);
+    slot.owner = nullptr; // The task now owns the slot through destroy_task_storage.
     task->process = &p;
     if (source && !fresh_stack && !copy_signal_frames(*task, *source)) {
         destroy_task_storage(task);
@@ -567,6 +588,7 @@ Task* prepare_task(Process& p, const x86::InterruptFrame& frame, const Task* sou
     task->thread = t;
     task->initial = frame;
     t->user_data = task;
+    workload::bind_cpu(*t, p.controller);
     t->machine.cr3 = p.space->root;
     if (source) {
         task->mask = __atomic_load_n(&source->mask, __ATOMIC_ACQUIRE);
@@ -912,7 +934,8 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
             uint64_t stack_limit = ResourceLimits::default_stack, bool confined = false,
             cap_profile::Generation* generation = nullptr,
             const disk_driver::Candidate* driver = nullptr, bool disable_jit = false,
-            const Image* loader_source = nullptr, bool restricted = false) {
+            const Image* loader_source = nullptr, bool restricted = false,
+            workload::Controller* controller = nullptr) {
     if (load_error)
         *load_error = -TU_ENOEXEC;
     service_image::Role identity;
@@ -935,6 +958,7 @@ Space* load(const Image& image, x86::InterruptFrame& frame, uintptr_t& tls,
     }
     // Role images, credential transitions and capability profiles all enter
     // through admitted ELF code. Dropping a profile at fork cannot lift this.
+    space->assign_budget(controller);
     space->jit_disabled = disable_jit;
     space->restricted_code = restricted;
     space->image_code_only = disable_jit || secure || required_role != service_image::Role::none ||
@@ -1638,7 +1662,7 @@ void put(Process& process) {
     }
 }
 
-long workload::enter_workload_app(Process& process) {
+long workload::enter_workload_app(Process& process, uintptr_t address) {
     ImageGuard image(process);
     if (!image)
         return -TU_EINTR;
@@ -1656,12 +1680,32 @@ long workload::enter_workload_app(Process& process) {
         return -TU_EPERM;
     if (process.workload_app_entered)
         return -TU_EALREADY;
+    if (process.controller)
+        return -TU_EPERM;
+    tunix_workload_limits limits{};
+    if (address) {
+        if (__atomic_load_n(&process.space->process_owners, __ATOMIC_ACQUIRE) != 1)
+            return -TU_EBUSY;
+        if (auto error = read_limits(process, address, limits))
+            return error;
+    }
     account::Usage used;
     if (!process::usage_times(*process.kernel_owner, used))
         return -TU_EAGAIN;
     auto* application = create_app(*process.workload_group, credentials(process).user.effective);
     if (!application)
         return -TU_ENOMEM;
+    if (address) {
+        auto* controller = create_controller(*application, limits);
+        if (!controller || !take_task(controller)) {
+            release_controller(controller);
+            put(application);
+            return -TU_ENOMEM;
+        }
+        __atomic_store_n(&process.controller, controller, __ATOMIC_RELEASE);
+        process.space->assign_budget(controller);
+        bind_cpu(*current_task()->thread, controller);
+    }
     auto* old = replace_workload(process, *application, used);
     process.workload_app_entered = true;
     workload::put(old);
@@ -1693,7 +1737,13 @@ long require_context_owner(Process& process) {
 long confinement::control(unsigned operation, uintptr_t value) {
     auto& p = *current_task()->process;
     if (operation == TU_CONFINEMENT_SPAWN)
-        return spawn_worker(p, value);
+        return spawn_worker(p, value, 0);
+    if (operation == TU_CONFINEMENT_SPAWN_LIMITED) {
+        tunix_limited_worker launch{};
+        if (!copy_from(*p.space, &launch, value, sizeof(launch)) || !launch.limits)
+            return -TU_EFAULT;
+        return spawn_worker(p, uintptr_t(launch.worker), uintptr_t(launch.limits));
+    }
     if (operation == TU_CONFINEMENT_GET) {
         tunix_confinement out{};
         out.version = TU_CONFINEMENT_VERSION;
@@ -1878,7 +1928,7 @@ long create_child(x86::InterruptFrame& frame, uint64_t flags, uintptr_t stack, u
             parent.image_lock.unlock();
             return error;
         }
-        if (handoff == TU_CAP_FORK_SESSION) {
+        if (handoff == TU_CAP_FORK_SESSION && !child->controller) {
             // The approved identity belongs to this unpublished session
             // child. Preserve rollback until the handoff is consumed.
             auto* login = workload::login(child->login.uid);
@@ -2334,9 +2384,10 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     x86::InterruptFrame replacement;
     uintptr_t tls;
     long load_error;
-    auto* space = load(image, replacement, tls, &identity.credentials, service_image::Role::none,
-                       &load_error, identity.secure, p.filesystem->mounts, limit, confined,
-                       generation, nullptr, p.space->jit_disabled, nullptr, confinement::active(p));
+    auto* space =
+        load(image, replacement, tls, &identity.credentials, service_image::Role::none, &load_error,
+             identity.secure, p.filesystem->mounts, limit, confined, generation, nullptr,
+             p.space->jit_disabled, nullptr, confinement::active(p), p.controller);
     if (!space)
         return load_error;
     space->thp_disabled = unsigned(thp_control(*p.space, false));
@@ -2533,7 +2584,7 @@ bool prepare_service_devices(uint64_t epoch, size_t records, size_t nics, size_t
 }
 
 bool service_device_charge(Process& p, uint64_t policy, service_instance::DeviceIdentity device,
-                           const device::DeviceLimits& limits, service_instance::Charge& charge,
+                           const device::DeviceLimits& limits, DeviceCharge& charge,
                            bool reserve_device_only) {
     if (!p.service.held()) {
         return false;
@@ -2542,13 +2593,21 @@ bool service_device_charge(Process& p, uint64_t policy, service_instance::Device
     const auto image = __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
     const auto role = service_ledger.role(p.service, p.incarnation, image);
     const auto* profile = service_policy::lookup(role);
-    return !__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE) && profile &&
-           service_policy::eligible_device(*profile, policy, limits) &&
-           service_ledger.charge_device(
-               p.service, p.incarnation, image, device,
-               reserve_device_only ? service_policy::Budget{.device_grants = 1}
-                                   : service_policy::Budget{1, limits.dma_bytes, limits.dma_objects,
-                                                            limits.irq_routes, 0}, charge);
+    if (__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE) || !profile ||
+        !service_policy::eligible_device(*profile, policy, limits))
+        return false;
+    const auto budget =
+        reserve_device_only
+            ? service_policy::Budget{.device_grants = 1}
+            : service_policy::Budget{1, limits.dma_bytes, limits.dma_objects, limits.irq_routes, 0};
+    if (budget.dma_bytes &&
+        !charge.backing.acquire(p.controller, budget.dma_bytes, workload::wired))
+        return false;
+    if (service_ledger.charge_device(p.service, p.incarnation, image, device, budget,
+                                     charge.service))
+        return true;
+    charge.backing.retire();
+    return false;
 }
 
 service_instance::DeviceIdentity service_device_identity(Process& p) {
@@ -2556,18 +2615,35 @@ service_instance::DeviceIdentity service_device_identity(Process& p) {
     return service_ledger.device(p.service);
 }
 
-bool service_display_charge(Process& p, uint64_t bytes, service_instance::Charge& charge) {
+bool service_display_charge(Process& p, uint64_t bytes, DeviceCharge& charge) {
     LockedIrq guard(service_lock);
     const auto image = __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
-    return service_ledger.role(p.service, p.incarnation, image) == service_image::Role::gpu_driver &&
-           service_ledger.charge(p.service, p.incarnation, image, {.dma_bytes = bytes}, charge);
+    if (service_ledger.role(p.service, p.incarnation, image) != service_image::Role::gpu_driver ||
+        !charge.backing.acquire(p.controller, bytes, workload::wired))
+        return false;
+    if (service_ledger.charge(p.service, p.incarnation, image, {.dma_bytes = bytes},
+                              charge.service))
+        return true;
+    charge.backing.retire();
+    return false;
 }
 
-bool service_display_resize(Process& p, service_instance::Charge& charge, uint64_t bytes) {
+bool service_display_resize(Process& p, DeviceCharge& charge, uint64_t bytes) {
     LockedIrq guard(service_lock);
     const auto image = __atomic_load_n(&p.image_epoch, __ATOMIC_ACQUIRE);
-    return service_ledger.role(p.service, p.incarnation, image) == service_image::Role::gpu_driver &&
-           service_ledger.resize_dma(p.service, p.incarnation, image, charge, bytes);
+    if (service_ledger.role(p.service, p.incarnation, image) != service_image::Role::gpu_driver)
+        return false;
+    const auto old = charge.backing.bytes();
+    // Reserve the delta before increasing either published budget. A shrink
+    // must remain charged until the provider's authority check succeeds.
+    if (bytes > old && !charge.backing.resize(bytes))
+        return false;
+    const bool accepted =
+        service_ledger.resize_dma(p.service, p.incarnation, image, charge.service, bytes);
+    const auto target = accepted ? bytes : old;
+    if (target < charge.backing.bytes() && !charge.backing.resize(target))
+        debug::panic("service", "device charge shrink failed");
+    return accepted;
 }
 
 bool may_administer_machine(Process& p) {
@@ -2583,11 +2659,11 @@ service_image::Role active_service_role(Process& p) {
     return service_role(p);
 }
 
-void service_release_charge(service_instance::Charge& charge) {
+void service_release_charge(DeviceCharge& charge) {
     LockedIrq guard(service_lock);
-    if (!service_ledger.release(charge)) {
+    if (!service_ledger.release(charge.service))
         debug::panic("service", "resource charge ownership lost");
-    }
+    charge.backing.retire();
 }
 
 // All outputs remain unpublished until the caller's final descriptor commit.

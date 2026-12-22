@@ -220,6 +220,7 @@ struct Process {
     int fair_nice = 0; ///< Writes hold fair_controls and authority_lock.
     unsigned default_latency = 0; ///< Protected by authority_lock.
     thread::Mutex workload_gate; ///< Serializes CPU baselines, group changes and exit.
+    workload::Controller* controller = nullptr; ///< Stable until reap, shared by jobs and workers.
     Workload* workload_group = nullptr; ///< Owning reference through zombie collection.
     ObjectNode workload_node; ///< Direct membership under the workload's lock.
     account::Usage workload_start; ///< Lifetime CPU baseline at entry, under workload lock.
@@ -460,13 +461,21 @@ long capability_profile_control(x86::InterruptFrame&, unsigned, uintptr_t);
 long service_control(uint64_t operation, uint64_t role, uintptr_t output, uint64_t scope);
 /// Boot only, before publishing device workers or service processes.
 bool prepare_service_devices(uint64_t epoch, size_t records, size_t nics, size_t gpus);
+
+/// Service-policy admission and physical workload funding are independent.
+/// Both stay pinned through retirement, including hardware quarantine.
+struct DeviceCharge {
+    service_instance::Charge service;
+    workload::Reservation backing;
+};
+
 bool service_device_charge(Process&, uint64_t policy, service_instance::DeviceIdentity,
-                           const device::DeviceLimits&, service_instance::Charge&,
+                           const device::DeviceLimits&, DeviceCharge&,
                            bool reserve_device_only = false);
-void service_release_charge(service_instance::Charge&);
+void service_release_charge(DeviceCharge&);
+bool service_display_charge(Process&, uint64_t bytes, DeviceCharge&);
+bool service_display_resize(Process&, DeviceCharge&, uint64_t bytes);
 /** Ambient authority for machine-wide control or minting grants. Existing FDs have their own ceilings. */
-bool service_display_charge(Process&, uint64_t bytes, service_instance::Charge&);
-bool service_display_resize(Process&, service_instance::Charge&, uint64_t bytes);
 bool may_administer_machine(Process&);
 service_image::Role active_service_role(Process&);
 service_instance::DeviceIdentity service_device_identity(Process&);

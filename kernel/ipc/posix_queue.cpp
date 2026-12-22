@@ -1,3 +1,4 @@
+#include "funded.hpp"
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/ipc_namespace.hpp>
@@ -65,14 +66,14 @@ void put(Queue& queue) {
         return;
     while (auto* node = queue.messages.lower_bound(0)) {
         queue.messages.remove(*node);
-        memory::deallocate(node->object);
+        ipc::funded::deallocate(node->object);
     }
     if (queue.account) {
         user::release_message_queue(*queue.account, queue.charge_bytes);
         __atomic_sub_fetch(&allocated, size_t(1), __ATOMIC_RELEASE);
     }
     queue.~Queue();
-    memory::deallocate(&queue);
+    ipc::funded::deallocate(&queue);
 }
 
 void unlink_notification(PosixQueueNotification& notification) {
@@ -102,7 +103,7 @@ void finish_notification(PosixQueueNotification* notification, bool deliver) {
         user::drop_prepared_signal(notification->signal);
     user::put(*notification->owner);
     put(*notification->queue);
-    memory::deallocate(notification);
+    ipc::funded::deallocate(notification);
 }
 
 void cancel_notification(vfs::File& file, user::Process* owner = nullptr,
@@ -247,7 +248,7 @@ long posix_queue_open(uintptr_t address, unsigned flags, unsigned mode, uintptr_
             attr.mq_msgsize <= 0 ||
             uint64_t(attr.mq_msgsize) > (privileged ? queue_limits::hard_payload : max_payload))
             return -TU_EINVAL;
-        auto* storage = memory::allocate(sizeof(Queue) + length + 1, alignof(Queue));
+        auto* storage = ipc::funded::allocate(sizeof(Queue) + length + 1, alignof(Queue));
         if (!storage)
             return -TU_ENOMEM;
         queue = new (storage) Queue{};
@@ -391,10 +392,13 @@ long posix_queue_transfer(int fd, uintptr_t address, size_t bytes, uintptr_t pri
         return error;
     struct Pending {
         Message* message = nullptr;
-        ~Pending() { memory::deallocate(message); }
+
+        ~Pending() {
+            ipc::funded::deallocate(message);
+        }
     } pending;
     if (send) {
-        auto* storage = memory::allocate(sizeof(Message) + bytes, alignof(Message));
+        auto* storage = ipc::funded::allocate(sizeof(Message) + bytes, alignof(Message));
         if (!storage)
             return -TU_ENOMEM;
         pending.message = new (storage) Message{{}, unsigned(bytes), unsigned(priority)};
@@ -459,7 +463,7 @@ long posix_queue_transfer(int fd, uintptr_t address, size_t bytes, uintptr_t pri
                 publish(queue);
             }
             if (success)
-                memory::deallocate(selected);
+                ipc::funded::deallocate(selected);
             notify(queue);
             return success ? long(length) : -TU_EFAULT;
         }
@@ -504,7 +508,8 @@ long posix_queue_notify(int fd, uintptr_t address) {
         if (queue.notification)
             return -TU_EBUSY;
     }
-    auto* storage = memory::allocate(sizeof(PosixQueueNotification), alignof(PosixQueueNotification));
+    auto* storage =
+        ipc::funded::allocate(sizeof(PosixQueueNotification), alignof(PosixQueueNotification));
     if (!storage)
         return -TU_ENOMEM;
     auto* notification =
@@ -516,7 +521,7 @@ long posix_queue_notify(int fd, uintptr_t address) {
         notification->signal = callback ? user::prepare_callback(process, request.value)
                                         : user::prepare_signal(process, info);
         if (!notification->signal) {
-            memory::deallocate(notification);
+            ipc::funded::deallocate(notification);
             return -TU_EAGAIN;
         }
     }

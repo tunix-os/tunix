@@ -1,4 +1,5 @@
 #pragma once
+#include <kernel/workload_resources.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/object_index.hpp>
 #include <tunix/internal/unix_direct.hpp>
@@ -27,6 +28,7 @@ struct Pages {
     uint64_t* frames{};
     unsigned count{};
     user::SharedCharge* owner{};
+    user::workload::Controller* payer{};
 
     bool prepare(uint32_t uid, unsigned pages);
     void release();

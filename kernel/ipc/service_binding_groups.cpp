@@ -1,3 +1,4 @@
+#include "funded.hpp"
 #include <kernel/service_bindings.hpp>
 #include <kernel/debug.hpp>
 #include <new>
@@ -14,7 +15,7 @@ bool Pool::prepare_group(Binding& b, unsigned lanes, unsigned lane) {
     if (selected && selected->lanes != lanes)
         return false;
     if (!selected) {
-        auto* storage = memory::allocate(sizeof(Group), alignof(Group));
+        auto* storage = ipc::funded::allocate(sizeof(Group), alignof(Group), control_pages * 4096);
         if (!storage)
             return false;
         selected = new (storage) Group{};
@@ -111,7 +112,7 @@ void Pool::retire_group_region(Group& g, uintptr_t client, uintptr_t server, boo
 Pool::GroupLane* Pool::prepare_group_lane(Group& g, unsigned number) {
     if (auto* node = g.used_lanes.find(number))
         return static_cast<GroupLane*>(node->object);
-    auto* storage = memory::allocate(sizeof(GroupLane), alignof(GroupLane));
+    auto* storage = ipc::funded::allocate(sizeof(GroupLane), alignof(GroupLane), 2 * 4096);
     if (!storage)
         return nullptr;
     auto* lane = new (storage) GroupLane{};
@@ -129,7 +130,7 @@ Pool::GroupLane* Pool::prepare_group_lane(Group& g, unsigned number) {
     if (lane->physical)
         memory::pages.release(lane->physical, 2);
     lane->~GroupLane();
-    memory::deallocate(lane);
+    ipc::funded::deallocate(lane);
     return nullptr;
 }
 
@@ -142,12 +143,12 @@ void Pool::destroy_group(Group& g) {
             retire_group_region(g, lane->client_address[i], lane->server_address[i], true);
         memory::pages.release(lane->physical, 2);
         lane->~GroupLane();
-        memory::deallocate(lane);
+        ipc::funded::deallocate(lane);
     }
     retire_group_region(g, g.client_control, g.server_control, true);
     if (g.physical)
         memory::pages.release(g.physical, control_pages);
     g.~Group();
-    memory::deallocate(&g);
+    ipc::funded::deallocate(&g);
 }
 }

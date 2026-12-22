@@ -284,7 +284,8 @@ long login_control(uint64_t operation, uintptr_t address) {
         LockedIrq guard(process.authority_lock);
         process.login = value;
     }
-    workload::put(workload::replace_workload(process, *group, used));
+    if (!process.controller)
+        workload::put(workload::replace_workload(process, *group, used));
     return 0; // No usercopy after the one-way identity publication.
 }
 

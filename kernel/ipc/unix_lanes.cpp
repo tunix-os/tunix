@@ -1,3 +1,4 @@
+#include "funded.hpp"
 #include "unix_lanes.hpp"
 #include <kernel/frame_cache.hpp>
 #include <kernel/heap.hpp>
@@ -13,6 +14,12 @@ bool Pages::prepare(uint32_t uid, unsigned pages) {
     const size_t bytes = size_t(pages) * sizeof(*frames);
     if (!local_socket_accounting.charge(bytes))
         return false;
+    payer = user::workload::current_controller();
+    if (!user::workload::reserve_memory(payer, bytes + size_t(pages) * wire::page, funded::flags)) {
+        local_socket_accounting.uncharge(bytes);
+        payer = nullptr;
+        return false;
+    }
     owner = user::reserve_wired_pages(uid, pages);
     if (!owner && recover_window_pages(uid, pages))
         owner = user::reserve_wired_pages(uid, pages);
@@ -44,6 +51,8 @@ void Pages::release() {
     }
     if (owner)
         user::release_wired_pages(*owner, count);
+    user::workload::release_memory(payer, size_t(count) * (wire::page + sizeof(*frames)),
+                                   funded::flags);
     local_socket_accounting.uncharge(size_t(count) * sizeof(*frames));
     *this = {};
 }
@@ -134,7 +143,7 @@ void Lane::shutdown() {
 Pair* Pair::create(uint32_t uid, PollSource& events) {
     if (!local_socket_accounting.charge(sizeof(Pair)))
         return nullptr;
-    auto* storage = memory::allocate(sizeof(Pair), alignof(Pair));
+    auto* storage = ipc::funded::allocate(sizeof(Pair), alignof(Pair));
     if (!storage) {
         local_socket_accounting.uncharge(sizeof(Pair));
         return nullptr;
@@ -163,7 +172,7 @@ void Pair::destroy() {
         side.progress.release();
     notification.release();
     this->~Pair();
-    memory::deallocate(this);
+    ipc::funded::deallocate(this);
     local_socket_accounting.uncharge(sizeof(Pair));
 }
 

@@ -1,3 +1,4 @@
+#include "funded.hpp"
 #include <kernel/service_bindings.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/clock.hpp>
@@ -81,7 +82,7 @@ void Pool::drop(Binding& b) {
     if (b.physical && !b.group)
         memory::pages.release(b.physical, 3);
     b.~Binding();
-    memory::deallocate(&b);
+    ipc::funded::deallocate(&b);
 }
 
 struct Enrollment {
@@ -242,7 +243,8 @@ long Pool::enroll(user::Process& process, unsigned descriptor, uintptr_t output,
         return -TU_ENOTSUP;
     if (!next_identity_)
         return -TU_EOVERFLOW;
-    auto* storage = memory::allocate(sizeof(Binding), alignof(Binding));
+    auto* storage = ipc::funded::allocate(sizeof(Binding), alignof(Binding),
+                                          backend_.group_lane ? 0 : 3 * 4096);
     if (!storage)
         return -TU_ENOMEM;
     auto* b = new (storage) Binding{};
@@ -358,6 +360,8 @@ void Pool::drop_window(Binding& b, Binding::Window& window, bool detached, bool 
         window.client[i] = window.server[i] = 0;
     }
     memory::pages.release(window.physical, window.pages + !transmit);
+    user::workload::release_memory(window.payer, (window.pages + !transmit) * 4096,
+                                   ipc::funded::flags);
     window = {};
 }
 
@@ -380,8 +384,15 @@ long Pool::window(user::Process& process, uint64_t identity, unsigned demand, bo
     auto& window = transmit ? b->tx : b->rx;
     if (window.physical) return transmit ? long(window.client[0] | window.pages) : 0;
     window.pages = rx::pages_for(demand);
+    const auto cost = (window.pages + !transmit) * rx::page;
+    if (!user::workload::reserve_memory(process.controller, cost, ipc::funded::flags))
+        return -TU_ENOMEM;
     window.physical = memory::pages.allocate(window.pages + !transmit);
-    if (!window.physical) return -TU_ENOMEM;
+    if (!window.physical) {
+        user::workload::release_memory(process.controller, cost, ipc::funded::flags);
+        return -TU_ENOMEM;
+    }
+    window.payer = process.controller;
     auto* bytes = reinterpret_cast<uint8_t*>(memory::direct_base + window.physical);
     __builtin_memset(bytes, 0, (window.pages + !transmit) * rx::page);
     if (!transmit) reinterpret_cast<rx::Cursor*>(bytes)->position = rx::closed;

@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <kernel/workload_resources.hpp>
 #include <stddef.h>
 
 namespace kernel::vm::compressed {
@@ -53,7 +54,12 @@ struct Info {
 };
 
 /// Adopt a zeroed owned physical page on success; caller retains it on failure.
-bool create(uint64_t physical);
+bool create(uint64_t physical, workload::Controller* owner = nullptr,
+            unsigned kind = workload::ordinary, bool prepaid = false);
+/// Transfer a single exclusive anonymous page's charge during PMD collapse.
+void migrate_charge(uint64_t from, uint64_t to);
+/// Settle a prepaid private hole immediately before infallible publication.
+void fund(uint64_t physical, workload::Controller*);
 /// Transfer a canonical cache loan; returns zero without transfer on failure.
 uint64_t adopt_cache(cache::FramePin&&);
 bool cached(uint64_t physical);
@@ -64,6 +70,8 @@ void release(uint64_t physical);
 bool seal_shadow(uint64_t physical);
 /// Acquire resident backing through an existing PTE/object lease; unpin() drops it.
 bool pin(uint64_t physical);
+/// Account one mlocked PTE. Caller stabilizes the resident PTE and VMA.
+void lock_mapping(uint64_t physical, bool acquire);
 bool pinned(uint64_t physical);
 /** Reserve/publish an owned alias before its PTE. Caller owns the space topology
  * and a frame reference. Failure has no effects; this does not add a frame ref.
@@ -205,6 +213,8 @@ struct Scan {
 /// Visit owned frames for compression, excluding cache loans. Work per
 /// call is bounded. The caller resets a scan after exhausting its shards.
 Ref next(Scan&);
+Ref next(workload::ResidentSet&);
+bool protected_from_reclaim(Page&);
 
 struct Alias {
     Space* space;
@@ -233,6 +243,9 @@ void relocate(Page&, uint64_t destination);
 bool compressed(Page&, vm::compressed::Handle*);
 /// Begin one restore operation; returned encoded handle is additionally retained.
 vm::compressed::Handle* begin_restore(Page&);
+/// Reserve the difference between the compressed and restored resident page.
+bool fund_restore(Page&);
+workload::Controller* owner(Page&);
 void finish_restore(Page&, uint64_t physical); ///< Adopt a raw frame into the same descriptor.
 void abandon_restore(Page&);
 

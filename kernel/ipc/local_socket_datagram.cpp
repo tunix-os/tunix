@@ -1,3 +1,4 @@
+#include "funded.hpp"
 #include "local_socket_internal.hpp"
 
 #include <kernel/ipc.hpp>
@@ -92,7 +93,7 @@ long send_with_rights(vfs::File& file, vfs::Transfer& transfer, size_t bytes, un
     long result = -TU_ENOBUFS;
     Packet* packet = nullptr;
     if (ipc::local_socket_accounting.charge(allocation)) {
-        if (auto* memory = memory::allocate(allocation, alignof(Packet))) {
+        if (auto* memory = ipc::funded::allocate(allocation, alignof(Packet))) {
             const auto credentials = user::credentials(caller());
             packet = new (memory) Packet{nullptr, bytes, source,
                                           {int32_t(caller().pid), credentials.user.real,

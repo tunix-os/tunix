@@ -1,3 +1,4 @@
+#include "funded.hpp"
 #include <kernel/ipc_namespace.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
@@ -72,7 +73,7 @@ template <class T> T* allocate_undo(long& error) {
                                sizeof(T)) != task_resource::Error::none)
         return nullptr;
     error = -TU_ENOMEM;
-    auto* storage = memory::allocate(sizeof(T), alignof(T));
+    auto* storage = ipc::funded::allocate(sizeof(T), alignof(T));
     if (!storage)
         return nullptr;
     auto* entry = new (storage) T;
@@ -84,7 +85,7 @@ template <class T> T* allocate_undo(long& error) {
 template <class T> void free_undo(T& entry) {
     auto charge = static_cast<task_resource::Ticket&&>(entry.charge);
     entry.~T();
-    if (!memory::deallocate(&entry))
+    if (!ipc::funded::deallocate(&entry))
         debug::panic("sem", "undo reclamation failed");
 }
 
@@ -147,13 +148,13 @@ template <class T> struct Scratch {
 
     ~Scratch() {
         if (data != small)
-            memory::deallocate(data);
+            ipc::funded::deallocate(data);
     }
 
     bool reserve(size_t count) {
         if (count <= sizeof(small) / sizeof(small[0]))
             return true;
-        data = static_cast<T*>(memory::allocate(count * sizeof(T), alignof(T)));
+        data = static_cast<T*>(ipc::funded::allocate(count * sizeof(T), alignof(T)));
         return data != nullptr;
     }
 };
@@ -168,7 +169,7 @@ void put(Set* set) {
     if (set->undo.count())
         debug::panic("sem", "retired set retains undo rows");
     set->~Set();
-    memory::deallocate(set);
+    ipc::funded::deallocate(set);
 }
 
 Set* pin(ObjectNode* node) {
@@ -277,8 +278,8 @@ long semaphore_get(int key, int count, unsigned flags) {
     if (!existing && ((flags & TU_IPC_CREAT) || key == TU_IPC_PRIVATE)) {
         if (!count)
             return -TU_EINVAL;
-        auto* storage = memory::allocate(sizeof(Set) + size_t(count) * sizeof(Semaphore),
-                                         alignof(Set));
+        auto* storage =
+            ipc::funded::allocate(sizeof(Set) + size_t(count) * sizeof(Semaphore), alignof(Set));
         auto* candidate = storage ? new (storage) Set{} : nullptr;
         if (candidate)
             for (int i = 0; i < count; ++i)

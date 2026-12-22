@@ -924,7 +924,102 @@ void fairness_run(unsigned build_workers, bool distinct_users = false) {
 }
 #endif
 
+uint64_t budget_time(clockid_t id) {
+    timespec time{};
+    check(!clock_gettime(id, &time), "application budget clock");
+    return ns(time);
+}
+
+struct tunix_workload_resources application_sample(pid_t pid = 0) {
+    struct tunix_workload_resources row{};
+    row.version = TUNIX_WORKLOAD_VERSION;
+    row.size = sizeof(row);
+    row.pid = pid;
+    check(!tunix_workload_resources(&row), "application resource accounting");
+    return row;
+}
+
+void resource_tests() {
+    struct Result {
+        uint64_t elapsed, cpu, throttles;
+        unsigned busy;
+    };
+
+    auto* report = static_cast<Result*>(
+        mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+    check(report != MAP_FAILED, "application statistics page");
+    int gate[2];
+    check(!pipe(gate), "user spin gate");
+    const auto root = fork();
+    check(root >= 0, "budget application fork");
+    if (!root) {
+        tunix_workload_limits config{};
+        config.version = TUNIX_WORKLOAD_VERSION;
+        config.size = sizeof(config);
+        config.cpu_period_us = 20000;
+        config.cpu_quota_us = 999;
+        check(tunix_workload_enter_limited(&config) < 0 && errno == EINVAL, "quota validation");
+        config.cpu_quota_us = 4000;
+        config.tasks_max = 2;
+        check(!tunix_workload_enter_limited(&config), "application budget admission");
+        auto row = application_sample();
+        check(row.tasks == 1 && row.limits.cpu_weight == 100 &&
+                  row.identity == sample_workload(0).identity,
+              "initial task charge");
+        check(!close(gate[0]) && write(gate[1], "1", 1) == 1 && !close(gate[1]),
+              "notify spin parent");
+        // No system calls or hints. The tickless CPU deadline must suffice.
+        while (!__atomic_load_n(&report->busy, __ATOMIC_ACQUIRE))
+            asm volatile("" ::: "memory");
+        check(application_sample().throttles, "pure userspace spin is limited");
+        const auto started = budget_time(CLOCK_MONOTONIC);
+        const auto initial = application_sample().cpu_ns;
+        const auto sibling = fork();
+        check(sibling >= 0, "admit last budgeted child");
+        if (!sibling) {
+            check(!setpgid(0, 0) && application_sample().identity == row.identity,
+                  "job cannot escape app accounting");
+            check(tunix_workload_enter_app() == -1 && errno == EPERM, "no funding escape");
+            check(fork() < 0 && errno == EAGAIN, "task ceiling");
+        }
+        const auto end = budget_time(CLOCK_THREAD_CPUTIME_ID) + 12000000;
+        do {
+            for (unsigned j = 0; j < 5000; ++j)
+                asm volatile("" ::: "memory");
+        } while (budget_time(CLOCK_THREAD_CPUTIME_ID) < end);
+        if (!sibling)
+            _exit(0);
+        int status;
+        check(waitpid(sibling, &status, 0) == sibling && !status, "collect budgeted job");
+        row = application_sample();
+        const auto elapsed = budget_time(CLOCK_MONOTONIC) - started;
+        report->elapsed = elapsed;
+        report->cpu = row.cpu_ns - initial;
+        report->throttles = row.throttles;
+        check(row.tasks == 1 && row.tasks_denied == 1 && row.throttles && row.throttled_ns &&
+                  row.cpu_ns >= 20000000 && elapsed >= 80000000,
+              "cross-process CPU ceiling and retirement");
+        row.identity++;
+        check(tunix_workload_resources(&row) == -1 && errno == ESTALE, "stale budget selector");
+        _exit(0);
+    }
+    char ready;
+    check(!close(gate[1]) && read(gate[0], &ready, 1) == 1 && !close(gate[0]), "spin ready");
+    usleep(80000);
+    __atomic_store_n(&report->busy, 1u, __ATOMIC_RELEASE);
+    int status;
+    check(waitpid(root, &status, 0) == root && !status, "application budget test");
+    char line[144];
+    snprintf(line, sizeof(line),
+             "userspace: workload quota 1/5 elapsed=%llu cpu=%llu throttles=%llu\n",
+             (unsigned long long)report->elapsed, (unsigned long long)report->cpu,
+             (unsigned long long)report->throttles);
+    print(line);
+    check(!munmap(report, 4096), "release application statistics");
+}
+
 void workload_tests() {
+    resource_tests();
     const auto base = sample_workload(0);
     check(base.kind == TU_WORKLOAD_SYSTEM, "initial system workload");
     int gate[2], ready[2], start_workers[2];

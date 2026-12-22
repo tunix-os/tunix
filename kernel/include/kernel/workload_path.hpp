@@ -7,6 +7,7 @@ namespace kernel::sched {
 struct WorkloadPath {
     static constexpr unsigned levels = 4;
     uint64_t ids[levels]{};
+    uint32_t weights[levels]{}; ///< Immutable proxy weights. Zero means normal.
 };
 
 }

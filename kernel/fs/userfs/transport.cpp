@@ -57,6 +57,7 @@ struct Slot {
     task_resource::Ticket charge;
     ObjectNode index;
     user::SharedCharge* account = nullptr;
+    user::workload::Reservation backing;
     user::Space* space = nullptr;
     uint64_t* frames = nullptr;
     size_t pages = 0;
@@ -71,6 +72,7 @@ struct Slot {
                 memory::release_frame(frames[i]);
             memory::deallocate(frames);
         }
+        backing.retire();
         if (account)
             user::release_wired_pages(*account, pages);
         if (space)
@@ -121,7 +123,8 @@ long map(Volume& v, user::Process& p, uintptr_t output) {
     };
     slot->pages = pages;
     slot->account = user::reserve_wired_pages(v.uid, pages);
-    if (!slot->account)
+    if (!slot->account || !slot->backing.acquire(p.controller, pages * page,
+                                                 user::workload::wired | user::workload::ipc))
         return fail(-TU_ENOMEM);
     slot->frames = static_cast<uint64_t*>(memory::allocate_zeroed(pages, sizeof(uint64_t)));
     if (!slot->frames)

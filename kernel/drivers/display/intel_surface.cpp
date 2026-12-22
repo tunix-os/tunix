@@ -24,7 +24,7 @@ constexpr char driver_path[] = "/usr/libexec/drivers/intel-gpu-drv";
 struct Surface {
     Surface* next{};
     OwnedArray<uint64_t> frames;
-    service_instance::Charge charge{};
+    user::DeviceCharge charge{};
     uint64_t identity{}, offset{}, address{};
     bool uncertain{};
     bool staging{};
@@ -72,7 +72,7 @@ struct Lease {
     user::Space* space{};
     uint64_t image{};
     Surface* surfaces{};
-    service_instance::Charge charge{};
+    user::DeviceCharge charge{};
 };
 
 constinit OwnedArray<Adapter> adapters;

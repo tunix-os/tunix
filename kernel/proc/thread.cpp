@@ -2012,6 +2012,8 @@ bool run_one() {
     user::observe_cpu_timer(t->cpu_timer_clock, true);
     x86_switch_context(&s.idle, &t->machine);
     process::execution_end(*t->process, x86::current_cpu().id.value, clock::now());
+    if (t->bandwidth.owner)
+        user::workload::leave_cpu(*t);
     user::observe_cpu_timer(t->cpu_timer_clock, false);
 #if TUNIX_SCHED_GROUP_LLC
     const auto group_now = clock::now();
@@ -2125,11 +2127,17 @@ bool run_one() {
 }
 
 uint64_t slice_deadline() {
-    return scheduler().due();
+    auto& s = scheduler();
+    const auto due = s.due();
+    // A lone fair task normally runs tickless. A finite bandwidth grant
+    // must expire independently of fair deadlines and competing work.
+    return s.current && s.current->bandwidth.expires < due ? s.current->bandwidth.expires : due;
 }
 
 void on_timer(uint64_t now) {
     auto& s = scheduler();
+    if (s.current && now >= s.current->bandwidth.expires)
+        s.current->bandwidth.expires = UINT64_MAX; // Charge on switch or user return.
     if (s.current && now >= s.due()) {
 #if TUNIX_PERF_TESTS
         ++s.statistics.slice_expiries;

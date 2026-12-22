@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include <tunix/capability.h>
 #include <tunix/confinement.h>
+#include <tunix/workload.h>
 #include <tunix/jit.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -76,7 +77,13 @@ void isolated_spawn() {
     grants[1].rights = channel;
     const int semaphore = semget(key, 1, IPC_CREAT | IPC_EXCL | 0600);
     check(semaphore >= 0, "parent IPC fixture");
-    const auto first = tunix_worker_spawn(&request);
+    tunix_workload_limits policy{};
+    policy.version = TUNIX_WORKLOAD_VERSION;
+    policy.size = sizeof(policy);
+    policy.memory_max = 1;
+    check(tunix_worker_spawn_limited(&request, &policy) < 0, "launch memory refusal");
+    policy.memory_max = 32 * 1024 * 1024;
+    const auto first = tunix_worker_spawn_limited(&request, &policy);
     if (first < 0)
         fprintf(stderr, "worker spawn error %d\n", errno);
     check(first > 0, "atomic launch");

@@ -69,24 +69,31 @@ public:
     Prepared(const Prepared&) = delete;
     Prepared& operator=(const Prepared&) = delete;
 
-    bool prepare(unsigned order, bool advised) {
+    bool prepare(unsigned order, bool advised, workload::Controller* owner = nullptr,
+                 unsigned charge = workload::ordinary) {
         memory::Folio run(order);
         if (!run) {
             if (order == large_order && retry_extent(advised)) {
                 memory::Folio retry(order);
-                return retry && initialize(retry);
+                return retry && initialize(retry, owner, charge);
             }
             return false;
         }
-        return initialize(run);
+        return initialize(run, owner, charge);
     }
 
-    bool initialize(memory::Folio& run) {
+    bool initialize(memory::Folio& run, workload::Controller* owner, unsigned charge) {
+        // One atomic admission per extent. Each constituent page can later
+        // retire independently through ordinary COW, compression or unmap.
+        if (!workload::reserve_memory(owner, run.size() * page_size, charge, run.size()))
+            return false;
         first_ = run.physical();
         __builtin_memset(table(first_), 0, run.size() * page_size);
         while (run) {
-            if (!owned::create(run.physical()))
+            if (!owned::create(run.physical(), owner, charge, true)) {
+                workload::release_memory(owner, run.size() * page_size, charge, run.size());
                 return false;
+            }
             run.take();
             ++count_;
         }
@@ -183,7 +190,7 @@ bool fault(Space& space, uintptr_t address, Backing& backing, uint64_t generatio
     if (backing.shared)
         return shared_fault(space, address, base, backing, generation, order, advised);
     Prepared prepared;
-    if (!headroom(count) || !prepared.prepare(order, advised)) {
+    if (!headroom(count) || !prepared.prepare(order, advised, space.budget())) {
         memory::record(memory::Counter::folio_fallbacks);
         return false;
     }
@@ -272,6 +279,10 @@ long collapse(Space& space, uintptr_t base, bool explicit_collapse) {
         return count;
     const auto& region = *space.regions.find(base);
     auto* slots = leaf(space, base);
+    const auto holes = large_pages - count;
+    auto* owner = space.budget();
+    if (holes && !workload::reserve_memory(owner, holes * page_size, workload::ordinary, holes))
+        return -TU_ENOMEM;
     prepared.attach(space, base, region);
     for (size_t i = 0; i < large_pages; ++i)
         if (slots[i])
@@ -283,7 +294,10 @@ long collapse(Space& space, uintptr_t base, bool explicit_collapse) {
         const auto destination = prepared.physical(i);
         if (source) {
             copy(table(destination), table(source), page_size);
+            owned::migrate_charge(source, destination);
             unmap_frame(source, space, base + i * page_size);
+        } else if (owner) {
+            owned::fund(destination, owner);
         }
         __atomic_store_n(slots + i, destination | permissions, __ATOMIC_RELEASE);
     }

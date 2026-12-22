@@ -10,6 +10,9 @@ bool start();
 /** Bounded anonymous-only direct reclaim. No VM/backend locks, no filesystem
  * recursion; false means no proven allocator progress, not data loss. */
 bool recover();
+/// Try local anonymous reclaim before refusing an application fault. Does
+/// not recurse into filesystem I/O. Same caller context as recover().
+void recover_workload(user::workload::Controller*);
 /// Preserve allocator headroom before an outer fault fill/restore; no VM/backend locks.
 void prepare_allocation();
 /** Coalesced restoration. Caller retains the logical page through this operation.

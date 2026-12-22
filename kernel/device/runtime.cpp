@@ -73,7 +73,7 @@ struct Device {
 
 struct DisplayBacking {
     OwnedArray<uint64_t> frames;
-    service_instance::Charge charge;
+    user::DeviceCharge charge;
     DisplayBacking* next{};
     bool driver_private{};
     uint64_t identity{}, offset{}, bytes{};
@@ -98,7 +98,7 @@ struct Grant {
     bool retired = false, io_started = false;
     user::Process* owner = nullptr;         // Owning pin, detached after CPU retirement.
     user::Process* service_owner = nullptr; // Separate pin through final grant reclamation.
-    service_instance::Charge service_charge;
+    user::DeviceCharge service_charge;
     uint64_t incarnation = 0, image = 0;
     user::Space* space = nullptr;
     uint64_t physical = 0;

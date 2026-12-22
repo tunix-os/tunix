@@ -24,13 +24,15 @@ constexpr uint64_t quantum = 100000;
 constexpr unsigned duration = 24000; // 2.4 s of continuously runnable CPU work.
 constexpr WorkloadPath editor_path{{1, 3, 5}}, build_path{{1, 3, 6}}, other_user{{2, 4, 7}};
 
-void test_share(unsigned workers, bool cross_user) {
+void test_share(unsigned workers, bool cross_user, unsigned ratio = 1) {
+    auto path = editor_path;
+    path.weights[2] = 1024 * ratio;
     FairHierarchy cpu(nullptr, pool);
     std::array<FairTask, 33> tasks;
     std::array<unsigned, 33> runtime{};
     for (unsigned i = 0; i <= workers; ++i) {
         assert(tasks[i].initialize(i + 1, 1024, 5000000));
-        assert(cpu.admit(tasks[i], 0, 0, i == 0 ? editor_path : cross_user ? other_user : build_path));
+        assert(cpu.admit(tasks[i], 0, 0, i == 0 ? path : cross_user ? other_user : build_path));
     }
     for (unsigned i = 0; i < duration; ++i) {
         FairTask* next;
@@ -41,13 +43,14 @@ void test_share(unsigned workers, bool cross_user) {
     }
     const auto editor = runtime[0];
     const auto bound = duration / 40;
-    assert(editor > duration / 2 - bound && editor < duration / 2 + bound);
+    const auto target = duration * ratio / (1 + ratio);
+    assert(editor > target - bound && editor < target + bound);
     unsigned least = duration;
     for (unsigned i = 1; i <= workers; ++i) {
         if (runtime[i] < least)
             least = runtime[i];
     }
-    assert(least * workers > duration / 3);
+    assert(least * workers > duration / (2 + ratio));
     printf("P7 share %s workers=%u editor=%.2f%% least-worker=%.2f%%\n",
            cross_user ? "cross-user" : "same-user", workers, 100.0 * editor / duration,
            100.0 * least / duration);
@@ -122,6 +125,7 @@ int main() {
         pool.release(&lane);
     for (const unsigned workers : {1u, 8u, 32u}) {
         test_share(workers, false);
+        test_share(workers, false, 3);
         test_share(workers, true);
     }
     test_mixed_membership();

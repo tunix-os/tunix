@@ -254,6 +254,9 @@ void WriteDispatch::submit() {
                                      0, cache::page_size - valid);
             }
             if (w.span_count) {
+                // Keep contiguous I/O merged. Its first pinned page pays for
+                // dispatch, even when a writeback helper submits the window.
+                user::workload::IoScope scope(w.pages.payer(0));
                 auto error = w.device.start(*d.backing(), w.spans, w.span_count,
                                             unsigned(tuning::get(tuning::write_inflight)),
                                             d.epoch(), *w.snapshot);
@@ -686,8 +689,10 @@ long write_group(Domain& d) {
         auto& s = *static_cast<Source*>(batch.owner(i).context);
         error = s.domain != &d ? -TU_EIO : plan_page(s, batch.page(i), i, spans, nullptr);
     }
-    if (!error)
+    if (!error) {
+        user::workload::IoScope scope(batch.payer(0));
         error = submit_pages(d, spans, true);
+    }
     const auto claimed = batch.count();
     const auto cleaned = batch.finish(error);
     return error ? error : cleaned == claimed ? 0 : -TU_EIO;
@@ -874,7 +879,11 @@ long Source::collect_writes(bool wait, unsigned* completed) {
         }
         // Reuse needs domain exclusion, held by this collector.
         w.delivery.unlock();
-        const auto result = w.error ? w.error : w.device.advance(wait);
+        auto result = w.error;
+        if (!result) {
+            user::workload::IoScope scope(w.pages.payer(0));
+            result = w.device.advance(wait);
+        }
         if (w.device.active())
             continue;
         const auto count = w.pages.count();
@@ -1033,7 +1042,11 @@ void Source::collect_reads(uint64_t page, bool discard, bool wait) {
         // Domain between calls permits intervening fills and layout mutations.
         w.cancelled |= !w.pages.lock();
         w.cancelled |= discard || closed || w.generation != layout_ranges.generation();
-        const auto error = w.device.advance(wait, w.cancelled);
+        long error;
+        {
+            user::workload::IoScope scope(w.pages.payer());
+            error = w.device.advance(wait, w.cancelled);
+        }
         if (w.device.active()) {
             w.pages.unlock();
             continue;
@@ -1203,9 +1216,12 @@ bool Source::schedule_reads(uint64_t start, uint64_t end, bool eager) {
         w.generation = layout_ranges.generation();
         d.pending_reads += count;
         cache::submitted_read(count);
-        if (!valid ||
-            (spans && w.device.start(*d.backing(), w.spans, spans,
-                                     unsigned(tuning::get(tuning::read_inflight)), d.epoch()))) {
+        if (valid && spans) {
+            user::workload::IoScope scope(w.pages.payer());
+            valid = !w.device.start(*d.backing(), w.spans, spans,
+                                    unsigned(tuning::get(tuning::read_inflight)), d.epoch());
+        }
+        if (!valid) {
             collect_reads(at, true);
             break;
         }

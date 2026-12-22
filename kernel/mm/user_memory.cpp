@@ -64,6 +64,7 @@ struct SharedPage {
 
 struct SharedObject {
     unsigned references = 1;
+    workload::Controller* controller = nullptr; ///< Creator funds first touches in any peer.
     SharedCharge* charge; ///< A wired reservation pins its real-UID account.
     size_t bytes;
     uint64_t extent_generation = 1; ///< Resize ABA protection for unlocked shared faults.
@@ -889,9 +890,9 @@ uint64_t new_table() {
     return physical;
 }
 
-uint64_t new_frame() {
+uint64_t new_frame(workload::Controller* owner = nullptr, unsigned kind = workload::ordinary) {
     const auto physical = new_table();
-    if (physical && !owned::create(physical)) {
+    if (physical && !owned::create(physical, owner, kind)) {
         memory::pages.release(physical);
         return 0;
     }
@@ -900,22 +901,33 @@ uint64_t new_frame() {
 
 // Only outer fault preparation may ask for no-filesystem direct reclaim.
 // Page-table and eager/trusted allocation deliberately retain nonrecursive failure.
-uint64_t fault_frame() {
+uint64_t fault_frame(workload::Controller* owner, unsigned kind = workload::ordinary) {
     // Restore/source fills share this headroom rule: reserving space only for
     // zero-fill leaves refaults able to exhaust executable/cache allocation.
 #if TUNIX_SELF_TESTS
     if (frame_budget == SIZE_MAX)
 #endif
         vm::pager::prepare_allocation();
-    auto physical = new_frame();
+    if (owner && !workload::has_room(owner, 4096)) {
+        vm::pager::recover_workload(owner);
+        if (!workload::has_room(owner, 4096)) {
+            // Record an actual refusal without invoking machine-wide reclaim.
+            if (!workload::reserve_memory(owner, 4096, kind))
+                return 0;
+            workload::release_memory(owner, 4096, kind);
+        }
+    }
+    auto physical = new_frame(owner, kind);
+    if (!physical && owner && !workload::has_room(owner, 4096))
+        return 0;
 #if TUNIX_SELF_TESTS
     if (frame_budget != SIZE_MAX)
         return physical;
 #endif
     if (!physical && memory::drain_frame_caches())
-        physical = new_frame();
+        physical = new_frame(owner, kind);
     if (!physical && vm::pager::recover())
-        physical = new_frame();
+        physical = new_frame(owner, kind);
     return physical;
 }
 
@@ -955,14 +967,22 @@ void release_frame(uint64_t physical) {
 // PTE is visible, then withdraw it only after the final TLB acknowledgement.
 bool map_frame(uint64_t physical, Space& space, uintptr_t address, const Region& region,
                bool* blocked = nullptr) {
-    return owned::map(physical, space, address,
-                      region.kind == RegionKind::ordinary &&
+    const bool pageable = region.kind == RegionKind::ordinary &&
                           (!region.backing->shared || region.backing->shared->pageable) &&
-                          !region.backing->file_shared,
-                      blocked);
+                          !region.backing->file_shared;
+    if (!owned::map(physical, space, address, pageable, blocked))
+        return false;
+    if (region.memory_lock == MemoryLock::locked)
+        owned::lock_mapping(physical, true);
+    return true;
 }
 
 void unmap_frame(uint64_t physical, Space& space, uintptr_t address) {
+    if (space.locked_bytes) {
+        auto* region = space.regions.find(address);
+        if (region && region->memory_lock == MemoryLock::locked)
+            owned::lock_mapping(physical, false);
+    }
     owned::unmap_and_release(physical, space, address);
 }
 
@@ -974,17 +994,26 @@ uint64_t* leaf(Space& space, uintptr_t address, bool prepare = false) {
         if (!(value & present)) {
             if (!prepare)
                 return nullptr;
-            const auto physical = new_table();
-            if (!physical)
+            auto* owner = space.budget();
+            if (owner && !workload::reserve_memory(owner, 4096, workload::wired, 0))
                 return nullptr;
+            const auto physical = new_table();
+            if (!physical) {
+                workload::release_memory(owner, 4096, workload::wired, 0);
+                return nullptr;
+            }
             const auto prepared = physical | present | writable | user;
             // Different leaf domains may share an absent ancestor. Publish a
             // fully zeroed table once; the loser retires only its private frame.
             if (__atomic_compare_exchange_n(&entry, &value, prepared, false, __ATOMIC_RELEASE,
-                                            __ATOMIC_ACQUIRE))
+                                            __ATOMIC_ACQUIRE)) {
                 value = prepared;
-            else
+                if (owner)
+                    __atomic_add_fetch(&space.table_bytes, 4096, __ATOMIC_RELAXED);
+            } else {
                 memory::pages.release(physical);
+                workload::release_memory(owner, 4096, workload::wired, 0);
+            }
         }
         if (shift == 39 && space.user_root)
             __atomic_store_n(&table(space.user_root)[(address >> 39) & 511], value,
@@ -1132,7 +1161,7 @@ bool populate_zero_locked(Space& space, Region& region) {
         auto* entry = leaf(space, address + done, true);
         if (!entry)
             break;
-        const auto physical = new_frame();
+        const auto physical = new_frame(space.budget());
         if (!physical)
             break;
         if (!map_frame(physical, space, address + done, region)) {
@@ -1577,6 +1606,8 @@ FaultResult populate_file(Space& space, uintptr_t address, bool output, bool ins
                         break;
                     }
                     if (!(*e & present)) {
+                        if (r->memory_lock == MemoryLock::locked)
+                            owned::lock_mapping(frames[i], true);
                         *e = frames[i] | flags;
                         frames[i] = 0;
                         __atomic_add_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
@@ -1680,7 +1711,8 @@ FaultResult populate_shared(Space& space, uintptr_t address, bool output, bool i
         if (!source) {
             if (auto* storage = metadata(sizeof(SharedPage)))
                 candidate = new (storage) SharedPage{};
-            const auto physical = candidate ? fault_frame() : 0;
+            const auto physical =
+                candidate ? fault_frame(backing->shared->controller, workload::ipc) : 0;
             if (physical) {
                 source = owned::reference(physical);
                 release_frame(physical); // Transfer initial ownership into the Ref.
@@ -1839,7 +1871,7 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
             }
         }
         if (source_error == -TU_ENOTSUP) {
-            physical = fault_frame();
+            physical = fault_frame(space.budget());
             if (physical && begin < end) {
                 auto* destination = reinterpret_cast<uint8_t*>(table(physical)) + begin - offset;
                 if (origin->image.size()) {
@@ -1929,8 +1961,11 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
             // Failed cache-epoch publication can leave an alias reservation.
             // Capture its descriptor while this topology lease still prevents
             // withdrawal; a collector may retire the PFN after we unlock.
-            if (physical && registered)
+            if (physical && registered) {
+                if (region->memory_lock == MemoryLock::locked)
+                    owned::lock_mapping(physical, false);
                 rollback = owned::reference(physical);
+            }
         }
         if (physical) {
             if (registered) {
@@ -2002,7 +2037,7 @@ FaultResult populate_cow(Space& space, uintptr_t address, bool& handled) {
             owned::wait(*source); // Admission closed; release VM locks before waiting.
             continue;
         }
-        auto physical = fault_frame();
+        auto physical = fault_frame(space.budget());
         if (physical)
             copy(table(physical), table(source_pin.physical()), 4096);
         bool retry = false;
@@ -2086,6 +2121,8 @@ FaultResult populate_paged(Space& space, uintptr_t address, bool output, bool in
                 *entry != token)
                 retry = true;
             else {
+                if (region->memory_lock == MemoryLock::locked)
+                    owned::lock_mapping(pin.physical(), true);
                 // Always restore private writable mappings COW. Other aliases
                 // may still be nonresident, so present-map count is insufficient.
                 *entry = pin.physical() | present | user | accessed |
@@ -2258,7 +2295,7 @@ bool clone_table(Space& child, Space& parent, uint64_t physical, unsigned shift,
                 ++child.stream_aliases[(entry & writable) != 0];
                 continue;
             }
-            const auto closed = new_frame();
+            const auto closed = new_frame(child.budget(), workload::ipc);
             if (!closed)
                 return false;
             if (!map_frame(closed, child, address, *child.regions.find(address))) {
@@ -2286,7 +2323,7 @@ bool clone_table(Space& child, Space& parent, uint64_t physical, unsigned shift,
             return false;
         const auto* region = child.regions.find(address);
         if (region && region->kind == RegionKind::shadow_stack) {
-            const auto physical = new_frame();
+            const auto physical = new_frame(child.budget());
             if (!physical)
                 return false;
             copy(table(physical), table(entry & address_mask), 4096);
@@ -2717,6 +2754,7 @@ static Space* fork_space_attempt(Space& parent, uintptr_t inherited_shadow, Shar
     auto* child = allocate_space(false);
     if (!child)
         return nullptr;
+    child->assign_budget(parent.budget());
     bool ok;
     {
         Guard guard(parent, false, false, SpaceWait::publication);
@@ -2828,6 +2866,8 @@ void release_space(Space& space) {
         retire_attachment(space, *static_cast<AttachedShared*>(node->object));
     cap_profile::release_remote(space.remote_session);
     cap_profile::release(space.cap_generation);
+    workload::release_memory(space.budget(), space.table_bytes, workload::wired, 0);
+    workload::release_controller(space.budget());
     space.~Space();
     memory::deallocate(&space);
 }
@@ -3060,7 +3100,7 @@ bool retire_service_mapping(Space& space, uintptr_t address, void* owner, uint64
     return true;
 }
 
-static bool prepare_closed_pages(Backing& backing) {
+static bool prepare_closed_pages(Space& space, Backing& backing) {
     if (backing.service_closed)
         return true;
     const auto count = backing.bytes / 4096;
@@ -3068,7 +3108,7 @@ static bool prepare_closed_pages(Backing& backing) {
     if (!frames)
         return false;
     for (size_t i = 0; i < count; ++i) {
-        frames[i] = new_frame();
+        frames[i] = new_frame(space.budget(), workload::wired | workload::ipc);
         if (!frames[i]) {
             while (i)
                 release_frame(frames[--i]);
@@ -3151,7 +3191,7 @@ bool prepare_service_mapping_close(Space& space, uintptr_t address, void* owner)
     auto* region = space.regions.find(address);
     return owner && region && region->begin == address && region->kind == RegionKind::service &&
            region->backing->device_owner == owner && !region->backing->service_retired &&
-           prepare_closed_pages(*region->backing);
+           prepare_closed_pages(space, *region->backing);
 }
 
 bool close_service_mapping(Space& space, uintptr_t address, void* owner) {
@@ -3164,7 +3204,7 @@ bool close_service_mapping(Space& space, uintptr_t address, void* owner) {
 
     // Private callers may prepare here. Exposed aliases prepay before
     // publication, so coordinated withdrawal never needs to allocate.
-    if (!prepare_closed_pages(*region->backing))
+    if (!prepare_closed_pages(space, *region->backing))
         return false;
     auto* closed = region->backing->service_closed;
     const auto pages = (region->end - address) / 4096;
@@ -3602,6 +3642,8 @@ SharedObject* create_shared(size_t bytes, uint32_t uid, long& error, bool pageab
     static uint64_t next_identity;
     object.identity = __atomic_add_fetch(&next_identity, 1, __ATOMIC_RELAXED);
     object.charge = charge;
+    object.controller = workload::current_controller();
+    workload::retain_controller(object.controller);
     object.bytes = bytes;
     object.pageable = pageable;
     object.memfd = memfd;
@@ -3622,6 +3664,7 @@ void release_shared(SharedObject& object) {
     release_shared_pages(retired);
     if (object.charge)
         uncharge_shared(*object.charge, (object.bytes + 4095) / 4096 + wired_object_pages);
+    workload::release_controller(object.controller);
     object.~SharedObject();
     memory::deallocate(&object);
 }
@@ -3642,7 +3685,7 @@ bool initialize_shared(SharedObject& object, const void* source, size_t bytes) {
     auto* storage = metadata(sizeof(SharedPage));
     if (!storage)
         return false;
-    const auto frame = new_frame();
+    const auto frame = new_frame(object.controller, workload::ipc);
     if (!frame) {
         memory::deallocate(storage);
         return false;
@@ -4185,7 +4228,7 @@ long revoke_cache_pages(CacheRevocation& transaction, uint64_t first, uint64_t c
                             // Preserve private COW bytes before zeroing the EOF tail.
                             if (!r->backing->file_shared && !cached_frame(*entry & address_mask)) {
                                 if (!exclusive_frame(*entry & address_mask)) {
-                                    const auto replacement = new_frame();
+                                    const auto replacement = new_frame(space.budget());
                                     if (!replacement) {
                                         error = -TU_ENOMEM;
                                         continue;
@@ -4558,6 +4601,15 @@ bool lockable(const Region& region) {
     return region.kind == RegionKind::ordinary;
 }
 
+// Wire populated pages at the same publication point as mlock. Backing
+// edits, COW and later faults adjust the count on each PTE replacement.
+void commit_memory_lock(Space& space, Region& region, bool acquire) {
+    visit_leaves(space, region.begin, region.end, false, [&](auto, auto*, auto value) {
+        owned::lock_mapping(value & address_mask, acquire);
+    });
+    region.memory_lock = acquire ? MemoryLock::locked : MemoryLock::unlocked;
+}
+
 bool leaf_resident(Space& space, uintptr_t address) {
     const auto* entry = leaf(space, address);
     return entry && !owned::entry_page(*entry) && (*entry & (present | inactive));
@@ -4624,7 +4676,7 @@ long unlock_memory(Space& space, uintptr_t begin, uintptr_t end, bool all) {
     for (auto* region = space.regions.lower_bound(begin); region && region->begin < end;
          region = space.regions.lower_bound(region->end)) {
         if (region->memory_lock == MemoryLock::locked) {
-            region->memory_lock = MemoryLock::unlocked;
+            commit_memory_lock(space, *region, false);
             space.locked_bytes -= region->end - region->begin;
         }
     }
@@ -4685,8 +4737,12 @@ long lock_memory(Space& space, uintptr_t begin, uintptr_t end, bool all, uint64_
         result = -TU_ENOMEM;
     for (auto* region = space.regions.first_overlap(begin, end); region && region->begin < end;
          region = space.regions.lower_bound(region->end))
-        if (region->memory_lock == MemoryLock::preparing)
-            region->memory_lock = result ? MemoryLock::unlocked : MemoryLock::locked;
+        if (region->memory_lock == MemoryLock::preparing) {
+            if (result)
+                region->memory_lock = MemoryLock::unlocked;
+            else
+                commit_memory_lock(space, *region, true);
+        }
     if (result)
         space.locked_bytes -= remaining;
     coalesce(space, begin, end);
@@ -4932,7 +4988,7 @@ bool grow_main_stack(Space& space, uintptr_t address, uint64_t limit) {
             release_region(grown);
             return false;
         }
-        grown->memory_lock = MemoryLock::locked;
+        commit_memory_lock(space, *grown, true);
         space.locked_bytes += low - target;
     }
     space.regions.remove(guard->begin);
@@ -5004,7 +5060,7 @@ static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned per
                 return -TU_ENOMEM;
             }
             if (space.future_memory_lock) {
-                region->memory_lock = MemoryLock::locked;
+                commit_memory_lock(space, *region, true);
                 space.locked_bytes += bytes;
             }
             region->code = CodeState::draft;
@@ -5200,7 +5256,7 @@ long FutureMapping::finish(long address) {
              region = space_.regions.lower_bound(region->end)) {
             region->lock_publication = false;
             if (!result && region->memory_lock == MemoryLock::preparing)
-                region->memory_lock = MemoryLock::locked;
+                commit_memory_lock(space_, *region, true);
         }
         if (result && !unmap_locked(space_, begin_, end_ - begin_, false))
             debug::panic("user-vm", "future-locked mapping lost rollback extent");
@@ -5264,7 +5320,7 @@ static bool install_shadow_page(Space& space, const Region& region, uintptr_t ad
     auto* entry = leaf(space, address, true);
     if (!entry || *entry)
         return false;
-    const auto physical = new_frame();
+    const auto physical = new_frame(space.budget());
     if (!physical)
         return false;
     if (!seal_shadow_frame(physical) || !map_frame(physical, space, address, region)) {

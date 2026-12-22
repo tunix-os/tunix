@@ -1,3 +1,4 @@
+#include "funded.hpp"
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
 #include <kernel/ipc_namespace.hpp>
@@ -34,7 +35,7 @@ struct Guard {
 
 void destroy(Name& name) {
     user::release_shared(*name.object);
-    memory::deallocate(&name);
+    ipc::funded::deallocate(&name);
 }
 }
 
@@ -77,7 +78,7 @@ long named_memory_open(uintptr_t address, unsigned flags, unsigned mode, bool se
             return -TU_ENOENT;
         if (semaphore && value > INT32_MAX)
             return -TU_EINVAL;
-        auto* storage = memory::allocate(sizeof(Name) + length + 1, alignof(Name));
+        auto* storage = ipc::funded::allocate(sizeof(Name) + length + 1, alignof(Name));
         if (!storage)
             return -TU_ENOMEM;
         name = new (storage) Name{};
@@ -85,7 +86,7 @@ long named_memory_open(uintptr_t address, unsigned flags, unsigned mode, bool se
         name->object = user::create_shared(semaphore ? memory::page_size : 0,
                                            credentials.user.real, error, true);
         if (!name->object) {
-            memory::deallocate(name);
+            ipc::funded::deallocate(name);
             return error;
         }
         if (semaphore) {

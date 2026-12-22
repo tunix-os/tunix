@@ -1,3 +1,4 @@
+#include "funded.hpp"
 #include <kernel/ipc_namespace.hpp>
 #include <kernel/ipc.hpp>
 #include <kernel/heap.hpp>
@@ -51,10 +52,10 @@ void put(Queue* queue) {
         return;
     while (auto* entry = queue->first) {
         queue->first = entry->next;
-        memory::deallocate(entry);
+        ipc::funded::deallocate(entry);
     }
     queue->~Queue();
-    memory::deallocate(queue);
+    ipc::funded::deallocate(queue);
 }
 
 Queue* pin(ObjectNode* node) {
@@ -158,7 +159,7 @@ long message_get(int key, unsigned flags) {
     }
     long result = -TU_ENOENT;
     if (!existing && ((flags & TU_IPC_CREAT) || key == TU_IPC_PRIVATE)) {
-        auto* storage = memory::allocate(sizeof(Queue), alignof(Queue));
+        auto* storage = ipc::funded::allocate(sizeof(Queue), alignof(Queue));
         auto* candidate = storage ? new (storage) Queue{} : nullptr;
         result = candidate ? -TU_ENOSPC : -TU_ENOMEM;
         {
@@ -285,9 +286,13 @@ long message_send(int id, uintptr_t address, size_t bytes, unsigned flags) {
 
     struct Pending {
         Message* message;
-        ~Pending() { memory::deallocate(message); }
+
+        ~Pending() {
+            ipc::funded::deallocate(message);
+        }
     };
-    auto* storage = memory::allocate(sizeof(Message) + bytes, alignof(Message));
+
+    auto* storage = ipc::funded::allocate(sizeof(Message) + bytes, alignof(Message));
     if (!storage)
         return -TU_ENOMEM;
     Pending pending{new (storage) Message{{}, nullptr, nullptr, type, bytes}};
@@ -396,7 +401,7 @@ long message_receive(int id, uintptr_t address, size_t bytes, int64_t type, unsi
                 publish(queue);
             }
             if (success)
-                memory::deallocate(message);
+                ipc::funded::deallocate(message);
             queue.changed.wake_all();
             return success ? long(copied) : -TU_EFAULT;
         }

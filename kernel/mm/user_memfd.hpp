@@ -25,7 +25,7 @@ long transfer_slot(SharedObject& object, size_t index, size_t within, void* buff
         SharedPage* prepared = nullptr;
         if (!page) {
             auto* storage = metadata(sizeof(SharedPage));
-            const auto physical = storage ? fault_frame() : 0;
+            const auto physical = storage ? fault_frame(object.controller, workload::ipc) : 0;
             if (!physical) {
                 memory::deallocate(storage);
                 return -TU_ENOMEM;

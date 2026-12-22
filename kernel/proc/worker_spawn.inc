@@ -4,8 +4,12 @@ namespace {
 struct WorkerLaunch {
     confinement::Domain* domain = nullptr;
     Process* child = nullptr;
+    Workload* application = nullptr;
+    workload::Controller* controller = nullptr;
 
     ~WorkerLaunch() {
+        workload::put(application);
+        workload::release_controller(controller);
         if (child)
             remove_process(*child);
         if (domain) {
@@ -31,7 +35,7 @@ template <class T> bool worker_vector(const T* entries, size_t count) {
            (count <= SIZE_MAX / sizeof(T) && valid_range(uintptr_t(entries), count * sizeof(T)));
 }
 
-long spawn_worker(Process& parent, uintptr_t address) {
+long spawn_worker(Process& parent, uintptr_t address, uintptr_t policy) {
     tunix_worker request{};
     if (!copy_from(*parent.space, &request, address, sizeof(request)))
         return -TU_EFAULT;
@@ -64,7 +68,25 @@ long spawn_worker(Process& parent, uintptr_t address) {
     if (auto error = confinement::create(parent, request, launch.domain))
         return error;
     task_resource::Error failure;
-    launch.child = prepare_process(&parent, 0, &failure, nullptr, launch.domain);
+    if (policy) {
+        if (parent.controller || confinement::active(parent) || capability_mode(parent))
+            return -TU_EPERM;
+        tunix_workload_limits limits{};
+        if (auto error = workload::read_limits(parent, policy, limits))
+            return error;
+        if (!parent.workload_gate.lock())
+            return -TU_EINTR;
+        launch.application =
+            workload::create_app(*parent.workload_group, credentials(parent).user.effective);
+        parent.workload_gate.unlock();
+        if (!launch.application)
+            return -TU_ENOMEM;
+        launch.controller = workload::create_controller(*launch.application, limits);
+        if (!launch.controller)
+            return -TU_ENOMEM;
+    }
+    launch.child = prepare_process(&parent, 0, &failure, nullptr, launch.domain, launch.application,
+                                   launch.controller);
     if (!launch.child)
         return failure == task_resource::Error::memory ? -TU_ENOMEM : -TU_EAGAIN;
     auto& child = *launch.child;
@@ -98,7 +120,7 @@ long spawn_worker(Process& parent, uintptr_t address) {
     child.space = load(program, frame, tls, &child.credentials, service_image::Role::none, &error,
                        false, child.filesystem->mounts, limit, true, nullptr, nullptr,
                        parent.space->jit_disabled || !(request.allowed & TU_ALLOW_JIT),
-                       request.interpreter == -1 ? nullptr : &interpreter, true);
+                       request.interpreter == -1 ? nullptr : &interpreter, true, child.controller);
     if (!child.space)
         return error;
     child.space->thp_disabled = unsigned(thp_control(*parent.space, false));

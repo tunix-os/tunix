@@ -1,6 +1,27 @@
 #pragma once
 #include <kernel/owned_pages.hpp>
+#include <kernel/workload_resources.hpp>
 #include <kernel/spinlock.hpp>
+
+namespace kernel::user::owned {
+struct Managed;
+}
+
+namespace kernel::cache {
+struct Entry;
+}
+
+namespace kernel::user::workload {
+/// Circular list only for applications requesting targeted reclaim. The
+/// pager takes a page lease and drops this lock before entering VM topology.
+struct ResidentSet {
+    SpinLock lock;
+    owned::Managed* head = nullptr;
+    size_t anonymous_count = 0;
+    size_t cache_count = 0;         ///< Like cached, protected by the cache index lock.
+    cache::Entry* cached = nullptr; ///< Only under the file-cache index lock.
+};
+}
 
 namespace kernel::user::owned {
 
@@ -18,6 +39,7 @@ namespace kernel::user::owned {
 struct Page {
     uint64_t physical = 0; ///< PFN address. Stable while pinned or isolated.
     unsigned references;   ///< Atomic logical PTE/object/Ref/Pin ownership, not RSS.
+    unsigned locked_maps = 0; ///< mlock counts physical ownership only on 0 <-> 1.
     unsigned vm_pins = 0;  ///< Residency leases, independent of cache index pins.
     SpinLock lock;         ///< Never acquire VM topology or allocate while held.
     State phase = State::resident;

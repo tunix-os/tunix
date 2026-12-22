@@ -4,7 +4,77 @@
 #include <initializer_list>
 using namespace kernel::block;
 
+static void weighted_dispatch() {
+    Geometry disk{4096, 512, 32, true, true, WritePersistence::fua};
+    Queue::Slot initial[24], expanded[256];
+    Queue queue(disk, 2, initial, 24);
+    Ticket active;
+    Request next{};
+    auto post = [&](Operation op, uint64_t at, uint16_t weight, unsigned count = 1,
+                    Service service = Service::ordinary, bool fua = false) {
+        Ticket pending;
+        assert(queue.submit({op, at, count, count * 512ul, service, fua, weight, weight}, pending));
+        return pending;
+    };
+    auto complete = [&](Ticket expected) {
+        assert(queue.start(active, next) && active.slot == expected.slot &&
+               active.generation == expected.generation);
+        assert(queue.finish(active, Error::none) && queue.release(active));
+    };
+    for (auto direction : {Operation::read, Operation::write}) {
+        Ticket normal[9], high[9];
+        for (unsigned i = 0; i < 9; ++i) {
+            normal[i] = post(direction, 2 * i, 100);
+            high[i] = post(direction, 2 * i + 1, 300);
+        }
+        complete(high[0]);
+        if (direction == Operation::read)
+            assert(queue.grow(expanded, 256)); // Live tags survive relocation.
+        complete(high[1]);
+        complete(normal[0]);
+        complete(high[2]);
+        complete(high[3]);
+        complete(high[4]);
+        complete(normal[1]);
+        complete(high[5]);
+        assert(queue.cancel(high[6]) && queue.release(high[6]));
+        for (unsigned i = 0; i < 9; ++i) {
+            assert(queue.start(active, next));
+            assert(queue.finish(active, Error::none) && queue.release(active));
+        }
+    }
+
+    // A large request pays for all its sectors. Overlapping writes, direction
+    // changes, flushes, FUA and reserved credit separate dispatch cohorts.
+    auto small = post(Operation::read, 1, 100);
+    auto large = post(Operation::read, 2, 300, 4);
+    auto a = post(Operation::write, 9, 10, 4);
+    auto b = post(Operation::write, 12, 10000);
+    auto fence = post(Operation::flush, 0, 100, 0);
+    auto c = post(Operation::write, 8, 1, 1, Service::ordinary, true);
+    auto d = post(Operation::write, 10, 100, 1, Service::writeback);
+    auto e = post(Operation::write, 11, 10000);
+    for (auto t : {small, large, a, b, fence, c, d, e})
+        complete(t);
+
+    auto head = post(Operation::read, 1, 10);
+    auto fast = post(Operation::read, 2, 10000);
+    assert(queue.start(
+        active, next, [](void* p, Ticket t) { return t.slot == static_cast<Ticket*>(p)->slot; },
+        &head));
+    assert(active.slot == head.slot);
+    assert(queue.finish(active, Error::none) && queue.release(active));
+    complete(fast);
+    // Default-weight queues remain FIFO after the weighted traffic drains.
+    a = post(Operation::read, 1, 100, 8);
+    b = post(Operation::read, 12, 100);
+    complete(a);
+    complete(b);
+    assert(!queue.submit({Operation::read, 0, 1, 512, Service::ordinary, false, 0}, active));
+}
+
 int main() {
+    weighted_dispatch();
     Geometry disk{100, 512, 32, true, true};
     assert(validate(disk, {Operation::read, 99, 1, 512}) == Error::none);
     assert(validate(disk, {Operation::read, 99, 2, 1024}) == Error::range);
