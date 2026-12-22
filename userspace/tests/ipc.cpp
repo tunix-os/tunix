@@ -1,9 +1,13 @@
 #include <pthread.h>
 #include <poll.h>
+#include <signal.h>
+#include <unistd.h>
 #include <sys/uio.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <tunix/ipc.h>
+#include <tunix/internal/unix_direct.hpp>
+#include <tunix/service_io.h>
 #include <tunix/capability.h>
 #include <tunix/sysctl.h>
 #if TUNIX_SELF_TESTS
@@ -192,6 +196,101 @@ void* writer(void* pointer) {
 
 void handler(int) {}
 
+struct LocalReceive {
+    int fd;
+    int result = 0;
+    int error = 0;
+    char byte = 0;
+};
+
+void* blocked_receive(void* p) {
+    auto& r = *static_cast<LocalReceive*>(p);
+    r.result = recv(r.fd, &r.byte, 1, 0);
+    r.error = errno;
+    return nullptr;
+}
+
+// Wait for a real subscription rather than timing the arrival of a signal.
+void parked_stream() {
+    namespace wire = tunix::local;
+    int pair[2];
+    check(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair), "local blocking pair");
+    tunix_service_binding record{};
+    for (int fd : pair) {
+        record = {1, sizeof(record), TU_INTERFACE_UNIX, 0, fd, 0, 0, 0, 0, 0};
+        check(!tunix_service_binding_control(TU_BINDING_ENROLL, &record), "bind blocking pair");
+    }
+    const auto& view = *reinterpret_cast<const wire::View*>(record.control);
+    const auto& signals = *reinterpret_cast<const wire::Signals*>(view.signals);
+    const auto& readers = signals.end[view.side].readers;
+    const auto& cursor = reinterpret_cast<wire::Progress*>(view.local)->consumed;
+    struct sigaction action{}, saved{};
+    static uint32_t signals_seen;
+    action.sa_handler = [](int) { __atomic_add_fetch(&signals_seen, 1u, __ATOMIC_RELEASE); };
+    check(!sigaction(SIGUSR1, &action, &saved), "stream signal setup");
+
+    enum { interrupt, cancel, restart, eof };
+
+    for (unsigned kind = interrupt; kind <= eof; ++kind) {
+        LocalReceive r{pair[1]};
+        pthread_t reader;
+        check(!pthread_create(&reader, nullptr, blocked_receive, &r), "stream reader");
+        for (unsigned n = 0; !wire::load(readers) && n < 2000; ++n)
+            usleep(1000);
+        check(wire::load(readers) && !(wire::load(cursor.position) & wire::busy),
+              "stream waits without a claim");
+        if (kind == cancel)
+            check(!pthread_cancel(reader), "cancel parked stream read");
+        else if (kind == eof)
+            check(!shutdown(pair[0], SHUT_WR), "close parked stream");
+        else {
+            const auto before = wire::load(signals_seen);
+            check(!pthread_kill(reader, SIGUSR1), "interrupt parked stream");
+            if (kind == restart) {
+                for (unsigned n = 0;
+                     n < 2000 && (wire::load(signals_seen) == before || !wire::load(readers)); ++n)
+                    usleep(1000);
+                check(wire::load(signals_seen) != before && wire::load(readers),
+                      "stream read armed again after handler");
+                check(write(pair[0], "r", 1) == 1, "publish after signal");
+            }
+        }
+        void* result;
+        check(!pthread_join(reader, &result) && !wire::load(readers), "retire stream waiter");
+        if (kind == cancel)
+            check(result == PTHREAD_CANCELED, "stream cancellation");
+        else if (kind == interrupt) {
+            check(r.result == -1 && r.error == EINTR, "stream interruption");
+            action.sa_flags = SA_RESTART;
+            check(!sigaction(SIGUSR1, &action, nullptr), "stream restart setup");
+        } else if (kind == restart) {
+            check(r.result == 1 && r.byte == 'r' && wire::load(cursor.bytes) == 1,
+                  "resume shared receive after signal");
+        } else
+            check(!r.result, "stream fallback to EOF");
+    }
+    check(!sigaction(SIGUSR1, &saved, nullptr), "restore stream signal");
+
+    // The reverse lane can still transfer. Replacing its reader must
+    // wake the old waiter without consuming bytes from the successor.
+    int replacement[2];
+    check(!socketpair(AF_UNIX, SOCK_STREAM, 0, replacement) && write(replacement[0], "n", 1) == 1,
+          "prime replacement pair");
+    LocalReceive old{pair[0]};
+    pthread_t thread;
+    const auto& armed = signals.end[1 - view.side].readers;
+    check(!pthread_create(&thread, nullptr, blocked_receive, &old), "reader before replacement");
+    for (unsigned n = 0; !wire::load(armed) && n < 2000; ++n)
+        usleep(1000);
+    check(wire::load(armed) && dup2(replacement[1], pair[0]) == pair[0], "replace waiting FD");
+    check(!pthread_join(thread, nullptr) && old.result == -1 && old.error == EBADF,
+          "read cannot move to replacement descriptor");
+    char byte;
+    check(read(pair[0], &byte, 1) == 1 && byte == 'n', "replacement still readable");
+    check(!close(replacement[1]) && !close(replacement[0]), "close replacement pair");
+    check(!close(pair[1]) && !close(pair[0]), "close blocking pair");
+}
+
 struct Signal {
     pid_t target;
     int fd;
@@ -213,6 +312,7 @@ void* interrupt(void* pointer) {
 }
 
 extern "C" void ipc_tests() {
+    parked_stream();
     int pair[2];
     uint32_t value = 19, received = 0;
     for (unsigned i = 0; i < 24; ++i)

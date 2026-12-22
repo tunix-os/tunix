@@ -155,6 +155,9 @@ struct Guard {
 };
 
 ssize_t stream_read(int fd, void* bytes, size_t count) {
+    // A direct stream can park inside libc. Keep the same cancellation
+    // policy as the raw read until this refill leaves the FILE transaction.
+    tunix::thread::DeferCancellation defer;
     const auto result = __tunix_service_read(fd, bytes, count, TU_READ);
     if (result >= 0)
         return result;

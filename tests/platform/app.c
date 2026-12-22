@@ -575,6 +575,13 @@ static void cpu_usage(const struct peer* peers) {
 
 #ifdef __tunix__
 static void inspect(struct peer* peers) {
+    // Count every ordinary byte, including warmup, ready and CPU totals.
+    // The one-byte SCM_RIGHTS markers use the kernel even on direct streams.
+    uint64_t stream = sizeof(peers->domain) + sizeof(peers->cpu_ns);
+    for (enum phase phase = warmup; phase < phases; ++phase)
+        for (unsigned i = 0; i < rounds[phase]; ++i)
+            stream += 2 * message_size(phase, i);
+    stream *= clients;
     uint64_t sent = 0, received = 0;
     struct tunix_workload_resources usage = {.version = TUNIX_WORKLOAD_VERSION,
                                              .size = sizeof(usage)};
@@ -582,9 +589,11 @@ static void inspect(struct peer* peers) {
     uint64_t child_tasks = 0;
     for (unsigned i = 0; i < clients; ++i) {
         struct tunix_unix_stream_info local = {0}, remote;
-        transfer(peers[i].fd, &remote, sizeof(remote), 0);
+        // Both endpoints must snapshot before the statistics transfer.
+        // Otherwise its bytes appear in just the receiver's counter.
         socklen_t length = sizeof(local);
         CHECK(!getsockopt(peers[i].fd, SOL_SOCKET, SO_TUNIX_STREAM_INFO, &local, &length));
+        transfer(peers[i].fd, &remote, sizeof(remote), 0);
         // A blocking read can consume a direct publication in the kernel.
         // Count that separately from userspace consumption. Both producers
         // must have used the direct path during the trial.
@@ -606,9 +615,10 @@ static void inspect(struct peer* peers) {
     }
     CHECK(usage.tasks > child_tasks && !usage.tasks_denied && !usage.memory_denied &&
           !usage.ipc_denied && usage.memory >= usage.ipc && usage.peak >= usage.memory);
-    printf("platform usage mode=%s sent=%llu received=%llu resident=%llu peak=%llu "
+    CHECK(sent <= stream && received <= sent);
+    printf("platform usage mode=%s stream=%llu sent=%llu received=%llu resident=%llu peak=%llu "
            "compressed=%llu cached=%llu wired=%llu ipc=%llu io_read=%llu io_write=%llu\n",
-           mode, (unsigned long long)sent, (unsigned long long)received,
+           mode, (unsigned long long)stream, (unsigned long long)sent, (unsigned long long)received,
            (unsigned long long)usage.memory, (unsigned long long)usage.peak,
            (unsigned long long)usage.compressed, (unsigned long long)usage.cached,
            (unsigned long long)usage.wired, (unsigned long long)usage.ipc,

@@ -68,10 +68,11 @@ The driver alternates which Tunix transport runs first. It rejects missing
 or duplicate measurements. Percentiles combine the streams within one
 trial. The summary reports the median of each metric across trials.
 
-A producer can publish directly while the receiving thread is parked.
-In that case a kernel read can finish from the same ring. The `received`
-counter measures libc consumption only. A low value by itself does not
-show that bytes went through a second queue.
+The `stream` counter includes the ordinary request and reply bytes, warmup,
+ready message and CPU totals. It excludes the one-byte `SCM_RIGHTS` markers
+and the final statistics exchange. `sent` and `received` count userspace
+publication and consumption respectively. Divide each by `stream` to measure
+coverage. A kernel reader can finish a direct publication from the same ring.
 
 ## Desktop and competing compilation
 
@@ -97,23 +98,27 @@ rendered frame, without estimating physical display latency.
 
 Production LTO with native MWAITX, Q35 and AMD IOMMU. Two vCPUs used
 `1,2`. Eight used `1,2,3,4,9,10,11,12` across two LLCs. Each guest had
-8 GiB except the twelve-worker case, which used 16 GiB. Seven Tunix
-trials and five Linux trials. All entries are microseconds for one
-complete 64-byte round trip.
+8 GiB except the twelve-worker case, which used 16 GiB. Thirteen Tunix
+trials and five Linux trials. Times below are microseconds per round trip.
 
 | Workers / vCPUs | Tunix direct p50 / p99 | Tunix mediated p50 / p99 | Linux p50 / p99 | Thread CPU per RPC, direct / Linux |
 | --- | ---: | ---: | ---: | ---: |
-| 1 / 2 | 0.67 / 11.89 | 7.48 / 8.78 | 1.37 / 2.06 | 1.63 / 1.46 |
-| 4 / 2 | 25.96 / 50.34 | 29.06 / 56.87 | 3.74 / 6.99 | 9.11 / 1.98 |
-| 4 / 8 | 0.91 / 12.54 | 12.93 / 32.52 | 1.33 / 2.27 | 2.46 / 1.59 |
-| 12 / 8 | 0.99 / 79.53 | 26.90 / 100.51 | 2.21 / 7.43 | 4.51 / 2.19 |
+| 1 / 2 | 0.68 / 0.74 | 7.46 / 9.02 | 1.37 / 2.06 | 1.50 / 1.46 |
+| 4 / 2 | 11.60 / 76.42 | 29.35 / 61.97 | 3.74 / 6.99 | 5.75 / 1.98 |
+| 4 / 8 | 0.70 / 11.57 | 15.15 / 29.48 | 1.33 / 2.27 | 2.14 / 1.59 |
+| 12 / 8 | 0.92 / 72.47 | 28.76 / 101.50 | 2.21 / 7.43 | 3.47 / 2.19 |
+
+The table above uses 64-byte messages. Short bursts can hide long waits.
+Four workers sharing two vCPUs had individual trial medians from 0.68 to
+24.44 µs. Their median total time was 68.19 ms for 16,384 round trips,
+versus 128.84 ms mediated and 16.43 ms on Linux.
 
 | Workers / vCPUs | 64 KiB p50, direct / mediated / Linux | Mixed p50, direct / mediated / Linux |
 | --- | ---: | ---: |
-| 1 / 2 | 4.42 / 16.69 / 4.57 | 0.69 / 7.57 / 1.34 |
-| 4 / 2 | 41.00 / 61.03 / 10.47 | 19.92 / 26.94 / 3.75 |
-| 4 / 8 | 33.84 / 38.22 / 5.18 | 0.93 / 12.49 / 1.46 |
-| 12 / 8 | 52.70 / 107.88 / 8.13 | 12.00 / 38.12 / 2.97 |
+| 1 / 2 | 4.40 / 16.94 / 4.57 | 0.68 / 7.65 / 1.34 |
+| 4 / 2 | 26.11 / 71.11 / 10.47 | 13.09 / 26.91 / 3.75 |
+| 4 / 8 | 5.23 / 37.02 / 5.18 | 0.92 / 13.48 / 1.46 |
+| 12 / 8 | 17.29 / 100.84 / 8.13 | 0.94 / 36.32 / 2.97 |
 
 ### Placement and backing checks
 
@@ -124,10 +129,10 @@ CPUs 1 and 9. The 32 GiB guest spans both LLCs.
 
 | Guest configuration | Tunix direct | Tunix mediated | Linux |
 | --- | ---: | ---: | ---: |
-| 8 GiB, two CPUs on one LLC | 25.91 / 53.81 | 29.22 / 58.44 | 3.83 / 6.79 |
-| Same pair, `HOST_THP=off` | 27.80 / 63.06 | 31.58 / 65.38 | 4.57 / 8.43 |
-| 16 GiB, split pair | 26.93 / 67.31 | 40.57 / 83.55 | 6.00 / 13.35 |
-| 32 GiB, eight CPUs | 0.92 / 12.02 | 13.17 / 25.16 | 1.36 / 2.34 |
+| 8 GiB, two CPUs on one LLC | 0.76 / 83.44 | 29.30 / 55.81 | 3.83 / 6.79 |
+| Same pair, `HOST_THP=off` | 0.68 / 85.57 | 32.01 / 68.38 | 4.57 / 8.43 |
+| 16 GiB, split pair | 0.94 / 102.23 | 40.21 / 89.86 | 6.00 / 13.35 |
+| 32 GiB, eight CPUs | 0.69 / 19.12 | 13.09 / 24.01 | 1.36 / 2.34 |
 
 Separate runs covered Intel IOMMU emulation with UEFI, and six workers
 sharing 256 MiB. TVVT passed with EGL and Pixman on 16 GiB. Both completed
@@ -141,6 +146,17 @@ one parent park per short exchange. A fixed four-wait probe increased
 median latency there from 29.81 to 40.53 µs. With eight CPUs it cut
 the median from 15.02 to 0.69 µs. The [adaptive wait](unix-direct.md)
 backs off after misses and extends a wait when a peer is already copying.
+
+A blocked direct reader now parks without a cursor claim and resumes the
+copy in userspace. On two CPUs with four workers, the 64-byte phase fell
+from 105.71 to 68.19 ms. The p99 rose from 61.51 to 76.42 µs. An isolated
+notification cost 710 ns with the scalar ABI and 774 ns with the versioned
+record under BIOS. Under UEFI the figures were 696 and 777 ns.
+
+A separate three-trial counter check at each of the four placements
+measured 97.08–97.19% of ordinary bytes consumed directly. A descriptor
+can temporarily seal the direct direction while the kernel preserves
+the order of ancillary data and subsequent writes.
 
 Active peers can exchange short messages quickly. Scheduling after a
 missed handoff remains expensive. Linux has much tighter tails and

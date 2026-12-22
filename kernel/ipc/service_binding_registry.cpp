@@ -17,6 +17,15 @@ constinit Pool* const pools[]{&terminal::direct::bindings, &stream_service::bind
                               &network_socket::bindings};
 }
 
+long notify(unsigned operation, uint64_t protocol, uint64_t identity) {
+    if (protocol != TU_INTERFACE_UNIX ||
+        (operation != TU_BINDING_WAIT && operation != TU_BINDING_KICK))
+        return -TU_EINVAL;
+    const tunix_service_binding request{
+        1, sizeof(request), TU_INTERFACE_UNIX, 0, -1, 0, identity, 0, 0, 0};
+    return ipc::direct::control(*user::current_task()->process, operation, request, 0);
+}
+
 long control(unsigned operation, uintptr_t address) {
     auto& process = *user::current_task()->process;
     tunix_service_binding request{};

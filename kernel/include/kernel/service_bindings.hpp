@@ -219,6 +219,8 @@ public:
  */
 void retire_process(user::Process&);
 long control(unsigned operation, uintptr_t request);
+/// Scalar WAIT/KICK for a negotiated protocol with no extra request fields.
+long notify(unsigned operation, uint64_t protocol, uint64_t identity);
 
 /** Serialize descriptor mutation with enrollment and withdraw affected bindings. */
 class FilesChange {

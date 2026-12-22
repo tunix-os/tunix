@@ -24,7 +24,13 @@ struct tunix_service_control_page {
  * ENROLL uses descriptor and zero identity/control/sequence; WAIT/KICK use the
  * returned interface/identity, descriptor=-1 and control=0. RELEASE uses the same
  * fields with sequence=0 and retires only this process-owned binding, not its FD. All reserved fields
- * and flags must be zero. Only the kernel publishes addresses in ENROLL output. */
+ * and flags must be zero. Only the kernel publishes addresses in ENROLL output.
+ *
+ * UNIX WAIT takes sequence=0. It parks without a cursor claim and returns a
+ * readiness hint or EINTR. Recheck the stream before receiving. For UNIX WAIT
+ * and KICK the native TU_SERVICE_CONTROL call also accepts (TU_SERVICE_BINDING,
+ * operation, identity, TU_INTERFACE_UNIX) in place of the record pointer and
+ * zero scope. Both forms check the same live, process-owned binding. */
 enum { TU_BINDING_ENROLL, TU_BINDING_WAIT, TU_BINDING_KICK, TU_BINDING_RELEASE, TU_BINDING_RECEIVE_WINDOW,
        /* Return the client VA with the page count in its low 12 bits. */
        TU_BINDING_TRANSMIT_WINDOW };
@@ -34,7 +40,7 @@ enum {
     TU_INTERFACE_STREAM = 2,
     TU_INTERFACE_NETWORK_V1 = 3, ///< Retired per-socket layout; enrollment returns ENOTSUP.
     TU_INTERFACE_NETWORK = 4,    ///< Grouped owner lanes with explicit member identities.
-    TU_INTERFACE_UNIX = 5,       ///< Negotiated pathname streams, see tunix/socket_options.h.
+    TU_INTERFACE_UNIX = 5,       ///< Negotiated local streams, see tunix/socket_options.h.
     /** ENROLL only. Select a built-in protocol by descriptor in one call.
      * The result names the actual interface to use for later operations.
      * Returns ENOTSUP when the descriptor has no eligible direct provider. */

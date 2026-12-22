@@ -55,27 +55,33 @@ struct Vectors {
 // use a qualified hardware timer. A stopped or uncooperative peer cannot
 // delay the normal wait queue beyond this budget. Poll holds no cursor
 // claim so it only waits once on a publication already in progress.
-inline uint64_t incoming(const wire::Cursor& cursor, uint64_t head,
+inline uint64_t incoming(const wire::Progress& remote, uint64_t head,
                          const wire::Interest* end = nullptr, wire::Cursor* mine = nullptr) {
+    const auto& cursor = remote.produced;
     auto tail = wire::load(cursor.position);
     if ((tail & (wire::stop | wire::valid)) != wire::valid || wire::distance(head, tail) ||
         (end && wire::load(end->nonblocking)))
         return tail;
     // Each qualified attempt is at most 500 ns of requested hardware wait.
     // After the initial budget only extend a transfer already in progress.
-    constexpr unsigned handoff = 6;
-    unsigned attempts = 1;
-    if (mine && !mine->skip) {
-        attempts = 2 * handoff;
-    } else {
-        if (mine)
-            --mine->skip;
-        if (!(tail & wire::busy))
-            return tail;
+    constexpr unsigned handoff = 12;
+    // A peer may still be consuming our request before publishing its
+    // reply. A claim in either direction is a hint, never a reason to
+    // wait indefinitely. Poll only samples an active writer once.
+    const auto engaged = [&] {
+        return (tail & wire::busy) || (wire::load(remote.consumed.position) & wire::busy);
+    };
+    if (!mine && !(tail & wire::busy))
+        return tail;
+    if (mine && mine->skip && !engaged()) {
+        --mine->skip;
+        return tail;
     }
+    const auto attempts = mine ? 2 * handoff : 1;
     for (unsigned i = 0; i < attempts; ++i) {
-        if ((i >= handoff && !(tail & wire::busy)) ||
-            !sync::wait_publication(&cursor.position, tail))
+        if (i >= handoff && !engaged())
+            break;
+        if (!sync::wait_publication(&cursor.position, tail))
             break;
         tail = wire::load(cursor.position);
         if ((tail & (wire::stop | wire::valid)) != wire::valid)
@@ -86,7 +92,7 @@ inline uint64_t incoming(const wire::Cursor& cursor, uint64_t head,
             return tail;
         }
     }
-    if (mine && attempts > 1) {
+    if (mine) {
         // Failed probes cost CPU time when runnable work outnumbers cores.
         // Probe again after 1, 3, 7, 15 and finally 31 empty blocking reads.
         mine->interval = mine->interval >= 15 ? 31 : 2 * mine->interval + 1;
@@ -152,7 +158,7 @@ Result local_poll(pollfd* descriptor, bool immediate) {
 
     const auto head = wire::load(local->consumed.position);
     const auto in = wire::distance(head, !immediate && p.events == POLLIN
-                                             ? incoming(remote->produced, head)
+                                             ? incoming(*remote, head)
                                              : wire::load(remote->produced.position));
     const auto out =
         wire::distance(wire::load(remote->consumed.position), wire::load(local->produced.position));
@@ -223,9 +229,26 @@ Result local_message(void* binding, msghdr* header, unsigned flags, bool sending
     uint64_t start;
     if (!mine.acquire(start))
         return {};
-    const auto position = sending || (flags & MSG_DONTWAIT)
-                              ? wire::load(peer.position)
-                              : incoming(peer, start, &signal->end[side], &mine);
+    auto position = sending || (flags & MSG_DONTWAIT)
+                        ? wire::load(peer.position)
+                        : incoming(*remote, start, &signal->end[side], &mine);
+    // Drop the claim before parking, even on a single-reader stream. A
+    // competing receive or signal handler can still make progress. After
+    // one wake, retry the ordinary read path if somebody beat us to it.
+    if (!sending && !(flags & MSG_DONTWAIT) && !wire::distance(start, position) &&
+        !wire::load(signal->end[side].nonblocking)) {
+        mine.cancel();
+        if (const auto status = local_notify(TU_BINDING_WAIT, id)) {
+            if (status == -EINTR || status == -ECANCELED)
+                return Result::completed(status);
+            return wire::load(v.open) ? Result{} : Result::completed(-EBADF);
+        }
+        if (!wire::load(v.open))
+            return Result::completed(-EBADF);
+        if (!mine.acquire(start))
+            return {};
+        position = wire::load(peer.position);
+    }
     const auto capacity = wire::load(window.capacity);
     const auto used = sending ? wire::distance(position, start) : wire::distance(start, position);
     const auto limit = wire::load(producer.limit);
@@ -278,7 +301,10 @@ Result local_message(void* binding, msghdr* header, unsigned flags, bool sending
         if (wire::load(sending ? other.poll_read : other.poll_write) ||
             wire::load(sending ? other.readers : other.writers)) {
             __atomic_add_fetch(&mine.kicks, 1, __ATOMIC_RELAXED);
-            control(TU_BINDING_KICK, id);
+            // Kernels predating scalar notifications reject the protocol
+            // argument before any effect. Only retry the idempotent kick.
+            if (local_notify(TU_BINDING_KICK, id) == -EINVAL)
+                control(TU_BINDING_KICK, id);
         }
     }
     return Result::completed(count);

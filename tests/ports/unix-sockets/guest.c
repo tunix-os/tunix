@@ -18,6 +18,7 @@
 #include <tunix/event.h>
 #include <tunix/ipc.h>
 #include <tunix/ipc_stats.h>
+#include <tunix/service.h>
 #include <tunix/service_io.h>
 #include <tunix/socket_pair.h>
 #include <tunix/stack.h>
@@ -699,6 +700,9 @@ static int inherited_writer(void *arg) {
     };
     if (!tunix_service_binding_control(TU_BINDING_KICK, &kick) || errno != ENOENT)
         return 2;
+    if (tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, TU_BINDING_KICK,
+                       old->identity, TU_INTERFACE_UNIX, 0, 0) != -ENOENT)
+        return 4;
     return write(fd, "b", 1) == 1 ? 0 : 3;
 }
 
@@ -1255,6 +1259,37 @@ static int compare_samples(const void *left, const void *right) {
     return (a > b) - (a < b);
 }
 
+// Compare just the notification cost without a receiver or a clock
+// read in the loop. Alternate the first ABI to reduce ordering effects.
+static void compare_notifications(int fd) {
+    enum { trials = 7, calls = 4096 };
+    uint64_t samples[2][trials];
+    const struct tunix_service_binding record = {
+        .version = 1, .bytes = sizeof record, .interface = TU_INTERFACE_UNIX,
+        .descriptor = -1, .identity = enroll_unix(fd).identity,
+    };
+    CHECK(tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, TU_BINDING_RELEASE,
+                         record.identity, TU_INTERFACE_UNIX, 0, 0) == -EINVAL);
+    CHECK(tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, TU_BINDING_KICK,
+                         record.identity, TU_INTERFACE_FD, 0, 0) == -EINVAL);
+    for (unsigned i = 0; i < trials; ++i)
+        for (unsigned j = 0; j < 2; ++j) {
+            const unsigned scalar = (i + j) % 2;
+            const uintptr_t argument = scalar ? record.identity : (uintptr_t)&record;
+            const unsigned protocol = scalar ? TU_INTERFACE_UNIX : 0;
+            const uint64_t start = monotonic_ns();
+            for (unsigned k = 0; k < calls; ++k)
+                CHECK(!tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, TU_BINDING_KICK,
+                                      argument, protocol, 0, 0));
+            samples[scalar][i] = (monotonic_ns() - start) / calls;
+        }
+    for (unsigned i = 0; i < 2; ++i)
+        qsort(samples[i], trials, sizeof(uint64_t), compare_samples);
+    printf("unix sockets: kick_record_ns=%llu kick_scalar_ns=%llu calls=%d\n",
+           (unsigned long long)samples[0][trials / 2],
+           (unsigned long long)samples[1][trials / 2], calls);
+}
+
 static void compare_connected_streams(void) {
     enum { paths = 4 };
     int peers[paths][2];
@@ -1268,6 +1303,7 @@ static void compare_connected_streams(void) {
     CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, peers[0]) == 0);
 
     direct_pair(peers[2]);
+    compare_notifications(peers[2][0]);
     CHECK(!socketpair(AF_UNIX, SOCK_STREAM, 0, peers[3]));
     const int no = 0;
     CHECK(!setsockopt(peers[3][0], SOL_SOCKET, SO_TUNIX_DIRECT_IO, &no, sizeof no));

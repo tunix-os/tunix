@@ -82,13 +82,19 @@ struct Pin {
     uint64_t identity{};
     unsigned side{};
 
-    bool select(const ObjectIndex& index, const void* owner, uint64_t member = 0) {
+    bool select(const ObjectIndex& index, const void* owner, uint64_t member = 0,
+                bool require_active = false) {
         LockedIrq guard(index_lock);
         auto* node = index.lower_bound(key(owner, member));
         if (!node || (member ? node->key != key(owner, member)
                              : uint64_t(node->key >> 64) != uintptr_t(owner)))
             return false;
-        hold(*static_cast<Binding*>(node->object));
+        auto& binding = *static_cast<Binding*>(node->object);
+        // A dormant socketpair can be reassigned at exec. Never arm a
+        // wait on lanes that a later incarnation might activate.
+        if (require_active && !wire::load(binding.view().active))
+            return false;
+        hold(binding);
         return true;
     }
 
@@ -525,6 +531,27 @@ void Binding::release(bool exposed) {
     local_socket_accounting.uncharge(sizeof(Binding));
 }
 
+// A blocked direct reader needs only a notification. Its file pin keeps
+// the queue, lane and signal counters alive. Never hold the lifecycle gate
+// or a cursor claim while asleep. A sealed lane requires a mediated read
+// (descriptor, EOF, competing reader or revoked authority).
+static long wait_readable(Pin& pin) {
+    auto& lane = pin.link->lanes[1 - pin.side];
+    Interest armed(&lane.destination->readers);
+    user::InterruptWait registration(*lane.readable);
+    const auto result = lane.readable->wait(
+        [](void* pointer) {
+            auto& lane = *static_cast<Lane*>(pointer);
+            LockedIrq guard(*lane.lock);
+            return !lane.capacity || lane.sealed || lane.borrowed ||
+                   wire::load(lane.destination->nonblocking) || lane.available();
+        },
+        &lane, UINT64_MAX, true);
+    if (result == thread::WaitResult::interrupted)
+        return -TU_EINTR;
+    return result == thread::WaitResult::ready ? 0 : -TU_EINVAL;
+}
+
 long control(user::Process& process, unsigned op, const tunix_service_binding& request,
              uintptr_t output) {
     if (op == TU_BINDING_ENROLL)
@@ -535,8 +562,10 @@ long control(user::Process& process, unsigned op, const tunix_service_binding& r
         (op != TU_BINDING_TRANSMIT_WINDOW && request.sequence))
         return -TU_EINVAL;
     Pin pin;
-    if (!pin.select(identities, &process, request.identity))
+    if (!pin.select(identities, &process, request.identity, op == TU_BINDING_WAIT))
         return -TU_ENOENT;
+    if (op == TU_BINDING_WAIT)
+        return wait_readable(pin);
     if (op == TU_BINDING_KICK) {
         pin.link->kick(pin.side);
         return 0;

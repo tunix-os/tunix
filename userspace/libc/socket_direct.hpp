@@ -13,6 +13,8 @@ extern const Adapter socket_adapter;
 extern const Adapter local_adapter;
 Binding binding(int fd);
 Binding cached_binding(int fd);
+/// Cancellation point for blocking receives only. Returns a raw syscall result.
+long local_notify(unsigned operation, uint64_t identity);
 /// Check a single cached stream. Blocking and exceptional states stay mediated.
 Result local_poll(pollfd* descriptor, bool immediate);
 Result local_message(void* binding, msghdr* message, unsigned flags, bool sending);

@@ -253,6 +253,14 @@ bool run_callback(Match matches) {
 
 }
 
+long tunix::dispatch::local_notify(unsigned operation, uint64_t identity) {
+    if (operation == TU_BINDING_WAIT)
+        return invoke_cancel_number(cancel_number(TU_SERVICE_CONTROL), TU_SERVICE_BINDING,
+                                    operation, identity, TU_INTERFACE_UNIX);
+    return tunix_syscall6(TU_SERVICE_CONTROL, TU_SERVICE_BINDING, operation, identity,
+                          TU_INTERFACE_UNIX, 0, 0);
+}
+
 extern "C" {
 int pthread_atfork(void (*prepare)(), void (*parent)(), void (*child)()) {
     const int saved_errno = errno;

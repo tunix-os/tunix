@@ -10,6 +10,8 @@
 #include <kernel/x86_io.hpp>
 #include <stddef.h>
 #include <tunix/jump.h>
+#include <tunix/service.h>
+#include <tunix/service_io.h>
 #include <tunix/cpu_clock.h>
 #include <new>
 
@@ -1277,13 +1279,16 @@ void deliver_signals(x86::InterruptFrame& frame) {
         task.terminal_retry = false;
         if (frame.vector == 256 && int64_t(frame.rax) == -TU_EINTR && (a.flags & TU_SA_RESTART) &&
             (terminal_retry || task.syscall_number == TU_WAITPID ||
-             task.syscall_number == TU_WAITID ||
-             task.syscall_number == TU_FUTEX || task.syscall_number == TU_IRQ_WAIT ||
-             task.syscall_number == TU_READ || task.syscall_number == TU_WRITE ||
-             task.syscall_number == TU_READV || task.syscall_number == TU_WRITEV ||
-             task.syscall_number == TU_PREADV || task.syscall_number == TU_PWRITEV ||
-             task.syscall_number == TU_SENDTO || task.syscall_number == TU_RECVFROM ||
-             task.syscall_number == TU_SENDMSG || task.syscall_number == TU_RECVMSG ||
+             task.syscall_number == TU_WAITID || task.syscall_number == TU_FUTEX ||
+             task.syscall_number == TU_IRQ_WAIT || task.syscall_number == TU_READ ||
+             task.syscall_number == TU_WRITE || task.syscall_number == TU_READV ||
+             task.syscall_number == TU_WRITEV || task.syscall_number == TU_PREADV ||
+             task.syscall_number == TU_PWRITEV || task.syscall_number == TU_SENDTO ||
+             task.syscall_number == TU_RECVFROM || task.syscall_number == TU_SENDMSG ||
+             task.syscall_number == TU_RECVMSG ||
+             // An interrupted binding wait has published no stream bytes.
+             (task.syscall_number == TU_SERVICE_CONTROL && frame.rdi == TU_SERVICE_BINDING &&
+              frame.rsi == TU_BINDING_WAIT) ||
              task.syscall_number == TU_SERVICE_ACCEPT ||
              task.syscall_number == TU_SERVICE_CONNECT)) {
             frame.rax = task.syscall_number |

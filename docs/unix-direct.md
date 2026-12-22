@@ -67,7 +67,8 @@ authorized object if the application needs a different ownership protocol.
 | --- | --- | --- |
 | `read`, `write`, vector and socket calls | Checked copies, including partial progress, peek and empty nonblocking reads | Growth, conflicting claims, control records, unsupported flags or vectors larger than libc's stack scratch area |
 | Single-FD `poll` | Cached, authorized ready result or immediate timeout | Blocking, errors, shutdown, multiple FDs or a mediated suffix |
-| Empty blocking read | Bounded hardware waits for a short handoff | Register interest, recheck the predicate, then park. Full writes also use this path. |
+| Empty blocking read | Bounded hardware waits, then a fresh shared receive after waking | Register interest, recheck readiness and park without copying the payload. |
+| Full write | Retry growth at an empty boundary | Queue a suffix or park until the peer makes space. |
 | [Persistent event sets](ipc.md#persistent-event-sets) | Queued level readiness suppresses redundant kicks | Rearm interest before rechecking readiness. Edge watchers remain armed and one-shot watchers need explicit rearming. |
 
 A cursor claim never spins on another application thread. A signal handler
@@ -75,15 +76,28 @@ can use the mediated path even when it interrupted a copy. Publication precedes
 checking for a sleeper. A waiter announces interest before its final check.
 A missed or failed kick after publication never causes a second send.
 
-Only an empty blocking read can spend the full handoff budget. Libc tries
-up to six qualified MWAITX or WAITPKG waits. If the peer is copying, it can
-spend six more. Each requests at most 500 ns. This bounds the requested
-wait time, although the scheduler can preempt the calling thread.
+### Sleeping without transferring the payload
 
-Misses skip the next 1, 3, 7, 15 and eventually 31 empty reads. A successful
-handoff resets this backoff. During backoff, or for blocking input poll,
-libc may still wait once for a publication already in progress. Nonblocking
-operations never wait. An unavailable backend goes straight to the kernel.
+Only an empty blocking read spends the full handoff budget. Each qualified
+MWAITX or WAITPKG attempt requests at most 500 ns. The calling thread can
+still be preempted.
+
+| Observation | Action |
+| --- | --- |
+| No data yet | Try up to twelve waits. A peer claiming the cursor for either a request or a reply can extend this by up to twelve more. |
+| Repeated misses | Skip the next 1, 3, 7, 15 and eventually 31 idle probes. A peer claim allows an earlier probe. Successful handoff resets the backoff. |
+| Blocking input poll | Try once for an active writer. Nonblocking operations never wait. |
+| Budget exhausted or hardware unavailable | Drop the local claim, then call `TU_BINDING_WAIT` with the binding identity. No application lock or claim spans the sleep. |
+| Wake | Revalidate the mapping and take a fresh claim. A competing reader, shutdown or ancillary boundary can require a mediated receive. Closing the binding while asleep cannot redirect the waiter to a reused descriptor. |
+
+The kernel holds a file reference across the wait. It never retains a
+pointer into a retired binding. The wait can be interrupted, restarted
+with `SA_RESTART`, or cancelled by pthreads. It never commits bytes.
+Normal notifications use a register argument for the binding identity.
+The original [binding record](service-dispatch.md) remains supported.
+
+See [application qualification](platform-qualification.md) for measured
+handoff costs under load.
 
 The kernel derives the peer from the binding and checks its own read,
 write and poll subscriptions on each kick. Lifecycle transitions still
