@@ -37,10 +37,19 @@ template <class T> bool worker_vector(const T* entries, size_t count) {
 
 long spawn_worker(Process& parent, uintptr_t address, uintptr_t policy) {
     tunix_worker request{};
-    if (!copy_from(*parent.space, &request, address, sizeof(request)))
+    // Snapshot the original v1 prefix exactly once. An older caller's
+    // buffer may end at a page boundary, before the hostname extension.
+    constexpr auto prefix = __builtin_offsetof(tunix_worker, hostname);
+    if (!copy_from(*parent.space, &request, address, prefix))
         return -TU_EFAULT;
-    if (request.version != TU_CONFINEMENT_VERSION || request.size != sizeof(request) ||
-        request.flags || (request.allowed & ~TU_ALLOW_ALL) || request.interpreter < -1 ||
+    if (request.size == sizeof(request)) {
+        if (!copy_from(*parent.space, &request.hostname, address + prefix,
+                       sizeof(request.hostname)))
+            return -TU_EFAULT;
+    } else if (request.size != prefix)
+        return -TU_EINVAL;
+    if (request.version != TU_CONFINEMENT_VERSION || request.flags ||
+        (request.allowed & ~TU_ALLOW_ALL) || request.interpreter < -1 ||
         (request.interpreter == -1 && request.library_count))
         return -TU_EINVAL;
     if (!worker_vector(request.descriptors, request.descriptor_count) ||

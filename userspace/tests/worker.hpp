@@ -24,6 +24,9 @@ inline int probe() {
         policy.allowed != access || getppid() || getsid(0) != getpid() || getpgrp() != getpid() ||
         prctl(PR_GET_NO_NEW_PRIVS) != 1 || tunix_jit_available())
         return 11;
+    char hostname[65];
+    if (gethostname(hostname, sizeof(hostname)) || strcmp(hostname, "worker.local"))
+        return 22;
     struct tunix_process_query query{};
     query.version = TU_PROCESS_INFO_VERSION;
     query.bytes = sizeof(query);
@@ -61,6 +64,9 @@ inline int probe() {
         return 17;
     if (!child) {
         tunix_confinement inherited{};
+        hostname[0] = 0;
+        if (gethostname(hostname, sizeof(hostname)) || strcmp(hostname, "worker.local"))
+            _exit(2);
         if (tunix_confinement_get(&inherited) || inherited.domain != policy.domain || !getppid() ||
             *memory != 77 || shmget(key, 0, 0) != segment || shm_open(name, O_RDONLY, 0) < 0)
             _exit(1);

@@ -127,6 +127,19 @@ long create(Process& parent, const tunix_worker& request, Domain*& domain) {
     domain = allocate<Domain>();
     if (!domain)
         return -TU_ENOMEM;
+    if (request.hostname) {
+        Arguments name(sizeof(domain->hostname) + sizeof(uintptr_t));
+        if (auto error = name.append_user(*parent.space, uintptr_t(request.hostname)))
+            return error == -TU_E2BIG ? -TU_ENAMETOOLONG : error;
+        if (name.used == 1)
+            return -TU_EINVAL;
+        for (size_t i = 0; i + 1 < name.used; ++i)
+            if (name.data[i] < '!' || name.data[i] > '~')
+                return -TU_EINVAL;
+        __builtin_memcpy(domain->hostname, name.data, name.used);
+    } else if (parent.domain) {
+        __builtin_memcpy(domain->hostname, parent.domain->hostname, sizeof(domain->hostname));
+    }
     if (!request.library_count)
         return 0;
     domain->sources = allocate<Sources>();

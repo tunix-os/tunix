@@ -248,7 +248,8 @@ long find_peer(const Address& address, Peer& peer) {
 long bind(Socket& socket, const Address& address) {
     auto& process = caller();
     if (user::capability_mode(process) ||
-        !user::confinement::allows(process, TU_ALLOW_PATHS | TU_ALLOW_LOCAL_NAMES))
+        !user::confinement::allows(process,
+                                   TU_ALLOW_PATHS | TU_ALLOW_LOCAL_NAMES | TU_ALLOW_MUTATE_PATHS))
         return -TU_EPERM;
     {
         LockedIrq guard(socket.lock);

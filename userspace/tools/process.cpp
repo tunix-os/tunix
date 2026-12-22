@@ -193,6 +193,7 @@ int sysctl_main(int, char**);
 int hardware_main(int, char**, unsigned);
 
 int workload_main(int, char**);
+int confine_main(int, char**);
 
 extern "C" int main(int argc, char** argv) {
     const char* name = strrchr(argv[0], '/');
@@ -233,6 +234,8 @@ extern "C" int main(int argc, char** argv) {
         return hardware_main(argc, argv, TU_HARDWARE_BLOCK);
     if (!strcmp(name, "sntp"))
         return sntp_main(argc, argv);
+    if (!strcmp(name, "confine"))
+        return confine_main(argc, argv);
     if (!strcmp(name, "workload"))
         return workload_main(argc, argv);
     if (!strcmp(name, "displayctl"))

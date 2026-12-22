@@ -11,6 +11,24 @@ to acquire more. Pass a connected socket when a worker only needs one peer.
 | `tunix_cap_enter()` | Keeps the existing descriptor-oriented mode used by drivers. For example, a selected DNS provider remains usable. |
 | `tunix_confine(mask)` | Permanently removes authorities across fork and exec. Each subsequent call may only remove more. |
 
+## Running a command
+
+`confine` closes every inherited descriptor above standard error, enters a
+ceiling and executes the program. Use `--help` for the available restrictions.
+Nested invocations intersect their policies. A [workload controller](workload-resources.md)
+can independently limit the application and all its children.
+
+```sh
+confine --no-network --read-only-paths -- /usr/bin/example
+workload run --memory-high 1G -- confine --no-jit --no-children -- /usr/bin/example
+```
+
+Standard streams, the environment, filesystem visibility and any permitted
+broker services remain available. `--no-network` denies new Internet sockets
+and DNS. A socket passed on stdin or received later is still an explicit
+grant. Use `--no-fd-passing` to disable ancillary transfers. For a curated
+file table, library set and private IPC names, use the worker API below.
+
 ## Entering a ceiling
 
 Call `tunix_confine` with one application thread and exclusive ownership of
@@ -28,14 +46,15 @@ policy and the independent capability mode apply. Both must permit a request.
 | `TU_ALLOW_` bit | Operation retained, subject to ordinary checks |
 | --- | --- |
 | `PATHS` | Ambient lookup in the current mount view. Without it, relative lookup still needs a directory FD, lookup rights and a confined path. |
-| `LOCAL_NAMES` | Unix socket pathname lookup and binding. Also requires `PATHS`. |
+| `MUTATE_PATHS` | Allow writes, metadata edits and namespace changes by ambient path. Also needs `PATHS`. With lookup alone, new ambient file and directory FDs carry no mutation rights. A separately delegated directory may still authorize writes beneath it. |
+| `LOCAL_NAMES` | Unix socket pathname lookup needs `PATHS`. Binding also needs `MUTATE_PATHS`. |
 | `NAMED_IPC` | POSIX named shared memory, message queues and System V IPC. |
 | `NETWORK` | Create network sockets on the selected provider. |
 | `RESOLVE` | Resolve names with that provider. Neither client permission allows changing providers or administering the network. |
 | `SERVICES` | Use private service scopes and discovery. |
 | `RENDER` | Request a render connection from the current provider. Seat control stays separate. |
 | `CHILDREN` | Fork or create a distinct process with private memory and descriptors. Pthreads inherit the same ceiling. |
-| `EXEC` | Execute by descriptor or load a library. Executing by path also needs `PATHS`. |
+| `EXEC` | Execute by descriptor or load additional library images. Executing by path also needs `PATHS`. A worker retains the particular library sources its supervisor supplied. |
 | `JIT` | Keep existing eligibility for [one-way publication](qt6.md). Dropping it also disables publishing drafts already held. |
 | `SEND_FDS`, `RECEIVE_FDS` | Pass descriptor rights in each direction. Refused incoming rights produce `MSG_CTRUNC` while retaining the payload. |
 
@@ -63,6 +82,7 @@ an application-level ready message before sending work.
 | Directories | Include `TU_RIGHT_LOOKUP` for relative opens. Derived FDs inherit the directory's maximum rights. Include read or write explicitly. |
 | Mounts | `TU_NS_CURRENT` (-1) snapshots the calling view. A supplied handle requires COPY and JOIN. The new view is detached from propagation. File contents remain shared. |
 | Network | Retain the parent's exact provider incarnation only when granting networking or resolution. An existing socket is already a separate authority. |
+| Hostname | Supply a local name of 1–64 printable, non-space ASCII bytes for `uname` and `gethostname`. NULL inherits the supervisor's label. This has no effect on service authority, DNS or the network provider. |
 | Credentials | Inherit UID, GID, groups, limits and workload. The worker starts a new session with default signal handlers, no login ticket and no device or profile grants. |
 | Nesting | A confined parent needs `CHILDREN` and `EXEC`, plus `SEND_FDS` to pass worker descriptors. It cannot restore a permission it has lost. |
 

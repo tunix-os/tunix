@@ -176,17 +176,26 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     auto* mounts = process.filesystem->mounts;
     const bool capability =
         capability_mode(process) || !confinement::allows(process, TU_ALLOW_PATHS);
+    const bool ambient_writes = confinement::allows(process, TU_ALLOW_MUTATE_PATHS);
+    constexpr uint64_t changes = TU_RIGHT_WRITE | TU_RIGHT_MAP_WRITE | TU_RIGHT_METADATA |
+                                 TU_RIGHT_CREATE | TU_RIGHT_UNLINK | TU_RIGHT_LINK |
+                                 TU_RIGHT_RENAME;
     const auto mask = creation_mask(process);
     bool secure;
     {
         LockedIrq guard(process.authority_lock);
         secure = process.secure_exec;
     }
+    // Both operands of link/rename share one traversal policy. Any mutation
+    // without ambient write authority must start *and stay* beneath an
+    // explicitly delegated directory, including every symlink expansion.
+    bool scoped = capability;
     auto at_base = [&](int fd, uintptr_t pointer, char* name, vfs::Path& base,
                        uint64_t rights) -> long {
         if (auto error = pathname(*process.space, pointer, name, TU_PATH_MAX))
             return error;
-        if (capability && (fd == TU_AT_FDCWD || !confined_path(name)))
+        scoped |= !ambient_writes && (rights & changes);
+        if (scoped && (fd == TU_AT_FDCWD || !confined_path(name)))
             return -TU_EPERM;
         return base_directory(process, fd, name, base, TU_RIGHT_LOOKUP | rights);
     };
@@ -235,7 +244,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
         const auto authority = credentials(process);
         vfs::Walk walk(&authority);
         return walk.run(false, mounts, base, {}, [&]() -> long {
-            if (auto error = vfs::resolve_locked(base, name, target, &authority, capability,
+            if (auto error = vfs::resolve_locked(base, name, target, &authority, scoped,
                                                  !(events & TU_IN_DONT_FOLLOW), nullptr, nullptr,
                                                  false, mounts, &walk))
                 return error;
@@ -313,7 +322,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             vfs::Path base;
             if (auto error = at_base(int(a), b, name, base, rights))
                 return error;
-            if (auto error = vfs::resolve(base, name, node, &authority, capability,
+            if (auto error = vfs::resolve(base, name, node, &authority, scoped,
                                           !(f & TU_XATTR_NOFOLLOW), mounts))
                 return error;
         }
@@ -397,7 +406,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             // Serialize ACL replacement with pathname authorization and writable opens.
             vfs::NamespaceWrite topology(mounts, base, node);
             if (b)
-                if (auto error = vfs::resolve_locked(base, name, node, &authority, capability, true,
+                if (auto error = vfs::resolve_locked(base, name, node, &authority, scoped, true,
                                                      nullptr, nullptr, false, mounts))
                     return error;
             auto& inode = *node->node;
@@ -451,7 +460,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
                 return -TU_ENOENT;
             if (auto error = at_base(int(b), c, name, base, TU_RIGHT_CREATE))
                 return error;
-            return vfs::create_at(base, name, TU_S_IFLNK | 0777, 0, second, authority, capability,
+            return vfs::create_at(base, name, TU_S_IFLNK | 0777, 0, second, authority, scoped,
                                   mounts);
         }
         const auto rights = (operation == TU_MKDIRAT || operation == TU_MKFIFOAT)
@@ -475,12 +484,11 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             return vfs::create_at(base, name,
                                   (operation == TU_MKDIRAT ? TU_S_IFDIR : TU_S_IFIFO) |
                                       (unsigned(c) & 07777),
-                                  mask, nullptr, authority, capability, mounts);
+                                  mask, nullptr, authority, scoped, mounts);
         if (operation == TU_UNLINKAT) {
             if (c & ~uint64_t(TU_AT_REMOVEDIR))
                 return -TU_EINVAL;
-            return vfs::remove_at(base, name, bool(c & TU_AT_REMOVEDIR), authority, capability,
-                                  mounts);
+            return vfs::remove_at(base, name, bool(c & TU_AT_REMOVEDIR), authority, scoped, mounts);
         }
         if (operation == TU_LINKAT || operation == TU_RENAMEAT) {
             if (operation == TU_LINKAT && (e & ~uint64_t(TU_AT_SYMLINK_FOLLOW)))
@@ -492,14 +500,14 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
                 return error;
             return operation == TU_LINKAT
                        ? vfs::link_at(base, name, other, second, e & TU_AT_SYMLINK_FOLLOW,
-                                      authority, capability, mounts)
-                       : vfs::rename_at(base, name, other, second, authority, capability, mounts);
+                                      authority, scoped, mounts)
+                       : vfs::rename_at(base, name, other, second, authority, scoped, mounts);
         }
         if (operation == TU_READLINKAT) {
             if (!d || d > INT64_MAX)
                 return -TU_EINVAL;
             vfs::Path node;
-            if (auto error = vfs::resolve(base, name, node, &authority, capability, false, mounts))
+            if (auto error = vfs::resolve(base, name, node, &authority, scoped, false, mounts))
                 return error;
             auto callback = node->node->mount->filesystem->readlink;
             if ((node->node->mode & TU_S_IFMT) != TU_S_IFLNK || !callback)
@@ -548,7 +556,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             return vfs::attributes_node(*timestamp_file.file->node, value, authority,
                                         timestamp_file.file->entry, mounts);
         }
-        return vfs::attributes_at(base, name, value, authority, capability,
+        return vfs::attributes_at(base, name, value, authority, scoped,
                                   !(flags & TU_AT_SYMLINK_NOFOLLOW), mounts);
     }
     const bool access_check = operation == TU_ACCESS || operation == TU_FACCESSAT;
@@ -581,7 +589,14 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
             if (fd != -TU_ENOENT || confined || !confinement::allows(process, TU_ALLOW_EXEC))
                 return fd;
         }
-        if (confined && (!at || dirfd == TU_AT_FDCWD || !confined_path(name)))
+        const bool relative = dirfd != TU_AT_FDCWD && name[0] != '/';
+        const bool opening = operation == TU_OPEN || operation == TU_OPENAT;
+        const bool delegated = confined || (opening && !ambient_writes && relative);
+        if (delegated && (!relative || !confined_path(name)))
+            return -TU_EPERM;
+        if (!ambient_writes && !relative &&
+            ((opening && (open_flags & (TU_O_ACCMODE | TU_O_CREAT | TU_O_TRUNC))) ||
+             (access_check && (open_flags & 2))))
             return -TU_EPERM;
         auto authority = credentials(process);
         if (access_check && !(at && (d & TU_AT_EACCESS))) {
@@ -599,9 +614,14 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
                            &inherited);
         if (base_error)
             return base_error;
-        if (operation == TU_OPEN || operation == TU_OPENAT)
-            return vfs::open(files, base, name, open_flags, &authority, confined,
+        if (opening) {
+            // A directory opened through ambient lookup must not become an
+            // independent grant to mutate through openat, fchmod or an alias.
+            if (!ambient_writes && !relative)
+                inherited &= ~changes;
+            return vfs::open(files, base, name, open_flags, &authority, delegated,
                              unsigned(at ? d : c), mask, secure, mounts, inherited);
+        }
         if (operation == TU_FSTATAT && (d & ~uint64_t(TU_AT_SYMLINK_NOFOLLOW)))
             return -TU_EINVAL;
         vfs::Path node;

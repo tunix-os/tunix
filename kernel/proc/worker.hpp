@@ -3,6 +3,7 @@
 #include <kernel/task_resources.hpp>
 #include <kernel/vfs.hpp>
 #include <tunix/confinement.h>
+#include <tunix/fs_info.h>
 
 namespace kernel::user {
 struct Process;
@@ -18,6 +19,7 @@ struct Domain {
     unsigned members = 1;
     ObjectIndex processes; ///< Protected by the process relationship lock.
     ipc::Namespace names;
+    char hostname[sizeof(tunix_utsname::nodename)]{}; ///< Immutable, empty uses the system node.
     Sources* sources = nullptr;
 };
 

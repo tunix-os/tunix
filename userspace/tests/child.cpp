@@ -66,6 +66,14 @@ extern "C" int main(int argc, char** argv, char** envp) {
 #if TUNIX_SELF_TESTS
     if (argc == 2 && equal(argv[1], "--isolated-worker"))
         return worker_test::probe();
+    if (argc == 2 && equal(argv[1], "--confine")) {
+        tunix_confinement state{};
+        const auto expected =
+            TU_ALLOW_ALL & ~(TU_ALLOW_NETWORK | TU_ALLOW_RESOLVE | TU_ALLOW_MUTATE_PATHS);
+        return tunix_confinement_get(&state) || !state.active || state.allowed != expected ||
+               fcntl(55, F_GETFD) >= 0 || errno != EBADF || open("/dev/null", O_WRONLY) >= 0 ||
+               errno != EPERM;
+    }
     if (argc == 2 && equal(argv[1], "--jit-ceiling")) {
         if (tunix_confine(TU_ALLOW_JIT))
             return 100 + errno;

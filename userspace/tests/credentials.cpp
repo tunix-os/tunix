@@ -63,12 +63,16 @@ void isolated_spawn() {
                          grants,
                          3,
                          sources,
-                         2};
+                         2,
+                         "worker.local"};
     check(tunix_worker_spawn(&request) < 0 && errno == EEXIST, "reject conflicting source grants");
     request.library_count = 1;
     request.mounts = limited;
     check(tunix_worker_spawn(&request) < 0 && errno == EPERM, "require namespace join and copy");
     request.mounts = ns;
+    request.hostname = "invalid label";
+    check(tunix_worker_spawn(&request) < 0 && errno == EINVAL, "reject ambiguous worker name");
+    request.hostname = "worker.local";
     grants[1].target = 2;
     check(tunix_worker_spawn(&request) < 0 && errno == EEXIST, "rollback duplicate slot");
     grants[1].target = 130;
@@ -90,6 +94,9 @@ void isolated_spawn() {
     request.mounts = TU_NS_CURRENT;
     const auto second = tunix_worker_spawn(&request);
     check(second > 0, "independent launch");
+    char hostname[65];
+    check(!gethostname(hostname, sizeof(hostname)) && !strcmp(hostname, "tunix"),
+          "supervisor hostname remains unchanged");
     close(pair[1]);
     close(image);
     close(ld);
@@ -136,6 +143,20 @@ void confinement_tests() {
                   !tunix_jit_available(),
               "no new privileges even with all client bits");
         check(setuid(1) == -1 && errno == EPERM, "root cannot change credentials");
+        check(!tunix_confine(TU_ALLOW_CHILDREN | TU_ALLOW_PATHS), "read-only ambient lookup");
+        const int readable = open("/dev/null", O_RDONLY);
+        const int derived = open("/dev", O_DIRECTORY | O_RDONLY);
+        check(readable >= 0 && derived >= 0 && open("/dev/null", O_WRONLY) == -1 &&
+                  errno == EPERM && open("/tmp/ceiling", O_RDONLY | O_CREAT, 0600) == -1 &&
+                  errno == EPERM && unlink("/tmp/ceiling") == -1 && errno == EPERM,
+              "ambient opens and mutations checked before lookup");
+        check(openat(derived, "null", O_WRONLY) == -1 && errno == EPERM &&
+                  fchmod(readable, 0600) == -1 && errno == EPERM &&
+                  openat(directory, "../dev/null", O_WRONLY) == -1 && errno == EPERM &&
+                  !close(readable) && !close(derived),
+              "derived descriptors cannot restore write or metadata rights");
+        const int retained = openat(directory, "null", O_WRONLY);
+        check(retained >= 0 && !close(retained), "explicit grant retains write rights");
         check(!tunix_confine(TU_ALLOW_CHILDREN), "retain only children");
         check(tunix_confine(TU_ALLOW_ALL) == -1 && errno == EPERM, "monotone policy");
         check(mprotect(page, 4096, PROT_READ | PROT_EXEC) == -1 && errno == EACCES,
@@ -186,6 +207,18 @@ void confinement_tests() {
         _exit(91);
     }
     collect(jit);
+    const auto wrapper = fork();
+    check(wrapper >= 0, "command-line ceiling fork");
+    if (!wrapper) {
+        const int source = open("/dev", O_DIRECTORY | O_RDONLY);
+        check(source >= 0 && dup2(source, 55) == 55, "unwanted inherited directory");
+        char tool[] = "/bin/confine", network[] = "--no-network", separator[] = "--";
+        char paths[] = "--read-only-paths", image[] = "/bin/child", option[] = "--confine";
+        char* args[]{tool, network, separator, tool, paths, separator, image, option, nullptr};
+        execve(tool, args, nullptr);
+        _exit(92);
+    }
+    collect(wrapper);
     tunix_confinement state{};
     check(!tunix_confinement_get(&state) && !state.active && state.allowed == TU_ALLOW_ALL,
           "ceiling local to child");

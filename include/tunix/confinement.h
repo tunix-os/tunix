@@ -29,7 +29,10 @@ enum tunix_confinement_operation {
 #define TU_ALLOW_JIT (UINT64_C(1) << 9)       /**< Preserve existing one-way JIT eligibility. */
 #define TU_ALLOW_SEND_FDS (UINT64_C(1) << 10) /**< Send ancillary descriptors. */
 #define TU_ALLOW_RECEIVE_FDS (UINT64_C(1) << 11) /**< Install ancillary descriptors. */
-#define TU_ALLOW_ALL ((UINT64_C(1) << 12) - 1)
+/** Modify by ambient path. Also requires TU_ALLOW_PATHS. Explicit directory
+ * capabilities retain their own rights, subject to confined traversal. */
+#define TU_ALLOW_MUTATE_PATHS (UINT64_C(1) << 12)
+#define TU_ALLOW_ALL ((UINT64_C(1) << 13) - 1)
 
 struct tunix_confinement {
     uint32_t version, size;
@@ -65,6 +68,9 @@ struct tunix_worker {
     uint64_t descriptor_count;
     const struct tunix_worker_library* libraries;
     uint64_t library_count;
+    /** Optional private uname/gethostname label (1-64 printable ASCII bytes,
+     * no spaces). NULL inherits the supervisor's label. Never an identity. */
+    const char* hostname;
 };
 
 #ifdef __cplusplus

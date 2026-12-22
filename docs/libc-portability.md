@@ -108,10 +108,11 @@ with EINVAL. Clock admission/fallback and checked fast reads remain unchanged.
 `utime` forwards seconds through utimensat, preserving native namespace, rights
 and timestamp-resolution rules. No wall-clock mutation API is added.
 
-`uname` queries the running kernel, including checked copyout. Initial identity
-is `Tunix`, `tunix`, `development`, `unversioned`, `x86_64`. UTS namespaces and
-hostname mutation are not implemented. These strings describe the OS rather
-than authenticate a service or promise Linux behavior.
+`uname` reports `Tunix`, the node name, the kernel build version in both
+release fields and `x86_64`. The default node name is `tunix`. An
+[isolated worker](confinement.md) can inherit a private label from its
+launcher. Both `uname` and `gethostname` report that label to every
+member. No caller can use a label as proof of service identity.
 
 `_SC_NPROCESSORS_CONF` and `_SC_NPROCESSORS_ONLN` read the kernel-owned readonly
 auxiliary page's admitted online count with sequence validation. CPU topology is
