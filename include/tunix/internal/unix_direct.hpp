@@ -39,6 +39,9 @@ constexpr uint64_t advance(uint64_t word, unsigned bytes) {
 struct alignas(64) Cursor {
     uint64_t position;
     uint32_t demand;              // Retry a pressured window at its next empty boundary.
+    // Read-side hints occupy old padding. Only the local libc reader
+    // holding the cursor touches them. No semantics depend on their values.
+    uint16_t interval, skip;
     uint64_t calls, bytes, kicks; // Diagnostics only. The kernel never trusts them.
 
     bool acquire(uint64_t& start) {
@@ -72,6 +75,9 @@ struct alignas(64) Cursor {
         __atomic_fetch_and(&position, ~stop, __ATOMIC_RELEASE);
     }
 };
+
+// Keep pre-existing peers compatible even when just one endpoint upgrades.
+static_assert(sizeof(Cursor) == 64 && offsetof(Cursor, calls) == 16);
 
 struct Progress {
     Cursor produced;

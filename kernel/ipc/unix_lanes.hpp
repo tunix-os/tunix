@@ -88,6 +88,10 @@ struct Pair {
         return *static_cast<wire::Signals*>(notification.at());
     }
 
+    /// A userspace publication can affect the other endpoint only. Caller
+    /// holds a transport reference and derives side from an enrolled binding.
+    void kick(unsigned side) const;
+    /// Lifecycle changes can affect both directions, including legacy sleepers.
     void notify() const;
 };
 

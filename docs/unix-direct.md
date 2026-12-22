@@ -67,13 +67,29 @@ authorized object if the application needs a different ownership protocol.
 | --- | --- | --- |
 | `read`, `write`, vector and socket calls | Checked copies, including partial progress, peek and empty nonblocking reads | Growth, conflicting claims, control records, unsupported flags or vectors larger than libc's stack scratch area |
 | Single-FD `poll` | Cached, authorized ready result or immediate timeout | Blocking, errors, shutdown, multiple FDs or a mediated suffix |
-| Blocking reader or writer | One short qualified hardware wait is possible for a producer already publishing | Register interest, recheck the predicate, then park |
+| Empty blocking read | Bounded hardware waits for a short handoff | Register interest, recheck the predicate, then park. Full writes also use this path. |
 | [Persistent event sets](ipc.md#persistent-event-sets) | Queued level readiness suppresses redundant kicks | Rearm interest before rechecking readiness. Edge watchers remain armed and one-shot watchers need explicit rearming. |
 
 A cursor claim never spins on another application thread. A signal handler
 can use the mediated path even when it interrupted a copy. Publication precedes
 checking for a sleeper. A waiter announces interest before its final check.
 A missed or failed kick after publication never causes a second send.
+
+Only an empty blocking read can spend the full handoff budget. Libc tries
+up to six qualified MWAITX or WAITPKG waits. If the peer is copying, it can
+spend six more. Each requests at most 500 ns. This bounds the requested
+wait time, although the scheduler can preempt the calling thread.
+
+Misses skip the next 1, 3, 7, 15 and eventually 31 empty reads. A successful
+handoff resets this backoff. During backoff, or for blocking input poll,
+libc may still wait once for a publication already in progress. Nonblocking
+operations never wait. An unavailable backend goes straight to the kernel.
+
+The kernel derives the peer from the binding and checks its own read,
+write and poll subscriptions on each kick. Lifecycle transitions still
+wake both sides. Readers take the queue head without registering a signal
+wait unless there is actual contention. Pipe resizing uses the same
+admission rule.
 
 ## Ordering and credentials
 

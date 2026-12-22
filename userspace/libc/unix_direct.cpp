@@ -51,16 +51,46 @@ struct Vectors {
     }
 };
 
-// Only bridge an in-flight publication on an empty lane. Idle streams
-// immediately enter the ordinary arm-and-recheck path. A remote process can
-// leave BUSY set indefinitely, so there is exactly one bounded attempt.
+// Bridge a short handoff while the producer is running. Monitored waits
+// use a qualified hardware timer. A stopped or uncooperative peer cannot
+// delay the normal wait queue beyond this budget. Poll holds no cursor
+// claim so it only waits once on a publication already in progress.
 inline uint64_t incoming(const wire::Cursor& cursor, uint64_t head,
-                         const wire::Interest* end = nullptr) {
+                         const wire::Interest* end = nullptr, wire::Cursor* mine = nullptr) {
     auto tail = wire::load(cursor.position);
-    if ((tail & wire::busy) && !(tail & wire::stop) && !wire::distance(head, tail) &&
-        (!end || !wire::load(end->nonblocking))) {
-        sync::wait_publication(&cursor.position, tail);
+    if ((tail & (wire::stop | wire::valid)) != wire::valid || wire::distance(head, tail) ||
+        (end && wire::load(end->nonblocking)))
+        return tail;
+    // Each qualified attempt is at most 500 ns of requested hardware wait.
+    // After the initial budget only extend a transfer already in progress.
+    constexpr unsigned handoff = 6;
+    unsigned attempts = 1;
+    if (mine && !mine->skip) {
+        attempts = 2 * handoff;
+    } else {
+        if (mine)
+            --mine->skip;
+        if (!(tail & wire::busy))
+            return tail;
+    }
+    for (unsigned i = 0; i < attempts; ++i) {
+        if ((i >= handoff && !(tail & wire::busy)) ||
+            !sync::wait_publication(&cursor.position, tail))
+            break;
         tail = wire::load(cursor.position);
+        if ((tail & (wire::stop | wire::valid)) != wire::valid)
+            return tail;
+        if (wire::distance(head, tail)) {
+            if (mine)
+                mine->interval = mine->skip = 0;
+            return tail;
+        }
+    }
+    if (mine && attempts > 1) {
+        // Failed probes cost CPU time when runnable work outnumbers cores.
+        // Probe again after 1, 3, 7, 15 and finally 31 empty blocking reads.
+        mine->interval = mine->interval >= 15 ? 31 : 2 * mine->interval + 1;
+        mine->skip = mine->interval;
     }
     return tail;
 }
@@ -195,7 +225,7 @@ Result local_message(void* binding, msghdr* header, unsigned flags, bool sending
         return {};
     const auto position = sending || (flags & MSG_DONTWAIT)
                               ? wire::load(peer.position)
-                              : incoming(peer, start, &signal->end[side]);
+                              : incoming(peer, start, &signal->end[side], &mine);
     const auto capacity = wire::load(window.capacity);
     const auto used = sending ? wire::distance(position, start) : wire::distance(start, position);
     const auto limit = wire::load(producer.limit);

@@ -57,6 +57,60 @@ void pipe_resize_checks() {
     close(pipefd[1]);
 }
 
+// A reader may hold the head across a faulting copy while another reader
+// and F_SETPIPE_SZ both want it. Check progress and exact byte ownership
+// across independent, unaligned read boundaries.
+void pipe_competition() {
+    int fds[2];
+    check(!pipe(fds), "competition pipe");
+
+    struct Reader {
+        int fd;
+        unsigned counts[2]{};
+    } readers[]{{fds[0]}, {fds[0]}};
+
+    const auto drain = [](void* context) -> void* {
+        auto& state = *static_cast<Reader*>(context);
+        unsigned char buffer[367];
+        for (;;) {
+            const auto n = read(state.fd, buffer, sizeof(buffer));
+            if (!n)
+                return nullptr;
+            check(n > 0, "competing read");
+            for (ssize_t i = 0; i < n; ++i) {
+                check(buffer[i] < 2, "resized pipe contents");
+                ++state.counts[buffer[i]];
+            }
+        }
+    };
+    const auto resize = [](void* context) -> void* {
+        int fd = *static_cast<int*>(context);
+        for (int i = 0; i < 128; ++i) {
+            const int size = i % 2 ? 8192 : 16384;
+            int actual = fcntl(fd, F_SETPIPE_SZ, size);
+            check(actual == size || (actual == -1 && errno == EBUSY), "concurrent pipe capacity");
+        }
+        return nullptr;
+    };
+    pthread_t threads[3]{};
+    check(!pthread_create(&threads[0], nullptr, drain, &readers[0]) &&
+              !pthread_create(&threads[1], nullptr, drain, &readers[1]) &&
+              !pthread_create(&threads[2], nullptr, resize, &fds[0]),
+          "concurrent pipe consumers");
+    unsigned char block[4096];
+    for (unsigned i = 0; i < 128; ++i) {
+        memset(block, i % 2, sizeof(block));
+        check(write(fds[1], block, sizeof(block)) == sizeof(block), "concurrent pipe producer");
+    }
+    close(fds[1]);
+    for (auto& thread : threads)
+        check(!pthread_join(thread, nullptr), "drained pipe consumers");
+    for (unsigned i = 0; i < 2; ++i)
+        check(readers[0].counts[i] + readers[1].counts[i] == 64 * sizeof(block),
+              "competing readers receive every byte once");
+    close(fds[0]);
+}
+
 uint64_t pipe_limit(const char* name, uint64_t value) {
     tunix_sysctl_request control{};
     control.version = TUNIX_SYSCTL_VERSION;
@@ -504,6 +558,7 @@ extern "C" void ipc_tests() {
         close(occupied[i]);
 
     pipe_resize_checks();
+    pipe_competition();
     pipe_account_checks();
 
     // Both native channels and socket pairs used the same fixed pool.

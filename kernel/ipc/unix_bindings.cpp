@@ -538,7 +538,7 @@ long control(user::Process& process, unsigned op, const tunix_service_binding& r
     if (!pin.select(identities, &process, request.identity))
         return -TU_ENOENT;
     if (op == TU_BINDING_KICK) {
-        pin.link->notify();
+        pin.link->kick(pin.side);
         return 0;
     }
     Guard guard(pin.link->lifecycle);

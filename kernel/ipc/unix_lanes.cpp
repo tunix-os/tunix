@@ -176,6 +176,20 @@ void Pair::destroy() {
     local_socket_accounting.uncharge(sizeof(Pair));
 }
 
+void Pair::kick(unsigned side) const {
+    // Readers wait on our transmit lane. Writers wait on their own. Check
+    // both regardless of what the client reports. The interest counters are
+    // kernel-owned and armed before each final readiness check.
+    const unsigned peer = 1 - side;
+    const auto& interest = signals().end[peer];
+    if (wire::load(interest.readers))
+        lanes[side].readable->wake_all();
+    if (wire::load(interest.writers))
+        lanes[peer].writable->wake_all();
+    if (wire::load(interest.poll_read) || wire::load(interest.poll_write))
+        (peer && peer_events ? peer_events : events)->notify();
+}
+
 void Pair::notify() const {
     for (const auto& lane : lanes) {
         lane.readable->wake_all();

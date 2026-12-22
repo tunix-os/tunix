@@ -355,6 +355,7 @@ struct Queue {
     SpinLock lock;
     thread::WaitQueue reader_available, readable, writable;
     bool reader_busy = false, resizing = false;
+    bool reader_contended = false; // Set under lock by a failed wait predicate.
     unsigned head = 0, used = 0;
     bool reader_closed = false, writer_closed = false;
     bool passcred = false;
@@ -676,6 +677,50 @@ bool image_owner(const Endpoint& endpoint) {
             (grant && grant->admits(user::credentials(p).user.effective)));
 }
 
+// Hold the head across a faultable transfer, never across a wait for
+// data. Most streams have one reader. In that case avoid registering and
+// unregistering a wait queue under the process-wide signal lock on each
+// pass through the read loop (including the pass after a wakeup).
+long acquire_reader(Queue& queue, vfs::File& file, unsigned flags) {
+    const auto claim = [](void* pointer) {
+        auto& q = *static_cast<Queue*>(pointer);
+        LockedIrq guard(q.lock);
+        if (q.reader_busy || q.resizing) {
+            q.reader_contended = true;
+            return false;
+        }
+        q.reader_busy = true;
+        return true;
+    };
+    if (thread::interruption_pending())
+        return -TU_EINTR;
+    if (claim(&queue))
+        return 0;
+    if (nonblocking(file, flags))
+        return -TU_EAGAIN;
+    // Recheck after registering. A previous owner may already have left.
+    user::InterruptWait registration(queue.reader_available);
+    const auto result = queue.reader_available.wait(claim, &queue, UINT64_MAX, true);
+    return result == thread::WaitResult::ready ? 0 : -TU_EINTR;
+}
+
+void release_reader(Queue& queue) {
+    bool wake, closed;
+    {
+        LockedIrq guard(queue.lock);
+        queue.reader_busy = false;
+        wake = queue.reader_contended;
+        queue.reader_contended = false;
+        closed = queue.reader_closed;
+    }
+    // Every contender that sleeps sets the bit again before parking. Wake
+    // all so an interrupted contender cannot strand a reader or pipe resize.
+    if (wake)
+        queue.reader_available.wake_all();
+    if (closed)
+        discard_closed(queue);
+}
+
 long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned flags,
                Delivery delivery = nullptr) {
     auto& endpoint = *static_cast<Endpoint*>(file.context);
@@ -684,23 +729,8 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
     auto& transport = *endpoint.transport;
     auto& queue = *endpoint.input; // Open access mode rejects the write endpoint.
     for (;;) {
-        // Reserve the head across checked copyout without yield-polling a
-        // contended file mutex. Signals and termination wake this exact queue.
-        {
-            user::InterruptWait registration(queue.reader_available);
-            const auto claimed = queue.reader_available.wait(
-                [](void* pointer) {
-                    auto& queue = *static_cast<Queue*>(pointer);
-                    LockedIrq guard(queue.lock);
-                    if (queue.reader_busy || queue.resizing)
-                        return false;
-                    queue.reader_busy = true;
-                    return true;
-                },
-                &queue, nonblocking(file, flags) ? 0 : UINT64_MAX, true);
-            if (claimed != thread::WaitResult::ready)
-                return claimed == thread::WaitResult::interrupted ? -TU_EINTR : -TU_EAGAIN;
-        }
+        if (long error = acquire_reader(queue, file, flags))
+            return error;
         unsigned count = 0, consumed = 0, start = 0;
         SocketRights* attached = nullptr;
         Payload payload;
@@ -790,13 +820,7 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
                 if (queue.lane)
                     queue.lane->resume();
             }
-            {
-                LockedIrq guard(queue.lock);
-                queue.reader_busy = false;
-            }
-            // An interrupted contender may abandon admission without claiming
-            // the head; wake all so it cannot strand the next reader.
-            queue.reader_available.wake_all();
+            release_reader(queue);
             if (copied && !(flags & TU_MSG_PEEK)) {
                 if (retired_chunks)
                     free_chunks(*queue.accounting, retired_chunks);
@@ -806,7 +830,6 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
                 queue.writable.wake_all();
                 notify(transport);
             }
-            discard_closed(queue);
             if (!copied)
                 return delivered;
 #if TUNIX_KEY_LATENCY_PROFILE
@@ -817,14 +840,7 @@ long read_data(vfs::File& file, vfs::Transfer& transfer, size_t bytes, unsigned 
                        ? long(consumed - sizeof(uint32_t))
                        : long(count);
         }
-        {
-            LockedIrq guard(queue.lock);
-            queue.reader_busy = false;
-        }
-        // An interrupted contender may abandon admission without claiming
-        // the head; wake all so it cannot strand the next reader.
-        queue.reader_available.wake_all();
-        discard_closed(queue);
+        release_reader(queue);
         if (short_buffer)
             return -TU_EMSGSIZE;
         if (eof)
@@ -1403,8 +1419,10 @@ long pipe_capacity(vfs::File& file, bool resize, uint64_t bytes, bool privileged
             [](void* pointer) {
                 auto& queue = *static_cast<Queue*>(pointer);
                 LockedIrq guard(queue.lock);
-                if (queue.reader_busy)
+                if (queue.reader_busy) {
+                    queue.reader_contended = true;
                     return false;
+                }
                 queue.resizing = true;
                 return true;
             },

@@ -116,16 +116,15 @@ static inline bool hardware_wait(int mode, const void* word, uint32_t expected) 
     return true;
 }
 
-void wait_publication(const uint64_t* position, uint64_t expected) {
+bool wait_publication(const uint64_t* position, uint64_t expected) {
     if (cpus < 2)
-        return;
+        return false;
     int mode = __atomic_load_n(&selected, __ATOMIC_RELAXED);
     if (mode == TUNIX_SYNC_AUTO)
         mode = automatic_mode;
-    // MONITORX/UMONITOR cover the aligned cursor. Recheck its high half in
-    // assembly after arming. Never spin or trust the peer to finish a copy.
-    hardware_wait(mode, reinterpret_cast<const unsigned char*>(position) + 4,
-                  uint32_t(expected >> 32));
+    // The monitor covers the cursor. Check the low word after arming to
+    // detect a publication that arrived just before the instruction.
+    return hardware_wait(mode, position, uint32_t(expected));
 }
 
 void brief_wait(uint32_t* word, uint32_t expected, WaitKind kind) {
