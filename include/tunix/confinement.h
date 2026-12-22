@@ -32,7 +32,12 @@ enum tunix_confinement_operation {
 /** Modify by ambient path. Also requires TU_ALLOW_PATHS. Explicit directory
  * capabilities retain their own rights, subject to confined traversal. */
 #define TU_ALLOW_MUTATE_PATHS (UINT64_C(1) << 12)
-#define TU_ALLOW_ALL ((UINT64_C(1) << 13) - 1)
+/** Signal one direct confined child by positive PID. Signal permissions
+ * and capability mode still apply. No group or other thread targeting. */
+#define TU_ALLOW_SIGNAL_CHILDREN (UINT64_C(1) << 13)
+/** List processes in the worker's private domain. Never selects the host. */
+#define TU_ALLOW_DOMAIN_INFO (UINT64_C(1) << 14)
+#define TU_ALLOW_ALL ((UINT64_C(1) << 15) - 1)
 
 struct tunix_confinement {
     uint32_t version, size;

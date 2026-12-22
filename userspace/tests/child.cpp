@@ -64,6 +64,10 @@ bool equal(const char* a, const char* b) {
 
 extern "C" int main(int argc, char** argv, char** envp) {
 #if TUNIX_SELF_TESTS
+    if (argc == 2 && equal(argv[1], "--supervised")) {
+        sleep(3);
+        return 91;
+    }
     if (argc == 2 && equal(argv[1], "--nested-root"))
         return worker_test::nested_root();
     if (argc == 2 && equal(argv[1], "--root-worker"))
@@ -75,7 +79,8 @@ extern "C" int main(int argc, char** argv, char** envp) {
     if (argc == 2 && equal(argv[1], "--confine")) {
         tunix_confinement state{};
         const auto expected =
-            TU_ALLOW_ALL & ~(TU_ALLOW_NETWORK | TU_ALLOW_RESOLVE | TU_ALLOW_MUTATE_PATHS);
+            TU_ALLOW_ALL & ~(TU_ALLOW_NETWORK | TU_ALLOW_RESOLVE | TU_ALLOW_MUTATE_PATHS |
+                             TU_ALLOW_SIGNAL_CHILDREN | TU_ALLOW_DOMAIN_INFO);
         return tunix_confinement_get(&state) || !state.active || state.allowed != expected ||
                fcntl(55, F_GETFD) >= 0 || errno != EBADF || open("/dev/null", O_WRONLY) >= 0 ||
                errno != EPERM;

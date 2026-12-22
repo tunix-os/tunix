@@ -146,7 +146,7 @@ void directory_worker(tunix_worker request, int directory) {
         {request.interpreter, 9, exec},
         {request.libraries[0].source, 10,
          TU_RIGHT_READ | TU_RIGHT_STAT | TU_RIGHT_MAP_READ | TU_RIGHT_TRANSFER}};
-    request.allowed |= TU_ALLOW_EXEC | TU_ALLOW_CHILDREN;
+    request.allowed |= TU_ALLOW_EXEC | TU_ALLOW_CHILDREN | TU_ALLOW_SIGNAL_CHILDREN;
     request.descriptors = grants;
     request.descriptor_count = sizeof(grants) / sizeof(grants[0]);
     request.mounts = directory;
@@ -316,6 +316,7 @@ void confinement_tests() {
                   "exec denied independently");
             _exit(0);
         }
+        check(kill(nested, 0) == -1 && errno == EPERM, "child creation does not imply control");
         collect(nested);
         _exit(0);
     }
@@ -337,7 +338,9 @@ void confinement_tests() {
         check(source >= 0 && dup2(source, 55) == 55, "unwanted inherited directory");
         char tool[] = "/bin/confine", network[] = "--no-network", separator[] = "--";
         char paths[] = "--read-only-paths", image[] = "/bin/child", option[] = "--confine";
-        char* args[]{tool, network, separator, tool, paths, separator, image, option, nullptr};
+        char signals[] = "--no-child-signals", info[] = "--no-domain-info";
+        char* args[]{tool, network,   signals, separator, tool,   paths,
+                     info, separator, image,   option,    nullptr};
         execve(tool, args, nullptr);
         _exit(92);
     }

@@ -26,8 +26,11 @@ batch is a single atomic machine snapshot. Compare incarnation and image epoch
 when associating samples across exit, PID reuse and exec.
 
 Basic records are visible to ordinary unconfined applications, regardless of
-UID. Capability-mode callers may select only their own PID. There is no command
-argument, environment, path-to-cwd, or kernel-pointer disclosure in this ABI.
+UID. Capability-mode callers may select only their own PID. A
+[confined process](confinement.md) also has self-only access unless it
+belongs to a private worker domain and retains `TU_ALLOW_DOMAIN_INFO`.
+In that case enumeration uses the domain's own process index. An outside
+parent appears as PID 0. There is no command argument, environment, path-to-cwd, or kernel-pointer disclosure in this ABI.
 Display names are bounded executable basenames, inherited on fork and replaced
 only by successful exec. Controlled service launch uses its configured executable
 name. Names are potentially untrusted text: consumers must escape control bytes.

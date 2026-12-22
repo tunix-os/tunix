@@ -54,6 +54,8 @@ policy and the independent capability mode apply. Both must permit a request.
 | `SERVICES` | Use private service scopes and discovery. |
 | `RENDER` | Request a render connection from the current provider. Seat control stays separate. |
 | `CHILDREN` | Fork or create a distinct process with private memory and descriptors. Pthreads inherit the same ceiling. |
+| `SIGNAL_CHILDREN` | Use `kill` or `sigqueue` on one direct confined child by positive PID. Ordinary signal permissions still apply. |
+| `DOMAIN_INFO` | List processes in this worker domain. Without a private domain, queries remain self-only. |
 | `EXEC` | Execute by descriptor or load additional library images. Executing by path also needs `PATHS`. A worker retains the particular library sources its supervisor supplied. |
 | `JIT` | Keep existing eligibility for [one-way publication](qt6.md). Dropping it also disables publishing drafts already held. |
 | `SEND_FDS`, `RECEIVE_FDS` | Pass descriptor rights in each direction. Refused incoming rights produce `MSG_CTRUNC` while retaining the payload. |
@@ -118,9 +120,23 @@ can return `EAGAIN`. Files and subsequent changes to them remain shared.
 | --- | --- |
 | Ordinary fork | Shares the worker domain and its IPC names. The child inherits its parent's current restrictions. |
 | A nested worker launch | Gets its own process index and IPC namespace. The supervisor retains ordinary wait authority. |
-| Process observation | PIDs remain unique across the machine. Enumeration in the worker shows its domain only. A parent outside the domain appears as PID 0. |
+| Process observation | PIDs remain unique across the machine. `DOMAIN_INFO` enables worker-local enumeration. Without it, request a specific record for self. An outside parent appears as PID 0. |
 | Named IPC | POSIX shared memory, named semaphores and queues, and System V IDs and keys are local. System and UID budgets still apply across domains. |
 | Last member exit | Drops source leases and unlinks remaining names, even if a zombie is still observable. Mappings and open references keep their ordinary independent lifetimes. |
+
+### Supervising child processes
+
+Retain `TU_ALLOW_SIGNAL_CHILDREN` if a supervisor may need to terminate a
+stalled worker. It can drop `TU_ALLOW_CHILDREN` after launch while retaining
+signal and wait access to its existing children. A signal from outside a
+worker's process domain carries sender PID 0. The sender's UID and ordinary
+permission checks remain in effect.
+
+The kernel takes a reference directly from the supervisor's child index.
+Unrelated, reaped and unconfined targets give `EPERM`. This also excludes
+broadcasts, group delivery and thread-directed signals to another process.
+Capability mode remains self-only. Use `confine --no-child-signals` and
+`--no-domain-info` to drop each permission separately.
 
 For a complete example see `isolated_spawn` in `userspace/tests/credentials.cpp`
 and the worker in `userspace/tests/worker.hpp`. The regression test uses two

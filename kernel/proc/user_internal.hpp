@@ -401,6 +401,9 @@ bool register_process(Process&, Process*, task_resource::Error*, Workload* initi
 bool remove_process(Process&, Process* collector = nullptr);
 account::Usage collected_usage(Process&);
 Process* lookup_parent(Process&);
+/// Return a pinned confined child from this caller's live child index.
+/// The caller must check ordinary signal credentials and put the result.
+Process* lookup_signal_child(Process& caller, int32_t pid);
 void reparent_children(Process&);
 void refresh_waitable(Process&);
 struct ChildSelector {

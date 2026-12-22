@@ -355,6 +355,23 @@ Process* lookup(int32_t pid) {
     return result;
 }
 
+Process* lookup_signal_child(Process& caller, int32_t pid) {
+    if (pid <= 0 || !confinement::allows(caller, TU_ALLOW_SIGNAL_CHILDREN))
+        return nullptr;
+    // Match and retain the same child under the relationship lock. A
+    // reaped PID cannot retarget the send, even across a domain boundary.
+    LockedIrq guard(relationships);
+    auto* node = caller.children.find(uint32_t(pid));
+    if (!node)
+        return nullptr;
+    auto& child = *static_cast<Process*>(node->object);
+    if (__atomic_load_n(&child.state, __ATOMIC_ACQUIRE) == State::building ||
+        !confinement::active(child))
+        return nullptr;
+    retain(child);
+    return &child;
+}
+
 Process* lookup_parent(Process& process) {
     LockedIrq guard(relationships);
     auto* parent = process.parent_owner;

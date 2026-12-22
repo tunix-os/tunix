@@ -201,8 +201,10 @@ template <class Query, unsigned Version> long query_version(uintptr_t address) {
     if (buffer->version != Version || buffer->bytes != sizeof(*buffer) || buffer->pid < 0 ||
         buffer->after == UINT64_MAX || buffer->reserved[0] || buffer->reserved[1])
         return -TU_EINVAL;
-    if ((capability_mode(caller) || (confinement::active(caller) && !caller.domain)) &&
-        buffer->pid != caller.pid)
+    const bool self_only = capability_mode(caller) ||
+                           (confinement::active(caller) &&
+                            (!caller.domain || !confinement::allows(caller, TU_ALLOW_DOMAIN_INFO)));
+    if (self_only && buffer->pid != caller.pid)
         return -TU_EPERM;
     const auto after = buffer->after;
     const auto limit = buffer->limit;

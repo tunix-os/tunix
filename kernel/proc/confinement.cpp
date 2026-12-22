@@ -76,6 +76,9 @@ bool admit(const Process& p, const x86::InterruptFrame& frame) {
         return !a || int32_t(a) == p.pid;
     case TU_KILL:
     case TU_SIGQUEUE:
+        // The relationship index supplies the actual target reference.
+        // Never admit a group or broadcast selector via the children bit.
+        return int32_t(a) == p.pid || (int32_t(a) > 0 && allows(p, TU_ALLOW_SIGNAL_CHILDREN));
     case TU_TGKILL:
         return int32_t(a) == p.pid;
     case TU_FORK:

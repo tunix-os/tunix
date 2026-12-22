@@ -1,5 +1,6 @@
 #pragma once
 #include <mqueue.h>
+#include <signal.h>
 #include <time.h>
 #include <sys/eventfd.h>
 #include <sys/msg.h>
@@ -16,7 +17,8 @@
 
 namespace worker_test {
 constexpr int key = 0x6e51;
-constexpr uint64_t access = TU_ALLOW_NAMED_IPC | TU_ALLOW_CHILDREN;
+constexpr uint64_t access =
+    TU_ALLOW_NAMED_IPC | TU_ALLOW_CHILDREN | TU_ALLOW_SIGNAL_CHILDREN | TU_ALLOW_DOMAIN_INFO;
 constexpr uint64_t channel = TU_RIGHT_READ | TU_RIGHT_WRITE | TU_RIGHT_POLL | TU_RIGHT_STAT;
 constexpr char name[] = "/worker-test";
 
@@ -69,6 +71,15 @@ inline int rooted() {
     int status;
     if (child <= 0 || waitpid(child, &status, 0) != child || status)
         return 88;
+    // The second child lives in a distinct domain. A supervisor can
+    // terminate it even without enumeration or domain-wide control.
+    char hold[] = "--supervised";
+    arguments[1] = hold;
+    const auto sleeper = tunix_worker_spawn(&request);
+    if (sleeper <= 0 || kill(sleeper, 0) || kill(sleeper, SIGKILL) ||
+        waitpid(sleeper, &status, 0) != sleeper || !WIFSIGNALED(status) ||
+        WTERMSIG(status) != SIGKILL || !kill(sleeper, 0) || errno != EPERM)
+        return 90;
     return 0;
 }
 
@@ -153,6 +164,11 @@ inline int probe() {
         msgget(key, create) < 0)
         return 16;
     *memory = 77;
+    sigset_t signals;
+    sigemptyset(&signals);
+    sigaddset(&signals, SIGRTMIN);
+    if (sigprocmask(SIG_BLOCK, &signals, nullptr))
+        return 23;
     const int child = fork();
     if (child < 0)
         return 17;
@@ -164,12 +180,32 @@ inline int probe() {
         if (tunix_confinement_get(&inherited) || inherited.domain != policy.domain || !getppid() ||
             *memory != 77 || shmget(key, 0, 0) != segment || shm_open(name, O_RDONLY, 0) < 0)
             _exit(1);
+        siginfo_t info{};
+        const timespec deadline{3, 0};
+        if (kill(getppid(), 0) != -1 || errno != EPERM ||
+            sigtimedwait(&signals, &info, &deadline) != SIGRTMIN || info.si_code != SI_QUEUE ||
+            info.si_pid != getppid() || info.si_value.sival_int != 73)
+            _exit(3);
         *memory = 78;
         _exit(0);
     }
+    if (kill(0, 0) != -1 || errno != EPERM || kill(-1, 0) != -1 || errno != EPERM ||
+        tgkill(child, child, 0) != -1 || errno != EPERM || kill(child, 0) ||
+        sigqueue(child, SIGRTMIN, {.sival_int = 73}))
+        return 24;
     int status;
     if (waitpid(child, &status, 0) != child || status || *memory != 78)
         return 18;
+    // Dropping observation is independent of signal authority and IPC.
+    query = {};
+    query.version = TU_PROCESS_INFO_VERSION;
+    query.bytes = sizeof(query);
+    if (tunix_confine(access & ~TU_ALLOW_DOMAIN_INFO) || !tunix_process_query(&query) ||
+        errno != EPERM)
+        return 25;
+    query.pid = getpid();
+    if (tunix_process_query(&query) || query.count != 1)
+        return 26;
     return write(130, &policy.domain, sizeof(policy.domain)) == sizeof(policy.domain) ? 0 : 19;
 }
 }

@@ -17,6 +17,8 @@ constexpr struct {
     {"--no-services", TU_ALLOW_SERVICES, "service discovery and private scopes"},
     {"--no-render", TU_ALLOW_RENDER, "new render connections"},
     {"--no-children", TU_ALLOW_CHILDREN, "child processes (threads still work)"},
+    {"--no-child-signals", TU_ALLOW_SIGNAL_CHILDREN, "signals to direct children"},
+    {"--no-domain-info", TU_ALLOW_DOMAIN_INFO, "listing other domain members"},
     {"--no-jit", TU_ALLOW_JIT, "executable code publication"},
     {"--no-fd-passing", TU_ALLOW_SEND_FDS | TU_ALLOW_RECEIVE_FDS, "descriptor passing"},
 };

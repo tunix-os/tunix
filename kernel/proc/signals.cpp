@@ -883,6 +883,22 @@ long drain_for_shutdown(bool include_services, int signal) {
     return remaining;
 }
 
+// Resolve once, then use that reference for the credential check and send.
+// A confined caller learns nothing about PIDs outside its child table.
+static long signal_recipient(Process& caller, int32_t pid, Process*& result) {
+    if (pid != caller.pid && confinement::active(caller)) {
+        result = lookup_signal_child(caller, pid);
+        return result ? 0 : -TU_EPERM;
+    }
+    result = lookup(pid);
+    return result ? 0 : -TU_ESRCH;
+}
+
+// Match the parent PID visible through getppid in a private process view.
+static int32_t signal_sender(const Process& caller, const Process& recipient) {
+    return recipient.domain && recipient.domain != caller.domain ? 0 : caller.pid;
+}
+
 long signal_send(int32_t pid, int signo, int32_t tid, uint64_t incarnation) {
     if (signo < 0 || signo > TU_SIGRTMAX)
         return -TU_EINVAL;
@@ -890,9 +906,10 @@ long signal_send(int32_t pid, int signo, int32_t tid, uint64_t incarnation) {
     if (capability_mode(*caller.process) && pid != caller.process->pid)
         return -TU_EPERM;
     const auto authority = credentials(*caller.process);
-    const tunix_siginfo_v2 info{{signo, tid ? -6 : 0, caller.process->pid, 0, {0}},
-                                authority.user.real, 0};
+    tunix_siginfo_v2 info{
+        {signo, tid ? -6 : 0, caller.process->pid, 0, {0}}, authority.user.real, 0};
     const auto send = [&](Process& target) -> long {
+        info.base.pid = signal_sender(*caller.process, target);
         if (signo >= TU_SIGRTMIN)
             return queue_realtime(target, nullptr, info);
         if (signo)
@@ -904,6 +921,7 @@ long signal_send(int32_t pid, int signo, int32_t tid, uint64_t incarnation) {
         if (!target)
             return -TU_ESRCH;
         auto* p = target->process;
+        info.base.pid = signal_sender(*caller.process, *p);
         if (p != caller.process && !authority.may_signal(credentials(*p)) &&
             !(signo == TU_SIGCONT && same_session(*caller.process, *p))) {
             put_task(*target);
@@ -939,7 +957,7 @@ long signal_send(int32_t pid, int signo, int32_t tid, uint64_t incarnation) {
         }
         if (found && signo) {
             if (signo == TU_SIGKILL || signo == TU_SIGSTOP || signo == TU_SIGCONT)
-                post_signal(*p, signo, {signo, -6, caller.process->pid, 0, 0});
+                post_signal(*p, signo, info.base);
             else
                 wake_interruptible(*p);
         }
@@ -947,9 +965,9 @@ long signal_send(int32_t pid, int signo, int32_t tid, uint64_t incarnation) {
         return found ? 0 : -TU_ESRCH;
     }
     if (pid > 0) {
-        auto* p = lookup(pid);
-        if (!p)
-            return -TU_ESRCH;
+        Process* p;
+        if (auto error = signal_recipient(*caller.process, pid, p))
+            return error;
         if (p != caller.process && !authority.may_signal(credentials(*p)) &&
             !(signo == TU_SIGCONT && same_session(*caller.process, *p))) {
             put(*p);
@@ -998,15 +1016,16 @@ long signal_queue(int32_t pid, int signo, uint64_t payload) {
     auto& caller = *current_task()->process;
     if (capability_mode(caller) && pid != caller.pid)
         return -TU_EPERM;
-    auto* target = lookup(pid);
-    if (!target)
-        return -TU_ESRCH;
+    Process* target;
+    if (auto error = signal_recipient(caller, pid, target))
+        return error;
     const auto authority = credentials(caller);
     if (target != &caller && !authority.may_signal(credentials(*target))) {
         put(*target);
         return -TU_EPERM;
     }
-    const tunix_siginfo_v2 info{{signo, -1, caller.pid, 0, {payload}}, authority.user.real, 0};
+    const tunix_siginfo_v2 info{
+        {signo, -1, signal_sender(caller, *target), 0, {payload}}, authority.user.real, 0};
     long result = 0;
     if (signo >= TU_SIGRTMIN)
         result = queue_realtime(*target, nullptr, info);
