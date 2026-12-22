@@ -11,6 +11,26 @@ Use native `sysctl` controls to change a running system.
 Reboot restores defaults unless the optional network tuning file is applied.
 A restarted provider uses its service defaults until an authorized caller reapplies policy.
 
+## VM measurements
+
+`make -j32 benchmark-vm` runs an optimized disposable 8 GiB guest. The dense
+pass writes each 4 KiB page of 128 MiB. The sparse pass touches one byte
+per 2 MiB. Both measure first-touch latency, a permuted read walk, fork
+with one private write per span, and teardown. The guest checks the sum and
+parent isolation. Look in `ports-vm/vm-results` under the build directory
+for samples and the verified host CPU placement.
+
+| Read-only counter | Interpretation |
+| --- | --- |
+| `vm.user_faults` | User fault resolution attempts, including retries and refused accesses |
+| `vm.zero_pages`, `vm.cow_copies` | Published private zero-fill pages and copied COW pages, including checked-copy preparation |
+| `vm.frame_requests`, `vm.frame_refills` | Single-frame cache requests and batch refills. Direct allocator calls bypass this cache. |
+| `vm.tlb_shootdowns`, `vm.tlb_targets` | Invalidation transactions and remote receivers. A local retirement can have zero receivers. |
+
+Counters cover the whole guest. CPU-local updates become visible at different
+instants during sampling. Compare deltas on an otherwise idle system, along
+with the cache and compression statistics below.
+
 ## Clock, broker and service limits
 
 | Control | Default; range | Application boundary |

@@ -416,6 +416,13 @@ void shootdown(const uintptr_t* addresses, size_t length, bool full, const x86::
     x86::irq_restore(flags);
 }
 
+uint64_t shootdown_targets() {
+    uint64_t total = 0;
+    for (uint32_t i = 0, online = online_count(); i < online; ++i)
+        total += __atomic_load_n(&state(i).shootdown.targets, __ATOMIC_RELAXED);
+    return total;
+}
+
 uint64_t shootdown_count() {
     uint64_t total = 0;
     for (uint32_t i = 0, online = online_count(); i < online; ++i)

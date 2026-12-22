@@ -21,5 +21,6 @@ bool sample_tsc(x86::CpuId target, uint64_t limit, uint64_t& before, uint64_t& r
 void shootdown(const uintptr_t* addresses = nullptr, size_t length = 0, bool full = true,
                const x86::CpuBitmap* active = nullptr);
 uint64_t shootdown_count();
+uint64_t shootdown_targets();
 bool self_test();
 }

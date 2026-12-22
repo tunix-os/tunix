@@ -11,6 +11,8 @@
 #include <kernel/wait.hpp>
 #include <kernel/debug.hpp>
 #include <kernel/memory.hpp>
+#include <kernel/frame_cache.hpp>
+#include <kernel/smp.hpp>
 #include <kernel/vfs.hpp>
 #include <kernel/inotify.hpp>
 #include <kernel/ipc_queue_limits.hpp>
@@ -188,6 +190,11 @@ Setting settings[] = {
     {"fs.inotify.queue_bytes", "bytes", 0, UINT64_MAX, 0, 0, false},
     {"fs.inotify.overflows", "episodes", 0, UINT64_MAX, 0, 0, false},
     {"fs.inotify.coalesced", "events", 0, UINT64_MAX, 0, 0, false},
+    {"vm.tlb_shootdowns", "operations", 0, UINT64_MAX, 0, 0, false},
+    {"vm.tlb_targets", "IPIs", 0, UINT64_MAX, 0, 0, false},
+#define VM_COUNTER(id, name, unit) {"vm." name, unit, 0, UINT64_MAX, 0, 0, false},
+#include <kernel/vm_counters.inc>
+#undef VM_COUNTER
 };
 static_assert(sizeof(settings) / sizeof(settings[0]) == count);
 unsigned ext2_publishers = 0;
@@ -209,6 +216,12 @@ void text(char* destination, const char* source) {
 }
 
 uint64_t get(Key key) {
+    if (key == tlb_shootdowns)
+        return smp::shootdown_count();
+    if (key == tlb_targets)
+        return smp::shootdown_targets();
+    if (key >= vm_frame_requests && key - vm_frame_requests < unsigned(memory::Counter::count))
+        return memory::total(memory::Counter(key - vm_frame_requests));
     if (key == physical_pages)
         return memory::pages.managed_pages();
     if (key == free_pages)

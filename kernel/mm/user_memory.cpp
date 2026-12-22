@@ -1763,6 +1763,8 @@ FaultResult populate_nonfile(Space& space, uintptr_t address, bool output, bool 
                             if (origin->image.size())
                                 __atomic_add_fetch(&image_metrics[shared_image ? 1 : 2],
                                                    uint64_t(1), __ATOMIC_RELAXED);
+                            else
+                                memory::record(memory::Counter::zero_pages);
                             physical = 0;
                             __atomic_add_fetch(&space.page_count, size_t(1), __ATOMIC_RELAXED);
                         };
@@ -1869,6 +1871,7 @@ FaultResult populate_cow(Space& space, uintptr_t address, bool& handled) {
                 auto aligned = address & ~uintptr_t(4095);
                 smp::shootdown(&aligned, 1, false,
                                &space.active_cpus);
+                memory::record(memory::Counter::cow_copies);
                 unmap_frame(original & address_mask, space, address);
                 if (backing->image.size())
                     __atomic_add_fetch(&image_metrics[3], uint64_t(1), __ATOMIC_RELAXED);
@@ -5198,6 +5201,7 @@ bool robust_unlock_committed(const Space& space, uintptr_t ip, uint64_t flags) {
 }
 
 FaultResult resolve_fault_result(Space& space, uintptr_t address, uint64_t error) {
+    memory::record(memory::Counter::user_faults);
     // Reserved bits, PKU and unsupported exception classes retain their existing
     // architecture-specific signal handling rather than being called backing EOF.
     if (!valid_range(address, 1))

@@ -197,6 +197,8 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
         commands = [('inotify-probe', 'inotify VFS qualification passed'),
                     ('inotify-toolkit', 'GIO and Qt native file monitors passed'),
                     ('inotify-toolkit overflow', 'GIO and Qt overflow recovery passed')]
+    elif native_product == 'vm':
+        commands = [('vm-bench', 'VM benchmark passed')]
     elif native_product == 'cache-scale':
         commands = [('cache-pressure', 'VM cache growth, pressure reclaim and regrowth passed')]
     elif native_product == 'mesa':
@@ -240,7 +242,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
     failures = ("SDK failure", "SDK reclaim failure", "SDK compression failure",
                 "SDK pressure failure", "Coreutils failure", "Coreutils unexpected",
                 "Coreutils abnormal", "Wave3 failure", "Wave3 unexpected",
-                "Wave3 benchmark failure", "inotify failure", "GVfs failure", "Userfs failure", "[panic]")
+                "Wave3 benchmark failure", "VM benchmark failure", "inotify failure", "GVfs failure", "Userfs failure", "[panic]")
     if native_product == 'gvfs':
         # The process which reports a critical can be a bus-activated
         # daemon. Its exit alone does not determine the command status.
@@ -252,7 +254,7 @@ def exercise_sdk_shell(qmp, serial, *, benchmark=False, pressure=False, coreutil
             key = {'/': 'slash', '-': 'minus', ' ': 'spc', '\n': 'ret'}.get(char, char)
             qmp_commands(qmp, [('human-monitor-command', {'command-line': 'sendkey ' + key + ' 10'})])
             time.sleep(.025)
-        long_native = native_product and native_product not in ('gvfs', 'userfs', 'inotify', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
+        long_native = native_product and native_product not in ('gvfs', 'vm', 'userfs', 'inotify', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
         deadline = time.monotonic() + (14400 if native_product == "cmake" else 3600 if long_native else 600 if maintainer or compiler_install else 120 if utilities or utilities_benchmark else 60)
         cursor = start
         transcript = bytearray()
@@ -472,7 +474,7 @@ def run(args):
     if measure_wayland:
         from wayland_latency import renderer_helpers
         args.helper_cpus = renderer_helpers(args.vcpu_pins, args.helper_cpus)
-    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'cache-scale', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'mesa',
+    clean_shutdown = args.native_product in ('cmake', 'cmake-matrix', 'vm', 'cache-scale', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'mesa',
                                                'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS)
     args.output.mkdir(parents=True, exist_ok=True)
     label = ('uefi' if args.uefi else 'bios') + '-' + args.vendor + '-' + args.profile + ('-nvme' if args.transport == 'nvme' else '') + ('-nic' if args.nic else '') + ('-production' if args.production else '') + ('-shell' if args.shell else '') + ('-one-disk' if args.one_disk else '')
@@ -1069,7 +1071,7 @@ def run(args):
                                                                   pressure=args.sdk_pressure, coreutils=args.coreutils,
                                                                   utilities=args.utilities,
                                                                   utilities_benchmark=args.utilities_benchmark, toolchain=args.toolchain_probes, native_build=args.native_build, native_product=args.native_product, dg_run=args.dg_run, maintainer=args.maintainer_tools, compiler_install=args.compiler_install, rebuilt_ed=args.rebuilt_ed)
-                                if args.sdk_benchmark and args.native_product in ('inotify', 'gvfs', 'userfs'):
+                                if args.sdk_benchmark and args.native_product in ('inotify', 'gvfs', 'userfs', 'vm'):
                                     suite = args.native_product
                                     prefix = ('GVfs' if suite == 'gvfs' else suite) + ' timing '
                                     timings = [line for line in observed.splitlines() if line.startswith(prefix)]
@@ -1656,7 +1658,7 @@ if __name__ == '__main__':
     parser.add_argument('--fsbench-crash', action='store_true', help='Abrupt stop after unsynced writes; verify synchronized baseline and fsck repair')
     parser.add_argument('--fsbench-large', type=int, default=0, metavar='MiB')
     parser.add_argument('--dg-run', action='store_true')
-    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'cache-scale', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
+    parser.add_argument('--native-product', choices=('perl', 'libtool', 'cmake', 'cmake-matrix', 'vm', 'cache-scale', 'gvfs', 'userfs', 'inotify', 'driver-sdk', 'mesa', 'wayland-wire', 'wayland-scene', 'wlroots', 'tvvt-desktop', 'tvvt-upgrade', *QT_PRODUCTS))
     parser.add_argument('--wayland-output', action='store_true')
     parser.add_argument('--wayland-seat', action='store_true')
     parser.add_argument('--wayland-latency-trace', action='store_true')

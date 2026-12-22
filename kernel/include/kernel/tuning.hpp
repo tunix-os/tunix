@@ -154,6 +154,11 @@ enum Key : unsigned {
     inotify_queue_bytes,
     inotify_overflows,
     inotify_coalesced,
+    tlb_shootdowns,
+    tlb_targets,
+#define VM_COUNTER(id, name, unit) vm_##id,
+#include <kernel/vm_counters.inc>
+#undef VM_COUNTER
 
     count
 };

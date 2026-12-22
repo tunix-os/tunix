@@ -320,3 +320,11 @@ test-disk-drivers:
 	+$(MAKE) disk root-programs BUILD_DIR="$(BUILD_DIR)/disk-driver" ROOT_DISK=1 ROOT_TRANSPORT=ahci \
 	  ROOT_BOOT_TEST=1 BUSYBOX=1 BASH=0 SELF_TESTS=0 SCHED_DEBUG=0
 	$(PYTHON) tools/disk_driver_fixture.py "$(abspath $(BUILD_DIR)/disk-driver)" "$(abspath $(BUILD_DIR)/disk-driver-results)"
+
+# Deliberately separate the production guest and host-only controls.
+.PHONY: benchmark-vm vm-benchmark-run
+benchmark-vm:
+	+$(MAKE) vm-benchmark-run LTO_DEFAULT=1 SELF_TESTS=0 SCHED_DEBUG=0
+vm-benchmark-run: sdk
+	+$(SDK_GUEST) --vm-benchmark --vcpu-pins "$(USERLAND_BENCH_VCPUS)" \
+	  --helper-cpus "$(USERLAND_BENCH_HELPERS)"
