@@ -1,6 +1,6 @@
 # Userspace terminal screen
 
-The signed terminal service owns the boot-sized Unicode cell grid,
+The signed terminal service owns the Unicode cell grid,
 ANSI parser, colors, cursor and one alternate screen. Normal application writes
 still use terminal descriptors and existing direct/mediated transports. Line
 processing precedes screen parsing. Output packets may split escape sequences;
@@ -141,13 +141,16 @@ to exercise batch mode; terminal authority/restart tests remain in userspace tes
 ## Viewport query
 
 `ioctl(fd, TIOCGWINSZ, &size)` is backed by a copied TU_TERMINAL_SIZE request to
-the signed terminal service. It reports the physical console grid (one 8×16 glyph per cell on RGB, 80×25 on VGA); pixel fields are zero. The
-existing message layout is unchanged. The kernel validates reply size and nonzero
+the signed terminal service. The service returns the current rows and columns
+with zero pixel fields. VGA uses 80×25 cells. On a framebuffer, the active mode
+and renderer’s cell dimensions determine the grid. Use `displayctl list` to
+inspect the active scanout.
+The kernel validates reply size and nonzero
 rows/columns before copyout. Background queries are read-only and do not signal
 SIGTTOU. Nonterminal descriptors return ENOTTY, invalid destinations EFAULT,
 and service-loss errors follow the existing broker lifecycle. Physical-console
 TIOCSWINSZ remains unsupported. [PTY window metadata](pty.md) supports resize
-and SIGWINCH independently of this fixed display.
+and SIGWINCH independently of the console mode.
 
 See the [native display driver plan](display-driver-plan.md) for firmware
 handoff, GPU ownership and the QEMU pixel baseline.

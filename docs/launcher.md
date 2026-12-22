@@ -121,36 +121,9 @@ The benchmark records event times, query lengths and result counts. It does
 not record keystroke values or query text. The cold opening and asynchronous
 index scan are reported separately.
 
-### Reference run
-
-The Ryzen 9950X ran two KVM vCPUs on separate cores in one LLC with
-8 GiB of guest RAM, MWAITX and production LTO. QEMU and host rendering
-helpers used the other LLC. Each row below is one login. The small catalog
-has six entries. The stress pass adds 10,000 generated desktop files.
-Times are **median / p95 in milliseconds**.
-
-| Renderer and catalog | Warm open | Key to model | Key to buffer | Enter to test window |
-| --- | --- | --- | --- | --- |
-| Pixman, small | 8.5 / 17.8 | 0.4 / 1.1 | 5.0 / 17.1 | 76 / 83 |
-| Pixman, large | 4.1 / 8.1 | 2.0 / 3.4 | 10.9 / 18.9 | 78 / 91 |
-| EGL, small | 7.1 / 15.0 | 0.4 / 4.3 | 7.8 / 18.6 | 75 / 85 |
-| EGL, large | 9.4 / 12.0 | 2.4 / 4.8 | 10.1 / 18.5 | 85 / 93 |
-
-The small and large passes cover 12 and 13 warm openings, 90 and 128
-published prefixes and six and seven client launches respectively. The
-short open and launch series make p95 the maximum. The large pass runs
-second, so differences include cache warming.
-
-With the large catalog, 28 of 128 prefixes on Pixman and 15 of 128 on EGL
-took longer than a 60 Hz frame to reach a buffer. All 256 large-catalog
-searches published their results within 7.6 ms. The longest buffer delay
-across both catalogs was 44.2 ms on EGL for the first typed character in
-a small-catalog opening. An earlier run also saw 49 ms on that path.
-
-| Renderer | First open | Large index scan | Panel RSS before / warm / large |
-| --- | --- | --- | --- |
-| Pixman | 13.9 ms | 401 ms | 43 / 57 / 64 MiB |
-| EGL | 41.5 ms | 418 ms | 61 / 83 / 92 MiB |
+Compare model and buffer latency for the same prefix to distinguish time
+spent searching from time waiting for a redraw. Separate cold starts from
+warm openings and use the same renderer and catalog for repeat runs.
 
 The panel keeps serving the previous index during a rescan. Selecting an
 application resolves one desktop ID against the current XDG search path.

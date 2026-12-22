@@ -1,7 +1,6 @@
 # Service identity and initial kernel authority
 
-The accepted initial architecture makes the kernel the chief grant authority for
-first-party OS services. A build-approved executable identifies a service role;
+The kernel authorizes first-party OS services. A build-approved executable identifies a service role;
 a compiled kernel role profile defines its maximum hardware, resource,
 privileged-operation and protected-service-publication permissions. The kernel
 authorizes particular running instances through a controlled launch path.
@@ -156,35 +155,29 @@ credential. The launch owner binds that profile to an authenticated,
 kernel-authorized process incarnation/image before using these checks. Looking
 up a signed executable or a profile does not create such an instance.
 
-| Role | Retained instance limit | Device ceiling per instance | Role-wide device ceiling | Privileged requests | Protected endpoints |
-| --- | --- | --- | --- | --- | --- |
-| init | 1, kernel boot only | None | None | Controlled service and driver launch | None |
-| EDU driver | 2 | One reviewed EDU grant, 8 KiB DMA, one DMA object, one IRQ route | Two grants, 16 KiB DMA, two DMA objects, two IRQ routes | None | None |
-| NIC and GPU drivers | Two retained instances per eligible device in the role | One exact hardware grant under its provider policy | Scales with the discovered count and per-instance budget | None | None |
-| Device service | 1 | No device grants | No device grants | Request a metadata scan, publish policy for a complete generation, answer reloads | None |
-| Terminal service | 1 | No device grants | No device grants | None | None |
-| Input service | 1 | No device grants | No device grants | None | None |
-| Account service | 1 | No device grants | No device grants | Explicit root software-provider exception | Private account listener |
+The compiled profiles in `kernel/security/service_policy.cpp` set these
+retained-instance limits. The ledger in `kernel/security/service_instance.cpp`
+calculates the NIC and GPU totals at device enrollment.
 
-Two EDU instances allow the existing independent-device/unit fixtures without
-giving either process two devices. This is an initial explicit ceiling, not a
-discovery assumption. All device eligibility refers to the canonical reviewed
-`device::edu::policy` (vendor/device/class/revision and page-level register effects),
-not a Q35 identity, BDF, discovered device ordinal or caller-supplied policy. The
-rule can narrow the policy's DMA access, IOVA range and object/IRQ limits. The
-current runtime still accepts only its fixed arena; a narrower policy allowance
-does not promise runtime support for that request. Every future selected device
-must independently pass catalog, ownership, whole-group, provider, IOMMU and
-retirement admission. No new physical provider is authorized by this table.
+| Role | Retained instances per role | Authority and limits |
+| --- | --- | --- |
+| Init | 1 | Boot only. Can launch the exact roles listed in `init_launches`. |
+| EDU driver | 2 | One EDU grant per instance with an 8 KiB DMA arena, one DMA object and one IRQ route. |
+| NIC and GPU drivers | 2 per eligible device | One hardware grant per instance. Each provider defines the allowed register access, DMA and IRQ budget. |
+| Device service | 1 | Requests metadata scans and publishes [device policy](device-management.md) for a complete generation. |
+| Terminal and input services | 1 each | Process terminal requests and input reports without direct device grants. |
+| Account and display services | 1 each | Run as UID/GID 0 with distinct roles for account administration and seat control. |
+| Storage service | 1 | Uses explicit disk grants from init. |
+| Compatibility, stream and network services | 2 each | Use private scopes. Network access to NICs comes through delegated connection directories. |
 
-`launches` is an exact target-role allowlist: it is the only initial additional
-privileged operation. It permits requesting the kernel's configured launch, not
-choosing the executable, environment, inherited descriptors, device selectors or
-grants. Restart must first satisfy the old instance's cleanup and reuse gates.
-There is no wildcard privileged-operation mask, delegation, raw PCI access or
-ability to modify profiles. Init has no hardware permission merely because it
-can request a driver start. Fork does not create another authorized instance;
-the launch integration enforces this along with successful-exec role loss.
+Only the driver roles can hold hardware grants under these profiles.
+The EDU rule matches the reviewed vendor, device, class, revision and register
+effects. Every device must independently pass catalog, whole-group ownership,
+provider, IOMMU and retirement checks.
+
+The caller requests a configured launch. It cannot substitute an executable,
+environment or grant. Restart requires the old instance to satisfy cleanup and
+reuse checks. Fork cannot create another authorized instance.
 
 ### Budget charging and reclamation
 
@@ -198,7 +191,7 @@ protected listeners, not connected clients or private-scope listeners.
 
 Prepared, active, revoking and quarantined grants remain charged. Service exit
 cannot reset per-instance or role-wide charges. The serialized instance ledger
-reserves the complete reviewed device bundle before grant publication: one grant,
+reserves the provider’s complete bundle before grant publication. For EDU this is one grant,
 8 KiB DMA capacity, one DMA object and one IRQ route. These are reserved ceilings,
 so even a not-yet-prepared grant consumes its whole bundle.
 
@@ -251,8 +244,7 @@ the loader still selects exact authenticated backing by role. Credentials and
 endpoint naming no longer live in EDU-specific branches of process/IPC code.
 The common fixed descriptor layout and empty environment remain intentional.
 Adding a role requires a reviewed compiled description and provider, not a user
-manifest or a new policy language. The current descriptions cover the hardware
-service launch family; init remains kernel-boot-only.
+manifest or a new policy language. Init itself starts only at kernel boot.
 
 ### Controlled launch API
 
@@ -262,16 +254,18 @@ service launch family; init remains kernel-boot-only.
 | --- | --- |
 | `tunix_service_role()` | Reports the caller's active role. |
 | `tunix_service_start(role)` | Starts the grant-free bootstrap and returns its child PID. |
+| `tunix_service_device_count(role)` | Counts boot-admitted bindings for a role the caller may launch. |
+| `tunix_service_start_provider(role, &result)` | Starts a software provider with a private connection directory and supervision pipes. |
+| `tunix_service_restart_provider(role, scope, &result)` | Replaces a retired software provider behind the existing directory. |
 | `tunix_service_start_device(role, &result)` | Starts the hardware entry. Returns zero and fills in the PID, connect-only scope, stop/ready pipes, UID and nonzero process incarnation. The incarnation identifies the protocol instance. |
 | `tunix_service_restart_device(role, scope, &result)` | Replaces a retired provider behind the existing private connection directory. |
 | `tunix_service_query(scope, &identity)` | Reports the live PID, UID and incarnation. Available in capability mode; confers no launch or publication authority. |
 
 Nonzero reserved arguments and unknown operations are rejected.
 
-The role ID
-is descriptive, not a capability; UID 0, parentage, a copied ID or an ordinary
-exec of a signed image cannot authorize START. Only init's active role may start
-EDU, NIC, terminal or input services. Init itself is kernel-boot-only. Capability-mode callers cannot start roles.
+Only active init can authorize START. UID 0, parentage, a copied role ID
+or ordinary exec of a signed image cannot confer this right. Capability-mode
+callers cannot start roles.
 
 The returned child uses ordinary wait/signal supervision; a PID is not a stable
 service credential or a grant handle.
@@ -449,12 +443,11 @@ supervisor to another card. Other supervised devices may continue if their share
 hardware containment scope permits it. The supervisor owns its descriptors and
 child wait status; callers must not close or reap them independently.
 
-Controlled hardware charging also reserves a per-role/device retained-instance
-partition (two slots), released only with final process reclamation. Releasing a
-grant or revoking a role does not free this slot. The NIC role has four total slots
-and four bundles for two reviewed devices; unbound bootstrap roles still consume
-the global role limit. The existing trusted launch policy remains authoritative;
-these quotas neither admit new devices nor confer delegation rights.
+For NIC and GPU drivers the ledger reserves two retained instances per
+eligible device. It computes each role’s total budget from the discovered
+device count and per-instance ceiling. Releasing a grant or revoking a role
+does not return the instance slot. Final process reclamation does.
+Unbound bootstrap instances also count against the role limit.
 
 Guest coverage includes a confined ordinary client that retains only connection
 and coordination handles, copied requests before replacement, shared requests
@@ -548,16 +541,6 @@ a grant-free launch. The quarantined role slot and 8 KiB remain charged after
 The ordinary retirement suite still checks delayed DMA, missing reuse proof,
 manager loss and cleanup through the legacy test adapter.
 
-## First real-device interface
-
-The same compiled launch and private supervision path now supports the signed
-82574L raw NIC service, role 3, UID/GID 2, endpoint `ethernet`. Its provider keeps
-reset/configuration/IRQ control in the kernel and exposes queue registers plus a
-bounded DMA arena to ring 3. See [the NIC contract](nic.md) for the raw protocol,
-BIOS/OVMF validation, and physical qualification limits. No networking layers
-are implemented. This expansion does not introduce a policy-manager hierarchy,
-mutable role profiles or a global service namespace.
-
 ## Terminal software role
 
 | Terminal role boundary | Policy |
@@ -587,7 +570,11 @@ peer retirement, and fork inherits inert pages without role authority. No public
 raw-input endpoint or ordinary application subscription is granted. See [USB input](usb.md)
 for bounds, loss handling, keyboard interpretation and qualification commands.
 
-### Network bootstrap authority
+## Network bootstrap authority
+
+[NIC drivers](nic.md) operate device queues under role 3. The kernel
+controls reset, interrupt routing and DMA authority. [Network protocols](network-runtime.md)
+run in `network-srv` under role 8.
 
 Role 8 uses controlled `START_NETWORK` with a list of NIC scopes owned by its
 init supervisor. An empty list starts a loopback-only provider. Two retained role slots permit replacement overlap; it has no
@@ -596,6 +583,8 @@ scope snapshots and immutable accepted-peer attestation supply NIC access withou
 trusting a numeric UID. Fork is refused; threads remain supported. See the
 [delegation contract](nic.md#delegation-and-replacement) for descriptor,
 exec, rollback and provider-loss semantics. Normal init supplies the scopes of the NIC drivers it has started.
+
+## Account service
 
 Role 9 account-service trust, login admission and conventional root-file authority
 are described in [accounts and console logins](multi-user.md).

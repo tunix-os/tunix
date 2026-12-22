@@ -12,7 +12,7 @@ The userspace runtime follows the
 
 `make test-service-state` runs the freestanding helpers under ASan/UBSan and
 compiles them with native userspace flags. It is also part of `make test`.
-Init exercises the runtime in `tests/service_execution.cpp` under `SELF_TESTS`.
+Init exercises the runtime in `userspace/tests/service_execution.cpp` under `SELF_TESTS`.
 `SERVICE_DEMO=1` selects the reference demo at boot. Normal startup launches
 the signed terminal, network and input services separately from device
 drivers. See [service identity](../../docs/service-identity.md) for role
@@ -141,7 +141,7 @@ interface changed.
 ### Execution profiles
 
 Run `make -j2 test-service-execution` for the two-vCPU KVM profile, or set
-`SERVICE_TEST_CPUS=1 USER_TEST_CPU=host,migratable=off,waitpkg=off`. Tests include
+`SERVICE_TEST_CPUS=1`. Tests include
 setup timeout/wrong generation/unexpected SCM_RIGHTS, connection capacity+1,
 four independent clients with 512 pipelined requests, exact credit restoration,
 gated cancellation versus claim, expiry, full rejection and byte queues,
@@ -156,11 +156,13 @@ counts and empty credits. These functional checks are complemented by
 [`benchmark-service`](../../docs/service-benchmark.md), with verified affinity,
 backend qualification, isolated and mixed-load samples.
 
-For ongoing architecture work, require an explicit hardware-wait profile as well:
+For architecture work, run AUTO, the hardware profile for the host and a
+masked fallback regression separately. See the [AMD](../../docs/amd-validation.md)
+and [Intel](../../docs/intel-validation.md) guides for host requirements.
 
 ```sh
-make -j2 test-service-execution SERVICE_TEST_WAIT=waitpkg
-make -j2 test-service-execution SERVICE_TEST_WAIT=park USER_TEST_CPU=host,migratable=off,waitpkg=off
+make -j2 test-service-execution SERVICE_TEST_WAIT=waitpkg USER_TEST_CPU_PM=0
+make -j2 test-service-execution SERVICE_TEST_WAIT=park USER_TEST_CPU_PM=0 USER_TEST_CPU=host,migratable=off,mwaitx=off,waitpkg=off
 # On a supporting AMD host and compatible QEMU:
 make -j2 test-service-execution SERVICE_TEST_WAIT=mwaitx USER_TEST_CPU_PM=1
 ```
@@ -311,7 +313,7 @@ make run SERVICE_DEMO=1 SELF_TESTS=0 SCHED_DEBUG=0 QEMU_CPUS=2
 # Bounded production checks through BIOS and OVMF:
 make -j2 test-service-demo
 make -j2 test-service-demo-uefi
-make -j2 test-service-demo USER_TEST_CPU=host,migratable=off,waitpkg=off
+make -j2 test-service-demo USER_TEST_CPU_PM=0 USER_TEST_CPU=host,migratable=off,mwaitx=off,waitpkg=off
 ```
 
 `SERVICE_DEMO` defaults to zero and does not change shell selection. Init checks

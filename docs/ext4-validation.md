@@ -24,7 +24,7 @@ implementation to recover the filesystem.
 
 Run `make -j32 TARGET` for each row on the Ryzen development host. Run
 VM targets one at a time. Use recent host e2fsprogs with support for
-`orphan_file`, `metadata_csum_seed` and `fast_commit`. These runs used 1.47.2. The Linux peer
+`orphan_file`, `metadata_csum_seed` and `fast_commit`. The Linux peer
 requires a bootable Linux kernel and matching modules as described in the
 [storage benchmark](storage-benchmark.md). Preserve the failing image and
 serial log before repeating a test. The root and pressure targets keep

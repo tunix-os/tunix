@@ -90,29 +90,5 @@ the 9950X: vCPUs 1/2, helpers 0/8/16/24. Override
 `USERLAND_BENCH_VCPUS`/`USERLAND_BENCH_HELPERS` on other hosts. Production LTO is
 the benchmark default; explicit USER_LTO/KERNEL_LTO overrides permit comparisons.
 
-## Qualified sample
-
-The production LTO benchmark used two vCPUs pinned to host CPUs 1/2, helpers on
-0/8/16/24, a qualified common TSC and no concurrent builds or stress. One sample
-of three warmed 8-MiB operations, reported as MiB/s:
-
-| Codec | Tunix encode | Linux encode | Tunix decode | Linux decode |
-| --- | ---: | ---: | ---: | ---: |
-| zlib | 514 | 535 | 1,429 | 1,408 |
-| bzip2 | 22.9 | 23.6 | 92.6 | 100.1 |
-| xz | 60.8 | 67.9 | 347.8 | 359.2 |
-
-Linux ran the same workload pinned to CPU 1 on the bare host, using installed
-zlib 1.3.1/bzip2 1.0.8/xz 5.8.3; Tunix used the versions above. This is a rough
-throughput comparison, not an isolated OS-overhead measurement. Hosted SDK
-builtin optimization removed eight-byte memcpy calls from xz match finding;
-its encoding time fell from an earlier 593-ms sample to 395 ms for 24 MiB.
-
-For 4,096 timer-control iterations in the same Tunix run, getpid averaged
-646 ns, getitimer 869 ns, long-deadline replacement 1,004 ns, already-disarmed
-alarm(0) 845 ns and an actual arm/cancel pair 1,856 ns. Control samples arm for
-60 seconds to exclude expiration from the loop. Separately, 32 parked 5-ms
-expirations had mean lateness 22.5 us and maximum 152.4 us. These are sampled
-costs including syscall/scheduling overhead, not realtime or tail-latency bounds.
 The harness saves serial, structured userland metrics and verified affinity
 reports under BUILD_DIR/ports-vm/sdk-results; later runs replace that profile.

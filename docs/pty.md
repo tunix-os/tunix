@@ -46,7 +46,7 @@ is visible in the caller's namespace. A master cannot become a controlling TTY;
 it can observe the slave's foreground group/session without belonging to it.
 Slave job-control checks and signal delivery use the existing kernel relationship
 machinery. Changed `TIOCSWINSZ` metadata sends SIGWINCH to that pair's foreground
-group; zero rows/columns are valid. The physical display remains fixed at 80x25.
+group; zero rows/columns are valid. The [physical console grid](terminal-screen.md) follows the active display mode independently.
 
 ## Workers, shared I/O and readiness
 

@@ -143,7 +143,19 @@ mount until a sleepable reaper drops the final backing reference.
 File faults capture backing/offset/generation under VM locks, prepare cache data
 outside those locks, then revalidate before installation. Shared write faults
 reserve mutation authority, allocate holes and clear privilege bits before dirty
-admission and writable-PTE publication. Writeback first write-protects shared
+admission and writable-PTE publication.
+
+The [runtime controls](runtime-tuning.md) distinguish two kinds of batching.
+
+| Fault | Control | What can be prepared together |
+| --- | --- | --- |
+| Read | `vm.fault_around_pages` | Nearby pages already resident in the file cache. |
+| Shared write | `vm.page_mkwrite_pages` | The faulting page and following pages eligible for the filesystem’s overwrite path. The window stops at the mapping or leaf page-table boundary. |
+
+Locked mappings and `MADV_RANDOM` suppress speculative write admission.
+The filesystem must supply `admit_overwrite` for this optimization.
+
+Writeback first write-protects shared
 aliases and waits for shootdowns. The next store must fault and mark dirty again;
 no dirty-bit sampling race can silently lose an already writable alias.
 

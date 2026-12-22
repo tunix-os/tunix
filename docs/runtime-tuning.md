@@ -88,6 +88,7 @@ with the cache and compression statistics below.
 | `vm.cache_reads`, `vm.cache_writes` | Read-only requests | Cache read and write request counters; a request can transfer several pages |
 | `vm.readahead_pages` | 64; 0–64 pages | New logical-file and physical-object speculative windows; zero disables new automatic windows |
 | `vm.fault_around_pages` | 16, range 1–512 pages | Read faults may install nearby resident file pages within this window. One selects only the faulting page. |
+| `vm.page_mkwrite_pages` | 16, range 1–64 pages | Maximum window for [shared file write faults](vm-cache.md), including the faulting page. Set to 1 to disable speculative write admission. |
 | `vm.read_ahead_windows` | 4; 0–4 windows | Persistent canonical read windows; zero selects the existing worker path for comparison |
 | `vm.read_zero_full` | 0; 0–1 | Diagnostic comparison: clear entire read destinations instead of only sparse holes; successful I/O supplies allocated bytes in either mode |
 | `vm.write_ahead_windows` | 2; 0–2 windows | Versioned canonical write snapshots, up to 128 pages each; zero leaves writeback to existing background/pressure/sync paths |

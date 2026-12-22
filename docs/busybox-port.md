@@ -1,9 +1,10 @@
 # Native BusyBox port
 
-Normal init launches BusyBox `sh`, with 28 reviewed
-applet names installed alongside `/bin/busybox`. The result is a static x86-64
-static PIE with CET shadow stacks, no unresolved symbols and no host libraries.
-Init retains signed service authority; the ordinary shell child receives none.
+BusyBox provides the embedded shell and recovery commands in one static
+x86-64 PIE with CET shadow stacks. The shell runs as an ordinary child of
+init. On the [desktop](tvvt.md), the login account selects the interactive
+shell. The full disk image includes [zsh](terminal-userland.md) and keeps
+BusyBox ash as `/bin/sh` for scripts.
 
 | Build selection | Interactive program |
 | --- | --- |
@@ -67,10 +68,6 @@ TUNIX_NATIVE selects the reviewed support-library closure. Unused Linux procfs,
 terminal-management, UUID, chroot, vfork and time-setting helpers are excluded.
 The regular library selection remains unchanged when the option is off.
 
-The selected names are `[`, ash, cat, chmod, chown, cp, echo, env, false, grep,
-head, kill, less, ln, ls, mkdir, mv, printf, pwd, rm, rmdir, sed, sh, tail, test, touch,
-true and wc.
-
 Ash uses normal PATH lookup and fork/exec, with internal globbing
 and canonical terminal input. Plain executable scripts fall back to `/bin/sh`;
 BusyBox's own re-exec path is `/bin/busybox`, since `/proc/self/exe` is unavailable.
@@ -86,35 +83,14 @@ standalone applet lookup remain disabled.
 supported classes. Bare `ulimit`/file-size limits and other unsupported classes
 fail explicitly. `times` remains disabled in this shell port.
 
-Special-node
-copying also fails explicitly. Root-only passwd/group descriptions are not an
-account database; filesystem credentials and numeric ownership still apply.
+Special-node copying is unsupported. The shell uses native libc for option
+parsing, pathname handling, process execution and account lookups.
 
-Native libc now provides:
-
-- Single-evaluation byte swapping/endian conversion and 32:32 device-number helpers
-  matching Tunix devfs, rather than Linux's device-number encoding.
-- Standard stream/exit constants, path defaults and portable header declarations.
-- Mutable basename/dirname (multiple leading slashes collapse to `/` for all-slash
-  inputs), with `.` for empty/null paths.
-- POSIX short-option getopt, clustered options, `--`, required arguments and
-  diagnostics; plus `optind=0` reset and attached optional arguments (`::`). It
-  stops at the first operand without permuting argv. It is process-global and
-  not reentrant. Long options and GNU operand permutation remain future work.
-- Allocating asprintf/vasprintf, with copied va_lists, checked allocation length,
-  null output on failure and cleanup on formatting failure.
-
-- execv/execvp with PATH search, permission-error precedence and ENOEXEC shell
-  fallback under the shared exec argument budget.
-- lstat, checked utimes, exclusive mode-0600 mkstemp, dprintf/vdprintf and assertions.
-- Root group lookup and ctime/ctime_r using the existing UTC-only calendar policy.
-- Musl 1.2.6 fnmatch, POSIX regex and string token helpers. Matching uses the
-  C/POSIX byte locale and ASCII character classes/case folding, not Unicode
-  character decoding. Imported algorithms retain their license and source hashes.
-
-Path constants do not create nodes. No resolver, Linux syscall shim, setuid
-BusyBox or ambient kernel authority is introduced. Terminal-service authority
-comes only from its separate compiled signed-role policy.
+| Interface | Behavior |
+| --- | --- |
+| `getopt` and [`getopt_long`](libc-primitives.md) | Stop at the first operand. Set `optind=0` to reset the process-global parser. |
+| [Account lookup](multi-user.md) | File ownership uses numeric IDs. Name resolution uses the account database available to the process. |
+| `ctime` and `ctime_r` | Convert through `localtime_r` using the configured time zone. |
 
 ## Validation
 
@@ -130,19 +106,17 @@ comes only from its separate compiled signed-role policy.
 
 ## Installation and default startup
 
-The embedded namespace generates aliases from `ports/busybox/applets`. All 28
-names, including busybox itself, share one immutable inode and ELF backing; mode
-is 0555 and the reported link count matches. There is no runtime installation
-or duplicated embedded executable for each applet. `/bin/sh` executes ash through
-argv[0]. PATH is `/bin:/recovery/bin`, HOME is `/`, TERM is `dumb`, TZ is `UTC0`,
-and PS1 is `tunix$ `. The bootstrap account record names `/bin/sh` (or `/bin/bash` in the Bash profile).
+The build checks the compiled applets against `ports/busybox/applets`.
+`tools/busybox_manifest.py` generates the aliases for both embedded and disk
+images. The embedded names share one mode-0555 inode. Run `busybox sysctl`
+to select the compatibility applet explicitly. `/bin/sysctl` is the
+[native tuning tool](runtime-tuning.md).
 
-Init starts the signed terminal/NIC services, then forks an ordinary shell child
-which creates its session and controlling terminal. It inherits only the existing
-private NIC connection directory when available. Init remains the orphan reaper
-and reports shell exit without automatically respawning it. EOF returns ash's
-last command status, so EOF immediately after an interrupted command can produce
-a nonzero shell exit status.
+When init starts an interactive bootstrap shell directly, it sets
+`PATH=/usr/bin:/bin:/usr/sbin:/sbin:/recovery/bin`, `HOME=/`, `TERM=tunix`,
+`LANG=C.UTF-8` and the prompt `tunix$ `. On a ready disk root this startup
+path tries `/usr/bin/zsh` first with `HOME=/root`. See [login sessions](multi-user.md)
+for the separate authenticated path.
 
 Fresh `ROOT_DISK=1` images install the same applets as hard links to one mode-0755
 binary in the root staging tree. The installer refuses destination collisions,
@@ -195,17 +169,16 @@ pipes acquire their count as data arrives.
 
 The maintained fork enables its real terminal-size/raw-mode helpers for the
 supported native termios subset. Broader raw-input conversion requests fail with
-ENOTSUP. `TIOCGWINSZ` obtains the signed terminal service's 80x25 logical viewport;
-zero pixel dimensions mean unspecified. Terminal resize, cursor-query fallback,
-raw control passthrough, environment options and interactive option changes are
-disabled. Untrusted control input is displayed visibly, not executed as terminal
+ENOTSUP. `TIOCGWINSZ` reports the current [console grid](terminal-screen.md)
+or [PTY size](pty.md). The pager disables interactive resize handling,
+cursor-query fallback, raw control passthrough, environment options and interactive
+option changes. Untrusted control input is displayed visibly, not executed as terminal
 commands. Reverse-video highlighting is implemented by the service screen parser.
 
 The cache retains at most 16,384 wrapped display lines. Reaching that limit emits
 an explicit status notice; remaining input is not claimed to have been displayed.
-The upstream width policy honors bounded LINES/COLUMNS overrides. The normal
-80-column viewport uses small bounded line allocations; a user-selected larger
-width increases memory use and allocation failure remains fatal. This is a
+The upstream width policy honors bounded LINES/COLUMNS overrides. Wider lines
+increase memory use and allocation failure remains fatal. This is a
 bounded in-memory pager, not disk-backed arbitrary-size scrollback.
 
 Native SIGTSTP handling defers terminal I/O out of the signal handler, restores

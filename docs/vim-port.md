@@ -14,7 +14,9 @@ filetype/indent plugins, regex search/substitution, splits, internal diff,
 registers, swap recovery and persistent undo. Runtime files, help and shipped
 help tags live in `/usr/share/vim/vim92`. The build does not execute target Vim
 to regenerate tags on Linux. `/etc/vim/vimrc` uses upstream editing defaults,
-with mouse reporting and truecolor disabled for the native terminal;
+with truecolor disabled by default. When `TERM_PROGRAM=tvvt`, Vim enables
+SGR mouse reporting in all modes. Elsewhere the default disables the mouse.
+On TVVT and the native console,
 normal mode uses a steady block cursor and insert/replace use a blinking underscore.
 `~/.vimrc` loads afterward. Swap, backup and undo behavior retain upstream
 semantics. Persistent undo is available but opt-in through Vim settings.
@@ -27,9 +29,11 @@ admission. No editor-specific kernel API, service or polling thread is added.
 See [terminal libraries and limits](terminal-userland.md) and
 [direct terminal transport](terminal-direct.md).
 
-The display remains an 80x25 ASCII viewport with eight colors. Vim can manipulate
-UTF-8 text internally; full Unicode glyph rendering, physical-display resize and
-mouse input are not supplied by this port. GUI, external language interpreters,
+The [physical console](terminal-screen.md) decodes UTF-8 with a limited
+glyph repertoire and advertises eight colors. [The Big Terminal](tvvtt.md)
+renders the PTY stream separately. Both report their current cell dimensions.
+
+GUI, external language interpreters,
 NetBeans and pathname-socket remote control remain disabled. Job/channel APIs, pipe filters,
 ordinary shell escapes and `:terminal` are enabled.
 
@@ -109,17 +113,6 @@ Qualify both development and `SELF_TESTS=0 SCHED_DEBUG=0 USER_LTO=1 KERNEL_LTO=1
 profiles. Changes to libc/runtime also require native userspace/SDK, terminal and
 required hardware/AUTO/masked service regressions.
 
-The Ryzen 9950X/KVM production qualification used two guest CPUs and a 1-GiB
-guest with the default buffered ext2/AHCI path. Representative unpinned samples:
-
-| Display | 50,000-line substitution + Vim write | 40 forced full redraws |
-| --- | ---: | ---: |
-| VGA | 37.1 ms | 329 ms |
-| GOP | 37.8 ms | 1730 ms |
-
-These observations include native startup for the batch job and are not a
-Linux/FreeBSD comparison. GOP remains limited by the uncached software
-framebuffer; ordinary edits update a much smaller region than `:redraw!`.
-Instrumented runs also confirm shared terminal reads/writes from inside Vim;
-production libc disables these counters, so zero production counts do not
-indicate mediated I/O.
+Use an instrumented build to check shared terminal reads and writes.
+Production libc disables these counters, so zero counts alone cannot tell
+you which path Vim used.

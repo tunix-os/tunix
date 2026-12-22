@@ -1,11 +1,9 @@
 # Scheduler direction and remaining work
 
-CPU-local EEVDF with bounded LLC assistance (H1) is implemented and is the default.
-FIFO remains available for experiments; shared-LLC EEVDF (H2) is integrated as an
-opt-in, bounded comparison. The topology, accounting, integration and qualification
-stages are complete within their documented scope. [Accounting models](scheduler-model.md)
-define the precise policy; [comparison workflow](scheduler-comparison.md) defines
-measurement and current follow-ups.
+Tunix defaults to CPU-local EEVDF with bounded LLC assistance (H1).
+See [accounting models](scheduler-model.md) for service and migration.
+Use the [comparison workflow](scheduler-comparison.md) to measure the
+effect of changing policy.
 
 ## Current policy
 
@@ -16,9 +14,13 @@ measurement and current follow-ups.
 | `SCHED_PROTECT_NS` | `50000`; charged dispatch protection, not a latency guarantee |
 | `SCHED_TOPOLOGY` | `1`; validated core/LLC placement |
 | `SCHED_GROUP_LLC` | `0`; optional measured process LLC preference |
+| `SCHED_WORKLOAD_GROUPS` | Enabled for CPU-local EEVDF. Each runnable workload competes as one entity at its parent on that CPU. |
 
-Ordinary threads use weight 1024 and fixed 5-ms requests. Fairness is per thread,
-not a per-process CPU quota. Preemption, yield, sleep and migration must preserve
+Nice 0 gives a thread weight 1024 among its immediate peers. The normal
+request is 5 ms. [Short bursts and latency hints](scheduler-interactive.md)
+can shorten the next request without increasing the thread’s weight.
+
+Preemption, yield, sleep and migration must preserve
 the model's request/debt rules. H1 normalizes lag at an empty destination; this
 is a deliberate local-fairness boundary, not conserved global entitlement.
 Execution accounting includes kernel/IRQ work and host vCPU descheduling. It is
@@ -170,9 +172,9 @@ processes. Core scheduling/SMT isolation is a separate optional policy project.
 Further changes are evidence-driven: H2 churn/relocation and shared-lock cost, broader process
 hints, capacity weighting and NUMA. Dynamic H2 scaling would need incremental
 accounting and a new rational oracle; increasing arrays alone is insufficient.
-The opt-in short-burst experiment and untimed wake placement are described in
-[scheduler interactive measurements](scheduler-interactive.md). Scheduler handoff, donation, user weight APIs,
-hierarchical group shares and realtime admission require separate designs.
+Use the existing [workload controls](workload-resources.md) for group shares
+and aggregate CPU budgets. See [interactive scheduling](scheduler-interactive.md)
+for request renewal and wake placement.
 
 For each policy change, first specify accounting and ownership transitions, then
 extend the exact/production differential tests. Preserve failed-admission behavior,

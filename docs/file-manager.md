@@ -98,39 +98,7 @@ end at job completion, before a separate filesystem sync.
 | 4,000 small copies | Contents of each destination |
 | File over 2 GiB | In-flight cancellation followed by a full copy and marker verification |
 
-### Reference run
-
-One login per renderer on a Ryzen 9950X used two same-LLC KVM vCPUs, 8 GiB,
-production LTO, MWAITX and an ext4 root. The native Linux reference ran the
-same modified library, Qt version, test data and model checks on the same two
-cores with an offscreen Qt backend and local GIO on XFS. The comparison
-includes the different storage and virtualization costs.
-
-| Elapsed time in ms | Tunix Pixman | Tunix EGL | Linux host |
-| --- | ---: | ---: | ---: |
-| First rows, 100,000 files | 15 | 15 | 10 |
-| Entire sorted model | 2,072 | 2,040 | 533 |
-| Longest 10 ms timer interval during model load | 22 | 29 | 33 |
-| First icon viewport paint event | 74 | 81 | 11 |
-| Icon view populated and scrolled to the last row | 2,304 | 2,392 | 534 |
-| Longest 10 ms timer interval with the icon view | 41 | 52 | 36 |
-| Warm readdir of all names | 100 | 100 | 2 |
-| Copy 4,000 small files | 435 | 435 | 180 |
-
-In the Pixman run, using uniform grid cells and grouping later updates
-reduced viewport paints from 190 to 65 and the end-to-end view time from
-3,493 to 2,304 ms. First paint changed from 67 to 74 ms.
-
-| Guest resident memory | 100,000 files | After leaving the folder |
-| --- | ---: | ---: |
-| Model alone | 253 MiB | 25 MiB |
-| With icon view | 266 MiB | 30 MiB |
-
-The large transfer completed in 1.26–1.41 seconds on Tunix.
-The fixture uses a sparse source, so its time includes filesystem-specific
-copy behavior and cannot be converted into physical device throughput.
-
-The first rows arrive quickly, but full enumeration remains more expensive
-than on the host. In a separate matched guest diagnostic, [batching ext
-directory reads](ext2.md) reduced a name scan including path assembly from
-692 to 108 ms. GIO also needs per-file metadata and permission checks.
+Interpret the large transfer as a sparse-file copy. Filesystems may skip
+holes, so dividing logical size by elapsed time overstates device throughput.
+For slow directory listings, compare name enumeration with model population.
+GIO also reads metadata and checks permissions for individual files.

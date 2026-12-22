@@ -137,16 +137,5 @@ Use `test-wayland-login` for the independent compositor and display-srv
 crash and restart checks. `LTO_DEFAULT=1` selects the demo build profile
 for the same fixture.
 
-The Ryzen 9950X QEMU fixture sampled eight PTY echoes per condition at
-1920×1080. It compares the same terminal in the regular compositor and
-in the fullscreen session. The loaded case updates 16 rows continuously
-while the top row receives PTY echo.
-
-| Virtual IOMMU | Prompt repaint, idle median | Prompt repaint, loaded median | Regular refresh timer, idle median |
-| --- | ---: | ---: | ---: |
-| AMD-Vi | 9.0 ms | 14.1 ms | 24.1 ms |
-| VT-d | 9.5 ms | 14.4 ms | 24.2 ms |
-| AMD-Vi, full LTO | 9.0 ms | 17.4 ms | 24.5 ms |
-
-These samples include QEMU capture overhead. Panel latency requires a
-physical measurement.
+When measuring PTY echo with QEMU screenshots, include capture overhead in
+the reported interval. Measuring panel latency requires a physical display.

@@ -108,7 +108,7 @@ series a common output prefix.
 | --- | --- |
 | `-egl` | Key to RFB-visible change with 160 key presses per case, then 120 animation frames per window geometry |
 | `-pixman-latency` | Same key and load sequence using software rendering |
-| `-pixman` | Live Waybar session, recovery and idle presentation count |
+| `-pixman` | Live Quickshell session, recovery and idle presentation count |
 | `-keys` | Keyboard IRQ entry to the Wayland client's callback with 512 presses per load |
 
 Use a different prefix per run to retain both the samples and their CPU
@@ -139,7 +139,7 @@ counts exclude device-internal transfers.
 ## Desktop interactivity benchmark
 
 `make -j32 benchmark-tvvt-interactive IOMMU_TEST_VENDOR=amd` starts the
-Pixman desktop with Waybar and the TVVT background after a real VT login.
+Pixman desktop with Quickshell and the TVVT background after a real VT login.
 Add `TVVT_NATIVE_RENDERER=egl` for VirGL. The
 fixture runs four cases in one session. Each case warms up for 64 key presses
 and records 300 matched color changes by default.

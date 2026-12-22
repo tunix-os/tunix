@@ -155,8 +155,8 @@ placement; do not use it to claim native cache-size behavior.
 
 `SCHED_LLC_ASSIST=1` adds assistance to default EEVDF and reports policy
 `eevdf-llc`. Setting it to zero retains `eevdf-local`; FIFO remains separately
-available. Both EEVDF variants retain identical 5-ms requests, 50-us dispatch
-protection, accounting and timer-programming behavior.
+available. Both EEVDF variants share the same renewal policy, accounting and timer programming.
+The normal request defaults to 5 ms and dispatch protection to 50 µs.
 
 A busy source inspects at most four queued nodes to find one mobile candidate,
 then reads load hints from at most two rotating peers in its LLC and one outside
@@ -228,7 +228,7 @@ Task admission defaults are specified in [task scalability](task-scalability-pla
 
 `SCHED_EXTENDED=1` adds weighted/sustained compute, shared data, sequential
 streaming, affinity churn and many-producer fan-in. Weighted tests use internal
-1:2:4:8 weights; no userspace weight API follows. Shared data uses dependent
+1:2:4:8 weights independently of the [nice interface](scheduler-interactive.md). Shared data uses dependent
 random reads; streaming reads private buffers sequentially with a checksum.
 Neither workload is a conformant external benchmark or an application forecast.
 The output marker `streaming_seq=1` distinguishes this workload from old data.

@@ -32,9 +32,9 @@ A sleeping entity forfeits positive credit. A negative-lag sleeper stays in the
 accounting set until the other members' execution brings it to eligibility;
 waking earlier retains both its debt and request. It contributes no selectable
 node while sleeping. Once released, it rejoins neutrally on wake. This prevents
-an immediate block/wake from erasing overservice. It does not provide group
-fairness against an application creating many new threads: neutral new-entity
-placement preserves existing lag, but each new thread still adds weight.
+an immediate block/wake from erasing overservice. Within one flat queue, each extra runnable thread adds weight.
+With [hierarchical workloads](scheduler-interactive.md#cpu-local-workload-fairness),
+adding threads to one workload does not increase its weight at the parent.
 
 For migration into a populated destination with total weight `W` and pre-insert
 clock `V`, placing the incoming entity at
@@ -327,8 +327,9 @@ finite test observations, not universal lag bounds.
 `eevdf-local` adapter described here; assistance is now enabled by default as
 `eevdf-llc`, described in the comparison report. `SCHED_POLICY=fifo` remains
 available for experiments. Topology placement and H2 integration are described
-below. Ordinary tasks use weight 1024 and a fixed 5-ms request; benchmark-only
-construction can set other weights. There is no userspace weight API or burst adaptation.
+below. The [interactive policy](scheduler-interactive.md) derives thread weights
+from nice values. CPU-local EEVDF uses `kern.sched.request_ns` (default
+5 ms) for normal requests and can shorten renewals after short bursts.
 
 Each per-CPU queue owns its policy and timestamp under the existing run-queue
 lock. Remote admissions catch up current service before changing membership.
@@ -387,8 +388,8 @@ work bypass fairness protection in the runtime adapter.
 This intentionally departs from instantaneous EEVDF preemption, with at most one
 configured protection interval of additional policy deferral per dispatch.
 Interrupt-disabled regions and VM descheduling remain separate latency limits;
-this is not a real-time guarantee or an SMP fairness proof. There is no userspace
-control over the interval. Tests retain the 2000-transition exact rational oracle
+this is not a real-time guarantee or an SMP fairness proof. Administrators can tune the interval with
+[`kern.sched.protect_ns`](runtime-tuning.md). Tests retain the 2000-transition exact rational oracle
 at protection zero, and add protection expiry under repeated observations,
 request caps, overshoot, sole-runner behavior, weighted service and protected
 randomized lifecycle/migration transitions.
@@ -587,8 +588,8 @@ capacity are outside this implementation.
 At most once per 100 ms they derive a decaying preferred LLC, used only as a
 placement hint. Exec resets the hint; process lifetime owns its samples. This is
 not hierarchical scheduling or a group service entitlement. Kernel-owner threads
-are excluded. The grouped EEVDF build enables the option by default. Burst observations remain
-telemetry and do not change weights or deadlines.
+are excluded. This hint defaults off independently of workload grouping.
+Short-burst renewal can affect deadlines without changing weights.
 
 ### Validation and remaining limits
 

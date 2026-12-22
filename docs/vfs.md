@@ -276,11 +276,19 @@ Command-specific ioctl allowlists and broader resource delegation remain future 
 
 ## Terminal behavior
 
-A signed userspace service owns line processing; the kernel retains VFS endpoints,
-foreground authority and PS/2/display hardware. The terminal supports ICANON,
-ECHO, ECHOE, ECHOK, ECHONL, ICRNL, OPOST/ONLCR, ISIG, NOFLSH and TOSTOP.
-VINTR, VQUIT and VSUSP request kernel-scoped signals to the foreground group.
-VERASE, VKILL, VEOF and optional VEOL select canonical editing/boundaries.
+`terminal-srv` owns line processing for both physical terminals and PTYs.
+The kernel enforces descriptor access, controlling-terminal ownership and
+foreground authority.
+
+| Setting | Effect |
+| --- | --- |
+| `ICRNL`, `IGNCR`, `INLCR`, `ISTRIP` | Translate or discard input bytes before line editing. |
+| `ICANON`, `VERASE`, `VKILL`, `VEOF`, `VEOL` | Edit lines and delimit canonical records. |
+| `IEXTEN`, `VLNEXT` | Quote the next input character. |
+| `ECHO`, `ECHOE`, `ECHOK`, `ECHONL`, `ECHOCTL` | Control echo, including editing and control characters. |
+| `ISIG`, `VINTR`, `VQUIT`, `VSUSP`, `NOFLSH` | Request foreground signals and control flushing. |
+| `TOSTOP` | Apply [job control](job-control.md) to background writes. |
+| `OPOST`, `ONLCR` | Control output newline conversion. |
 
 Canonical reads wait for a completed line or EOF boundary and return at most
 one such record, retaining the unread suffix for small buffers. EOF is a queue
@@ -289,9 +297,8 @@ spaces with tracked erase width; raw input still contains the tab byte.
 
 Noncanonical input supports VMIN=1/VTIME=0 (wait for at least one byte) and
 VMIN=0/VTIME=0 (return available bytes immediately, or zero). O_NONBLOCK returns
-EAGAIN when no queued input is available, including in VMIN=0 mode. Unsupported
-termios flags, timers, baud controls and VMIN values fail with EINVAL rather
-than pretending to work. Keyboard control NUL is preserved in noncanonical reads.
+EAGAIN when no queued input is available, including in VMIN=0 mode. The service accepts a defined set of baud rates as metadata only. Unsupported
+flags, speeds, timers and VMIN values fail with EINVAL. Keyboard control NUL is preserved in noncanonical reads.
 
 isatty, tcgetattr, tcsetattr and tcflush use terminal ioctls. Output is synchronous,
 so TCSADRAIN has no asynchronous transmit queue to wait for. TCSAFLUSH also
@@ -320,7 +327,7 @@ reads remain unsupported.
 The driver performs bounded controller/keyboard command polling, disables
 controller translation, selects scan-code set 2, and configures IRQ1 using ACPI
 interrupt overrides. Unsupported/missing hardware or initialization failure
-leaves input unavailable without an unbounded boot wait. The unused auxiliary
+leaves PS/2 unavailable without blocking USB input. The unused auxiliary
 port is disabled; a future mouse driver must coordinate shared controller access.
 
 The hard handler drains available bytes into a preallocated 256-byte queue and
