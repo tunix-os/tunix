@@ -410,7 +410,8 @@ static int network_resolver_live() {
     const auto child = fork();
     check(child >= 0, "DNS confined child");
     if (!child) {
-        check(!tunix_cap_enter(), "DNS capability entry");
+        check(!tunix_cap_enter() && !tunix_confine(TU_ALLOW_RESOLVE), "DNS capability entry");
+        check(socket(AF_INET, SOCK_DGRAM, 0) < 0 && errno == EPERM, "DNS-only ceiling");
         q.flags = 0;
         const int request = tunix_resolve_start(&q);
         check(request >= 0, "DNS confined selected-context lookup");
@@ -422,6 +423,8 @@ static int network_resolver_live() {
         hints.ai_flags |= AI_ADDRCONFIG;
         check(!getaddrinfo("native.example", "80", &hints, &list), "DNS libc confined lookup");
         freeaddrinfo(list);
+        check(!tunix_confine(0) && tunix_resolve_start(&q) < 0 && errno == EPERM,
+              "drop remaining DNS access");
         _exit(0);
     }
     int status;

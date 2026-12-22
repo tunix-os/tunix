@@ -223,7 +223,8 @@ bool copy_address(const Address& address, uintptr_t to, uint32_t capacity) {
 
 long find_peer(const Address& address, Peer& peer) {
     auto& process = caller();
-    if (user::capability_mode(process))
+    if (user::capability_mode(process) ||
+        !user::confinement::allows(process, TU_ALLOW_PATHS | TU_ALLOW_LOCAL_NAMES))
         return -TU_EPERM;
     auto authority = user::credentials(process);
     vfs::Path path;
@@ -245,7 +246,8 @@ long find_peer(const Address& address, Peer& peer) {
 
 long bind(Socket& socket, const Address& address) {
     auto& process = caller();
-    if (user::capability_mode(process))
+    if (user::capability_mode(process) ||
+        !user::confinement::allows(process, TU_ALLOW_PATHS | TU_ALLOW_LOCAL_NAMES))
         return -TU_EPERM;
     {
         LockedIrq guard(socket.lock);

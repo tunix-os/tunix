@@ -19,6 +19,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 #include <tunix/jit.h>
+#include <tunix/confinement.h>
 #include <sys/prctl.h>
 #include "vm_layout.hpp"
 
@@ -60,6 +61,18 @@ bool equal(const char* a, const char* b) {
 
 extern "C" int main(int argc, char** argv, char** envp) {
 #if TUNIX_SELF_TESTS
+    if (argc == 2 && equal(argv[1], "--jit-ceiling")) {
+        if (tunix_confine(TU_ALLOW_JIT))
+            return 100 + errno;
+        if (tunix_jit_available() != 1)
+            return 1;
+        auto* draft = tunix_jit_allocate(4096);
+        if (draft == MAP_FAILED)
+            return 150 + errno;
+        if (tunix_confine(0) || tunix_jit_available())
+            return 2;
+        return tunix_jit_publish(draft, 4096) < 0 && errno == EACCES ? 0 : 3;
+    }
     if (argc == 2 && equal(argv[1], "--vm-layout")) {
         auto* heap = malloc(8192);
         auto* area = mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);

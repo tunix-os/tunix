@@ -26,6 +26,7 @@
 #include <tunix/network_direct.hpp>
 #include <tunix/service.h>
 #include <tunix/capability.h>
+#include <tunix/confinement.h>
 #include <netinet/in.h>
 #include <sys/uio.h>
 #include <sys/time.h>

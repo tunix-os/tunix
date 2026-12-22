@@ -21,7 +21,8 @@ long resolve(tunix_clock_target& identity, Target& result, bool check_permission
         return -TU_EINVAL;
     if (!identity.pid)
         identity.pid = caller.pid;
-    if (check_permission && identity.pid != caller.pid && capability_mode(caller))
+    if (check_permission && identity.pid != caller.pid &&
+        (capability_mode(caller) || confinement::active(caller)))
         return -TU_EPERM;
     auto* p = lookup(identity.pid);
     if (!p)

@@ -4,6 +4,7 @@
 #include <tunix.h>
 #include <sys/random.h>
 #include <spawn.h>
+#include <tunix/confinement.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -254,7 +255,8 @@ extern "C" void libc_random_spawn_tests() {
         char descriptor[16];
         snprintf(descriptor, sizeof(descriptor), "%d", executable);
         char* command[] = {program, mode, descriptor, nullptr};
-        check(!tunix_cap_enter(), "enter capability mode before descriptor exec");
+        check(!tunix_cap_enter() && !tunix_confine(TU_ALLOW_EXEC),
+              "enter capability mode before descriptor exec");
         fexecve(executable, command, env);
         check(false, "execute static image by descriptor in capability mode");
     }

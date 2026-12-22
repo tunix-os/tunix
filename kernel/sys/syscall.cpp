@@ -167,7 +167,13 @@ long dispatch(x86::InterruptFrame& frame) {
     auto& task = *current_task();
     auto& p = *task.process;
     const auto a = frame.rdi, b = frame.rsi, c = frame.rdx, d = frame.r10, e = frame.r8;
+    if (__builtin_expect(confinement::active(p), false) && !confinement::admit(p, frame))
+        return -TU_EPERM;
     switch (frame.rax) {
+    case TU_CONFINEMENT:
+        if (a > UINT32_MAX || c || d || e || frame.r9)
+            return -TU_EINVAL;
+        return confinement::control(unsigned(a), b);
     case TU_UNAME: {
         if (b || c || d || e || frame.r9) return -TU_EINVAL;
         // This is the kernel's own bootstrap identity, independent of libc or

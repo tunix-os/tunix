@@ -810,7 +810,8 @@ long set_cpu_limit(Process& process, tunix_rlimit limit, bool inherited) {
     {
         LockedIrq authority(process.authority_lock);
         previous = process.resource_limits.cpu;
-        if (!inherited && limit.maximum > previous.maximum && process.credentials.user.effective)
+        if (!inherited && limit.maximum > previous.maximum &&
+            (process.credentials.user.effective || confinement::active(process)))
             return -TU_EPERM;
     }
     if (!inherited && limit.current == previous.current && limit.maximum == previous.maximum)
@@ -822,7 +823,8 @@ long set_cpu_limit(Process& process, tunix_rlimit limit, bool inherited) {
         {
             LockedIrq membership(cpu_lock);
             LockedIrq authority(process.authority_lock);
-            if (!inherited && limit.maximum > previous.maximum && process.credentials.user.effective)
+            if (!inherited && limit.maximum > previous.maximum &&
+                (process.credentials.user.effective || confinement::active(process)))
                 return -TU_EPERM;
             process.resource_limits.cpu = limit;
             retired = detach_cpu_limit(process);
@@ -851,7 +853,8 @@ long set_cpu_limit(Process& process, tunix_rlimit limit, bool inherited) {
         LockedIrq authority(process.authority_lock);
         source->preparing = false;
         // Preparation may sleep. Check authority again at publication.
-        if (!inherited && limit.maximum > previous.maximum && process.credentials.user.effective) {
+        if (!inherited && limit.maximum > previous.maximum &&
+            (process.credentials.user.effective || confinement::active(process))) {
             refused = true;
             park_empty(*source);
         } else {

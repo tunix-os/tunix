@@ -4,7 +4,8 @@ A capability profile lets an administrator give a particular executable a scoped
 operation when a particular UID launches it. Ordinary exec uses the normal UID,
 descriptor and namespace rules. Profiles apply to disk programs, including
 runit daemons and locally built binaries. Kernel-signed Tunix services retain
-their existing launch and hardware policies.
+their existing launch and hardware policies. To reduce a worker's authority,
+see [process confinement](confinement.md).
 
 ## Local enrollment
 

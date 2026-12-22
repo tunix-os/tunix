@@ -1,4 +1,5 @@
 #include <sys/socket.h>
+#include <tunix/confinement.h>
 #include <tunix/capability.h>
 #if TUNIX_SELF_TESTS
 namespace {
@@ -109,6 +110,22 @@ extern "C" void ipc_rights_tests() {
     check(send_rights(pair[0], &source, 1) == 4, "cross-process send");
     int status;
     check(waitpid(child, &status, 0) == child && status == 0, "receiver completion");
+
+    // Already queued records keep their data. A receiver that has declined
+    // descriptors sees truncation and never gets an installed slot.
+    check(send_rights(pair[0], &source, 1) == 4, "offer before confinement");
+    const pid_t narrowed = fork();
+    check(narrowed >= 0, "narrow receiver fork");
+    if (!narrowed) {
+        check(!tunix_confine(0), "disable descriptor passing");
+        Receive truncated;
+        check(recvmsg(pair[1], &truncated.message, 0) == 4 &&
+                  (truncated.message.msg_flags & MSG_CTRUNC) && !truncated.descriptors(descriptors),
+              "declined SCM_RIGHTS");
+        check(send_rights(pair[0], &source, 1) < 0 && errno == EPERM, "declined descriptor send");
+        _exit(0);
+    }
+    check(waitpid(narrowed, &status, 0) == narrowed && status == 0, "narrow receiver completion");
 
     check(send_rights(pair[0], pair, 1) == -1 && errno == ENOTSUP, "reject endpoint cycle");
     int channel[2];

@@ -752,7 +752,8 @@ long terminal_acquire(TerminalAuthority& terminal, bool explicit_request) {
     auto& process = *task->process;
     // A controlled service never acquires session authority from an inherited
     // descriptor or ordinary diagnostics open. Interactive fork children have no role.
-    if (capability_mode(process) || active_service_role(process) != service_image::Role::none)
+    if (capability_mode(process) || confinement::active(process) ||
+        active_service_role(process) != service_image::Role::none)
         return explicit_request ? -TU_EPERM : 0;
     LockedIrq guard(relationships);
     auto& session = *process.group_owner->session;

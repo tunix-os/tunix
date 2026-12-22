@@ -371,6 +371,7 @@ Process* prepare_process(Process* parent, uint64_t flags, task_resource::Error* 
             p->fair_nice = parent->fair_nice;
             p->default_latency = parent->default_latency;
             p->capability_mode = parent->capability_mode;
+            p->ceiling = parent->ceiling;
             p->no_new_privileges = parent->no_new_privileges;
             p->secure_exec = parent->secure_exec;
             p->capabilities = parent->capabilities;
@@ -1659,6 +1660,45 @@ long require_context_owner(Process& process) {
     return finish_sibling_retirement(caller) ? 0 : -TU_EINTR;
 }
 
+long confinement::control(unsigned operation, uintptr_t value) {
+    auto& p = *current_task()->process;
+    if (operation == TU_CONFINEMENT_GET) {
+        tunix_confinement out{};
+        out.version = TU_CONFINEMENT_VERSION;
+        out.size = sizeof(out);
+        {
+            LockedIrq guard(p.authority_lock);
+            out.allowed = p.ceiling & TU_ALLOW_ALL;
+            out.active = active(p);
+            out.capability = p.capability_mode;
+        }
+        return copy_to(*p.space, value, &out, sizeof(out)) ? 0 : -TU_EFAULT;
+    }
+    if (operation != TU_CONFINEMENT_LIMIT || (value & ~TU_ALLOW_ALL))
+        return -TU_EINVAL;
+
+    ImageGuard image(p);
+    if (!image)
+        return -TU_EINTR;
+    if (!allows(p, value) || service_role(p) != service_image::Role::none ||
+        p.space->cap_generation || p.space->remote_session || p.account_launch || p.device_claims ||
+        p.intel_display_claim || p.seat_offer)
+        return -TU_EPERM;
+    if (auto error = require_context_owner(p))
+        return error;
+    // No sibling may have already passed the dispatcher with the old ceiling.
+    // Reject cross-process aliases too, even if that process is also confined.
+    if (__atomic_load_n(&p.space->process_owners, __ATOMIC_ACQUIRE) != 1 ||
+        __atomic_load_n(&p.files->process_owners, __ATOMIC_ACQUIRE) != 1)
+        return -TU_EBUSY;
+    restrict_code(*p.space, value & TU_ALLOW_JIT);
+    LockedIrq guard(p.authority_lock);
+    p.no_new_privileges = true;
+    p.capabilities = 0;
+    __atomic_store_n(&p.ceiling, value, __ATOMIC_RELEASE);
+    return 0;
+}
+
 // Preparation owns the new context; the image gate excludes clone/exec and
 // the actual task count includes off-stack retirement and libc helper threads.
 long enter_fs_context(FsContext& replacement) {
@@ -2167,7 +2207,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     auto* launch = attempt.launch;
     if (account && !launch)
         return -TU_EPERM;
-    const bool confined = capability_mode(p);
+    const bool confined = capability_mode(p) || !confinement::allows(p, TU_ALLOW_PATHS);
     if (confined && !from_fd)
         return -TU_EPERM;
     // The root account writer cannot shed its role while retaining its DAC identity.
@@ -2267,6 +2307,7 @@ long execute_image(x86::InterruptFrame& frame, uintptr_t path, uintptr_t argv, u
     if (!space)
         return load_error;
     space->thp_disabled = unsigned(thp_control(*p.space, false));
+    space->restricted_code = confinement::active(p);
     // Save the invocation name before reusing the path buffer. Only a
     // reachable VFS path in this namespace can establish an ELF origin.
     char observed_name[sizeof(p.observed_name)]{};
@@ -2499,7 +2540,7 @@ bool service_display_resize(Process& p, service_instance::Charge& charge, uint64
 
 bool may_administer_machine(Process& p) {
     LockedIrq guard(p.authority_lock);
-    if (p.capability_mode || p.credentials.user.effective != 0)
+    if (p.capability_mode || confinement::active(p) || p.credentials.user.effective != 0)
         return false;
     const auto role = service_role(p);
     return !__atomic_load_n(&p.dying, __ATOMIC_ACQUIRE) &&
@@ -2794,6 +2835,8 @@ long service_control(uint64_t operation, uint64_t target, uintptr_t output, uint
         ImageGuard child_image(recipient);
         if (!child_image)
             return -TU_EAGAIN;
+        if (confinement::active(recipient))
+            return -TU_EPERM;
         if (__atomic_load_n(&recipient.dying, __ATOMIC_ACQUIRE) ||
             __atomic_load_n(&recipient.files->process_owners, __ATOMIC_ACQUIRE) != 1 ||
             __atomic_load_n(&recipient.space->process_owners, __ATOMIC_ACQUIRE) != 1)

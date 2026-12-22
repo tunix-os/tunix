@@ -1,7 +1,14 @@
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <tunix/capability.h>
+#include <tunix/confinement.h>
+#include <tunix/jit.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/resource.h>
 #include <tunix/credential_limits.h>
 #if TUNIX_SELF_TESTS
 namespace {
@@ -15,10 +22,90 @@ void check(bool ok, const char* message) {
 }
 
 void collect(pid_t child, int expected = 0) {
-    int status;
-    check(child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) &&
-              WEXITSTATUS(status) == expected,
-          "child completion");
+    int status = 0;
+    if (child <= 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status) ||
+        WEXITSTATUS(status) != expected) {
+        fprintf(stderr, "credentials: child %d status=%x expected=%d\n", child, status, expected);
+        check(false, "child completion");
+    }
+}
+
+void* check_thread_ceiling(void*) {
+    tunix_confinement state{};
+    check(!tunix_confinement_get(&state) && state.active && state.allowed == TU_ALLOW_CHILDREN,
+          "thread shares ceiling");
+    check(tunix_confine(0) < 0 && errno == EBUSY, "sibling prevents live policy replacement");
+    return nullptr;
+}
+
+void confinement_tests() {
+    const pid_t child = fork();
+    check(child >= 0, "application ceiling fork");
+    if (!child) {
+        const int directory = open("/dev", O_DIRECTORY | O_RDONLY);
+        // A fork of init retains its restricted code policy. Exercise JIT
+        // publication in a fresh, ordinary dynamic image below.
+        void* page =
+            mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        check(page != MAP_FAILED && directory >= 0, "policy fixtures");
+        check(tunix_confine(UINT64_MAX) < 0 && errno == EINVAL, "reject unknown permissions");
+        check(!tunix_confine(TU_ALLOW_ALL) && prctl(PR_GET_NO_NEW_PRIVS) == 1 &&
+                  !tunix_jit_available(),
+              "no new privileges even with all client bits");
+        check(setuid(1) == -1 && errno == EPERM, "root cannot change credentials");
+        check(!tunix_confine(TU_ALLOW_CHILDREN), "retain only children");
+        check(tunix_confine(TU_ALLOW_ALL) == -1 && errno == EPERM, "monotone policy");
+        check(mprotect(page, 4096, PROT_READ | PROT_EXEC) == -1 && errno == EACCES,
+              "regular mapping cannot substitute for a draft");
+        check(open("/dev/null", O_RDONLY) == -1 && errno == EPERM &&
+                  openat(directory, "../bin/child", O_RDONLY) == -1 && errno == EPERM,
+              "no ambient lookup");
+        const int delegated = openat(directory, "null", O_WRONLY);
+        check(delegated >= 0 && write(delegated, "x", 1) == 1 && !close(delegated),
+              "explicit directory lookup");
+        check(socket(AF_INET, SOCK_STREAM, 0) < 0 && errno == EPERM &&
+                  shm_open("/confined-test", O_RDWR | O_CREAT, 0600) < 0 && errno == EPERM,
+              "no network or ambient IPC");
+        check(kill(getppid(), 0) == -1 && errno == EPERM && !kill(getpid(), 0),
+              "cannot signal parent");
+        rlimit limit{32, 32};
+        check(!setrlimit(RLIMIT_NOFILE, &limit), "reduce descriptor budget");
+        limit.rlim_max++;
+        check(setrlimit(RLIMIT_NOFILE, &limit) < 0 && errno == EPERM, "cannot raise hard limit");
+        pthread_t t;
+        check(!pthread_create(&t, nullptr, check_thread_ceiling, nullptr) &&
+                  !pthread_join(t, nullptr),
+              "thread works with ceiling");
+        const auto nested = fork();
+        check(nested >= 0, "retained children permission");
+        if (!nested) {
+            tunix_confinement state{};
+            check(!tunix_confinement_get(&state) && state.active &&
+                      state.allowed == TU_ALLOW_CHILDREN && !state.capability,
+                  "child inherits independent ceiling");
+            check(!tunix_confine(0) && fork() == -1 && errno == EPERM,
+                  "child drops remaining permission");
+            check(execve("/bin/child", nullptr, nullptr) < 0 && errno == EPERM,
+                  "exec denied independently");
+            _exit(0);
+        }
+        collect(nested);
+        _exit(0);
+    }
+    collect(child);
+    puts("userspace: ceiling inheritance and descriptor-relative lookup passed");
+    auto jit = fork();
+    check(jit >= 0, "JIT ceiling fork");
+    if (!jit) {
+        char image[] = "/bin/child", option[] = "--jit-ceiling";
+        char* args[]{image, option, nullptr};
+        execve(image, args, nullptr);
+        _exit(91);
+    }
+    collect(jit);
+    tunix_confinement state{};
+    check(!tunix_confinement_get(&state) && !state.active && state.allowed == TU_ALLOW_ALL,
+          "ceiling local to child");
 }
 
 void* change_identity(void*) {
@@ -35,6 +122,7 @@ void* read_identity(void*) {
 
 extern "C" void credential_tests() {
     check(!getuid() && !geteuid() && !getgid() && !getegid(), "bootstrap root identity");
+    confinement_tests();
     auto child = fork();
     check(child >= 0, "credential fork");
     if (!child) {

@@ -63,6 +63,7 @@ static_assert(sizeof(utsname) == sizeof(tunix_utsname));
 #include <tunix/pty.h>
 #include <tunix/tls.h>
 #include <tunix/capability.h>
+#include <tunix/confinement.h>
 #include <tunix/ipc.h>
 #include <tunix/service.h>
 #include <tunix/stream_service.h>
@@ -444,6 +445,21 @@ int getgroups(int size, gid_t* groups) {
 
 int setgroups(size_t size, const gid_t* groups) {
     return call(TU_SETGROUPS, size, pointer(groups));
+}
+
+int tunix_confinement_get(tunix_confinement* output) {
+    return call(TU_CONFINEMENT, TU_CONFINEMENT_GET, pointer(output));
+}
+
+extern "C" long __tunix_thread_confine(uint64_t);
+
+int tunix_confine(uint64_t allowed) {
+    const auto result = __tunix_thread_confine(allowed);
+    if (result < 0) {
+        errno = int(-result);
+        return -1;
+    }
+    return int(result);
 }
 
 int tunix_cap_enter() {

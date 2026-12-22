@@ -2098,6 +2098,10 @@ ReceivedControl::ReceivedControl(size_t bytes, const tunix_ucred* source,
                             ? (bytes - offset - sizeof(tunix_cmsghdr)) / sizeof(int)
                             : 0;
     wanted = room < offered ? unsigned(room) : offered;
+    // Keep the ordinary truncated-control contract. The record is consumed
+    // once (except for peek) and no rejected descriptor gets a table slot.
+    if (wanted && !user::confinement::allows(*user::current_task()->process, TU_ALLOW_RECEIVE_FDS))
+        wanted = 0;
 }
 
 bool ReceivedControl::copy(user::Space& space, tunix_msghdr& header, const int* fds,
@@ -2116,6 +2120,8 @@ long collect_socket_rights(user::Process& process, uintptr_t address, size_t byt
                            SocketRights*& result) {
     if (!bytes)
         return 0;
+    if (!user::confinement::allows(process, TU_ALLOW_SEND_FDS))
+        return -TU_EPERM;
     struct Snapshot {
         uint8_t local[128];
         uint8_t* data = local;

@@ -170,7 +170,8 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
     }
 
     auto* mounts = process.filesystem->mounts;
-    const bool capability = capability_mode(process);
+    const bool capability =
+        capability_mode(process) || !confinement::allows(process, TU_ALLOW_PATHS);
     const auto mask = creation_mask(process);
     bool secure;
     {
@@ -551,7 +552,7 @@ long file_syscall(int operation, uint64_t a, uint64_t b, uint64_t c, uint64_t d,
                                 operation == TU_STAT || operation == TU_STATFS || operation == TU_FSTATAT ||
                                 operation == TU_GETCWD || operation == TU_CHDIR ||
                                 operation == TU_FCHDIR;
-    const bool confined = path_operation && capability_mode(process);
+    const bool confined = path_operation && capability;
     if (confined && (operation == TU_GETCWD || operation == TU_CHDIR || operation == TU_FCHDIR))
         return -TU_EPERM;
     if (access_check || operation == TU_OPEN || operation == TU_OPENAT || operation == TU_STAT ||

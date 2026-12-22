@@ -10,6 +10,7 @@ extern "C" auto static_ifunc_resolve() -> int (*)() {
 extern "C" int static_ifunc_probe() __attribute__((ifunc("static_ifunc_resolve")));
 #include <tunix.h>
 #include <pthread.h>
+#include <tunix/confinement.h>
 #include <poll.h>
 #include <tunix/terminal_direct.h>
 
@@ -217,6 +218,10 @@ static void* static_pie_thread(void*) {
 extern "C" int main([[maybe_unused]] int argc, [[maybe_unused]] char** argv, char**) {
 #if TUNIX_SELF_TESTS
     if (argc == 3 && equal(argv[1], "descriptor-exec")) {
+        tunix_confinement policy{};
+        if (tunix_confinement_get(&policy) || !policy.active || policy.allowed != TU_ALLOW_EXEC ||
+            !policy.capability)
+            return 111;
         const int executable = int(strtol(argv[2], nullptr, 10));
         if (fcntl(executable, F_GETFD) != -1 || errno != EBADF)
             return 109;

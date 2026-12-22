@@ -1,6 +1,7 @@
 #pragma once
 #include "seat_offer.hpp"
 #include <tunix/scheduling.h>
+#include <tunix/confinement.h>
 #include <tunix/login.h>
 #include <tunix/account_exec.h>
 #include "internal.hpp"
@@ -298,10 +299,26 @@ struct Process {
     security::Credentials credentials;
     tunix_login_identity login{}; // authority_lock; inherited, never changed by exec/setuid.
     bool no_new_privileges = false, secure_exec = false;
+    /// UINT64_MAX means no application ceiling. Entry requires exclusive
+    /// process state. An active mask is immutable to sibling threads.
+    uint64_t ceiling = UINT64_MAX;
     bool capability_mode = false; // Irreversible, inherited by every child.
     uint64_t capabilities = 0;    // Explicit device authority, independent of UID.
     thread::WaitQueue events;
 };
+
+namespace confinement {
+inline bool active(const Process& process) {
+    return __atomic_load_n(&process.ceiling, __ATOMIC_ACQUIRE) != UINT64_MAX;
+}
+
+inline bool allows(const Process& process, uint64_t operations) {
+    return !(operations & ~__atomic_load_n(&process.ceiling, __ATOMIC_ACQUIRE));
+}
+
+bool admit(const Process&, const x86::InterruptFrame&);
+long control(unsigned operation, uintptr_t value);
+}
 
 // Threads share cwd, while fork takes an independent owning snapshot.
 inline vfs::Path current_directory(Process& process) {

@@ -521,7 +521,8 @@ long resource_syscall(int operation, uint64_t resource, uintptr_t address) {
         } else if (operation == TU_SETRLIMIT) {
             if (value.current > value.maximum)
                 return -TU_EINVAL;
-            if (value.maximum > limit->maximum && p.credentials.user.effective != 0)
+            if (value.maximum > limit->maximum &&
+                (p.credentials.user.effective != 0 || confinement::active(p)))
                 return -TU_EPERM;
             if (resource == TU_RLIMIT_NOFILE || resource == TU_RLIMIT_MEMLOCK ||
                 resource == TU_RLIMIT_FSIZE) {

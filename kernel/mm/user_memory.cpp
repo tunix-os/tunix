@@ -2738,6 +2738,7 @@ static Space* fork_space_attempt(Space& parent, uintptr_t inherited_shadow, Shar
         smp::shootdown(nullptr, 0, true, &parent.active_cpus);
         child->layout = parent.layout;
         child->image_code_only = parent.image_code_only;
+        child->restricted_code = parent.restricted_code;
         child->jit_disabled = parent.jit_disabled;
         child->checked_copy = parent.checked_copy;
         child->clock_page = parent.clock_page;
@@ -3205,7 +3206,7 @@ bool map_image(Space& space, uintptr_t address, size_t bytes, unsigned permissio
         return false;
     auto& backing = *region->backing;
     backing.image = image;
-    if (space.image_code_only)
+    if (space.admitted_code_only())
         backing.image_allowed = permissions;
     backing.page_cache = image.page_cache();
     backing.image_offset = file_offset;
@@ -3385,7 +3386,7 @@ long map_library(Space& space, const vfs::Image& image) {
         regions[count++] = r;
         if (segment) {
             r->backing->image = image;
-            if (space.image_code_only)
+            if (space.admitted_code_only())
                 r->backing->image_allowed = r->permissions;
             r->backing->page_cache = page_cache;
             r->backing->image_offset = segment->file_bytes ? segment->offset : 0;
@@ -4463,7 +4464,7 @@ static long map_file_attempt(Space& space, uintptr_t hint, size_t bytes, unsigne
 long map_file(Space& space, uintptr_t hint, size_t bytes, unsigned permissions, vfs::File& file,
               file_pages::Source& source, uint64_t offset, bool shared, unsigned allowed,
               unsigned mode) {
-    if (space.image_code_only && (permissions & execute))
+    if (space.admitted_code_only() && (permissions & execute))
         return -TU_EACCES;
     FutureMapping publication(space);
     for (;;) {
@@ -4823,7 +4824,7 @@ static long map_shared_attempt(Space& space, uintptr_t hint, size_t bytes, unsig
 long map_shared(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                 SharedObject& object, size_t offset, unsigned allowed,
                 const SharedAttachment* attachment, bool beyond_eof, unsigned mode, bool private_copy) {
-    if (space.image_code_only && (permissions & execute))
+    if (space.admitted_code_only() && (permissions & execute))
         return -TU_EACCES;
     for (;;) {
         FutureMapping publication(space);
@@ -4948,6 +4949,13 @@ bool grow_main_stack(Space& space, uintptr_t address, uint64_t limit) {
     return true;
 }
 
+void restrict_code(Space& space, bool keep_jit) {
+    Guard guard(space);
+    space.restricted_code = true;
+    if (!keep_jit)
+        space.jit_disabled = true;
+}
+
 static bool may_compile(const Space& space, uint32_t uid) {
     if (space.jit_disabled || __atomic_load_n(&space.process_owners, __ATOMIC_ACQUIRE) != 1)
         return false;
@@ -4958,7 +4966,7 @@ static bool may_compile(const Space& space, uint32_t uid) {
 
 static long map_private(Space& space, uintptr_t hint, size_t bytes, unsigned permissions,
                         bool draft, uint32_t uid, Arena arena, unsigned mode = 0) {
-    if (space.image_code_only && (permissions & execute))
+    if (space.admitted_code_only() && (permissions & execute))
         return -TU_EACCES;
     if (!bytes || bytes > top - bottom - 4095 || !permissions_valid(permissions))
         return -TU_EINVAL;
@@ -5335,6 +5343,13 @@ long protect_checked(Space& space, uintptr_t address, size_t bytes, unsigned per
         if (region->kind != RegionKind::ordinary)
             return -TU_EPERM;
         else if (region->code != CodeState::none)
+            return -TU_EACCES;
+        // Images mapped before a ceiling may have allowed both transitions.
+        // Neither data -> code nor code -> writable survives entry. New
+        // ELF segments retain their original maximum permissions as well.
+        else if (space.restricted_code &&
+                 (((permissions & execute) && !(region->permissions & execute)) ||
+                  ((permissions & write) && (region->permissions & execute))))
             return -TU_EACCES;
         else if (space.image_code_only && (permissions & execute) && !region->backing->image.size())
             return -TU_EACCES;

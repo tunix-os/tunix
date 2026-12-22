@@ -1,0 +1,58 @@
+#pragma once
+#include <stdint.h>
+
+/** @file
+ * Voluntary, process-wide reductions in authority. An allowed bit only
+ * retains an existing route. It cannot create credentials or FD rights.
+ * Descriptor operations continue under the rights of the delegated object.
+ * @see [Process confinement](confinement.md)
+ */
+enum { TU_CONFINEMENT = 595, TU_CONFINEMENT_VERSION = 1 };
+
+enum tunix_confinement_operation {
+    TU_CONFINEMENT_GET = 0,
+    TU_CONFINEMENT_LIMIT = 1,
+};
+
+#define TU_ALLOW_PATHS (UINT64_C(1) << 0) /**< Ambient paths in the current mount view. */
+#define TU_ALLOW_LOCAL_NAMES                                                                       \
+    (UINT64_C(1) << 1)                        /**< Unix pathname bind/connect, also needs paths. */
+#define TU_ALLOW_NAMED_IPC (UINT64_C(1) << 2) /**< POSIX named and System V IPC. */
+#define TU_ALLOW_NETWORK (UINT64_C(1) << 3)   /**< Create sockets on the inherited network. */
+#define TU_ALLOW_RESOLVE (UINT64_C(1) << 4)   /**< Submit DNS requests on that context. */
+#define TU_ALLOW_SERVICES (UINT64_C(1) << 5)  /**< Private service scopes and discovery. */
+#define TU_ALLOW_RENDER (UINT64_C(1) << 6)    /**< Acquire a render client connection. */
+#define TU_ALLOW_CHILDREN (UINT64_C(1) << 7)  /**< Create child processes. Threads stay local. */
+#define TU_ALLOW_EXEC (UINT64_C(1) << 8)      /**< Replace an image without credential gains. */
+#define TU_ALLOW_JIT (UINT64_C(1) << 9)       /**< Preserve existing one-way JIT eligibility. */
+#define TU_ALLOW_SEND_FDS (UINT64_C(1) << 10) /**< Send ancillary descriptors. */
+#define TU_ALLOW_RECEIVE_FDS (UINT64_C(1) << 11) /**< Install ancillary descriptors. */
+#define TU_ALLOW_ALL ((UINT64_C(1) << 12) - 1)
+
+struct tunix_confinement {
+    uint32_t version, size;
+    uint64_t allowed;    /**< Retained operations. Additional policy checks still apply. */
+    uint32_t active;     /**< A ceiling applies, including when all optional bits remain. */
+    uint32_t capability; /**< The separate legacy capability mode is active. */
+    uint64_t domain;     /**< Process isolation domain, zero outside a private domain. */
+};
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** Snapshot the current process ceiling. The kernel supplies all fields.
+ * Returns zero or -1 with errno. */
+int tunix_confinement_get(struct tunix_confinement*);
+
+/** Irreversible across fork and exec. Even TU_ALLOW_ALL forces no new
+ * privileges and drops machine, account, driver and supervisor authority.
+ * Call before starting threads with an exclusively owned VM and file table.
+ * Existing object references and completed code publications remain live.
+ * Returns -1 with EINVAL for unknown bits, EBUSY for shared state or
+ * EPERM for amplification or incompatible roles. */
+int tunix_confine(uint64_t allowed);
+
+#ifdef __cplusplus
+}
+#endif

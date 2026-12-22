@@ -8,6 +8,7 @@ guarantees.
 
 - @subpage md_docs_2process-lifecycle "Process creation, signals and observation"
 - @subpage md_docs_2spawn "Process spawning"
+- @subpage md_docs_2confinement "Process confinement"
 - @subpage md_docs_2process-observation "Process observation and accounting"
 - @subpage md_docs_2process-limits "Process limits, usage and timers"
 - @subpage md_docs_2task-scalability-plan "Dynamic task and process scalability"

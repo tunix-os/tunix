@@ -6,6 +6,7 @@
 #include <tunix/sync.h>
 #include <tunix/stack.h>
 #include <tunix/vm.h>
+#include <tunix/confinement.h>
 #include <tunix/mount_namespace.h>
 #include <tunix/service.h>
 #include <tunix/affinity.h>
@@ -1323,8 +1324,9 @@ extern "C" void tunix_thread_runtime_stats(tunix_runtime_stats* out) {
 
 
 // The helper is a real kernel task, so it must retire before a process-wide
-// filesystem or network context switch. Application threads are never stopped/recreated here.
-static long context_enter(int descriptor, bool network) {
+// context switch or ceiling reduction. Application threads are never stopped here.
+static long context_enter(long operation, uintptr_t a, uintptr_t b, uintptr_t c = 0,
+                          uintptr_t d = 0) {
     sigset_t blocked, previous;
     sigfillset(&blocked);
     raw(TU_SIGPROCMASK, SIG_SETMASK, uintptr_t(&blocked), uintptr_t(&previous), sizeof(sigset_t));
@@ -1354,16 +1356,23 @@ static long context_enter(int descriptor, bool network) {
     }
     // The kernel can distinguish a live raw clone from an unlinked task
     // completing its final futex wake. Only the former is a real EBUSY.
-    const long result = network
-                            ? raw(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, 4, 0, descriptor)
-                            : raw(TU_NAMESPACE, TU_NS_ENTER, descriptor);
+    const long result = raw(operation, a, b, c, d);
     transactions.unlock();
     raw(TU_SIGPROCMASK, SIG_SETMASK, uintptr_t(&previous), 0, sizeof(sigset_t));
     return result;
 }
 
-extern "C" long __tunix_thread_namespace_enter(int fd) { return context_enter(fd, false); }
-extern "C" long __tunix_thread_network_enter(int fd) { return context_enter(fd, true); }
+extern "C" long __tunix_thread_namespace_enter(int fd) {
+    return context_enter(TU_NAMESPACE, TU_NS_ENTER, fd);
+}
+
+extern "C" long __tunix_thread_network_enter(int fd) {
+    return context_enter(TU_SERVICE_CONTROL, TU_SERVICE_NETWORK_SOCKET, 4, 0, fd);
+}
+
+extern "C" long __tunix_thread_confine(uint64_t allowed) {
+    return context_enter(TU_CONFINEMENT, TU_CONFINEMENT_LIMIT, allowed);
+}
 
 int tunix::thread::create_helper(void* (*start)(void*), void* argument) {
     pthread_t ignored;

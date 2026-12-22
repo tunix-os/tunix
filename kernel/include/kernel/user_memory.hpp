@@ -45,6 +45,12 @@ struct Space {
     cap_profile::RemoteSession* remote_session = nullptr; // Owned by this image; ordinary fork starts empty.
     cap_profile::Generation* cap_generation = nullptr;
     bool image_code_only = false; ///< Only admitted ELF code or explicitly granted native JIT.
+    bool restricted_code = false; ///< Application ceiling requires ELF or native JIT publication.
+
+    bool admitted_code_only() const {
+        return image_code_only || restricted_code;
+    }
+
     bool jit_disabled = false; ///< Irreversible opt-out inherited by fork and exec.
     size_t draft_bytes = 0; ///< Writable code in preparation excludes foreign CLONE_VM owners.
     uint64_t cap_accounts = 0; ///< Exact account provider admitted for remote authentication.
@@ -246,6 +252,8 @@ uintptr_t map_anonymous(Space& space, uintptr_t hint, size_t bytes, unsigned per
 /** Thread context. Validate policy and exact draft ownership under topology.
  * Returns a query result, address, zero or a negative Tunix errno. */
 long jit_control(Space&, unsigned operation, uintptr_t address, size_t bytes, uint32_t uid);
+/// Permanently restrict executable transitions. Caller owns an exclusive image.
+void restrict_code(Space&, bool keep_jit);
 
 /// Snapshot usable main stack bytes, including growth up to the nearest mapping or limit.
 bool main_stack_extent(Space&, uintptr_t& base, size_t& bytes);

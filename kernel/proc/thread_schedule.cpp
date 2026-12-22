@@ -71,7 +71,8 @@ long fair_priority(unsigned operation, unsigned which, uint32_t who, int value) 
     auto& self = *current_task()->process;
     const auto identity = credentials(self).user;
     const bool admin = may_administer_machine(self);
-    if (capability_mode(self) && (which != TU_PRIO_PROCESS || (who && who != uint32_t(self.pid))))
+    if ((capability_mode(self) || confinement::active(self)) &&
+        (which != TU_PRIO_PROCESS || (who && who != uint32_t(self.pid))))
         return -TU_EPERM;
     const bool relative = operation == TU_PRIO_ADJUST;
     if (which == TU_PRIO_PROCESS) {
@@ -212,7 +213,7 @@ long thread_schedule(uint64_t operation, uintptr_t argument) {
     if (schedule.priority || (foreign && mutate)) {
         if (!may_administer_machine(process))
             return -TU_EPERM;
-    } else if (foreign && capability_mode(process))
+    } else if (foreign && (capability_mode(process) || confinement::active(process)))
         return -TU_EPERM;
 
     // The leader occupies the PID's slot. Lookup acquires a lease on the
