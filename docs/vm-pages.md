@@ -301,8 +301,16 @@ folio at the next aligned boundary, then an entire large leaf.
 | Pageable shared memory | Runs within the object, aligned in both the mapping and the object. See [shared memory](shared-memory.md). |
 | Regular files | Existing contiguous cache pages in eligible mappings. See [file translations](vm-cache.md#large-file-translations). |
 
-Each constituent keeps the same COW, pin and compression rules as a
-standalone page. Admission checks the free-memory reserve before speculation.
+### Ownership during a large fault
+
+| Phase | Responsibility |
+| --- | --- |
+| Prepare | Reserve the whole charge. Allocate all logical descriptors before inserting any of them into the physical index. A failed preparation returns the charge and the contiguous run. |
+| Register | Take one timestamp and reserve consecutive identities. Each descriptor keeps its own identity. Group index updates by shard, then splice the private list into the workload's reclaim ring if applicable. |
+| Publish | Recheck the mapping under the topology writer. Hand each reference to its new PTE or object slot. A concurrent shared fault can win individual slots. |
+| Retire | Release unused references and the temporary pointer array. Each published page keeps its own COW, pin and compression lifetime. |
+
+Admission checks the free-memory reserve before speculation.
 If the allocator cannot fund a 2 MiB extent it tries the configured small
 folio containing the fault. Each attempt returns its tentative charges
 before the next one. A concurrent mapping change goes straight back to

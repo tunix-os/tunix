@@ -963,14 +963,17 @@ void release_frame(uint64_t physical) {
     owned::release(physical);
 }
 
+bool pageable_frame(const Region& region) {
+    return region.kind == RegionKind::ordinary &&
+           (!region.backing->shared || region.backing->shared->pageable) &&
+           !region.backing->file_shared;
+}
+
 // PTE ownership and alias publication are separate: reserve an alias before the
 // PTE is visible, then withdraw it only after the final TLB acknowledgement.
 bool map_frame(uint64_t physical, Space& space, uintptr_t address, const Region& region,
                bool* blocked = nullptr) {
-    const bool pageable = region.kind == RegionKind::ordinary &&
-                          (!region.backing->shared || region.backing->shared->pageable) &&
-                          !region.backing->file_shared;
-    if (!owned::map(physical, space, address, pageable, blocked))
+    if (!owned::map(physical, space, address, pageable_frame(region), blocked))
         return false;
     if (region.memory_lock == MemoryLock::locked)
         owned::lock_mapping(physical, true);
@@ -7048,6 +7051,7 @@ bool memory_self_test() {
         {"region_self_test", region_self_test},
         {"demand_self_test", demand_self_test},
         {"source_fault_revalidation_self_test", source_fault_revalidation_self_test},
+        {"folio_batch", owned::test_folio_batch},
         {"pmd_self_test", pmd_self_test},
         {"bss_folio_self_test", bss_folio_self_test},
         {"transparent_folio_self_test", transparent_folio_self_test},

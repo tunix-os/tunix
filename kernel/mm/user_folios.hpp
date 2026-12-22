@@ -24,7 +24,7 @@ bool eligible(const Space& space, const Region& r, uintptr_t first,
               bool explicit_collapse = false) {
     if (space.thp_disabled == 1 ||
         (space.thp_disabled && !explicit_collapse && r.huge != HugePolicy::encourage) ||
-        r.huge == HugePolicy::exclude || r.kind != RegionKind::ordinary ||
+        r.huge == HugePolicy::exclude || !pageable_frame(r) ||
         (!zero_fill(r, first) && !shareable(*r.backing)) || r.code != CodeState::none ||
         !r.permissions || (r.permissions & execute) || r.memory_lock != MemoryLock::unlocked ||
         r.lock_publication)
@@ -78,7 +78,10 @@ unsigned fault_order(const Space& space, const Region& r, uintptr_t fault) {
 // mapped, the topology writer keeps withdrawal out until publication ends.
 class Prepared {
     uint64_t first_ = 0;
-    size_t count_ = 0;
+    // Temporary references keep publication and rollback off the PFN index.
+    // No scratch space stays attached to the resident pages.
+    owned::Page** pages_ = nullptr;
+    size_t next_ = 0, count_ = 0;
 
 public:
     Prepared() = default;
@@ -99,26 +102,19 @@ public:
     }
 
     bool initialize(memory::Folio& run, workload::Controller* owner, unsigned charge) {
-        // One atomic admission per extent. Each constituent page can later
-        // retire independently through ordinary COW, compression or unmap.
-        if (!workload::reserve_memory(owner, run.size() * page_size, charge, run.size()))
-            return false;
         first_ = run.physical();
-        __builtin_memset(table(first_), 0, run.size() * page_size);
-        while (run) {
-            if (!owned::create(run.physical(), owner, charge, true)) {
-                workload::release_memory(owner, run.size() * page_size, charge, run.size());
-                return false;
-            }
-            run.take();
-            ++count_;
-        }
+        const auto count = run.size();
+        pages_ = static_cast<owned::Page**>(memory::allocate(count * sizeof(*pages_)));
+        if (!owned::create_folio(run, pages_, owner, charge))
+            return false;
+        count_ = count;
         return true;
     }
 
     ~Prepared() {
-        while (count_)
-            release_frame(first_ + --count_ * page_size);
+        while (next_ < count_)
+            owned::release(*pages_[next_++]);
+        memory::deallocate(pages_);
     }
 
     uint64_t physical(size_t i) const {
@@ -128,20 +124,16 @@ public:
     // Consume the next unclassified page before exposing it to the
     // shared pager. A descriptor lease survives a subsequent PFN eviction.
     owned::Ref take() {
-        auto page = owned::reference(first_);
-        release_frame(first_);
-        first_ += page_size;
-        --count_;
-        return page;
+        return owned::Ref(pages_[next_++]);
     }
 
-    // Each new page supplies its own first alias, so this step cannot
-    // allocate. No fallible operations remain once the first alias is visible.
-    void attach(Space& space, uintptr_t base, const Region& region) {
-        for (size_t i = 0; i < count_; ++i)
-            if (!map_frame(physical(i), space, base + i * page_size, region))
+    // Eligibility was rechecked under the topology writer. The region is
+    // pageable and unlocked, and each page supplies its own first alias.
+    // Each successful registration hands its reference to the future PTE.
+    void attach(Space& space, uintptr_t base) {
+        for (; next_ < count_; ++next_)
+            if (!owned::map(*pages_[next_], space, base + next_ * page_size, true))
                 debug::panic("thp", "private first alias");
-        count_ = 0;
     }
 };
 
@@ -222,7 +214,7 @@ bool try_fault(Space& space, uintptr_t address, Backing& backing, uint64_t gener
     for (size_t i = 0; i < count; ++i)
         if (slots[i])
             return false; // Never overwrite a racing fill, COW page or compressed locator.
-    prepared.attach(space, base, *region);
+    prepared.attach(space, base);
     const auto permissions = flags(*region);
     for (size_t i = 0; i < count; ++i)
         __atomic_store_n(slots + i, prepared.physical(i) | permissions, __ATOMIC_RELEASE);
@@ -315,7 +307,7 @@ long collapse(Space& space, uintptr_t base, bool explicit_collapse) {
     auto* owner = space.budget();
     if (holes && !workload::reserve_memory(owner, holes * page_size, workload::ordinary, holes))
         return -TU_ENOMEM;
-    prepared.attach(space, base, region);
+    prepared.attach(space, base);
     for (size_t i = 0; i < large_pages; ++i)
         if (slots[i])
             __atomic_fetch_and(slots + i, ~present, __ATOMIC_RELEASE);

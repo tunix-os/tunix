@@ -7,6 +7,10 @@ namespace kernel::vm::compressed {
 struct Handle;
 }
 
+namespace kernel::memory {
+class Folio;
+}
+
 namespace kernel::cache {
 class FramePin;
 }
@@ -53,9 +57,17 @@ struct Info {
     State state = State::resident;
 };
 
+/** Stable descriptor. A nonpresent PTE owns a logical reference to this object;
+ * its internal opaque token is never an application handle or mutation right. */
+struct Page;
+
 /// Adopt a zeroed owned physical page on success; caller retains it on failure.
 bool create(uint64_t physical, workload::Controller* owner = nullptr,
-            unsigned kind = workload::ordinary, bool prepaid = false);
+            unsigned kind = workload::ordinary);
+/// Zero and adopt the entire run or leave it owned by the caller. The output
+/// array needs run.size() entries. Each success transfers one reference per
+/// entry, in physical order. Thread context, before taking the topology lock.
+bool create_folio(memory::Folio& run, Page** pages, workload::Controller*, unsigned kind);
 /// Transfer a single exclusive anonymous page's charge during PMD collapse.
 void migrate_charge(uint64_t from, uint64_t to);
 /// Settle a prepaid private hole immediately before infallible publication.
@@ -86,9 +98,6 @@ void unpin(uint64_t physical);
 bool inspect(uint64_t physical, Info&);
 bool mapped(uint64_t physical, const Space&, uintptr_t address);
 
-/** Stable descriptor. A nonpresent PTE owns a logical reference to this object;
- * its internal opaque token is never an application handle or mutation right. */
-struct Page;
 /// Classify unpublished ordinary shared backing; transport defaults remain wired.
 void shared(Page&, bool pageable);
 void retain(Page&);
@@ -250,6 +259,8 @@ void finish_restore(Page&, uint64_t physical); ///< Adopt a raw frame into the s
 void abandon_restore(Page&);
 
 #if TUNIX_SELF_TESTS
+/// Bootstrap only. Exercise partial descriptor allocation and independent retirement.
+bool test_folio_batch();
 /// Bootstrap tests only. SIZE_MAX restores ordinary allocation; only alias overflow uses it.
 void test_alias_budget(size_t);
 #endif

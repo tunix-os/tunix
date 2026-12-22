@@ -130,32 +130,51 @@ touching and discarding 32 MiB allocations. The guest verifies the data,
 fork isolation and sparse allocation behavior before shutdown.
 
 Ryzen 9950X, KVM, 8 GiB guest, MWAITX, two same-LLC vCPUs on host 1 and 2,
-production LTO. Medians of six trials allocating 128 MiB. The sparse case
-writes one byte per 2 MiB. Free-page deltas include kernel metadata.
+production LTO. Two boots with six rotated trials each. Medians cover
+128 MiB allocations. The sparse case writes one byte per 2 MiB. Free-page
+deltas include kernel metadata.
 
 | Policy | Dense first touch | Dense p99.9 store | Faults including fork | Sparse footprint |
 | --- | ---: | ---: | ---: | ---: |
-| Disabled | 46.62 ms | 2.8 µs | 32,922 | 64 pages |
-| Advice only with explicit HUGEPAGE | 12.74 ms | 151.8 µs | 218 | ~34,880 pages |
-| 64 KiB batches only | 16.57 ms | 9.1 µs | 2,217 | 64 pages |
-| Automatic, both sizes | 13.00 ms | 149.3 µs | 264 | 64 pages |
-| 64 KiB with deferred promotion | 16.99 ms | 8.8 µs | 2,217 | 64 pages |
-| Large faults only | 13.21 ms | 150.2 µs | 729 | 64 pages |
+| Disabled | 46.53 ms | 3.1 µs | 32,921 | 64 pages |
+| Advice only with explicit HUGEPAGE | 10.30 ms | 111.3 µs | 217 | ~34,864 pages |
+| 64 KiB batches only | 14.60 ms | 7.4 µs | 2,216 | 64 pages |
+| Automatic, both sizes | 10.39 ms | 109.0 µs | 263 | 64 pages |
+| 64 KiB with deferred promotion | 14.91 ms | 7.3 µs | 2,216 | 64 pages |
+| Large faults only | 10.71 ms | 109.0 µs | 728 | 64 pages |
+
+During the [folio registration](vm-pages.md#ownership-during-a-large-fault)
+comparison, automatic first touch took 13.07 ms with individual timestamps,
+identity reservations and index lookups. Retaining references and batching
+preparation reduced this to 11.13 ms. Grouping publication by index shard
+reduced it further to 10.34 and 10.42 ms in successive boots. Each comparison
+uses six dense fills per boot.
 
 Keep automatic eligibility with sequential detection, 64 KiB batches,
 2 MiB faults, deferred compaction and pressure shrinking. Explicit hints can
 overcommit physical bytes on sparse access. For latency-sensitive regions,
 use `MADV_NOHUGEPAGE` or test `vm.thp.pmd_fault=0` system-wide.
 
-| 1 kHz wake, three trials | Median trial p99 | Total ticks missed out of 2,250 | Median MiB processed per trial |
+| 1 kHz wake, six trials | Median trial p99 | Missed ticks in 4,500 samples | Median MiB processed per trial |
 | --- | ---: | ---: | ---: |
-| Disabled | 35.5 µs | 0 | 3,968 |
-| Small only | 21.5 µs | 1 | 9,792 |
-| Automatic | 39.5 µs | 1 | 11,168 |
+| Disabled | 26.2 µs | 0 | 3,920 |
+| Small only | 33.2 µs | 0 | 10,720 |
+| Automatic | 58.0 µs | 0 | 13,968 |
 
-At two workers, three trials of the same packaged binaries gave these
-medians. Use `make -j32 benchmark-apps APP_BENCH_PORTS="c-ray 7zip stockfish" APP_BENCH_WORKERS=2 APP_BENCH_THP=2`
-and repeat with 0. Keep the software checks and host placement identical.
+Dense faults increase wake latency under load. Use the small-only mode
+for comparison when evaluating a new latency-sensitive workload.
+
+### Application checks
+
+Application and desktop comparisons below used the initial automatic
+policy before the descriptor batching optimization. At two workers, three
+trials of the same packaged binaries gave these medians. Repeat with
+`APP_BENCH_THP=0` and keep the software checks and host placement identical.
+
+```sh
+make -j32 benchmark-apps APP_BENCH_PORTS="c-ray 7zip stockfish" \
+  APP_BENCH_WORKERS=2 APP_BENCH_THP=2
+```
 
 | Application | Disabled | Automatic |
 | --- | ---: | ---: |
@@ -220,14 +239,19 @@ huge-page bytes. No global host setting changes.
 
 | Work on the same 8 GiB guest | Host inherits `always`, guest off / automatic | Host off, guest off / automatic |
 | --- | ---: | ---: |
-| Dense 128 MiB, six trials | 46.92 / 13.38 ms | 53.71 / 14.34 ms |
-| 16 MiB writable BSS, five trials | 5.70 / 1.16 ms | 6.25 / 1.30 ms |
-| 32 fills of a 512 KiB mapping, five trials | 5.33 / 1.75 ms | 5.99 / 1.88 ms |
+| Dense 128 MiB | 46.53 / 10.39 ms | 51.58 / 10.75 ms |
+| 16 MiB writable BSS | 5.51 / 0.90 ms | 6.05 / 0.84 ms |
+| 32 fills of a 512 KiB mapping | 5.27 / 1.52 ms | 5.56 / 1.65 ms |
 
-Medians exclude discard and verification. Automatic placement used seven
-2 MiB leaves in BSS and 224 small folios across the medium fills. The
-kernel test also faults a zero-filled tail before its adjacent, partly
-file-backed page and checks both after demotion.
+Each boot includes six dense and five zero-fill trials. The inherited
+profile covers two boots, the host-off control one. Medians exclude
+discard and verification. Automatic placement used seven 2 MiB leaves
+in BSS and 224 small folios across the medium fills. A kernel test faults
+a zero-filled tail before its adjacent, partly file-backed page and
+checks both after demotion.
+
+With host THP off, the automatic guest missed one 1 kHz tick in 2,250
+samples. Median trial p99 was 61.1 µs versus 21.3 µs with guest THP off.
 
 ### Fragmented physical memory
 
@@ -239,15 +263,15 @@ verification and the 20 ms between bursts.
 
 | Automatic faults, three rotated trials | First page p50 / p95 | 2 MiB / smaller batch starts | 96 MiB fill |
 | --- | ---: | ---: | ---: |
-| No compaction, base-page fallback | 1.73 / 2.06 µs | 0 / 0 | 32.61 ms |
-| No compaction, 64 KiB fallback | 5.61 / 6.69 µs | 0 / 48 | 9.95 ms |
-| Deferred compaction, 64 KiB fallback | 6.19 / 137.57 µs | 5 / 43 | 9.89 ms |
-| Synchronous on every miss, 64 KiB fallback | 147.25 / 155.15 µs | 47 / 1 | 7.43 ms |
+| No compaction, base-page fallback | 1.65 / 1.90 µs | 0 / 0 | 31.86 ms |
+| No compaction, 64 KiB fallback | 4.93 / 5.39 µs | 0 / 48 | 8.59 ms |
+| Deferred compaction, 64 KiB fallback | 5.22 / 104.13 µs | 5 / 43 | 8.18 ms |
+| Synchronous on every miss, 64 KiB fallback | 107.28 / 123.40 µs | 47 / 1 | 5.50 ms |
 
 Each column reports the median across trials. With deferred work, a later
 fault can use a whole extent prepared during the pause, explaining its
 higher p95. Keep deferred compaction for general use. Synchronous migration
-on advice (`vm.thp.defrag=2`) reached 48 large starts and a 7.49 ms fill
+on advice (`vm.thp.defrag=2`) reached 48 large starts and a 5.48 ms fill
 when the application explicitly requested large pages. The same setting
 made no migration attempts on unadvised faults.
 
@@ -256,12 +280,13 @@ made no migration attempts on unadvised faults.
 The production `benchmark-vm` guest also doubles a populated 128 MiB
 reservation at a specified new address. Each of five pairs alternates order.
 Both paths start with a reserved destination and verify every moved page and
-the zero-filled extension outside the timed interval.
+the zero-filled extension outside the timed interval. The table covers two
+boots, ten samples per operation.
 
 | Operation on the 9950X, 2 vCPUs in one LLC, 8 GiB, LTO | Median | Range |
 | --- | ---: | ---: |
-| Move PTEs and retain original frames | 5.56 ms | 4.25–5.79 ms |
-| Replace destination, libc copy, unmap old extent | 21.94 ms | 21.49–22.67 ms |
+| Move PTEs and retain original frames | 4.90 ms | 4.09–7.85 ms |
+| Replace destination, libc copy, unmap old extent | 19.38 ms | 17.86–19.71 ms |
 
 These are forced moves. In-place extension needs only the topology edit.
 
@@ -269,16 +294,16 @@ These are forced moves. In-place extension needs only the topology edit.
 
 The same guest maps a 128 MiB memfd twice. It touches every page through
 the producer, verifies the second alias, then truncates the file to one byte.
-Five pairs alternate advice order. Each large-page run installed all 128
-expected PMDs across both mappings.
+Five pairs per boot alternate advice order. Each large-page run installed
+all 128 expected PMDs across both mappings.
 
 | Advice | Fill | Verify second alias | Truncate |
 | --- | ---: | ---: | ---: |
-| `MADV_NOHUGEPAGE` | 57.06 ms | 46.99 ms | 17.22 ms |
-| `MADV_HUGEPAGE` | 15.76 ms | 6.18 ms | 14.05 ms |
+| `MADV_NOHUGEPAGE` | 55.19 ms | 44.40 ms | 18.55 ms |
+| `MADV_HUGEPAGE` | 11.56 ms | 4.08 ms | 14.88 ms |
 
-These medians include page faults. The producer and consumer share a
-single guest address space. The separate fork test covers cross-process
+These ten-sample medians include page faults. The producer and consumer
+share a single guest address space. The separate fork test covers cross-process
 retirement and regrowth.
 
 ### Regular files
@@ -290,13 +315,13 @@ guest uses AHCI and the same two-CPU placement as the anonymous tests.
 
 | Policy | Cold read | Second mapping | Guest faults across both |
 | --- | ---: | ---: | ---: |
-| Base frames, sequential advice | 6.64 ms | 342 µs | 256 |
-| Aligned batches, sequential advice | 6.64 ms | 373 µs | 256 |
-| Aligned batches, `MADV_HUGEPAGE` | 6.41 ms | 158 µs | 8 |
+| Base frames, sequential advice | 6.14 ms | 371 µs | 256 |
+| Aligned batches, sequential advice | 5.90 ms | 396 µs | 256 |
+| Aligned batches, `MADV_HUGEPAGE` | 5.42 ms | 153 µs | 8 |
 
-These are medians of four runs. Aligned allocation alone did little for
-the cold read and cost some time on the second mapping. All advised runs
-installed eight large translations. The largest gain came from reducing
+These are medians of eight runs over two boots. Aligned allocation alone
+helped the cold read slightly and cost some time on the second mapping.
+All advised runs installed eight large translations. The largest gain came from reducing
 mapping work on a hot cache. Large file faults default to opt-in since a
 sparse reader can pay for a full 2 MiB read on its first access.
 

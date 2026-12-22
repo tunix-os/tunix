@@ -4,6 +4,7 @@
 #include <kernel/file_cache.hpp>
 #include <kernel/page_index.hpp>
 #include <kernel/heap.hpp>
+#include <kernel/folio.hpp>
 #include <kernel/user_memory.hpp>
 #include <kernel/virtual_memory.hpp>
 #include <kernel/debug.hpp>
@@ -79,6 +80,7 @@ thread::WaitQueue changed[64];
 uint64_t identities = 0;
 #if TUNIX_SELF_TESTS
 size_t alias_budget = SIZE_MAX;
+size_t fail_descriptor = SIZE_MAX;
 #endif
 
 Bucket& bucket(uint64_t physical) {
@@ -121,12 +123,16 @@ Page& borrow(uint64_t physical) {
     return *page;
 }
 
-void insert_physical(Managed& page, uint64_t physical) {
-    auto& b = bucket(physical);
-    LockedIrq lock(b.lock);
+void insert_locked(Bucket& b, Managed& page, uint64_t physical) {
     if (b.loans.find(loan_key(physical)) ||
         !b.frames.insert(page.index, physical, static_cast<Page*>(&page)))
         debug::panic("owned-pages", "physical owner collision");
+}
+
+void insert_physical(Managed& page, uint64_t physical) {
+    auto& b = bucket(physical);
+    LockedIrq lock(b.lock);
+    insert_locked(b, page, physical);
 }
 
 void remove_physical(Managed& page, uint64_t physical) {
@@ -184,17 +190,22 @@ uint64_t Page::index_key() const {
 }
 
 namespace {
+// Link the new descriptors privately, then splice them into the reclaim
+// ring in one short critical section, irrespective of the folio order.
+void track(workload::ResidentSet& set, Managed& first, Managed& last, size_t count) {
+    LockedIrq guard(set.lock);
+    set.anonymous_count += count;
+    first.previous = set.head ? set.head->previous : &last;
+    last.next = set.head ? set.head : &first;
+    first.previous->next = &first;
+    last.next->previous = &last;
+    if (!set.head)
+        set.head = &first;
+}
+
 void track(Managed& page) {
-    if (auto* set = workload::resident_set(page.controller)) {
-        LockedIrq guard(set->lock);
-        ++set->anonymous_count;
-        auto* head = set->head;
-        page.previous = head ? head->previous : &page;
-        page.next = head ? head : &page;
-        page.previous->next = page.next->previous = &page;
-        if (!head)
-            set->head = &page;
-    }
+    if (auto* set = workload::resident_set(page.controller))
+        track(*set, page, page, 1);
 }
 
 void untrack(Managed& page) {
@@ -238,26 +249,90 @@ bool protected_from_reclaim(Page& page) {
     return workload::below_low(owner(page));
 }
 
-bool create(uint64_t physical, workload::Controller* controller, unsigned charge, bool prepaid) {
-    if (!physical || (physical & 4095))
+namespace {
+uint64_t reserve_identities(size_t count) {
+    const auto last = __atomic_add_fetch(&identities, count, __ATOMIC_RELAXED);
+    if (last < count)
+        debug::panic("owned-pages", "logical identity exhausted");
+    return last - count + 1;
+}
+
+void initialize(Managed& page, uint64_t physical, workload::Controller* controller, unsigned charge,
+                uint64_t identity, uint64_t young_ns) {
+    page.controller = controller;
+    page.charge = charge;
+    page.physical = physical;
+    page.young_ns = young_ns;
+    page.identity = identity;
+}
+}
+
+bool create(uint64_t physical, workload::Controller* controller, unsigned charge) {
+    if (!physical || (physical & (memory::page_size - 1)))
         return false;
     auto* storage = memory::allocate(sizeof(Managed));
     if (!storage)
         return false;
-    if (!prepaid && !workload::reserve_memory(controller, 4096, charge)) {
+    if (!workload::reserve_memory(controller, memory::page_size, charge)) {
         memory::deallocate(storage);
         return false;
     }
     auto& page = *new (storage) Managed;
-    page.controller = controller;
-    page.charge = charge;
-    page.physical = physical;
-    page.young_ns = clock::now();
-    page.identity = __atomic_add_fetch(&identities, uint64_t(1), __ATOMIC_RELAXED);
-    if (!page.identity)
-        debug::panic("owned-pages", "logical identity exhausted");
+    initialize(page, physical, controller, charge, reserve_identities(1), clock::now());
     insert_physical(page, physical);
     track(page);
+    return true;
+}
+
+bool create_folio(memory::Folio& run, Page** pages, workload::Controller* controller,
+                  unsigned charge) {
+    const auto count = run.size();
+    const auto bytes = count * memory::page_size;
+    if (!count || !pages || !workload::reserve_memory(controller, bytes, charge, count))
+        return false;
+    // Nothing is indexed until all fallible work has finished. On failure
+    // the folio can still return its entire physical extent in one operation.
+    for (size_t i = 0; i < count; ++i) {
+        void* storage = nullptr;
+#if TUNIX_SELF_TESTS
+        if (i != fail_descriptor)
+#endif
+            storage = memory::allocate(sizeof(Managed));
+        if (!storage) {
+            while (i) {
+                auto& page = managed(*pages[--i]);
+                page.~Managed();
+                memory::deallocate(&page);
+            }
+            workload::release_memory(controller, bytes, charge, count);
+            return false;
+        }
+        pages[i] = new (storage) Managed;
+    }
+
+    const auto base = run.take(count);
+    __builtin_memset(reinterpret_cast<void*>(memory::direct_base + base), 0, bytes);
+    const auto young = clock::now();
+    const auto first = reserve_identities(count);
+    auto* set = workload::resident_set(controller);
+    for (size_t i = 0; i < count; ++i) {
+        auto& page = managed(*pages[i]);
+        if (set && i) {
+            page.previous = &managed(*pages[i - 1]);
+            page.previous->next = &page;
+        }
+        initialize(page, base + i * memory::page_size, controller, charge, first + i, young);
+    }
+    // PFNs one bucket_count apart share a shard. Publish each group under
+    // its own lock. Even a full PMD adds only eight nodes per IRQ-off span.
+    for (size_t i = 0; i < count && i < bucket_count; ++i) {
+        auto& b = bucket(pages[i]->physical);
+        LockedIrq guard(b.lock);
+        for (size_t j = i; j < count; j += bucket_count)
+            insert_locked(b, managed(*pages[j]), pages[j]->physical);
+    }
+    if (set)
+        track(*set, managed(*pages[0]), managed(*pages[count - 1]), count);
     return true;
 }
 
@@ -868,6 +943,34 @@ void abandon_restore(Page& frame) {
 }
 
 #if TUNIX_SELF_TESTS
+bool test_folio_batch() {
+    memory::Folio run(2);
+    if (!run)
+        return false;
+    const auto base = run.physical();
+    Page* pages[4]{};
+    fail_descriptor = 3;
+    const bool failed = !create_folio(run, pages, nullptr, workload::ordinary);
+    fail_descriptor = SIZE_MAX;
+    if (!failed || run.physical() != base || run.size() != 4)
+        return false;
+    Info info;
+    for (size_t i = 0; i < 4; ++i)
+        if (inspect(base + i * memory::page_size, info))
+            return false;
+    if (!create_folio(run, pages, nullptr, workload::ordinary))
+        return false;
+    bool ok = !run;
+    uint64_t last = 0;
+    for (auto* page : pages) {
+        const auto state = inspect(*page);
+        ok &= state.identity > last && state.references == 1 && state.kind == Kind::unclassified;
+        last = state.identity;
+        release(*page);
+    }
+    return ok;
+}
+
 void test_alias_budget(size_t budget) {
     alias_budget = budget;
 }

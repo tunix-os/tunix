@@ -70,7 +70,7 @@ bool shared_fault(Space& space, uintptr_t address, uintptr_t base, Backing& back
         }
         domain.lock.unlock();
         memory::deallocate(storage);
-        if (!pin || !map_frame(pin.physical(), space, base + i * page_size, *region))
+        if (!pin || !owned::map(*page, space, base + i * page_size, true))
             continue;
         owned::retain(*page);
         __atomic_store_n(slots + i, pin.physical() | flags(*region), __ATOMIC_RELEASE);
